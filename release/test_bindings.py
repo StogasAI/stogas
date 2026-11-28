@@ -48,7 +48,7 @@ class BindingTests(unittest.TestCase):
         # builds the Android package, so this finds a version that changed without its list on
         # the push that changes it.
         project = ElementTree.parse(ROOT / "bindings/java/pom.xml").getroot()
-        listed = (ROOT / "bindings/java/.mvn/checksums/checksums-central.sha256").read_text()
+        listed = (ROOT / "bindings/java/.mvn/checksums/checksums.sha256").read_text()
         for declared in (*project.iter(f"{POM}dependency"), *project.iter(f"{POM}plugin")):
             group, name, version = (
                 declared.findtext(f"{POM}{field}") for field in ("groupId", "artifactId", "version")
