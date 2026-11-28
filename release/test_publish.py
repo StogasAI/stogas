@@ -913,13 +913,14 @@ class WorkflowTests(unittest.TestCase):
         self.workflow = (ROOT / ".github/workflows/publish.yml").read_text()
 
     def test_only_first_party_code_runs_where_registries_trust_the_workflow(self):
-        # Any step of a job with id-token can mint the token that every registry trusts.
+        # Any step of a job with id-token can mint the token that registries trust, and no
+        # registry reads which job asked.
         jobs = re.split(r"^  (?=[a-z-]+:$)", self.workflow.split("\njobs:\n", 1)[1], flags=re.M)
         trusted = [job for job in jobs if "id-token: write" in job]
-        self.assertEqual(len(trusted), 1)
-        for command in ("cargo ", "npm install", "npm ci", "pip install", "bun install", "uv "):
-            self.assertNotIn(command, trusted[0])
-        self.assertIn("needs: verify", trusted[0])
+        self.assertTrue(trusted)
+        for job in trusted:
+            for command in ("cargo ", "npm install", "npm ci", "pip install", "bun install", "uv "):
+                self.assertNotIn(command, job)
 
     def test_a_pending_publication_waits_its_turn(self):
         # By default a new run in the group cancels the pending one, which could be another release's.

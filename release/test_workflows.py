@@ -81,6 +81,23 @@ class CiWorkflowTests(unittest.TestCase):
 
 
 class PublishWorkflowTests(unittest.TestCase):
+    def test_each_registry_job_publishes_only_checked_files_with_its_own_credentials(self):
+        publish = jobs("publish.yml")
+        check, installs = publish.pop("verify"), publish.pop("installs")
+        # Building the CLI runs every locked dependency's build scripts.
+        for forbidden in (": write", "secrets.", "environment:"):
+            self.assertNotIn(forbidden, check)
+        self.assertEqual(
+            set(re.findall(r"[a-z]+", re.search(r"needs: \[(.*)\]", installs)[1])),
+            {"verify", *publish},
+        )
+        for name, job in publish.items():
+            with self.subTest(job=name):
+                self.assertIn("    needs: verify\n", job)
+                self.assertIn("          digest: ${{ needs.verify.outputs.digest }}\n", job)
+                # A stored secret never shares a job with the token that registries trust.
+                self.assertFalse("secrets." in job and "id-token: write" in job)
+
     def test_publication_ends_by_installing_from_every_channel_without_credentials(self):
         self.assertIn("uses: $/.github/workflows/installs.yml\n", jobs("publish.yml")["installs"])
         installs = (WORKFLOWS / "installs.yml").read_text()
