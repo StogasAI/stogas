@@ -15,6 +15,9 @@ on:
 permissions:
   contents: read
 
+# A release builds only from its tag, never from a cache that another run wrote.
+cache-mode: none
+
 # A version gets one build, so a second run for the tag waits and then finds the first one's draft.
 concurrency:
   group: sdk-release-${{ github.ref }}
