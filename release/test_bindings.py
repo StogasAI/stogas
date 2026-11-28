@@ -43,6 +43,37 @@ class BindingTests(unittest.TestCase):
             with self.subTest(declared=name):
                 self.assertEqual(android.get(name), version)
 
+    def test_every_declared_dependency_has_a_listed_hash(self):
+        # Maven and Gradle refuse a downloaded file without a listed SHA-256, and only a release
+        # builds the Android package, so this finds a version that changed without its list on
+        # the push that changes it.
+        project = ElementTree.parse(ROOT / "bindings/java/pom.xml").getroot()
+        listed = (ROOT / "bindings/java/.mvn/checksums/checksums-central.sha256").read_text()
+        for declared in (*project.iter(f"{POM}dependency"), *project.iter(f"{POM}plugin")):
+            group, name, version = (
+                declared.findtext(f"{POM}{field}") for field in ("groupId", "artifactId", "version")
+            )
+            with self.subTest(java=name):
+                path = f"{group.replace('.', '/')}/{name}/{version}/{name}-{version}.jar"
+                self.assertIn(f"  {path}\n", listed)
+        metadata = (ROOT / "bindings/android/gradle/verification-metadata.xml").read_text()
+        build = (ROOT / "bindings/android/build.gradle.kts").read_text()
+        plugins = [
+            (plugin, f"{plugin}.gradle.plugin", version)
+            for plugin, version in re.findall(r'id\("([\w.-]+)"\) version "([\w.-]+)"', build)
+        ]
+        locked = [
+            line.split("=", 1)[0].split(":")
+            for line in (ROOT / "bindings/android/gradle.lockfile").read_text().splitlines()
+            if line and not line.startswith("#") and not line.startswith("empty=")
+        ]
+        self.assertTrue(plugins and locked)
+        for group, name, version in (*plugins, *locked):
+            with self.subTest(android=name):
+                self.assertIn(
+                    f'<component group="{group}" name="{name}" version="{version}">', metadata
+                )
+
 
 class AssembleTests(unittest.TestCase):
     def test_no_artifact_replaces_another_with_its_name(self):

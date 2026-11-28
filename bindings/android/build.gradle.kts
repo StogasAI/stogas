@@ -40,6 +40,11 @@ configurations.matching { it.name == "releaseRuntimeClasspath" }.configureEach {
     resolutionStrategy.activateDependencyLocking()
 }
 
+// gradle/verification-metadata.xml lists the SHA-256 of every file that the build downloads, plugins
+// included, and Gradle refuses any other. After a dependency or a plugin changes, delete it and
+// write it again on Linux x86-64, where releases are built, because the Android build tools differ
+// by platform: `gradle --write-verification-metadata sha256 publishReleasePublicationToSdkRepository`.
+
 tasks.withType<AbstractArchiveTask>().configureEach {
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
