@@ -213,7 +213,11 @@ jobs:
       # cargo-binstall reads the crate's metadata from crates.io and installs this release's archive
       # for the host.
       - name: Install from crates.io
-        # An exact version from crates.io, in a job that holds no credentials.
+        # GitHub limits requests without a token by address, and its macOS runners share few
+        # addresses, so cargo-binstall asks for the release with the run's read-only token.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        # An exact version from crates.io, in a job that holds no other credential.
         # zizmor: ignore[adhoc-packages]
         run: |
           version="${TAG#v}"
