@@ -92,6 +92,10 @@ main() {
 	done
 	version="${version#v}"
 	[ -n "$version" ] || version=$(newest)
+	# The version goes into file names and addresses.
+	case "$version" in
+		*[!0-9A-Za-z.-]* | "") fail "$version is not a version, such as 1.2.3" ;;
+	esac
 	name="stogas-cli-v$version-$(platform)"
 	base="https://github.com/$REPOSITORY/releases/download/v$version"
 

@@ -28,6 +28,8 @@
 			}
 			if (-not $version) { throw "Cannot find a release of $repository" }
 		}
+		# The version goes into file names and addresses.
+		if ($version -notmatch '^[0-9A-Za-z.-]+$') { throw "$version is not a version, such as 1.2.3" }
 		$architecture = switch ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture) {
 			'X64' { 'amd64' }
 			'Arm64' { 'arm64' }
