@@ -3929,7 +3929,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "stogas"
-version = "0.1.0-alpha.17"
+version = "0.1.0-alpha.18"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -3967,11 +3967,11 @@ dependencies = [
 
 [[package]]
 name = "stogas-alloc-probe"
-version = "0.1.0-alpha.17"
+version = "0.1.0-alpha.18"
 
 [[package]]
 name = "stogas-cli"
-version = "0.1.0-alpha.17"
+version = "0.1.0-alpha.18"
 dependencies = [
  "anstyle-query",
  "anyhow",
@@ -4003,7 +4003,7 @@ dependencies = [
 
 [[package]]
 name = "stogas-core"
-version = "0.1.0-alpha.17"
+version = "0.1.0-alpha.18"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -4045,7 +4045,7 @@ dependencies = [
 
 [[package]]
 name = "stogas-ffi"
-version = "0.1.0-alpha.17"
+version = "0.1.0-alpha.18"
 dependencies = [
  "base64 0.22.1",
  "hex",
@@ -4059,7 +4059,7 @@ dependencies = [
 
 [[package]]
 name = "stogas-python"
-version = "0.1.0-alpha.17"
+version = "0.1.0-alpha.18"
 dependencies = [
  "pyo3",
  "serde",
@@ -4070,7 +4070,7 @@ dependencies = [
 
 [[package]]
 name = "stogas-sev-snp"
-version = "0.1.0-alpha.17"
+version = "0.1.0-alpha.18"
 dependencies = [
  "const-oid 0.10.3",
  "der 0.8.3",
@@ -4086,7 +4086,7 @@ dependencies = [
 
 [[package]]
 name = "stogas-sev-snp-wasm"
-version = "0.1.0-alpha.17"
+version = "0.1.0-alpha.18"
 dependencies = [
  "hex",
  "js-sys",
@@ -4099,7 +4099,7 @@ dependencies = [
 
 [[package]]
 name = "stogas-sigstore"
-version = "0.1.0-alpha.17"
+version = "0.1.0-alpha.18"
 dependencies = [
  "base64 0.22.1",
  "cms 0.3.0-rc.2",
@@ -4129,7 +4129,7 @@ dependencies = [
 
 [[package]]
 name = "stogas-sigstore-conformance"
-version = "0.1.0-alpha.17"
+version = "0.1.0-alpha.18"
 dependencies = [
  "base64 0.22.1",
  "hex",
@@ -4141,7 +4141,7 @@ dependencies = [
 
 [[package]]
 name = "stogas-sigstore-wasm"
-version = "0.1.0-alpha.17"
+version = "0.1.0-alpha.18"
 dependencies = [
  "js-sys",
  "serde",
@@ -4153,7 +4153,7 @@ dependencies = [
 
 [[package]]
 name = "stogas-wasm"
-version = "0.1.0-alpha.17"
+version = "0.1.0-alpha.18"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",

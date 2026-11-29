@@ -1,6 +1,6 @@
 {
 	"name": "@stogas/sigstore",
-	"version": "0.1.0-alpha.17",
+	"version": "0.1.0-alpha.18",
 	"description": "Networkless WebAssembly verification of GitHub and GitLab build attestations",
 	"keywords": [
 		"attestation",
