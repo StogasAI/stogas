@@ -59,6 +59,7 @@ struct Estimate {
     conversion_fee_usd: String,
     network_cost_usd: String,
     platform_fee_usd: String,
+    tax_usd: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -80,6 +81,9 @@ struct Asset {
 struct Payment {
     id: String,
     amount: String,
+    /// The organization's list holds every member's payments, and each member has their own
+    /// deposit addresses.
+    payer_is_viewer: bool,
     card: Option<Card>,
     credit_usd: Option<String>,
     currency: String,
@@ -221,9 +225,7 @@ pub async fn card(
         .map(|time| SystemTime::UNIX_EPOCH + time)
         .context("the dashboard sent an unexpected expiry date")?;
     if onion {
-        out!(
-            "You pay by card on Stripe's checkout page, which is outside the onion. Coin payments stay on the onion."
-        )?;
+        out!("You pay by card in your browser, which does not use this command's Tor connection.")?;
     }
     let minutes = closes
         .duration_since(SystemTime::now())
@@ -453,11 +455,7 @@ fn print_instructions(
     }
     out!("{}", printable(address))?;
     match estimate {
-        Some(estimate) => out!(
-            "You get about ${} in credit after ${:.2} in estimated fees.",
-            dollars(&estimate.credit_usd),
-            fees(estimate)
-        )?,
+        Some(estimate) => out!("{}", quote(estimate))?,
         None => out!(
             "There is no current exchange rate. The credit uses the rate when the payment arrives."
         )?,
@@ -467,6 +465,22 @@ fn print_instructions(
         minutes => out!("The credit is added about {minutes} minutes after you send.")?,
     }
     Ok(())
+}
+
+/// What the payment adds and what it costs. The amount to send includes the sales tax, so the
+/// line names it where a state taxes the payment.
+fn quote(estimate: &Estimate) -> String {
+    let tax = estimate.tax_usd.parse::<f64>().unwrap_or(f64::NAN);
+    let tax = if tax == 0.0 {
+        String::new()
+    } else {
+        format!(" and ${tax:.2} in sales tax")
+    };
+    format!(
+        "You get about ${} in credit after ${:.2} in estimated fees{tax}.",
+        dollars(&estimate.credit_usd),
+        fees(estimate)
+    )
 }
 
 /// All the fees of an estimate in dollars; not a number when the API sent one that is none.
@@ -532,9 +546,8 @@ pub async fn wait(
     let mut reported = HashMap::new();
     loop {
         tokio::time::sleep(CHECK_EVERY).await;
-        if closed(expected, reported.is_empty(), SystemTime::now()) {
-            bail!("the payment page closed without a payment; run the command again to pay");
-        }
+        // Taken before the list is read, so a payment recorded during the last wait still shows.
+        let now = SystemTime::now();
         let payments = match payments(dashboard, base).await {
             Ok(payments) => payments,
             Err(error) if transient(&error) => {
@@ -548,6 +561,9 @@ pub async fn wait(
             out!("{line}")?;
         }
         match next {
+            Next::Wait if closed(expected, reported.is_empty(), now) => {
+                bail!("the payment page closed without a payment; run the command again to pay")
+            }
             Next::Wait => {}
             Next::Done => return Ok(()),
             Next::Stop => bail!("stopped waiting; the Balance page shows the payment's status"),
@@ -582,6 +598,7 @@ fn follow(
     let mut lines = Vec::new();
     for payment in payments.iter().filter(|payment| {
         !earlier.contains(&payment.id)
+            && payment.payer_is_viewer
             && expected.id.as_ref().is_none_or(|id| *id == payment.id)
             && payment.provider == expected.provider
             && payment.currency == expected.currency
@@ -857,8 +874,8 @@ mod tests {
         payment(json!({
             "amount": "26.62", "card": { "brand": "visa", "last4": "4242", "canceledReason": canceled },
             "creditStatus": "waiting_settlement", "creditUsd": "25", "currency": "USD", "id": id,
-            "method": "card", "provider": "stripe", "providerHold": false, "state": state,
-            "status": status,
+            "method": "card", "payerIsViewer": true, "provider": "stripe", "providerHold": false,
+            "state": state, "status": status,
         }))
     }
 
@@ -867,7 +884,8 @@ mod tests {
         payment(json!({
             "amount": "5.1", "card": null, "creditStatus": "waiting_settlement",
             "creditUsd": "4.9", "currency": "USDT", "id": id, "method": "TRX",
-            "provider": "ccpayment", "providerHold": hold, "state": state, "status": "settled",
+            "payerIsViewer": true, "provider": "ccpayment", "providerHold": hold, "state": state,
+            "status": "settled",
         }))
     }
 
@@ -1096,6 +1114,8 @@ mod tests {
             other(|payment| payment.method = "ETH".into()),
             other(|payment| payment.currency = "USDC".into()),
             other(|payment| payment.provider = "wallet".into()),
+            // Another member's payment of the same coin went to their own address.
+            other(|payment| payment.payer_is_viewer = false),
         ];
         assert_eq!(
             follow(&payments, &expected, &HashSet::new(), &mut HashMap::new()),
@@ -1261,7 +1281,7 @@ mod tests {
     #[test]
     fn shows_fees_as_what_the_payment_costs_above_its_credit() {
         // Every fee of the estimate counts, and a missing one must not read as free.
-        let estimate = |platform: &str| Estimate {
+        let estimate = |platform: &str, tax: &str| Estimate {
             credit_usd: "25".into(),
             amount_crypto: "25.9".into(),
             rate_usd: "1".into(),
@@ -1269,9 +1289,19 @@ mod tests {
             conversion_fee_usd: "0.05".into(),
             network_cost_usd: "0.2".into(),
             platform_fee_usd: platform.into(),
+            tax_usd: tax.into(),
         };
-        assert_eq!(format!("{:.2}", fees(&estimate("0.52"))), "0.90");
-        assert!(fees(&estimate("free")).is_nan());
+        assert_eq!(format!("{:.2}", fees(&estimate("0.52", "0"))), "0.90");
+        assert!(fees(&estimate("free", "0")).is_nan());
+        // The amount to send includes the sales tax, so the line names it.
+        assert_eq!(
+            quote(&estimate("0.52", "0")),
+            "You get about $25.00 in credit after $0.90 in estimated fees."
+        );
+        assert_eq!(
+            quote(&estimate("0.52", "1.72")),
+            "You get about $25.00 in credit after $0.90 in estimated fees and $1.72 in sales tax."
+        );
     }
 
     #[test]
