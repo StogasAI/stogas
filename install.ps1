@@ -18,13 +18,23 @@
 		if (-not $version) {
 			# The newest full release, or before the first one, the newest preview. GitHub's API refuses
 			# an address after 60 requests in an hour, which a shared address soon makes, so the release
-			# pages answer: the newest full release's manifest, then the list of releases.
+			# pages answer: the newest full release's manifest, then the feed of tags, newest first. The
+			# feed lists a tag before its release is public, and only a public release serves its manifest.
 			try {
 				Invoke-WebRequest "https://github.com/$repository/releases/latest/download/release-manifest.json" -OutFile (Join-Path $work 'newest.json') -UseBasicParsing
 				$version = (Get-Content -Raw (Join-Path $work 'newest.json') | ConvertFrom-Json).version
 			} catch {
 				Invoke-WebRequest "https://github.com/$repository/releases.atom" -OutFile (Join-Path $work 'releases.atom') -UseBasicParsing
-				if ((Get-Content -Raw (Join-Path $work 'releases.atom')) -match '<id>tag:github\.com,2008:Repository/\d+/v([^<]+)</id>') { $version = $Matches[1] }
+				$tags = [regex]::Matches((Get-Content -Raw (Join-Path $work 'releases.atom')), '<id>tag:github\.com,2008:Repository/\d+/v([0-9A-Za-z.-]+)</id>')
+				foreach ($tag in $tags) {
+					try {
+						Invoke-WebRequest "https://github.com/$repository/releases/download/v$($tag.Groups[1].Value)/release-manifest.json" -OutFile (Join-Path $work 'newest.json') -UseBasicParsing
+						$version = $tag.Groups[1].Value
+						break
+					} catch {
+						continue
+					}
+				}
 			}
 			if (-not $version) { throw "Cannot find a release of $repository" }
 		}
