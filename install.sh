@@ -43,11 +43,13 @@ sha256() {
 	fi
 }
 
-# The newest full release, or before the first one, the newest preview.
+# The newest full release, or before the first one, the newest preview. GitHub's API refuses an
+# address after 60 requests in an hour, which a shared address soon makes, so the release pages
+# answer: the newest full release's manifest, then the list of releases.
 newest() {
-	tag=$(fetch "https://api.github.com/repos/$REPOSITORY/releases/latest" 2>/dev/null | sed -n 's/^ *"tag_name": *"v\([^"]*\)".*/\1/p' | head -n 1) || true
+	tag=$(fetch "https://github.com/$REPOSITORY/releases/latest/download/release-manifest.json" 2>/dev/null | sed -n 's/.*"version":"\([^"]*\)"}$/\1/p') || true
 	if [ -z "$tag" ]; then
-		tag=$(fetch "https://api.github.com/repos/$REPOSITORY/releases?per_page=1" | sed -n 's/^ *"tag_name": *"v\([^"]*\)".*/\1/p' | head -n 1)
+		tag=$(fetch "https://github.com/$REPOSITORY/releases.atom" | sed -n 's|.*<id>tag:github\.com,2008:Repository/[0-9]*/v\([^<]*\)</id>.*|\1|p' | head -n 1)
 	fi
 	[ -n "$tag" ] || fail "cannot find a release of $REPOSITORY"
 	echo "$tag"

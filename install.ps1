@@ -11,29 +11,31 @@
 	$repository = 'StogasAI/stogas'
 	[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-	$version = "$env:STOGAS_VERSION".TrimStart('v')
-	if (-not $version) {
-		# The newest full release, or before the first one, the newest preview.
-		try {
-			$version = (Invoke-RestMethod "https://api.github.com/repos/$repository/releases/latest").tag_name
-		} catch {
-			$version = (Invoke-RestMethod "https://api.github.com/repos/$repository/releases?per_page=1")[0].tag_name
-		}
-		if (-not $version) { throw "Cannot find a release of $repository" }
-		$version = $version.TrimStart('v')
-	}
-	$architecture = switch ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture) {
-		'X64' { 'amd64' }
-		'Arm64' { 'arm64' }
-		default { throw "No release for $_ processors" }
-	}
-	$name = "stogas-cli-v$version-windows-$architecture"
-	$base = "https://github.com/$repository/releases/download/v$version"
-	$directory = if ($env:STOGAS_INSTALL_DIR) { $env:STOGAS_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\stogas' }
-
 	$work = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
 	New-Item -ItemType Directory -Path $work | Out-Null
 	try {
+		$version = "$env:STOGAS_VERSION".TrimStart('v')
+		if (-not $version) {
+			# The newest full release, or before the first one, the newest preview. GitHub's API refuses
+			# an address after 60 requests in an hour, which a shared address soon makes, so the release
+			# pages answer: the newest full release's manifest, then the list of releases.
+			try {
+				Invoke-WebRequest "https://github.com/$repository/releases/latest/download/release-manifest.json" -OutFile (Join-Path $work 'newest.json') -UseBasicParsing
+				$version = (Get-Content -Raw (Join-Path $work 'newest.json') | ConvertFrom-Json).version
+			} catch {
+				Invoke-WebRequest "https://github.com/$repository/releases.atom" -OutFile (Join-Path $work 'releases.atom') -UseBasicParsing
+				if ((Get-Content -Raw (Join-Path $work 'releases.atom')) -match '<id>tag:github\.com,2008:Repository/\d+/v([^<]+)</id>') { $version = $Matches[1] }
+			}
+			if (-not $version) { throw "Cannot find a release of $repository" }
+		}
+		$architecture = switch ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture) {
+			'X64' { 'amd64' }
+			'Arm64' { 'arm64' }
+			default { throw "No release for $_ processors" }
+		}
+		$name = "stogas-cli-v$version-windows-$architecture"
+		$base = "https://github.com/$repository/releases/download/v$version"
+		$directory = if ($env:STOGAS_INSTALL_DIR) { $env:STOGAS_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\stogas' }
 		Invoke-WebRequest "$base/$name.zip" -OutFile (Join-Path $work "$name.zip") -UseBasicParsing
 		Invoke-WebRequest "$base/release-manifest.json" -OutFile (Join-Path $work 'release-manifest.json') -UseBasicParsing
 		$manifest = Get-Content -Raw (Join-Path $work 'release-manifest.json') | ConvertFrom-Json
