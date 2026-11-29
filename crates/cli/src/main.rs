@@ -271,6 +271,15 @@ struct ProofArgs {
     /// Leave this side out of the shared proof. Its commitment then reveals nothing about it.
     #[arg(long, value_enum, requires = "share")]
     hide: Vec<ProofSide>,
+    /// A policy file that the record must name among the policies that applied, once for each
+    /// file. A record names a policy by a hash of its content, so the check fails unless a policy
+    /// of the request had exactly the file's settings. `stogas policy get` prints a saved policy.
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with_all = ["stream", "request", "response", "hide"]
+    )]
+    policy: Vec<PathBuf>,
     /// Saved evidence identified by the boot archive. Without --evidence and --boot, the
     /// command downloads both.
     #[arg(long, requires = "boot")]
@@ -497,12 +506,15 @@ async fn run() -> Result<()> {
 async fn run_proof(args: &ProofArgs, fetched: Option<Vec<u8>>, network: Network) -> Result<()> {
     let verifier = Verifier::stogas(args.environment)?;
     if let Some(bytes) = fetched {
-        let (row, shared) = verify_fetched_log_proof(args, &bytes, &verifier, network).await?;
-        return print_log_row_output(&row, shared.as_deref(), args.json);
+        let (record, shared) = verify_fetched_log_proof(args, &bytes, &verifier, network).await?;
+        return print_log_row_output(&record, shared.as_deref(), args.json);
     }
     if let Some(proof) = read_log_proof(args).await? {
-        let row = verify_log_proof(args, &proof, &verifier, network).await?;
-        return print_log_row_output(&row, None, args.json);
+        let record = verify_log_proof(args, &proof, &verifier, network).await?;
+        return print_log_row_output(&record, None, args.json);
+    }
+    if !args.policy.is_empty() {
+        bail!("--policy checks a request record: give --request-id, or a record's proof");
     }
     let proof = verify_proof_files(args, &verifier, network).await?;
     let shared = match &args.share {
@@ -726,14 +738,14 @@ async fn verify_fetched_log_proof(
     bytes: &[u8],
     verifier: &Verifier,
     network: Network,
-) -> Result<(log_batch::VerifiedRow, Option<String>)> {
+) -> Result<(VerifiedRecord, Option<String>)> {
     let proof = log_batch::Proof::parse(bytes).context("the record's proof is malformed")?;
-    let row = verify_log_proof(input, &proof, verifier, network).await?;
+    let record = verify_log_proof(input, &proof, verifier, network).await?;
     let shared = match &input.share {
-        Some(directory) => Some(share_log_proof(&row, bytes, directory).await?),
+        Some(directory) => Some(share_log_proof(&record.row, bytes, directory).await?),
         None => None,
     };
-    Ok((row, shared))
+    Ok((record, shared))
 }
 
 /// Writes the record's proof into `directory`, and returns the command that checks it.
@@ -776,21 +788,85 @@ async fn verify_log_proof(
     proof: &log_batch::Proof,
     verifier: &Verifier,
     network: Network,
-) -> Result<log_batch::VerifiedRow> {
+) -> Result<VerifiedRecord> {
     // A row that does not reach its batch's root fails before any evidence is read.
     proof.verify_inclusion()?;
     let boot = verified_boot(input, Some(&proof.batch.boot_sha256), verifier, network).await?;
-    Ok(proof.verify(&boot)?)
+    let row = proof.verify(&boot)?;
+    let policies = named_policies(&input.policy, &proof.row).await?;
+    Ok(VerifiedRecord { row, policies })
 }
 
-fn print_log_row_output(
-    row: &log_batch::VerifiedRow,
-    shared: Option<&str>,
-    json: bool,
-) -> Result<()> {
+/// A verified record, and each --policy file with the policy of the record that holds it.
+#[derive(Debug)]
+struct VerifiedRecord {
+    row: log_batch::VerifiedRow,
+    policies: Vec<NamedPolicy>,
+}
+
+/// A policy that the record names, whose content a --policy file holds.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+struct NamedPolicy {
+    file: String,
+    scope: String,
+    id: String,
+    revision: u64,
+}
+
+// Four times the largest policy that the dashboard saves.
+const MAX_POLICY_FILE_BYTES: usize = 1 << 20;
+
+/// Finds each file among the policies that a verified record names. The record names a policy by
+/// the SHA-512 of its RFC 8785 form, so a file's formatting and the order of its keys do not
+/// matter, and one file can be the policy of several of the request's resources.
+async fn named_policies(files: &[PathBuf], row: &serde_json::Value) -> Result<Vec<NamedPolicy>> {
+    use sha2::{Digest as _, Sha512};
+    let versions = row["policy_versions"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let mut named = Vec::new();
+    for path in files {
+        let bytes = read_bounded_file(path, MAX_POLICY_FILE_BYTES, "policy").await?;
+        let policy: serde_json::Value = serde_json::from_slice(&bytes)
+            .with_context(|| format!("{} is not valid JSON", path.display()))?;
+        // A record names a policy without settings as the empty object.
+        let policy = match policy {
+            serde_json::Value::Null => serde_json::json!({}),
+            policy => policy,
+        };
+        let canonical = serde_json_canonicalizer::to_string(&policy)
+            .with_context(|| format!("{} has no canonical JSON form", path.display()))?;
+        let sha512 = hex::encode(Sha512::digest(canonical.as_bytes()));
+        let found = named.len();
+        for version in versions {
+            if version["sha512"].as_str() != Some(&sha512) {
+                continue;
+            }
+            named.push(NamedPolicy {
+                file: path.display().to_string(),
+                scope: version["scope"].as_str().unwrap_or_default().to_owned(),
+                id: version["id"].as_str().unwrap_or_default().to_owned(),
+                revision: version["revision"].as_u64().unwrap_or_default(),
+            });
+        }
+        if named.len() == found {
+            bail!(
+                "the request applied no policy with the content of {}",
+                path.display()
+            );
+        }
+    }
+    Ok(named)
+}
+
+fn print_log_row_output(record: &VerifiedRecord, shared: Option<&str>, json: bool) -> Result<()> {
     use dashboard::printable;
+    let VerifiedRecord { row, policies } = record;
     if json {
         let mut output = serde_json::to_value(row)?;
+        if !policies.is_empty() {
+            output["policies"] = serde_json::to_value(policies)?;
+        }
         if let Some(command) = shared {
             output["verify_command"] = command.into();
         }
@@ -822,6 +898,15 @@ fn print_log_row_output(
             "  receipt: request_commitment {}, response_commitment {}",
             printable(&commitments.request),
             printable(&commitments.response)
+        )?;
+    }
+    for policy in policies {
+        out!(
+            "  policy: {} is revision {} of the {} policy {}",
+            printable(&policy.file),
+            policy.revision,
+            printable(&policy.scope),
+            printable(&policy.id)
         )?;
     }
     if let Some(command) = shared {

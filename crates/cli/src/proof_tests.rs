@@ -73,6 +73,7 @@ impl Files {
             response: Some(directory.join("response")),
             share: None,
             hide: Vec::new(),
+            policy: Vec::new(),
             evidence: Some(directory.join("evidence")),
             boot: Some(directory.join("boot")),
             environment: stogas::Environment::Staging,
@@ -360,7 +361,9 @@ async fn check(input: &ProofArgs, verifier: &Verifier) -> Result<log_batch::Veri
     let proof = read_log_proof(input)
         .await?
         .context("not a record's proof")?;
-    verify_log_proof(input, &proof, verifier, Network::direct()).await
+    Ok(verify_log_proof(input, &proof, verifier, Network::direct())
+        .await?
+        .row)
 }
 
 /// A proof that the dashboard returned for --request-id verifies as a saved one does, and --share
@@ -374,7 +377,7 @@ async fn check_fetched(files: &Files, verifier: &Verifier, request_id: &str) {
     let (found, command) = verify_fetched_log_proof(&lookup, &fetched, verifier, Network::direct())
         .await
         .unwrap();
-    assert_eq!((found.sequence, found.index), (4, 1));
+    assert_eq!((found.row.sequence, found.row.index), (4, 1));
     let saved = files
         .path("shared")
         .join("request-01a1a1a1-0000-7000-8000-000000000001-proof.json");
@@ -510,4 +513,62 @@ async fn a_log_rows_proof_verifies_under_its_boot_and_stands_alone() {
     )
     .unwrap();
     assert!(read_log_proof(&files.input).await.unwrap().is_none());
+}
+
+/// A record names each policy by the SHA-512 of its RFC 8785 form. The hashes here come from
+/// `sha512sum` over the canonical text, not from this code.
+#[tokio::test]
+async fn a_policy_file_is_found_among_a_records_policies_by_its_content() {
+    const SETTINGS: &str = "0cab021f807acece550f2e029a69dbfeba26e5dffdbbe991a434a2249a9a12c2cdeb933735378a90442dfe137cf5b97e9cf00790efd1b3d37f30226e2347887a";
+    const EMPTY: &str = "27c74670adb75075fad058d5ceaf7b20c4e7786c83bae8a32f626f9782af34c9a33c2046ef60fd2a7878d378e29fec851806bbd9a67878f3a9f1cda4830763fd";
+    let files = Files::new();
+    let row = json!({"policy_versions": [
+        {"scope": "organization", "id": "org-1", "revision": 3, "sha512": EMPTY},
+        {"scope": "folder", "id": "folder-1", "revision": 2, "sha512": SETTINGS},
+        {"scope": "key", "id": "key-1", "revision": 7, "sha512": SETTINGS},
+    ]});
+    // Formatting and key order are not content.
+    std::fs::write(
+        files.path("policy.json"),
+        "{\n  \"timeouts\": {\"total\": \"30s\"},\n  \"routing\": {\"sort\": [\"price\"]}\n}\n",
+    )
+    .unwrap();
+    std::fs::write(files.path("cleared.json"), "null").unwrap();
+    let named = named_policies(
+        &[files.path("policy.json"), files.path("cleared.json")],
+        &row,
+    )
+    .await
+    .unwrap();
+    let places: Vec<_> = named
+        .iter()
+        .map(|policy| (policy.scope.as_str(), policy.id.as_str(), policy.revision))
+        .collect();
+    // One file is the policy of every resource that holds its content.
+    assert_eq!(
+        places,
+        [
+            ("folder", "folder-1", 2),
+            ("key", "key-1", 7),
+            ("organization", "org-1", 3)
+        ]
+    );
+
+    // A file with one changed value is no policy of the request, and neither is any file for a
+    // record that names no policies.
+    std::fs::write(
+        files.path("policy.json"),
+        r#"{"routing": {"sort": ["price"]}, "timeouts": {"total": "31s"}}"#,
+    )
+    .unwrap();
+    for row in [&row, &json!({"policy_versions": null})] {
+        let error = named_policies(&[files.path("policy.json")], row)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("applied no policy with the content"),
+            "{error}"
+        );
+    }
 }
