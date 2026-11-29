@@ -29,10 +29,15 @@ const MAX_GITHUB_RESPONSE_BYTES: usize = 64 * 1024;
 /// GitHub Actions sets these for a job with the `id-token: write` permission.
 const GITHUB_URL: &str = "ACTIONS_ID_TOKEN_REQUEST_URL";
 const GITHUB_TOKEN: &str = "ACTIONS_ID_TOKEN_REQUEST_TOKEN";
+/// The time GitHub's token service may take, as a dashboard request may.
+const GITHUB_BUDGET: Duration = Duration::from_mins(1);
 /// A renewal starts this long before the access token expires, and a failed one may keep the
 /// token until this long before it expires, the schedule of Anthropic's SDKs.
 const RENEW_BEFORE: Duration = Duration::from_mins(2);
 const KEEP_UNTIL_BEFORE: Duration = Duration::from_secs(30);
+/// The time of an exchange that starts while the held token still serves, and the pause after one
+/// that failed.
+const EARLY_RENEWAL: Duration = Duration::from_secs(10);
 
 #[derive(clap::Args, Clone, Debug)]
 pub struct Options {
@@ -118,15 +123,22 @@ impl Workload {
         value.set_sensitive(true);
         headers.insert(header::AUTHORIZATION, value);
         headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
-        let response = HttpsClient::public(self.network.clone())?
-            .get(&url, headers)
+        let client = HttpsClient::public(self.network.clone())?;
+        let exchange = async {
+            let response = client
+                .get(&url, headers)
+                .await
+                .context("could not reach GitHub's token service")?;
+            let status = response.status();
+            let body = response
+                .decoded(MAX_GITHUB_RESPONSE_BYTES)
+                .await
+                .context("GitHub's token response failed")?;
+            anyhow::Ok((status, body))
+        };
+        let (status, body) = tokio::time::timeout(self.network.patient(GITHUB_BUDGET), exchange)
             .await
-            .context("could not reach GitHub's token service")?;
-        let status = response.status();
-        let body = response
-            .decoded(MAX_GITHUB_RESPONSE_BYTES)
-            .await
-            .context("GitHub's token response failed")?;
+            .context("GitHub's token service did not answer in time")??;
         if !status.is_success() {
             bail!("GitHub's token service answered {status}");
         }
@@ -178,41 +190,69 @@ async fn read_token(
 /// The access token that a long-running process sends, renewed before it expires.
 pub struct Renewing {
     workload: Workload,
-    held: Mutex<Option<(Zeroizing<String>, Instant)>>,
+    held: Mutex<Held>,
+}
+
+#[derive(Default)]
+struct Held {
+    /// The token and when it expires.
+    token: Option<(Zeroizing<String>, Instant)>,
+    /// After a failed early renewal, when the next one may start.
+    retry: Option<Instant>,
 }
 
 impl Renewing {
     pub fn new(workload: Workload) -> Arc<Self> {
         Arc::new(Self {
             workload,
-            held: Mutex::new(None),
+            held: Mutex::default(),
         })
     }
 
     /// The held token while it lasts two more minutes, or a new one. When the exchange fails, the
     /// held token still serves until 30 seconds before it expires, so a short outage of the
-    /// dashboard or the platform interrupts nothing.
+    /// dashboard or the platform interrupts nothing. Requests wait for one exchange at a time, so
+    /// an exchange that starts while the held token still serves ends after ten seconds, and the
+    /// next starts ten seconds later: a dashboard or platform that does not answer delays no
+    /// request for longer.
     pub async fn token(&self) -> Result<Zeroizing<String>> {
         let mut held = self.held.lock().await;
         let now = Instant::now();
-        if let Some((token, expires)) = held.as_ref()
-            && now + RENEW_BEFORE < *expires
-        {
-            return Ok(token.clone());
+        let lasting = |margin| {
+            held.token
+                .as_ref()
+                .filter(|(_, expires)| now + margin < *expires)
+                .map(|(token, _)| token.clone())
+        };
+        if let Some(token) = lasting(RENEW_BEFORE) {
+            return Ok(token);
         }
-        match self.workload.exchange().await {
+        let serving = lasting(KEEP_UNTIL_BEFORE);
+        let exchange = self.workload.exchange();
+        let issued = match &serving {
+            Some(token) if held.retry.is_some_and(|retry| now < retry) => return Ok(token.clone()),
+            Some(_) => tokio::time::timeout(self.workload.network.patient(EARLY_RENEWAL), exchange)
+                .await
+                .unwrap_or_else(|_| Err(anyhow!("the token exchange did not answer in time"))),
+            None => exchange.await,
+        };
+        match issued {
             Ok(issued) => {
                 let lifetime = issued
                     .expires_in
                     .context("the dashboard sent an access token without its lifetime")?;
                 let token = issued.token;
-                *held = Some((token.clone(), now + Duration::from_secs(lifetime)));
+                *held = Held {
+                    token: Some((token.clone(), now + Duration::from_secs(lifetime))),
+                    retry: None,
+                };
                 Ok(token)
             }
-            Err(error) => match held.as_ref() {
-                Some((token, expires)) if now + KEEP_UNTIL_BEFORE < *expires => Ok(token.clone()),
-                _ => Err(error),
-            },
+            Err(error) => {
+                held.retry = Some(Instant::now() + EARLY_RENEWAL);
+                drop(held);
+                serving.ok_or(error)
+            }
         }
     }
 }
@@ -231,9 +271,9 @@ pub async fn run(args: Args, network: Network) -> Result<()> {
         if let Some(seconds) = issued.expires_in {
             response.insert("expires_in".into(), seconds.into());
         }
-        println!("{}", serde_json::Value::Object(response));
+        out!("{}", serde_json::Value::Object(response))?;
     } else {
-        println!("{}", printable(issued.token.as_str()));
+        out!("{}", printable(issued.token.as_str()))?;
     }
     Ok(())
 }
@@ -278,7 +318,7 @@ mod tests {
         // Without a held token, the failed exchange is the answer.
         assert!(renewing.token().await.is_err());
         let hold = async |seconds| {
-            *renewing.held.lock().await = Some((
+            renewing.held.lock().await.token = Some((
                 Zeroizing::new("held".to_owned()),
                 Instant::now() + Duration::from_secs(seconds),
             ));
@@ -286,8 +326,12 @@ mod tests {
         // Fresh: no exchange is tried.
         hold(3600).await;
         assert_eq!(renewing.token().await.unwrap().as_str(), "held");
-        // Within two minutes of expiry the exchange is tried, and its failure keeps the token.
+        // Within two minutes of expiry the exchange is tried, and its failure keeps the token and
+        // puts off the next exchange.
         hold(60).await;
+        renewing.held.lock().await.retry = None;
+        assert_eq!(renewing.token().await.unwrap().as_str(), "held");
+        assert!(renewing.held.lock().await.retry.is_some());
         assert_eq!(renewing.token().await.unwrap().as_str(), "held");
         // Within 30 seconds of expiry the token is too old to send.
         hold(20).await;

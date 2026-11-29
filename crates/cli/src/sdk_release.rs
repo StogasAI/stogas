@@ -119,7 +119,11 @@ fn unsigned_preview(directory: &Path, manifest: &[u8]) -> Option<String> {
         return None;
     }
     let manifest: sdk_release::Manifest = serde_json::from_slice(manifest).ok()?;
-    manifest.version.contains('-').then_some(manifest.version)
+    // Nothing has verified the manifest, so its version may hold terminal control characters.
+    manifest
+        .version
+        .contains('-')
+        .then(|| crate::dashboard::printable(&manifest.version))
 }
 
 /// How to check a preview's files, which only their build attestations cover.

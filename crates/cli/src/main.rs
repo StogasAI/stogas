@@ -372,7 +372,8 @@ impl Command {
             Self::Encrypt(args) => args.checks(),
             Self::EncryptionKey { .. } | Self::Verify(_) => false,
             Self::VerifyRelease { evidence, .. } => evidence.is_none(),
-            Self::Proof(args) => args.evidence.is_none(),
+            // --request-id reads the proof from the dashboard even when the evidence is local.
+            Self::Proof(args) => args.evidence.is_none() || args.request_id.is_some(),
             _ => true,
         }
     }
@@ -534,6 +535,15 @@ async fn run_serve(input: ServeArgs, route: Route) -> Result<()> {
         {
             bail!("--encryption-key and --encryption-key-file both name {label}");
         }
+    }
+    // Each renewal reads the platform's token again, and standard input holds it once.
+    if input
+        .workload
+        .identity_token_file
+        .as_deref()
+        .is_some_and(|file| file.as_os_str() == "-")
+    {
+        bail!("serve renews its access token, so --identity-token-file needs a file, not -");
     }
     let shutdown = shutdown_signal(input.exit_on_stdin_close)?;
     // The dashboard serves production accounts.

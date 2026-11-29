@@ -15,6 +15,8 @@ pub const VARIABLE: &str = "STOGAS_TOKEN";
 /// The token for requests: the environment's, then the keychain's.
 pub async fn token(origin: &str) -> Result<Option<Zeroizing<String>>> {
     match env::var(VARIABLE) {
+        // An empty variable is unset, as in `STOGAS_TOKEN= stogas api ...`.
+        Ok(token) if token.is_empty() => stored(origin).await,
         Ok(token) => Ok(Some(Zeroizing::new(token))),
         Err(env::VarError::NotPresent) => stored(origin).await,
         Err(env::VarError::NotUnicode(_)) => bail!("{VARIABLE} is not valid UTF-8"),

@@ -216,9 +216,15 @@ async fn run(
             return Ok(());
         }
     } else {
-        println!("OpenAI base URL: {}", state.config.base_url());
-        println!("Anthropic base URL: {}", state.config.anthropic_base_url());
-        println!("Evidence refresh URL: {}", state.config.refresh_url());
+        // `println!` would panic when the reader of standard output has gone.
+        use std::io::Write as _;
+        writeln!(
+            std::io::stdout(),
+            "OpenAI base URL: {}\nAnthropic base URL: {}\nEvidence refresh URL: {}",
+            state.config.base_url(),
+            state.config.anthropic_base_url(),
+            state.config.refresh_url()
+        )?;
     }
     let app = Router::new()
         .fallback(any(proxy_request))

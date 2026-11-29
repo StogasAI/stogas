@@ -222,7 +222,8 @@ pub async fn set(
     if edited == settings(&saved.config) && !api.rewrites() {
         return Ok(SetOutcome::Unchanged(saved.revision));
     }
-    if let Some(pointers) = api.encrypts(&edited) {
+    // A dry run saves nothing, so wrong marks are reported here.
+    if let Some(pointers) = api.encrypts(&edited)? {
         eprintln!("{}", encryption_preview(&pointers));
     }
     if dry_run {
@@ -333,10 +334,12 @@ pub trait PolicyApi: Sync {
         false
     }
     /// The JSON Pointers of the values that saving `config` encrypts, for its author to confirm
-    /// before anything is sent. None when saving encrypts nothing by design, or when the marks
-    /// are wrong, which the save then reports.
-    fn encrypts(&self, _config: &Value) -> Option<Vec<String>> {
-        None
+    /// before anything is sent. None when saving encrypts nothing by design.
+    ///
+    /// # Errors
+    /// The marks are wrong, as the save would report.
+    fn encrypts(&self, _config: &Value) -> Result<Option<Vec<String>>> {
+        Ok(None)
     }
 }
 
@@ -456,9 +459,10 @@ impl<A: PolicyApi, G: GrantApi, C: CheckGateway> PolicyApi for Opening<'_, A, G,
         KEY_SCHEMA
     }
 
-    fn encrypts(&self, config: &Value) -> Option<Vec<String>> {
-        let (_, parts) = customer_encryption::marked_parts(config.clone()).ok()?;
-        Some(parts.into_iter().map(|part| part.pointer).collect())
+    fn encrypts(&self, config: &Value) -> Result<Option<Vec<String>>> {
+        let (_, parts) =
+            customer_encryption::marked_parts(config.clone()).map_err(|e| unencryptable(&e))?;
+        Ok(Some(parts.into_iter().map(|part| part.pointer).collect()))
     }
 
     fn rewrites(&self) -> bool {
@@ -687,7 +691,8 @@ pub async fn edit(
         }
         // A value that its author forgot to mark would be saved readable, and a saved version
         // stays in the policy's history, so they see what is encrypted before anything is sent.
-        if let Some(pointers) = api.encrypts(&edited) {
+        // Wrong marks reach the save, whose refusal offers another edit.
+        if let Ok(Some(pointers)) = api.encrypts(&edited) {
             eprintln!("{}", encryption_preview(&pointers));
             if !ask(Question::Save) {
                 if ask(Question::EditAgain) {
@@ -1265,7 +1270,7 @@ pub mod tests {
         });
         // A dry run names what saving would encrypt and asks the gateway nothing.
         assert_eq!(
-            opening.encrypts(&settings(&document)),
+            opening.encrypts(&settings(&document)).unwrap(),
             Some(vec!["/plugins/export/destinations/0/url".to_owned()])
         );
         assert_eq!(
@@ -1277,6 +1282,21 @@ pub mod tests {
             set(&opening, &document, Some(1), false).await.unwrap(),
             SetOutcome::Saved(2)
         );
+        // A dry run reports a mark inside another mark, which no save would report for it.
+        let nested = Script::new(vec![saved(Value::Null, 1)], vec![]);
+        let other = vec![customer_encryption::generate().unwrap()];
+        let wrong = Opening::new(&nested, other, ORGANIZATION, &grants, &valid);
+        let inside = json!({ "plugins": { "export": { "destinations": { "encrypt": [
+            { "url": { "encrypt": "https://audit.example.com/b?token=t" } }
+        ] } } } });
+        assert!(
+            set(&wrong, &inside, None, true)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("which is encrypted as a whole")
+        );
+        assert!(nested.sent().is_empty());
         let [(sent, 1)] = &api.sent()[..] else {
             panic!("one save with the revision that was read");
         };
@@ -1418,11 +1438,11 @@ pub mod tests {
             { "url": "https://audit.example.com/b?token=u" }
         ] } } });
         assert_eq!(
-            opening.encrypts(&forgot),
+            opening.encrypts(&forgot).unwrap(),
             Some(vec!["/plugins/export/destinations/0".to_owned()])
         );
         assert_eq!(
-            encryption_preview(&opening.encrypts(&forgot).unwrap()),
+            encryption_preview(&opening.encrypts(&forgot).unwrap().unwrap()),
             "Saving encrypts these values:\n  /plugins/export/destinations/0\nEvery other value \
              is saved in plain text."
         );
@@ -1456,7 +1476,7 @@ pub mod tests {
         assert!(sent["plugins"]["export"]["destinations"]["encrypted"]["blob"].is_string());
         assert_eq!(valid.sent.lock().unwrap().len(), 1);
         // A policy opened without a key encrypts nothing, so it asks nothing.
-        assert_eq!(api.encrypts(&json!({})), None);
+        assert_eq!(api.encrypts(&json!({})).unwrap(), None);
     }
 
     #[tokio::test]
