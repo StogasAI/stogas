@@ -190,9 +190,17 @@ jobs:
     env:
       PYTHON_VERSION: ${{ needs.offered.outputs.python }}
     steps:
+      # pypi.org's package list reaches some of its servers minutes after an upload: a runner
+      # was offered no 0.1.0a14 after the publisher had read every wheel back.
       - name: Run the CLI with pipx
         run: |
-          installed=$(pipx run --no-cache --spec "stogas==$PYTHON_VERSION" stogas --version)
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if installed=$(pipx run --no-cache --spec "stogas==$PYTHON_VERSION" stogas --version); then
+              break
+            fi
+            [ "$attempt" != 10 ] || exit 1
+            sleep 30
+          done
           if [ "$installed" != "stogas ${TAG#v}" ]; then
             echo "::error::pipx ran $installed, not stogas ${TAG#v}"
             exit 1
