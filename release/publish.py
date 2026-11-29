@@ -353,10 +353,13 @@ def npm_served(name, path, version):
 def npm(packages, version):
     """Publish each archive with trusted publishing, which adds provenance."""
     tag = ["--tag", npm_tag(version)]
-    for name, filename in NPM_PACKAGES:
-        path = packages / f"{filename}-{version}.tgz"
+    archives = [(name, packages / f"{filename}-{version}.tgz") for name, filename in NPM_PACKAGES]
+    # Every package is uploaded before any is read back, so npm scans them at the same time and
+    # the waits together stay inside the job's time limit.
+    for name, path in archives:
         if not published(lambda: npm_served(name, path, version), f"{name}@{version}"):
             run(["npm", "publish", str(path), "--access", "public", *tag])
+    for name, path in archives:
         wait_for(lambda: npm_served(name, path, version), f"{name}@{version}", NPM_SCAN_MINUTES)
 
 

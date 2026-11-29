@@ -168,7 +168,8 @@ jobs:
     name: Publish to NuGet
     needs: verify
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Longer than the hour that the step waits for nuget.org to serve the version.
+    timeout-minutes: 75
     environment:
       name: nuget
       deployment: false
