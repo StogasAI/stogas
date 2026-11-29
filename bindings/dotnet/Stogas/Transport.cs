@@ -49,7 +49,7 @@ public sealed class Transport : IDisposable
     }
 
     /// <summary>Refresh verification evidence without replaying any inference.</summary>
-    public bool Refresh() => Native.Result(Native.Refresh(handle)).GetBoolean();
+    public bool RefreshEvidence() => Native.Result(Native.Refresh(handle)).GetBoolean();
 
     /// <summary>Close once, allowing the native transport up to five seconds to finish active work.</summary>
     public void Dispose()

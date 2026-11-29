@@ -48,7 +48,7 @@ public final class Transport implements AutoCloseable {
     }
 
     public URI baseUrl() { return baseUrl; }
-    public boolean refresh() {
+    public boolean refreshEvidence() {
         try {
             synchronized (state) {
                 if (state.pointer == null) throw new IllegalStateException("Transport is closed.");
@@ -154,11 +154,16 @@ public final class Transport implements AutoCloseable {
                 // Android installs ABI-selected AAR libraries in its native search path.
                 if (Platform.isAndroid()) return Native.load("stogas_ffi", Api.class);
                 String resource = Platform.RESOURCE_PREFIX;
-                if (Platform.isLinux() && new String(Files.readAllBytes(Paths.get("/proc/self/maps")), StandardCharsets.US_ASCII).contains("ld-musl-"))
-                    resource = resource.replace("linux-", "linux-musl-");
+                if (Platform.isLinux() && musl()) resource = resource.replace("linux-", "linux-musl-");
                 var library = Native.extractFromResourcePath("/" + resource + "/" + System.mapLibraryName("stogas_ffi"), Transport.class.getClassLoader());
                 return Native.load(library.getAbsolutePath(), Api.class);
             } catch (IOException error) { throw new IllegalStateException("No Stogas native library for this platform.", error); }
+        }
+        /** Whether the process runs on musl. A process that cannot read its own mappings is taken for glibc. */
+        static boolean musl() {
+            try {
+                return new String(Files.readAllBytes(Paths.get("/proc/self/maps")), StandardCharsets.US_ASCII).contains("ld-musl-");
+            } catch (IOException | SecurityException error) { return false; }
         }
     }
 }

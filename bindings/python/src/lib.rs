@@ -79,6 +79,16 @@ impl PythonTransport {
             }
         });
     }
+
+    /// `with Transport(...) as transport:` closes the transport when the block ends.
+    const fn __enter__(slf: Py<Self>) -> Py<Self> {
+        slf
+    }
+
+    #[pyo3(signature = (*_exception))]
+    fn __exit__(&mut self, py: Python<'_>, _exception: &Bound<'_, pyo3::types::PyTuple>) {
+        self.close(py);
+    }
 }
 
 fn wall_clock_ms() -> PyResult<i64> {

@@ -38,12 +38,12 @@ class TransportTest < Minitest::Test
           response = Net::HTTP.start(uri.host, uri.port, nil, read_timeout: 30) { |http| http.post(uri.path, body, headers) }
           assert_equal '401', response.code, security
           assert_equal 'authentication_error', JSON.parse(response.body).dig('error', 'type'), security
-          3.times.map { Thread.new { opened.refresh } }.each(&:value)
+          3.times.map { Thread.new { opened.refresh_evidence } }.each(&:value)
           raise 'application failed'
         end
       end
       transport.close
-      assert_raises(IOError) { transport.refresh }
+      assert_raises(IOError) { transport.refresh_evidence }
     end
   end
 end

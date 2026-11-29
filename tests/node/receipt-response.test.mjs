@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { verifyReceiptResponse } from '../../bindings/shared/receipt-response.js';
+import { verifyReceiptResponse, wantsReceipt } from '../../bindings/shared/receipt-response.js';
 
 // Only HTTP ownership is mocked here. The Rust suite checks actual signatures,
 // framing, retained hardware evidence and every fragmentation boundary.
@@ -90,4 +90,13 @@ test('cancel and unread abort release the retained receipt context and underlyin
 		assert.equal(receipt.freed, 1);
 		assert.equal(canceled, 1);
 	}
+});
+
+test('a Stogas-Metadata value other than v2 is refused before the request is sent', () => {
+	assert.equal(wantsReceipt(new Headers()), false);
+	assert.equal(wantsReceipt(new Headers({ 'Stogas-Metadata': 'v2' })), true);
+	for (const value of ['v1', 'V2', 'v2, v2', ''])
+		assert.throws(() => wantsReceipt(new Headers({ 'Stogas-Metadata': value })), {
+			submission: 'not_sent'
+		});
 });

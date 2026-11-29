@@ -83,9 +83,10 @@ export class SessionTransport {
 	}
 
 	async #acquire(request) {
+		const receipt = wantsReceipt(request.headers);
 		let selected;
 		try {
-			selected = await this.#select(request.signal, wantsReceipt(request.headers));
+			selected = await this.#select(request.signal, receipt);
 		} catch (error) {
 			throw new TransportError('Encrypted setup failed', 'not_sent', error);
 		}

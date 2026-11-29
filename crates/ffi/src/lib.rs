@@ -123,13 +123,16 @@ fn response_coded<T: Serialize>(operation: impl FnOnce() -> Result<T, AbiError>)
         }),
     }
     .unwrap_or_else(|_| {
-        br#"{"ok":false,"error":"verifier response serialization failed"}"#.to_vec()
+        br#"{"ok":false,"error":"verifier response serialization failed","code":"invalid_operation"}"#
+            .to_vec()
     });
     // Serialized JSON cannot contain an unescaped NUL byte. Keep the ABI fail-closed if that
     // invariant changes in a future serializer.
     CString::new(bytes)
         .unwrap_or_else(|_| {
-            CString::new("{\"ok\":false,\"error\":\"invalid verifier response\"}")
+            CString::new(
+                "{\"ok\":false,\"error\":\"invalid verifier response\",\"code\":\"invalid_operation\"}",
+            )
                 .unwrap_or_default()
         })
         .into_raw()

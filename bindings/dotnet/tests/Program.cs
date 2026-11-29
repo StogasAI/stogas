@@ -47,10 +47,10 @@ if (Environment.GetEnvironmentVariable("STOGAS_LIVE") is { } environment)
         using var error = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         if (response.StatusCode != HttpStatusCode.Unauthorized || error.RootElement.GetProperty("error").GetProperty("type").GetString() != "authentication_error")
             throw new Exception($"The {security} gateway did not reject the invalid key: {(int)response.StatusCode}");
-        await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => Task.Run(() => transport.Refresh())));
+        await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => Task.Run(() => transport.RefreshEvidence())));
         transport.Dispose();
         transport.Dispose();
-        try { transport.Refresh(); throw new Exception("Disposed transport accepted a call."); }
+        try { transport.RefreshEvidence(); throw new Exception("Disposed transport accepted a call."); }
         catch (ObjectDisposedException) { }
     }
 }

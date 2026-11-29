@@ -62,7 +62,7 @@ module Stogas
       @mutex = Mutex.new
       bytes = JSON.generate({environment: environment, security: security,
                              max_connections: max_connections, base_url: base_url,
-                             proxy: proxy, onion: onion, encryption_keys: encryption_keys})
+                             proxy: proxy, onion: onion, encryption_keys: encryption_keys || {}})
       Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP, Fiddle::RUBY_FREE) do |output|
         output[0, Fiddle::SIZEOF_VOIDP] = [0].pack('J')
         raw = Native.stogas_transport_start(bytes, bytes.bytesize, output)
@@ -79,7 +79,7 @@ module Stogas
       end
     end
 
-    def refresh
+    def refresh_evidence
       @mutex.synchronize do
         raise IOError, 'Transport is closed.' if @handle.freed?
         Native.result(Native.stogas_transport_refresh(@handle))

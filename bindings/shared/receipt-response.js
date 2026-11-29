@@ -3,8 +3,14 @@ import { abortableReader, readBoundedBody, TransportError } from './http.js';
 // The largest response body, its Stogas metadata and the JSON that joins them.
 const MAX_BUFFERED_RESPONSE = 64 * 1024 * 1024 + 64 * 1024 + 16;
 
-// The receipt version that a request asks for in its Stogas-Metadata header.
-export const wantsReceipt = (headers) => headers.get('Stogas-Metadata') === 'v2';
+// Whether a request asks for a receipt in its Stogas-Metadata header, whose only value is v2.
+// Any other value is refused before the request is sent, as in the other SDKs.
+export function wantsReceipt(headers) {
+	const value = headers.get('Stogas-Metadata');
+	if (value !== null && value !== 'v2')
+		throw new TransportError('Stogas-Metadata must be v2', 'not_sent');
+	return value === 'v2';
+}
 const TERMINAL_DELIMITER = new Uint8Array([10, 10]);
 
 // This only verifies the already-executed response. It never sends a request or
@@ -22,7 +28,8 @@ export async function verifyReceiptResponse(response, receipt, signal, onMetadat
 		dispose();
 		return response;
 	}
-	if (!response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')) {
+	const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+	if (type !== 'text/event-stream') {
 		try {
 			const bytes = await readBoundedBody(response, MAX_BUFFERED_RESPONSE, signal);
 			const verified = receipt.finish_buffered(bytes);

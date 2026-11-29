@@ -1,5 +1,12 @@
 export { StogasTransport } from '../browser/browser.js';
-export type { StogasRequestInit, StogasRequestPhase } from '../browser/browser.js';
+export type {
+	StogasEvidenceSnapshot,
+	StogasOpenAIOptions,
+	StogasRequestInit,
+	StogasRequestPhase,
+	StogasTransportOptions,
+	StogasVerificationCheck
+} from '../browser/browser.js';
 
 export {
 	EvidenceVerifier,

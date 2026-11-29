@@ -69,6 +69,8 @@ uint32_t stogas_abi_version(void);
  * Optional base_url overrides the HTTPS origin, never the compiled evidence authorities.
  * Optional proxy is a "socks5h://host:port" proxy, such as Tor's, for every connection.
  * Optional onion, true or false, reaches the environment at its onion address through proxy.
+ * Optional encryption_keys is an object of organization keys by registered label, which go as
+ * encryption_keys with each request that sends none.
  * Connections/sessions open lazily. There is no evidence polling or inference replay.
  * On success, *transport_out owns a live
  * handle and the returned envelope contains {"base_url":"http://127.0.0.1:<port>/<capability>/v1"}.

@@ -69,7 +69,7 @@ public final class Transport: @unchecked Sendable {
     }
 
     /// Refresh evidence without repeating any inference.
-    @discardableResult public func refresh() throws -> Bool {
+    @discardableResult public func refreshEvidence() throws -> Bool {
         try lock.withLock {
             guard let handle else { throw VerificationError.closed }
             return try nativeResult(stogas_transport_refresh(handle))

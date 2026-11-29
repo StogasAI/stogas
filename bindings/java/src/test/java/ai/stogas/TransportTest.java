@@ -52,10 +52,10 @@ class TransportTest {
                 var response = client.send(request, HttpResponse.BodyHandlers.ofString());
                 assertEquals(401, response.statusCode(), security);
                 assertEquals("authentication_error", new ObjectMapper().readTree(response.body()).at("/error/type").asText(), security);
-                CompletableFuture.allOf(CompletableFuture.runAsync(opened::refresh), CompletableFuture.runAsync(opened::refresh)).join();
+                CompletableFuture.allOf(CompletableFuture.runAsync(opened::refreshEvidence), CompletableFuture.runAsync(opened::refreshEvidence)).join();
             }
             transport.close();
-            assertThrows(IllegalStateException.class, transport::refresh);
+            assertThrows(IllegalStateException.class, transport::refreshEvidence);
         }
     }
 }
