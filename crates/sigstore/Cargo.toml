@@ -1,6 +1,6 @@
 [package]
 name = "stogas-sigstore"
-description = "Networkless verification of the GitHub/Sigstore in-toto profile"
+description = "Networkless verification of GitHub and GitLab build attestations"
 readme = "README.md"
 homepage = "https://github.com/StogasAI/stogas"
 documentation = "https://docs.rs/stogas-sigstore"

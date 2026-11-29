@@ -1,6 +1,6 @@
 [package]
 name = "stogas-cli"
-description = "The Stogas command line: sign-up, top-ups, policy editing, credential checks, a verified local endpoint, offline verification and local encryption"
+description = "Stogas command line: a verified local endpoint, sign-up and offline checks"
 readme = "../../README.md"
 homepage = "https://github.com/StogasAI/stogas"
 documentation = "https://stogas.ai/docs/cli"

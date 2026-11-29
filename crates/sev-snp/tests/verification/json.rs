@@ -73,11 +73,21 @@ fn platform_facts_read_and_write_the_json_that_stogas_stores() {
 }
 
 #[test]
-fn the_readme_policy_is_valid() {
-    let readme = include_str!("../../README.md");
-    let (_, rest) = readme.split_once("```json").unwrap();
-    let (example, _) = rest.split_once("```").unwrap();
-    let example = example.replace("<96 lowercase hexadecimal digits>", &"ab".repeat(48));
+fn a_policy_reads_from_json() {
+    let example = r#"{
+        "measurements": ["MEASUREMENT"],
+        "vmpl": 0,
+        "guest_policy": { "minimum_abi": [1, 55], "forbid": "0x00000000000c0000" },
+        "platforms": [
+            {
+                "product": "Milan",
+                "minimum_tcb": { "bootloader": 4, "tee": 0, "snp": 29, "microcode": 222 },
+                "required_platform_info_mask": "0x0000000000000004"
+            }
+        ],
+        "require_crl": true
+    }"#
+    .replace("MEASUREMENT", &"ab".repeat(48));
     let policy: Policy = serde_json::from_str(&example).unwrap();
     policy.validate().unwrap();
     assert_eq!(policy.measurements, vec![[0xab; 48]]);

@@ -1,7 +1,7 @@
 {
 	"name": "@stogas/sigstore",
 	"version": "0.1.0-alpha.17",
-	"description": "Lightweight networkless WASM verification for GitHub/Sigstore in-toto attestations",
+	"description": "Networkless WebAssembly verification of GitHub and GitLab build attestations",
 	"keywords": [
 		"attestation",
 		"in-toto",
