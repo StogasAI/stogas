@@ -5,6 +5,10 @@ Gem::Specification.new do |s|
   s.authors = ['Stogas']
   s.license = 'Apache-2.0'
   s.homepage = 'https://github.com/StogasAI/stogas'
+  s.metadata = {
+    'documentation_uri' => 'https://stogas.ai/docs/ruby',
+    'rubygems_mfa_required' => 'true'
+  }
   s.required_ruby_version = '>= 3.3'
   s.platform = Gem::Platform.new(ENV.fetch('STOGAS_RUBY_PLATFORM', Gem::Platform.local.to_s))
   s.files = Dir['lib/**/*', 'README.md', 'LICENSE']
