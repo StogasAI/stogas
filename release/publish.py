@@ -114,6 +114,22 @@ def wait_for(check, what, minutes=5):
         time.sleep(10)
 
 
+def published(check, what, minutes=5):
+    """Whether the registry already serves `what`, which decides an upload. A read that may
+    succeed when repeated is repeated for at most `minutes`: Maven Central answered a runner 429
+    here, and an upload of a version that the registry holds is refused or, on Central, doubled."""
+    deadline = time.monotonic() + minutes * 60
+    while True:
+        try:
+            return check()
+        except TransientRead as error:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"{what} could not be read within {minutes} minutes: {error}"
+                ) from None
+        time.sleep(10)
+
+
 def crate_metadata(path):
     """The Cargo registry upload schema, derived from Cargo's normalized manifest."""
     with tarfile.open(path) as archive:
@@ -274,7 +290,7 @@ def crates(packages, version, token):
     for name, path in zip(CRATES, paths):
         url = f"https://static.crates.io/crates/{name}/{path.name}"
         check = lambda: exact_remote(path, url, STORAGE_ABSENT)
-        if not check():
+        if not published(check, path.name):
             crate_upload(path, metadata[path], token)
         wait_for(check, path.name)
         # A downloadable dependency also needs to be visible in the index before
@@ -338,7 +354,7 @@ def npm(packages, version):
     tag = ["--tag", npm_tag(version)]
     for name, filename in NPM_PACKAGES:
         path = packages / f"{filename}-{version}.tgz"
-        if not npm_served(name, path, version):
+        if not published(lambda: npm_served(name, path, version), f"{name}@{version}"):
             run(["npm", "publish", str(path), "--access", "public", *tag])
         wait_for(lambda: npm_served(name, path, version), f"{name}@{version}", NPM_SCAN_MINUTES)
 
@@ -415,7 +431,7 @@ def ruby(packages, attestation):
     for path in sorted(packages.glob("*.gem")):
         url = f"https://rubygems.org/downloads/{path.name}"
         check = lambda: exact_remote(path, url, STORAGE_ABSENT)
-        if not check():
+        if not published(check, path.name):
             gem_push(path, bundle, key)
         wait_for(check, path.name)
 
@@ -448,7 +464,7 @@ def nuget(packages, version):
     # nuget.org validates and indexes a version before serving it, usually within 15 minutes;
     # its support takes over after an hour. The first version took longer than 5. A rerun in
     # the meantime finds the version taken, which only readback can check.
-    if not check():
+    if not published(check, path.name):
         run(
             [
                 "dotnet",
@@ -493,7 +509,8 @@ def maven(packages, version):
 
     # Central publishes a deployment whole, but repo.maven.apache.org serves its files as they
     # sync, so any file there means the deployment exists and readback waits for the rest.
-    if not any([exact_remote(path, url(path)) for path in artifacts]):
+    deployed = lambda: any([exact_remote(path, url(path)) for path in artifacts])
+    if not published(deployed, f"ai.stogas {version} on Maven Central"):
         with tempfile.TemporaryDirectory(prefix="stogas-central-") as temporary:
             work = Path(temporary)
             configuration = Path(__file__).with_name("jreleaser.yml").read_text()

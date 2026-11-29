@@ -448,6 +448,34 @@ class ReadbackTests(unittest.TestCase):
             publish.wait_for(differs, "x")
         self.assertEqual(self.clock[0], 0)
 
+    def test_a_rate_limited_read_before_an_upload_is_repeated_not_taken_as_absent(self):
+        # Maven Central answered 429 to the read that decides whether a deployment exists.
+        answers = [
+            urllib.error.HTTPError("https://repo.maven.apache.org/x", 429, "slow down", {}, None),
+            urllib.error.HTTPError("https://repo.maven.apache.org/x", 404, "absent", {}, None),
+        ]
+
+        def urlopen(request, timeout):
+            raise answers.pop(0)
+
+        with mock.patch.object(publish.urllib.request, "urlopen", side_effect=urlopen):
+            served = publish.published(
+                lambda: publish.download("https://repo.maven.apache.org/x") is not None, "x"
+            )
+        self.assertFalse(served)
+        self.assertEqual(self.clock[0], 10)
+        with mock.patch.object(
+            publish.urllib.request,
+            "urlopen",
+            side_effect=lambda request, timeout: (_ for _ in ()).throw(
+                urllib.error.HTTPError(
+                    "https://repo.maven.apache.org/x", 429, "slow down", {}, None
+                )
+            ),
+        ):
+            with self.assertRaisesRegex(RuntimeError, r"^x could not be read within 5 minutes: "):
+                publish.published(lambda: publish.download("https://repo.maven.apache.org/x"), "x")
+
     def test_nuget_waits_an_hour_for_its_index_and_skips_a_taken_version(self):
         # nuget.org served the first version more than 5 minutes after accepting it.
         directory = Path(
