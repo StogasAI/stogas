@@ -152,15 +152,16 @@ impl ResponseCompletion {
         Ok(output.into())
     }
 
+    /// Whether the stream ended with a terminal event, whose delimiter the caller now releases.
     /// Call only after the encrypted response's completion and outer EOF are verified.
     /// # Errors
-    /// Rejects a truncated stream or duplicate completion.
-    pub fn finish_sse(&mut self) -> Result<(), JsError> {
-        self.core
+    /// Rejects a stream that ended inside an event, or duplicate completion.
+    pub fn finish_sse(&mut self) -> Result<bool, JsError> {
+        Ok(self
+            .core
             .take()
             .ok_or_else(|| JsError::new("response is closed"))?
-            .finish()?;
-        Ok(())
+            .finish()?)
     }
 }
 

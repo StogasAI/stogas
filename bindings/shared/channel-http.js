@@ -248,10 +248,8 @@ export async function sendSessionRequest({
 				const next = await reader.read();
 				if (next.done) {
 					exchange.finish(); // Finished alone is insufficient: also consume outer EOF.
-					if (sse) {
-						completion.finish_sse();
-						pending.push(new Uint8Array([10, 10]));
-					}
+					// A stream that the gateway ended after an error event has no terminal event.
+					if (sse && completion.finish_sse()) pending.push(new Uint8Array([10, 10]));
 					finished = true;
 					cleanup();
 					return;

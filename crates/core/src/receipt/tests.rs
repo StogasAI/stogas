@@ -22,12 +22,19 @@ fn unsigned_sse_cannot_release_completion_before_transport_finishes() {
             ]
             .concat();
             assert_eq!(output, wire[..wire.len() - 2]);
-            guard.finish().unwrap();
+            assert!(guard.finish().unwrap());
         }
+        // A stream may end between events, as after an error event, and nowhere else.
+        let between_events = [0, 21, 34];
         for end in 0..wire.len() {
             let mut guard = StreamCompletion::default();
-            guard.push(&wire[..end]).unwrap();
-            assert!(guard.finish().is_err());
+            let output = guard.push(&wire[..end]).unwrap().concat();
+            if between_events.contains(&end) {
+                assert_eq!(output, wire[..end]);
+                assert!(!guard.finish().unwrap());
+            } else {
+                assert!(guard.finish().is_err(), "ended at {end}");
+            }
         }
         let mut guard = StreamCompletion::default();
         guard.push(&wire).unwrap();
@@ -49,7 +56,7 @@ fn released_events_do_not_keep_the_whole_read_allocated() {
     let events = guard.push(&wire).unwrap();
     assert_eq!(events.concat(), wire[..wire.len() - 2]);
     assert!(events.iter().map(Vec::capacity).sum::<usize>() <= 2 * wire.len());
-    guard.finish().unwrap();
+    assert!(guard.finish().unwrap());
 }
 
 struct Sample {

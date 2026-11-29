@@ -304,8 +304,9 @@ impl Incoming {
                     .ok_or(Error::Metadata)?
                     .finish()
                     .map_err(Error::from)?;
-                if let Some(completion) = self.completion.take() {
-                    completion.finish()?;
+                if let Some(completion) = self.completion.take()
+                    && completion.finish()?
+                {
                     self.pending.push_back(Bytes::from_static(b"\n\n"));
                 }
                 return Ok(());

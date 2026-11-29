@@ -319,7 +319,10 @@ pub struct Stream {
 }
 
 /// SSE framing guard for encrypted responses even when receipts were not requested.
-/// Release the terminal delimiter only after authenticated record completion and outer EOF.
+///
+/// Release the terminal delimiter only after authenticated record completion and outer EOF. The
+/// authenticated end proves that the gateway ended the stream, so a stream may also end between
+/// events without a terminal event, as the gateway ends one after an error event.
 pub struct StreamCompletion(http::SseBody);
 impl Default for StreamCompletion {
     fn default() -> Self {
@@ -332,10 +335,13 @@ impl StreamCompletion {
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
         self.0.push(bytes).map_err(|_| Error::Invalid)
     }
+    /// Whether the stream ended with a terminal event, whose delimiter the caller now releases.
+    /// The caller must first authenticate record completion and EOF.
+    ///
     /// # Errors
-    /// Rejects truncated streams. The caller must first authenticate record completion and EOF.
-    pub fn finish(self) -> Result<(), Error> {
-        self.0.require_complete().map_err(|_| Error::Invalid)
+    /// Rejects a stream that ended inside an event.
+    pub fn finish(self) -> Result<bool, Error> {
+        self.0.ended().map_err(|_| Error::Invalid)
     }
 }
 impl Stream {

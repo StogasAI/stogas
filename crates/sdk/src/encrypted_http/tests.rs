@@ -698,6 +698,56 @@ async fn open_source_client_compatibility_proxy() {
 }
 
 #[tokio::test]
+async fn sse_that_ends_after_an_error_event_ends_without_a_terminal_event() {
+    use http_body_util::BodyExt as _;
+    // The gateway ends a stream after a provider's error with the error event and no terminal
+    // event. Its finished record proves the end, so the body ends as the gateway sent it.
+    for event in [
+        b"data: {\"error\":{\"message\":\"overloaded\"}}\n\n".as_slice(),
+        b"event: error\ndata: {\"type\":\"error\"}\n\n",
+    ] {
+        let (mut session, server) = session();
+        let server = shared(server);
+        let app = Router::new().route(
+            "/v1/session",
+            post(move |request: Request<Body>| async move {
+                let incoming = to_bytes(request.into_body(), 4096).await.unwrap();
+                let mut records = Records::from_request(&server, &incoming);
+                let wire = [
+                    records.seal(
+                        Kind::Metadata,
+                        br#"{"status":200,"headers":{"Content-Type":"text/event-stream"}}"#,
+                    ),
+                    records.seal(Kind::Data, &[b"data: hello\n\n".as_slice(), event].concat()),
+                    records.seal(Kind::Finished, &[]),
+                ]
+                .concat();
+                Response::builder()
+                    .header(header::CONTENT_TYPE, CONTENT_TYPE)
+                    .body(Body::from(wire))
+                    .unwrap()
+            }),
+        );
+        let server = Server::new(app).await;
+        let response = send(
+            &http(),
+            server.endpoint.clone(),
+            "owner",
+            session.request().unwrap(),
+            Request::post("/v1/chat/completions")
+                .body(Bytes::from_static(b"{}"))
+                .unwrap(),
+            deadline(),
+            None,
+        )
+        .await
+        .unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body, [b"data: hello\n\n".as_slice(), event].concat());
+    }
+}
+
+#[tokio::test]
 async fn sse_terminal_waits_for_authenticated_completion_without_receipt_opt_in() {
     use http_body_util::BodyExt as _;
     for fault in ["none", "truncated", "tag", "trailing", "stall"] {

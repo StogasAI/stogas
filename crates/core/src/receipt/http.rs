@@ -157,12 +157,30 @@ impl SseBody {
     }
 
     pub fn require_complete(&self) -> Result<(), Error> {
-        if self.failed || self.state != SseState::AfterTerminal || !self.pending().is_empty() {
+        if self.failed || !self.terminal() || !self.pending().is_empty() {
             return Err(stream_error(
                 "stream ended before its signed terminal event",
             ));
         }
         Ok(())
+    }
+
+    /// How a stream without a receipt ended, for a transport that has authenticated its end:
+    /// `true` after a terminal event, whose withheld delimiter the caller then releases, and
+    /// `false` between events, where the gateway ends a stream after an error event.
+    ///
+    /// # Errors
+    /// The stream ended inside an event, or after a receipt without its terminal event.
+    pub fn ended(&self) -> Result<bool, Error> {
+        let between_events = self.state == SseState::Boundary && self.proof_bytes.is_none();
+        if self.failed || !self.pending().is_empty() || !(between_events || self.terminal()) {
+            return Err(stream_error("stream ended inside an event"));
+        }
+        Ok(self.terminal())
+    }
+
+    fn terminal(&self) -> bool {
+        self.state == SseState::AfterTerminal
     }
 
     fn begin_terminal(&mut self, output: &mut Vec<Vec<u8>>, state: SseState) -> Result<(), Error> {
