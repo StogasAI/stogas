@@ -132,8 +132,11 @@ jobs:
     environment:
       name: release
       deployment: false
+    # Central takes each file with a Sigstore signature of this workflow beside the PGP one, so
+    # this job alone holds both stored secrets and the workflow's identity.
     permissions:
       contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

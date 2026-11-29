@@ -95,8 +95,9 @@ class PublishWorkflowTests(unittest.TestCase):
             with self.subTest(job=name):
                 self.assertIn("    needs: verify\n", job)
                 self.assertIn("          digest: ${{ needs.verify.outputs.digest }}\n", job)
-                # A stored secret never shares a job with the token that registries trust.
-                self.assertFalse("secrets." in job and "id-token: write" in job)
+                # A stored secret shares a job with the token that registries trust only where
+                # one registry needs both: Central takes a Sigstore signature of this workflow.
+                self.assertEqual("secrets." in job and "id-token: write" in job, name == "maven")
 
     def test_publication_ends_by_installing_from_every_channel_without_credentials(self):
         self.assertIn("uses: $/.github/workflows/installs.yml\n", jobs("publish.yml")["installs"])
