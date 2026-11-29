@@ -198,12 +198,13 @@ def crate_metadata(path):
         }
 
 
-# publish.yml in the release environment, the only workflow a registry may trust.
+# publish.yml in the crates-io environment, the only publisher that crates.io may trust. Each
+# registry trusts an environment of its own, so a job's token is good for one registry.
 PUBLISHER = {
     "repository_owner": "StogasAI",
     "repository_name": "stogas",
     "workflow_filename": "publish.yml",
-    "environment": "release",
+    "environment": "crates-io",
 }
 
 
@@ -1132,7 +1133,7 @@ def npm_owner(packages, version):
                         "--file",
                         "publish.yml",
                         "--env",
-                        "release",
+                        "npm",
                         "--allow-publish",
                         "--yes",
                     ]
@@ -1158,7 +1159,7 @@ def ruby_owner():
     # A pending trusted publisher lasts 12 hours.
     print(
         "RubyGems: sign in as stogas and add a pending trusted publisher at https://rubygems.org/profile/oidc/pending_trusted_publishers "
-        "with gem name stogas, repository owner StogasAI, repository stogas, workflow publish.yml and environment release."
+        "with gem name stogas, repository owner StogasAI, repository stogas, workflow publish.yml and environment rubygems."
     )
     input("Press Enter once it exists, or to skip RubyGems. ")
 

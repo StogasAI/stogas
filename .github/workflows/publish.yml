@@ -92,16 +92,18 @@ jobs:
   # that publish to one cannot read another's stored secret or use its GitHub permissions. Each
   # downloads the release again and requires the files that the check job read. They run side by
   # side, so a failed or waiting registry holds up no other; the run still fails, and the next
-  # run skips what is already published. The environment guards the publishing credentials and
-  # lets only a release tag run these jobs. They deploy nothing, so they record no deployment,
-  # which would only fill the repository's Deployments list.
+  # run skips what is already published. A job whose registry trusts this workflow, or that holds
+  # a stored secret, runs in an environment of its own, which only a release tag may use. Each
+  # registry trusts only its environment, so the token that one job can ask GitHub for is refused
+  # by every other registry. The jobs deploy nothing, so they record no deployment, which would
+  # only fill the repository's Deployments list.
   pypi:
     name: Publish to PyPI
     needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment:
-      name: release
+      name: pypi
       deployment: false
     permissions:
       contents: read
@@ -130,7 +132,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment:
-      name: release
+      name: maven-central
       deployment: false
     # Central takes each file with a Sigstore signature of this workflow beside the PGP one, so
     # this job alone holds both stored secrets and the workflow's identity.
@@ -168,7 +170,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment:
-      name: release
+      name: nuget
       deployment: false
     permissions:
       contents: read
@@ -194,9 +196,6 @@ jobs:
     needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    environment:
-      name: release
-      deployment: false
     permissions:
       contents: write
     steps:
@@ -220,7 +219,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment:
-      name: release
+      name: crates-io
       deployment: false
     permissions:
       contents: read
@@ -253,7 +252,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment:
-      name: release
+      name: npm
       deployment: false
     permissions:
       contents: read
@@ -287,7 +286,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment:
-      name: release
+      name: rubygems
       deployment: false
     permissions:
       contents: read
@@ -335,7 +334,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
-      name: release
+      name: homebrew-tap
       deployment: false
     permissions:
       contents: read
@@ -358,7 +357,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
-      name: release
+      name: aur
       deployment: false
     permissions:
       contents: read
@@ -380,9 +379,6 @@ jobs:
     needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    environment:
-      name: release
-      deployment: false
     permissions:
       contents: read
       attestations: write

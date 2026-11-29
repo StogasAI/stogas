@@ -249,7 +249,7 @@ class NpmTests(unittest.TestCase):
             "--file",
             "publish.yml",
             "--env",
-            "release",
+            "npm",
             "--allow-publish",
             "--yes",
         ]
