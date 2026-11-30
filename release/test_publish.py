@@ -868,7 +868,7 @@ class CratesOwnerTests(unittest.TestCase):
             ),
             contextlib.redirect_stdout(io.StringIO()),
         ):
-            publish.crates_owner(Path("packages"), "1.2.3", None)
+            publish.crates_owner(Path("packages"), "1.2.3")
             # A new crate can depend on this version of a crate that only publish.yml publishes.
             self.assertEqual(
                 calls,
@@ -884,29 +884,8 @@ class CratesOwnerTests(unittest.TestCase):
                 ],
             )
             handed_over.update(publish.CRATES)
-            publish.crates_owner(Path("packages"), "1.2.3", None)
+            publish.crates_owner(Path("packages"), "1.2.3")
         self.assertEqual(len(calls), 3)
-
-    def test_the_owners_lasting_token_needs_no_prompt_and_reaches_no_other_tool(self):
-        tokens = []
-        with (
-            mock.patch.dict(os.environ, {"CARGO_REGISTRY_TOKEN": "lasting"}),
-            mock.patch.object(publish, "crate_handed_over", return_value=False),
-            mock.patch.object(publish.getpass, "getpass", side_effect=AssertionError("prompted")),
-            mock.patch.object(
-                publish, "crates", side_effect=lambda packages, version, token: tokens.append(token)
-            ),
-            mock.patch.object(
-                publish,
-                "crates_trust",
-                side_effect=lambda token: tokens.append(os.environ.get("CARGO_REGISTRY_TOKEN")),
-            ),
-            mock.patch.object(publish, "npm_owner"),
-            mock.patch.object(publish, "ruby_owner"),
-            contextlib.redirect_stdout(io.StringIO()),
-        ):
-            publish.owner(Path("packages"), "1.2.3")
-        self.assertEqual(tokens, ["lasting", None])
 
     def test_trusts_only_publish_yml(self):
         calls = []

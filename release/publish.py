@@ -1023,30 +1023,27 @@ def terminal(arguments):
     return printed.decode(errors="replace")
 
 
-def crates_owner(packages, version, token):
-    """Upload this version of every crate with the owner's token, or one pasted here, then make
+def crates_owner(packages, version):
+    """Upload this version of every crate with a token that the owner pastes here, then make
     publish.yml each crate's only publisher. A new crate can depend on this version of the others,
     so the token publishes them too."""
     if all(crate_handed_over(name) for name in CRATES):
         return
-    pasted = not token
-    if pasted:
-        print(
-            "crates.io: create a token at https://crates.io/settings/tokens/new "
-            "with the publish-new, publish-update and trusted-publishing scopes for crates stogas*."
-        )
-        token = getpass.getpass("Paste the token, or press Enter to skip crates.io: ").strip()
-        if not token:
-            raise RuntimeError("skipped")
+    print(
+        "crates.io: create a token at https://crates.io/settings/tokens/new "
+        "with the publish-new, publish-update and trusted-publishing scopes for crates stogas*."
+    )
+    token = getpass.getpass("Paste the token, or press Enter to skip crates.io: ").strip()
+    if not token:
+        raise RuntimeError("skipped")
     for name in CRATES:
         if crate_handed_over(name):
             crates_api("PATCH", f"crates/{name}", token, {"crate": {"trustpub_only": False}})
     crates(packages, version, token)
     crates_trust(token)
     print("crates.io: publish.yml is each crate's only publisher.")
-    if pasted:
-        # crates.io lets no scoped token revoke itself.
-        print("crates.io: revoke the pasted token at https://crates.io/settings/tokens.")
+    # crates.io lets no scoped token revoke itself.
+    print("crates.io: revoke the pasted token at https://crates.io/settings/tokens.")
 
 
 def npm_trusted(document):
@@ -1172,12 +1169,10 @@ def owner(packages, version):
     publish.yml. crates.io and npm trust a workflow only for a package that exists, and RubyGems
     only through a pending trusted publisher, so a new package's first version needs the owner.
     A registry whose packages all trust publish.yml needs nothing, and a failure holds up only its
-    own registry, which publish.yml then skips. The owner's lasting crates.io token may come in
-    CARGO_REGISTRY_TOKEN, which no tool that the step runs receives."""
-    cargo_token = os.environ.pop("CARGO_REGISTRY_TOKEN", None)
+    own registry, which publish.yml then skips."""
     waiting = []
     for registry, setup in (
-        ("crates.io", lambda: crates_owner(packages, version, cargo_token)),
+        ("crates.io", lambda: crates_owner(packages, version)),
         ("npm", lambda: npm_owner(packages, version)),
         ("RubyGems", ruby_owner),
     ):
