@@ -336,16 +336,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ATTESTATION_PATH: ${{ steps.attest.outputs.bundle-path }}
           IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
-          PREVIEW: ${{ inputs.preview }}
         run: |
           set -euo pipefail
           cp "$ATTESTATION_PATH" "$RUNNER_TEMP/sdk-packages/github-attestation.jsonl"
-          notes="Verify downloads: https://stogas.ai/docs/reproducible-builds#verify-an-sdk-download"
+          # Whoever adds another proof to the draft, such as a second builder's, adds its command.
+          verify="gh attestation verify <file> --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release.yml --source-ref $GITHUB_REF --deny-self-hosted-runners"
           # shellcheck disable=SC2016 # Markdown code spans need literal backticks.
-          if [ "$PREVIEW" = true ]; then
-            verify="gh attestation verify <file> --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release.yml --source-ref $GITHUB_REF --deny-self-hosted-runners"
-            notes=$(printf 'Check each download with its GitHub build attestation:\n\n```console\n%s\n```' "$verify")
-          fi
+          notes=$(printf 'Check each download with its GitHub build attestation:\n\n```console\n%s\n```' "$verify")
           # shellcheck disable=SC2016 # Markdown code spans need literal backticks.
           notes=$(printf '%s\n\nContainer image: `ghcr.io/stogasai/stogas:%s@%s`' "$notes" "${GITHUB_REF_NAME#v}" "$IMAGE_DIGEST")
           prerelease=()
