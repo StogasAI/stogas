@@ -53,7 +53,7 @@ fn every_attempt_has_a_fresh_nonce_and_only_the_hybrid_tls13_profile() {
         assert_eq!(config.crypto_provider().kx_groups.len(), 1);
         assert_eq!(
             config.crypto_provider().kx_groups[0].name(),
-            NamedGroup::X25519MLKEM768
+            key_exchange::name()
         );
         assert_eq!(
             handshake.verifier.supported_verify_schemes(),
@@ -141,18 +141,24 @@ async fn real_tls_rejects_unsupported_profiles_and_unattested_certificates_befor
         (
             &rustls::version::TLS13,
             rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+            None,
+            false,
+        ),
+        (
+            &rustls::version::TLS13,
+            key_exchange::SECP384R1MLKEM1024,
             Some(rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256),
             false,
         ),
         (
             &rustls::version::TLS13,
-            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+            key_exchange::SECP384R1MLKEM1024,
             Some(rustls::crypto::aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256),
             true,
         ),
         (
             &rustls::version::TLS13,
-            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+            key_exchange::SECP384R1MLKEM1024,
             Some(rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384),
             true,
         ),

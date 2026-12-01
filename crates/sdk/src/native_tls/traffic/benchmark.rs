@@ -92,7 +92,7 @@ async fn connect(config: &Value, chacha: bool) -> (Sender, JoinHandle<()>, Arc<A
     } else {
         rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384
     }];
-    provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+    provider.kx_groups = vec![super::super::key_exchange::SECP384R1MLKEM1024];
     let mut client = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
@@ -123,7 +123,7 @@ async fn connect(config: &Value, chacha: bool) -> (Sender, JoinHandle<()>, Arc<A
             .negotiated_key_exchange_group()
             .unwrap()
             .name(),
-        rustls::NamedGroup::X25519MLKEM768
+        super::super::key_exchange::name()
     );
     let update = Arc::new(AtomicBool::new(false));
     let io = BenchmarkIo {

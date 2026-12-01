@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rustls::{
     CertificateError, CipherSuite, ClientConfig, DigitallySignedStruct, Error as TlsError,
-    NamedGroup, ProtocolVersion, SignatureScheme,
+    ProtocolVersion, SignatureScheme,
     client::{
         Resumption,
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -19,6 +19,7 @@ use tokio::{
 };
 use tokio_rustls::TlsConnector;
 
+pub mod key_exchange;
 mod traffic;
 pub use traffic::TrafficStream;
 
@@ -149,7 +150,7 @@ where
     }
 }
 
-/// Establish one fresh TLS 1.3/X25519MLKEM768 connection. No application bytes are sent here.
+/// Establish one fresh TLS 1.3/`SecP384r1MLKEM1024` connection. No application bytes are sent here.
 /// Evidence acquisition and any retry belong to the asynchronous connector outside this function.
 ///
 /// # Errors
@@ -194,7 +195,7 @@ where
         || tls
             .negotiated_key_exchange_group()
             .map(rustls::crypto::SupportedKxGroup::name)
-            != Some(NamedGroup::X25519MLKEM768)
+            != Some(key_exchange::name())
         || !matches!(tls.alpn_protocol(), Some(b"h2" | b"http/1.1"))
     {
         return Err(Error::Profile);
@@ -245,7 +246,7 @@ impl Handshake {
         if !accelerated_aes_gcm() {
             provider.cipher_suites.swap(0, 1);
         }
-        provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+        provider.kx_groups = vec![key_exchange::SECP384R1MLKEM1024];
         let verifier = Arc::new(CertificateVerifier {
             snapshot,
             challenge,
