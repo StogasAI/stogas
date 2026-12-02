@@ -28,10 +28,6 @@ pub const CHECK_PATH: &str = "/v1/byok/check";
 // Evidence, a new verified connection, and the check: a provider's answer within 8 seconds, or
 // an Azure sign-in and discovery within 25.
 const CHECK_BUDGET: Duration = Duration::from_secs(45);
-// A gateway takes up a stored credential's check within seconds of the request for it, and the
-// check ends within the time that one of an encrypted credential takes.
-const STORED_CHECK_WAIT: Duration = Duration::from_mins(1);
-const STORED_CHECK_POLL: Duration = Duration::from_secs(1);
 // A grant lasts five minutes, and reading its key can wait for a person, at the terminal or at the
 // system keychain's prompt. A check whose key took longer than this asks for a new grant, so the
 // connection to the gateway has most of five minutes.
@@ -64,9 +60,6 @@ pub struct Credential {
     pub name: String,
     pub kind: String,
     pub provider: String,
-    /// When someone asked for a check of a stored credential, until a check that began after the
-    /// ask records its result.
-    pub check_asked_at: Option<String>,
     pub check_error: Option<String>,
     pub azure_targets: Option<AzureTargets>,
 }
@@ -93,8 +86,8 @@ pub struct CheckGrant {
 /// The dashboard requests that a check makes.
 pub trait CheckApi: Sync {
     fn find(&self) -> impl Future<Output = Result<Option<Credential>>> + Send;
-    /// Asks for the check of a stored credential, which a gateway makes, and returns the credential
-    /// as it was before the check.
+    /// Checks a stored credential, which a gateway does for the dashboard, and returns the
+    /// credential with the check's result.
     fn check_stored(&self) -> impl Future<Output = Result<Credential>> + Send;
     fn grant(&self) -> impl Future<Output = Result<CheckGrant>> + Send;
     /// The dashboard page that shows the credential and an Azure credential's targets.
@@ -339,22 +332,7 @@ pub async fn check(
         if matches!(keys.source, KeySource::File(_)) {
             bail!("Stogas stores {name}, so its check needs no key; run it without --key-file");
         }
-        api.check_stored().await?;
-        let deadline = Instant::now() + STORED_CHECK_WAIT;
-        let checked = loop {
-            tokio::time::sleep(STORED_CHECK_POLL).await;
-            let credential = api.find().await?.ok_or(NotFound)?;
-            if credential.check_asked_at.is_none() {
-                break credential;
-            }
-            if Instant::now() >= deadline {
-                bail!(
-                    "the check of {name} is taking longer than usual; see its result at {} when it \
-                     ends",
-                    api.page()
-                );
-            }
-        };
+        let checked = api.check_stored().await?;
         return outcome(
             provider,
             &name,
@@ -459,24 +437,14 @@ mod tests {
 
     impl CheckApi for Fake {
         async fn find(&self) -> Result<Option<Credential>> {
-            // A gateway checked the stored credential once someone asked for it.
-            let checked = {
-                let mut calls = self.calls.lock().unwrap();
-                calls.push("find");
-                calls.contains(&"check")
-            };
-            Ok(self.credential.clone().map(|mut credential| {
-                if checked {
-                    credential.check_error.clone_from(&self.stored_error);
-                }
-                credential
-            }))
+            self.calls.lock().unwrap().push("find");
+            Ok(self.credential.clone())
         }
 
         async fn check_stored(&self) -> Result<Credential> {
             self.calls.lock().unwrap().push("check");
             let mut credential = self.credential.clone().unwrap();
-            credential.check_asked_at = Some(ASKED_AT.into());
+            credential.check_error.clone_from(&self.stored_error);
             Ok(credential)
         }
 
@@ -491,30 +459,6 @@ mod tests {
 
         fn page(&self) -> String {
             "https://app.stogas.ai/org/byok?credential=id".into()
-        }
-    }
-
-    /// A dashboard where no gateway records the check that someone asked for.
-    struct Unchecked(Fake);
-
-    impl CheckApi for Unchecked {
-        async fn find(&self) -> Result<Option<Credential>> {
-            Ok(self.0.credential.clone().map(|mut credential| {
-                credential.check_asked_at = Some(ASKED_AT.into());
-                credential
-            }))
-        }
-
-        async fn check_stored(&self) -> Result<Credential> {
-            self.0.check_stored().await
-        }
-
-        async fn grant(&self) -> Result<CheckGrant> {
-            self.0.grant().await
-        }
-
-        fn page(&self) -> String {
-            self.0.page()
         }
     }
 
@@ -537,14 +481,11 @@ mod tests {
         }
     }
 
-    const ASKED_AT: &str = "2026-11-03T11:59:59Z";
-
     fn credential(kind: &str) -> Credential {
         Credential {
             name: "Production\u{1b}[31m".into(),
             kind: kind.into(),
             provider: "openai".into(),
-            check_asked_at: None,
             check_error: None,
             azure_targets: None,
         }
@@ -596,7 +537,7 @@ mod tests {
         (path, encoded, id)
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn checks_a_stored_credential_on_the_dashboard() {
         let api = Fake {
             credential: Some(credential("stored")),
@@ -632,22 +573,7 @@ mod tests {
         assert!(unused.sent.lock().unwrap().is_empty());
         assert_eq!(
             *refused.calls.lock().unwrap(),
-            ["find", "check", "find", "find", "check", "find", "find"]
-        );
-
-        // A check that no gateway records in time says so.
-        let waiting = Fake {
-            credential: Some(credential("stored")),
-            stored_error: None,
-            key_id: String::new(),
-            calls: Mutex::new(Vec::new()),
-        };
-        assert!(
-            check(&Unchecked(waiting), &unused, &unsaved())
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("is taking longer than usual")
+            ["find", "check", "find", "check", "find"]
         );
     }
 
