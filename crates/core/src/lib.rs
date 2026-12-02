@@ -30,9 +30,7 @@ use sha2::{Digest, Sha256};
 #[cfg(feature = "staging")]
 use std::collections::BTreeMap;
 use stogas_sev_snp::{PlatformRule, Product, guest_policy};
-use stogas_sigstore::{
-    BuildPolicy, Subject, TrustedRoot, verify_build_attestation, verify_build_attestation_among,
-};
+use stogas_sigstore::{BuildPolicy, Subject, TrustedRoot, verify_build_attestation_among};
 use thiserror::Error;
 
 /// Maximum serialized evidence accepted by public adapters.
@@ -595,10 +593,11 @@ fn verify_catalog_provenance(
         },
         "catalog provenance",
     )?;
-    verify_build_attestation(
+    verify_gitlab_build(
         trust,
         &gitlab_proof_bytes(catalog.gitlab_provenance.as_ref())?,
         &subjects,
+        &[],
         &gitlab_policy(
             CATALOG_GITLAB_REPOSITORY,
             reference,
@@ -683,7 +682,7 @@ fn verify_release_provenance(
         },
         "gateway provenance",
     )?;
-    verify_build_attestation_among(
+    verify_gitlab_build(
         trust,
         &gitlab_proof_bytes(release.gitlab_provenance.as_ref())?,
         &subjects,
@@ -713,6 +712,24 @@ fn gitlab_policy(repository: &str, reference: String, commit: &str) -> BuildPoli
         source_ref: reference,
         source_commit: commit.into(),
         predicate_type: "https://slsa.dev/provenance/v1".into(),
+    }
+}
+
+/// Verify GitLab's build proof, which must be in Rekor v2. A monitor can read every entry of a
+/// Rekor v2 log, so every proof that clients accept is one that the monitor sees, and a proof
+/// made in a project's name without the publisher shows up there.
+pub(crate) fn verify_gitlab_build(
+    trust: &TrustedRoot,
+    bundle: &[u8],
+    subjects: &[Subject<'_>],
+    other_names: &[&str],
+    policy: &BuildPolicy,
+) -> Result<(), stogas_sigstore::Error> {
+    match verify_build_attestation_among(trust, bundle, subjects, other_names, policy)?.rekor_v2 {
+        Some(_) => Ok(()),
+        None => Err(stogas_sigstore::Error::Policy(
+            "GitLab's build proof is not in Rekor v2".into(),
+        )),
     }
 }
 
@@ -763,7 +780,7 @@ pub fn verify_gateway_gitlab_build(
         .map_err(|error| Error::Release(format!("invalid gateway release manifest: {error}")))?;
     validate_gateway_release_manifest(&manifest)?;
     let reference = format!("refs/tags/{}", manifest.source.tag);
-    verify_build_attestation(
+    verify_gitlab_build(
         trust,
         attestation,
         &[
@@ -788,13 +805,13 @@ pub fn verify_gateway_gitlab_build(
                 sha256: &hex::encode(Sha256::digest(sbom)),
             },
         ],
+        &[],
         &gitlab_policy(
             GATEWAY_GITLAB_REPOSITORY,
             reference,
             &manifest.source.commit,
         ),
     )
-    .map(drop)
     .map_err(|error| Error::Release(format!("gateway GitLab provenance: {error}")))
 }
 
@@ -819,7 +836,7 @@ pub fn verify_catalog_gitlab_build(
         .map_err(|error| Error::Release(format!("invalid catalog release manifest: {error}")))?;
     validate_catalog_shape(&manifest)?;
     let reference = format!("refs/tags/{}", manifest.source.tag);
-    verify_build_attestation(
+    verify_gitlab_build(
         trust,
         attestation,
         &[
@@ -832,13 +849,13 @@ pub fn verify_catalog_gitlab_build(
                 sha256: &manifest.artifacts.root.sha256,
             },
         ],
+        &[],
         &gitlab_policy(
             CATALOG_GITLAB_REPOSITORY,
             reference,
             &manifest.source.commit,
         ),
     )
-    .map(drop)
     .map_err(|error| Error::Release(format!("catalog GitLab provenance: {error}")))
 }
 
@@ -1398,20 +1415,20 @@ mod tests {
         assert!(verify_catalog_release(&catalog, production()).is_err());
     }
 
-    /// Catalog 20, which GitHub Actions and a GitLab.com hosted runner each built from its tag on
-    /// November 19, 2026.
+    /// Catalog 46, which GitHub Actions and a GitLab.com hosted runner each built from its tag on
+    /// December 2, 2026, with GitLab's proof in Rekor v2.
     fn built_catalog() -> AllowedCatalog {
         let proof = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
         AllowedCatalog {
             document: serde_json::from_slice(include_bytes!(
-                "../../../tests/fixtures/catalog-v20-release.json"
+                "../../../tests/fixtures/catalog-v46-release.json"
             ))
             .unwrap(),
             provenance: proof(include_bytes!(
-                "../../../tests/fixtures/catalog-v20-github-attestation.jsonl"
+                "../../../tests/fixtures/catalog-v46-github-attestation.jsonl"
             )),
             gitlab_provenance: Some(proof(include_bytes!(
-                "../../../tests/fixtures/catalog-v20-gitlab-attestation.jsonl"
+                "../../../tests/fixtures/catalog-v46-gitlab-attestation.jsonl"
             ))),
         }
     }
@@ -1423,8 +1440,8 @@ mod tests {
         assert!(matches!(verified.provenance, ReleaseProvenance::Builders));
         assert!(verified.github_integrated_time_unix_ms.is_some());
         verify_catalog_gitlab_build(
-            include_bytes!("../../../tests/fixtures/catalog-v20-release.json"),
-            include_bytes!("../../../tests/fixtures/catalog-v20-gitlab-attestation.jsonl"),
+            include_bytes!("../../../tests/fixtures/catalog-v46-release.json"),
+            include_bytes!("../../../tests/fixtures/catalog-v46-gitlab-attestation.jsonl"),
             production(),
         )
         .unwrap();
@@ -1458,7 +1475,8 @@ mod tests {
     }
 
     /// Gateway v1.9.119, the first that GitHub Actions and a GitLab.com hosted runner each built
-    /// from its tag, on November 27, 2026.
+    /// from its tag, on November 27, 2026. GitLab's proof is in Rekor v1, which clients no longer
+    /// accept from GitLab.
     fn built_gateway() -> AllowedIgvm {
         let proof = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
         AllowedIgvm {
@@ -1477,9 +1495,13 @@ mod tests {
 
     #[test]
     fn a_gateway_that_github_built_needs_gitlabs_proof_of_the_same_files() {
-        let verified = verify_gateway_release(&built_gateway(), production()).unwrap();
-        assert!(matches!(verified.provenance, ReleaseProvenance::Builders));
-        assert!(verified.github_integrated_time_unix_ms.is_some());
+        let error = verify_gateway_release(&built_gateway(), production())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("GitLab's build proof is not in Rekor v2"),
+            "{error}"
+        );
 
         let rejected = |edit: fn(&mut AllowedIgvm), message: &str| {
             let mut changed = built_gateway();

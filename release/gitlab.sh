@@ -44,5 +44,10 @@ python3 -B release/release.py rebuild /builds/apple --out /builds/rebuild --buil
 python3 -B release/provenance.py /builds/rebuild/release/packages /builds/apple > /builds/statement.json
 
 sh release/install-cosign.sh /usr/local/bin
-# Cosign signs with a Fulcio certificate for the job's ID token and logs the proof in Rekor.
-cosign attest-blob --statement /builds/statement.json --bundle gitlab-attestation.jsonl --yes
+# Cosign signs with a Fulcio certificate for the job's ID token and logs the proof in the Rekor v2
+# log that Sigstore's TUF repository names, with a timestamp that dates the entry. Verifiers accept
+# GitLab's proof only from Rekor v2, whose every entry can be read, so no proof made in the
+# project's name can go unseen.
+cosign signing-config create --with-default-rekor-v2 --out /builds/signing-config.json
+cosign attest-blob --signing-config /builds/signing-config.json --statement /builds/statement.json \
+	--bundle gitlab-attestation.jsonl --yes

@@ -194,10 +194,11 @@ pub fn verify_builds(
     };
     match gitlab_attestation {
         Some(bundle) => {
-            verify_build_attestation(
+            crate::verify_gitlab_build(
                 trust,
                 bundle,
                 &subjects,
+                &[],
                 &built(
                     GITLAB_REPOSITORY,
                     format!("{GITLAB_REPOSITORY}//.gitlab-ci.yml@{reference}"),

@@ -155,11 +155,12 @@ pub struct CertificatePolicy<'a> {
     pub extensions: &'a [(ObjectIdentifier, &'a str)],
 }
 
+/// Returns the authenticated signing time and, for a Rekor v2 entry, where the log holds it.
 pub fn verify(
     root: &TrustedRoot,
     value: &serde_json::Value,
     policy: &CertificatePolicy<'_>,
-) -> Result<i64, String> {
+) -> Result<(i64, Option<crate::LogPosition>), String> {
     let bundle = Bundle::deserialize(value)
         .map_err(|error| format!("invalid Sigstore v0.3 bundle: {error}"))?;
     if bundle.media_type != "application/vnd.dev.sigstore.bundle.v0.3+json"
@@ -228,22 +229,23 @@ pub fn verify(
 
     let issuer_spki = verify_certificate_chain(&certificate.der, validation_time, root)?;
     sct::verify(&certificate.der, &issuer_spki, validation_time, root)?;
-    let logged_time = if rekor_v2 {
+    let logged = if rekor_v2 {
         let body = dsse_v2_body(&bundle.dsse_envelope, &signature, &certificate.der)?;
-        tlog::verify_v2(entry, &body, validation_time, root)?;
-        validation_time
+        let position = tlog::verify_v2(entry, &body, validation_time, root)?;
+        (validation_time, Some(position))
     } else {
-        tlog::verify(
+        let time = tlog::verify(
             entry,
             &bundle.dsse_envelope,
             &certificate.der,
             certificate.not_before,
             certificate.not_after,
             root,
-        )?
+        )?;
+        (time, None)
     };
     verify_dsse_signature(&bundle.dsse_envelope, &certificate.spki)?;
-    Ok(logged_time)
+    Ok(logged)
 }
 
 /// The canonical Rekor v2 body for this envelope: a hashedrekord of the SHA-256 of its

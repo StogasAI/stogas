@@ -39,6 +39,11 @@ export interface VerifiedAttestation {
 	subjects: [string, string][];
 	/** The statement's predicate, as its signer wrote it. */
 	predicate: unknown;
+	/**
+	 * Where Rekor v2 holds the entry: the log's checkpoint origin, the entry's index and when the
+	 * trusted root starts the log key's validity, in seconds. `null` for an entry in Rekor v1.
+	 */
+	rekor_v2: { origin: string; index: number; log_start: number | null } | null;
 }
 "#;
 

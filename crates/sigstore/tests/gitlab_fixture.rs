@@ -1,6 +1,7 @@
 //! A build proof that a GitLab.com hosted runner signed with cosign 3.1.4 on November 18, 2026:
 //! a Rekor v1 DSSE entry and an RFC 3161 timestamp, the form that cosign takes from Sigstore's
-//! signing configuration.
+//! default signing configuration. This crate accepts it; the Stogas core accepts GitLab's proof
+//! only from Rekor v2.
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use stogas_sigstore::{BuildPolicy, Subject, verify_build_attestation};
@@ -53,6 +54,7 @@ fn verifies_real_gitlab_build_attestation() {
         result.predicate["buildDefinition"]["externalParameters"]["ref"],
         "refs/tags/v0.0.0-smoke.1"
     );
+    assert_eq!(result.rekor_v2, None);
 }
 
 #[test]

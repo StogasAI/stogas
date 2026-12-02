@@ -105,6 +105,10 @@ pub struct VerifiedAttestation {
     /// The statement's predicate, as its signer wrote it, for the caller's own policy. In a build
     /// attestation the job writes it, so only the certificate's claims are the CI provider's.
     pub predicate: Value,
+    /// Where Rekor v2 holds the entry, or `None` for an entry in Rekor v1. A monitor can read every
+    /// entry of a Rekor v2 log, while Rekor v1 is too large to read and offers only a search index
+    /// that its operator could leave an entry out of.
+    pub rekor_v2: Option<LogPosition>,
 }
 
 /// A verified Rekor entry that logged a document.
@@ -117,7 +121,7 @@ pub struct DocumentEntry {
 }
 
 /// An entry's place in a Rekor v2 log.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LogPosition {
     /// The log's checkpoint origin: the host of its base URL in the trusted root.
     pub origin: String,
@@ -387,7 +391,7 @@ fn verify_statement(
             "in-toto statement or predicate type differs".into(),
         ));
     }
-    let integrated_time =
+    let (integrated_time, rekor_v2) =
         sigstore::verify(trust, value, certificate).map_err(Error::Cryptographic)?;
     Ok(VerifiedAttestation {
         integrated_time,
@@ -398,6 +402,7 @@ fn verify_statement(
             .map(|subject| (subject.name, subject.digest.sha256))
             .collect(),
         predicate: statement.predicate,
+        rekor_v2,
     })
 }
 

@@ -68,6 +68,11 @@ fn official_rekor_v2_attestation_cases() {
         verified.subjects,
         [("a.txt".to_owned(), SUBJECT.to_owned())]
     );
+    let position = verified.rekor_v2.unwrap();
+    assert_eq!(
+        (position.origin.as_str(), position.index),
+        ("log2025-alpha3.rekor.sigstage.dev", 4_026_478)
+    );
     for name in [
         "rekor2-dsse-invalid-sig_fail",
         "rekor2-dsse-mismatch-envelope_fail",
