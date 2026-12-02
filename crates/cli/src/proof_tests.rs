@@ -526,6 +526,7 @@ async fn a_policy_file_is_found_among_a_records_policies_by_its_content() {
         {"scope": "organization", "id": "org-1", "revision": 3, "sha512": EMPTY},
         {"scope": "folder", "id": "folder-1", "revision": 2, "sha512": SETTINGS},
         {"scope": "key", "id": "key-1", "revision": 7, "sha512": SETTINGS},
+        {"scope": "request", "id": null, "revision": null, "sha512": SETTINGS},
     ]});
     // Formatting and key order are not content.
     std::fs::write(
@@ -542,15 +543,17 @@ async fn a_policy_file_is_found_among_a_records_policies_by_its_content() {
     .unwrap();
     let places: Vec<_> = named
         .iter()
-        .map(|policy| (policy.scope.as_str(), policy.id.as_str(), policy.revision))
+        .map(|policy| (policy.scope.as_str(), policy.id.as_deref(), policy.revision))
         .collect();
-    // One file is the policy of every resource that holds its content.
+    // One file is the policy of every resource that holds its content, and of the request that
+    // sent it.
     assert_eq!(
         places,
         [
-            ("folder", "folder-1", 2),
-            ("key", "key-1", 7),
-            ("organization", "org-1", 3)
+            ("folder", Some("folder-1"), Some(2)),
+            ("key", Some("key-1"), Some(7)),
+            ("request", None, None),
+            ("organization", Some("org-1"), Some(3))
         ]
     );
 

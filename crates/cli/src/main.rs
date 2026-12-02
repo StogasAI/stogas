@@ -845,13 +845,14 @@ struct VerifiedRecord {
     policies: Vec<NamedPolicy>,
 }
 
-/// A policy that the record names, whose content a --policy file holds.
+/// A policy that the record names, whose content a --policy file holds. The policy that the
+/// request sent has the scope `request` and no ID or revision.
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 struct NamedPolicy {
     file: String,
     scope: String,
-    id: String,
-    revision: u64,
+    id: Option<String>,
+    revision: Option<u64>,
 }
 
 // Four times the largest policy that the dashboard saves.
@@ -886,8 +887,8 @@ async fn named_policies(files: &[PathBuf], row: &serde_json::Value) -> Result<Ve
             named.push(NamedPolicy {
                 file: path.display().to_string(),
                 scope: version["scope"].as_str().unwrap_or_default().to_owned(),
-                id: version["id"].as_str().unwrap_or_default().to_owned(),
-                revision: version["revision"].as_u64().unwrap_or_default(),
+                id: version["id"].as_str().map(str::to_owned),
+                revision: version["revision"].as_u64(),
             });
         }
         if named.len() == found {
@@ -942,13 +943,19 @@ fn print_log_row_output(record: &VerifiedRecord, shared: Option<&str>, json: boo
         )?;
     }
     for policy in policies {
-        out!(
-            "  policy: {} is revision {} of the {} policy {}",
-            printable(&policy.file),
-            policy.revision,
-            printable(&policy.scope),
-            printable(&policy.id)
-        )?;
+        match (&policy.id, policy.revision) {
+            (Some(id), Some(revision)) => out!(
+                "  policy: {} is revision {} of the {} policy {}",
+                printable(&policy.file),
+                revision,
+                printable(&policy.scope),
+                printable(id)
+            )?,
+            _ => out!(
+                "  policy: {} is the policy that the request sent",
+                printable(&policy.file)
+            )?,
+        }
     }
     if let Some(command) = shared {
         out!("Proof written. Anyone can check it with:")?;
