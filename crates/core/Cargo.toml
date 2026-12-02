@@ -25,7 +25,7 @@ base64.workspace = true
 const-oid = { version = "0.10.3", features = ["db"] }
 der = { version = "0.8.3", features = ["derive", "oid"] }
 ed25519-dalek = { workspace = true, features = ["digest"] }
-getrandom.workspace = true
+getrandom = { workspace = true, features = ["sys_rng"] }
 ghash = { version = "0.6.0", default-features = false, features = ["zeroize"] }
 hex.workspace = true
 hkdf = "0.13.0"
@@ -33,6 +33,7 @@ hkdf = "0.13.0"
 hmac = { version = "0.13.0", features = ["zeroize"] }
 # hpke requires one built-in KEM feature; kem.rs supplies X-Wing and setup uses libcrux X25519.
 hpke = { version = "0.14.1", default-features = false, features = ["alloc", "getrandom", "aes", "x25519"] }
+frodo-kem = { version = "0.1.0", default-features = false, features = ["frodo1344aes"] }
 hybrid-array = { version = "0.4.15", features = ["extra-sizes"] }
 libcrux-curve25519 = "0.0.9"
 libcrux-kem = { version = "0.0.10", default-features = false }

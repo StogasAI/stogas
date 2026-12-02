@@ -224,10 +224,23 @@ test('encrypted setup cannot release a browser session without its own verified 
 					rejected++;
 				}
 			}
+			const frodo = new api.EncryptedSetup('staging', 'x-wing-frodokem-1344');
+			const frodoHelloLength = frodo.hello.length;
+			const maxResponseBytes = [pending.maxResponseBytes, frodo.maxResponseBytes];
+			frodo.free();
+			let unknownKeyExchange = false;
+			try {
+				new api.EncryptedSetup('staging', 'x-wing-frodokem-976').free();
+			} catch {
+				unknownKeyExchange = true;
+			}
 			const secondHello = second.hello;
 			const retainedHello = pending.hello;
 			return {
 				helloLength: hello.length,
+				frodoHelloLength,
+				maxResponseBytes,
+				unknownKeyExchange,
 				fresh: !hello.every((value: number, index: number) => value === secondHello[index]),
 				retainedHello: hello.every(
 					(value: number, index: number) => value === retainedHello[index]
@@ -245,6 +258,10 @@ test('encrypted setup cannot release a browser session without its own verified 
 	}, fixture);
 	expect(result).toEqual({
 		helloLength: 1255,
+		frodoHelloLength: 22_775,
+		// The server prefix, a 32-byte confirmation, a 4-byte length and 58 KiB of evidence.
+		maxResponseBytes: [2378 + 32 + 4 + 58 * 1024, 2378 + 21_696 + 32 + 4 + 58 * 1024],
+		unknownKeyExchange: true,
 		fresh: true,
 		retainedHello: true,
 		noPrematureSeal: true,

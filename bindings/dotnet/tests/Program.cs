@@ -5,6 +5,7 @@ using Stogas;
 
 foreach (var options in new[] {
     new TransportOptions { Security = "unsupported" },
+    new TransportOptions { KeyExchange = "x-wing" },
     new TransportOptions { Environment = "unsupported" },
     new TransportOptions { MaxConnections = 0 },
 })

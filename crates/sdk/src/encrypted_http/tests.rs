@@ -559,7 +559,11 @@ async fn client_fixture_request(
     endpoint: Url,
     fixture: Value,
 ) -> Result<channel::ClientRequest, Response<Body>> {
-    let mut pending = PendingSetup::new(Environment::Production).unwrap();
+    let mut pending = PendingSetup::new(
+        Environment::Production,
+        stogas_core::channel::setup::KeyExchange::XWing,
+    )
+    .unwrap();
     let response = caller()
         .post(endpoint.clone())
         .header(header::CONTENT_TYPE, CONTENT_TYPE)
@@ -579,7 +583,9 @@ async fn client_fixture_request(
         return Err(response.body(Body::from(body)).unwrap());
     }
     let response = response.bytes().await.unwrap();
-    assert!(response.len() <= stogas_core::channel::setup::MAX_SERVER_SETUP_BYTES);
+    assert!(
+        response.len() <= stogas_core::channel::setup::KeyExchange::XWing.max_server_setup_bytes()
+    );
     let mut session = pending
         .complete(&response, |evidence| {
             assert_eq!(

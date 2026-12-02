@@ -22,6 +22,7 @@ pub struct StogasTransport {
 struct AbiTransportOptions {
     environment: stogas_sdk::Environment,
     security: String,
+    key_exchange: Option<String>,
     max_connections: usize,
     base_url: Option<String>,
     proxy: Option<String>,
@@ -34,6 +35,7 @@ impl Default for AbiTransportOptions {
         Self {
             environment: stogas_sdk::Environment::Production,
             security: "tls".into(),
+            key_exchange: None,
             max_connections: TransportOptions::default().max_connections,
             base_url: None,
             proxy: None,
@@ -85,6 +87,11 @@ pub unsafe extern "C" fn stogas_transport_start(
                 "e2ee" => SecurityMode::E2ee,
                 _ => return Err("security must be tls or e2ee".into()),
             },
+            key_exchange: configuration
+                .key_exchange
+                .map(|name| name.parse::<stogas_sdk::KeyExchange>())
+                .transpose()
+                .map_err(|error| error.to_string())?,
             max_connections: configuration.max_connections,
             base_url: configuration.base_url,
             proxy: configuration.proxy,

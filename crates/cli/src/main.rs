@@ -91,6 +91,16 @@ fn security_parser() -> impl TypedValueParser<Value = SecurityMode> {
     })
 }
 
+fn key_exchange_parser() -> impl TypedValueParser<Value = stogas::KeyExchange> {
+    PossibleValuesParser::new(stogas::KeyExchange::ALL.map(stogas::KeyExchange::name)).map(
+        |value| {
+            value
+                .parse()
+                .expect("clap accepts only the names of key exchanges")
+        },
+    )
+}
+
 fn method_parser() -> impl TypedValueParser<Value = Method> {
     PossibleValuesParser::new(["GET", "POST", "PUT", "PATCH", "DELETE"]).map(|value| {
         match value.to_ascii_uppercase().as_str() {
@@ -160,6 +170,10 @@ enum Command {
         /// HTTPS.
         #[arg(long, value_parser = security_parser(), default_value = "tls")]
         security: SecurityMode,
+        /// A key exchange of the security mode, when not its default. `x-wing-frodokem-1344` adds
+        /// FrodoKEM-1344 to each `e2ee` session setup.
+        #[arg(long, value_parser = key_exchange_parser())]
+        key_exchange: Option<stogas::KeyExchange>,
         /// Total evidence, session setup and response deadline in milliseconds. By default 8000,
         /// or four times that through a proxy.
         #[arg(long)]
@@ -334,6 +348,10 @@ struct ServeArgs {
     /// `tls` ends TLS inside the attested gateway; `e2ee` encrypts each request to it over HTTPS.
     #[arg(long, value_parser = security_parser(), default_value = "tls")]
     security: SecurityMode,
+    /// A key exchange of the security mode, when not its default. `x-wing-frodokem-1344` adds
+    /// FrodoKEM-1344 to each `e2ee` session setup.
+    #[arg(long, value_parser = key_exchange_parser())]
+    key_exchange: Option<stogas::KeyExchange>,
     /// Let only this web origin call the endpoint. By default, any page with the printed URL can.
     #[arg(long)]
     browser_origin: Option<String>,
@@ -443,30 +461,18 @@ async fn run() -> Result<()> {
             environment,
             upstream,
             security,
+            key_exchange,
             timeout_ms,
         } => {
-            let timeout = match timeout_ms {
-                Some(milliseconds) => Duration::from_millis(u64::from(milliseconds)),
-                None => network(environment)?.patient(Duration::from_secs(8)),
-            };
-            let report = stogas::probe::check(
-                &stogas::TransportOptions {
-                    environment,
-                    security,
-                    base_url: upstream,
-                    max_connections: 1,
-                    proxy: route.proxy.clone(),
-                    onion: route.onion,
-                    no_proxy: route.no_proxy.clone(),
-                    encryption_keys: stogas::EncryptionKeys::default(),
-                },
-                timeout,
+            run_probe(
+                environment,
+                upstream,
+                security,
+                key_exchange,
+                timeout_ms,
+                &route,
             )
             .await?;
-            out!("{}", serde_json::to_string(&report)?)?;
-            if !report.ready {
-                std::process::exit(1);
-            }
         }
         Command::EncryptionKey { command } => encryption_key::run(command).await?,
         Command::Encrypt(args) => {
@@ -499,6 +505,40 @@ async fn run() -> Result<()> {
             run_proof(&args, fetched, network).await?;
         }
         Command::Serve(args) => run_serve(args, route).await?,
+    }
+    Ok(())
+}
+
+async fn run_probe(
+    environment: Environment,
+    upstream: Option<String>,
+    security: SecurityMode,
+    key_exchange: Option<stogas::KeyExchange>,
+    timeout_ms: Option<u32>,
+    route: &Route,
+) -> Result<()> {
+    let timeout = match timeout_ms {
+        Some(milliseconds) => Duration::from_millis(u64::from(milliseconds)),
+        None => route.network(environment)?.patient(Duration::from_secs(8)),
+    };
+    let report = stogas::probe::check(
+        &stogas::TransportOptions {
+            environment,
+            security,
+            key_exchange,
+            base_url: upstream,
+            max_connections: 1,
+            proxy: route.proxy.clone(),
+            onion: route.onion,
+            no_proxy: route.no_proxy.clone(),
+            encryption_keys: stogas::EncryptionKeys::default(),
+        },
+        timeout,
+    )
+    .await?;
+    out!("{}", serde_json::to_string(&report)?)?;
+    if !report.ready {
+        std::process::exit(1);
     }
     Ok(())
 }
@@ -573,6 +613,7 @@ async fn run_serve(input: ServeArgs, route: Route) -> Result<()> {
             transport: stogas::TransportOptions {
                 environment: input.environment,
                 security: input.security,
+                key_exchange: input.key_exchange,
                 max_connections: input.max_connections,
                 base_url: input.upstream,
                 proxy: route.proxy,

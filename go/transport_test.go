@@ -18,12 +18,14 @@ import (
 func TestTransportRejectsInvalidConfigurationBeforeEvidenceAcquisition(t *testing.T) {
 	for _, options := range []TransportOptions{
 		{Security: "both"},
+		{KeyExchange: "x-wing"},
+		{Security: "e2ee", KeyExchange: "kyber"},
 		{Environment: "unknown"},
 		{BaseURL: "http://api.example"},
 		{BaseURL: "https://api.example/v1"},
 		{BaseURL: "https://key:secret@api.example"},
 	} {
-		t.Run(options.Security+options.Environment+options.BaseURL, func(t *testing.T) {
+		t.Run(options.Security+options.KeyExchange+options.Environment+options.BaseURL, func(t *testing.T) {
 			transport, err := NewTransport(options)
 			if transport != nil {
 				_ = transport.Close()
@@ -60,16 +62,21 @@ func TestTransportPassesTheProxyAndOnionToTheNativeTransport(t *testing.T) {
 	}
 }
 
-// STOGAS_LIVE=staging|prod sends an invalid API key through each security mode.
-func TestLiveGatewayRejectsAnInvalidKeyThroughEachSecurityMode(t *testing.T) {
+// STOGAS_LIVE=staging|prod sends an invalid API key through each key exchange.
+func TestLiveGatewayRejectsAnInvalidKeyThroughEachKeyExchange(t *testing.T) {
 	environment := os.Getenv("STOGAS_LIVE")
 	if environment == "" {
 		t.Skip("set STOGAS_LIVE to staging or prod")
 	}
 	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{}}
-	for _, security := range []string{"tls", "e2ee"} {
-		t.Run(security, func(t *testing.T) {
-			transport, err := NewTransport(TransportOptions{Environment: environment, Security: security})
+	for _, options := range []TransportOptions{
+		{Security: "tls"},
+		{Security: "e2ee"},
+		{Security: "e2ee", KeyExchange: "x-wing-frodokem-1344"},
+	} {
+		t.Run(options.Security+options.KeyExchange, func(t *testing.T) {
+			options.Environment = environment
+			transport, err := NewTransport(options)
 			if err != nil {
 				t.Fatal(err)
 			}

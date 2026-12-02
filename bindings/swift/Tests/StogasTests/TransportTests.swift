@@ -7,7 +7,7 @@ import XCTest
 
 final class TransportTests: XCTestCase {
     func testNativeErrors() {
-        for options in [TransportOptions(environment: "unsupported"), .init(security: "unsupported"), .init(maxConnections: 0)] {
+        for options in [TransportOptions(environment: "unsupported"), .init(security: "unsupported"), .init(keyExchange: "x-wing"), .init(maxConnections: 0)] {
             XCTAssertThrowsError(try Transport(options: options)) { error in
                 guard case VerificationError.native(let code, _) = error else { return XCTFail("Expected native error, got \(error)") }
                 XCTAssertFalse(code.isEmpty)

@@ -14,7 +14,11 @@ mod evidence;
 // The real server setup with synthetic, unsigned hardware evidence for transport
 // tests. Managed setup uses complete_verified; its genuine-SNP tests reject this.
 pub fn session() -> (ClientSession, ServerSession) {
-    let mut pending = PendingSetup::new(Environment::Production).unwrap();
+    let mut pending = PendingSetup::new(
+        Environment::Production,
+        stogas_core::channel::setup::KeyExchange::XWing,
+    )
+    .unwrap();
     let boot = br#"{"synthetic":"HTTP transport test"}"#;
     let prepared = prepare_server_setup(
         Environment::Production,

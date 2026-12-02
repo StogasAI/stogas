@@ -33,6 +33,7 @@ function fixture({
 	};
 	class Setup {
 		hello = new Uint8Array([99]);
+		maxResponseBytes = 1024;
 		complete(bytes, snapshot) {
 			verify(bytes, snapshot);
 			const owner = {
@@ -525,10 +526,9 @@ test('close aborts a pending setup and never releases application bytes', async 
 	assert.equal(state.setupFreed, 1);
 });
 
-test('setup carriage accepts the full hybrid evidence bound and rejects one extra byte before verification', async () => {
-	// 2378-byte server prefix, 32-byte confirmation, 4-byte evidence length,
-	// and the shared 58-KiB evidence maximum. The core tests validate contents.
-	const maximum = 2378 + 32 + 4 + 58 * 1024;
+test('setup carriage accepts a reply of the size that the setup allows and rejects one extra byte before verification', async () => {
+	// The size that the test's setup names; the core owns each key exchange's real one.
+	const maximum = 1024;
 	for (const size of [maximum, maximum + 1]) {
 		let checked = 0;
 		const state = fixture({

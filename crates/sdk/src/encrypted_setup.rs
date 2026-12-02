@@ -10,7 +10,7 @@ use stogas_core::{
     authority::Environment,
     channel::{
         ClientSession,
-        setup::{MAX_SERVER_SETUP_BYTES, PendingSetup, SetupError},
+        setup::{KeyExchange, PendingSetup, SetupError},
     },
     evidence::{self, Snapshot, VerifiedSession},
 };
@@ -79,6 +79,7 @@ pub async fn connect(
     http: &HttpsClient,
     endpoint: Url,
     environment: Environment,
+    exchange: KeyExchange,
     deadline: Instant,
 ) -> Result<Connection, Error> {
     if Instant::now() >= deadline {
@@ -87,7 +88,7 @@ pub async fn connect(
     let deadline = deadline.min(Instant::now() + http.network().patient(SETUP_BUDGET));
     timeout_at(
         deadline,
-        connect_inner(evidence, http, endpoint, environment, deadline),
+        connect_inner(evidence, http, endpoint, environment, exchange, deadline),
     )
     .await
     .map_err(|_| Error::Deadline)?
@@ -98,14 +99,16 @@ async fn connect_inner(
     http: &HttpsClient,
     endpoint: Url,
     environment: Environment,
+    exchange: KeyExchange,
     deadline: Instant,
 ) -> Result<Connection, Error> {
+    let maximum = exchange.max_server_setup_bytes();
     let snapshot = match evidence.current()? {
         Some(current) => current,
         None => evidence.recover(deadline, |_| Ok(())).await?,
     };
     let pending = evidence
-        .compute(deadline, move || PendingSetup::new(environment))
+        .compute(deadline, move || PendingSetup::new(environment, exchange))
         .await??;
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(CONTENT_TYPE));
@@ -126,13 +129,13 @@ async fn connect_inner(
             != Some(CONTENT_TYPE)
         || response
             .content_length()
-            .is_some_and(|length| length > MAX_SERVER_SETUP_BYTES as u64)
+            .is_some_and(|length| length > maximum as u64)
     {
         return Err(Error::Response);
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
-        if chunk.len() > MAX_SERVER_SETUP_BYTES.saturating_sub(bytes.len()) {
+        if chunk.len() > maximum.saturating_sub(bytes.len()) {
             return Err(Error::Response);
         }
         bytes.extend_from_slice(&chunk);

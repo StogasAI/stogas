@@ -31,6 +31,7 @@ mod receipt_http;
 mod upstream;
 
 pub use stogas_core::authority::Environment;
+use stogas_core::channel::setup::KeyExchange as SessionKeyExchange;
 
 /// Why a transport could not start, refresh its evidence or serve.
 #[derive(Debug, thiserror::Error)]
@@ -127,10 +128,87 @@ impl fmt::Debug for EncryptionKeys {
     }
 }
 
+impl SecurityMode {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Tls => "tls",
+            Self::E2ee => "e2ee",
+        }
+    }
+}
+
+/// A transport's key exchange, under the name that options take.
+///
+/// Each belongs to one security mode, and each mode has a default. An option selects another
+/// one, or holds a transport to its present one when a later release changes the default.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeyExchange {
+    /// Attested TLS: P-384 with ML-KEM-1024 (RFC 10024).
+    SecP384r1MlKem1024,
+    /// E2EE, the default: X-Wing, which is X25519 with ML-KEM-768.
+    XWing,
+    /// E2EE: X-Wing with FrodoKEM-1344, a post-quantum scheme of another family. Each session
+    /// setup carries 43 KB more.
+    XWingFrodoKem1344,
+}
+
+impl KeyExchange {
+    pub const ALL: [Self; 3] = [
+        Self::SecP384r1MlKem1024,
+        Self::XWing,
+        Self::XWingFrodoKem1344,
+    ];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::SecP384r1MlKem1024 => "secp384r1mlkem1024",
+            Self::XWing => SessionKeyExchange::XWing.name(),
+            Self::XWingFrodoKem1344 => SessionKeyExchange::XWingFrodoKem1344.name(),
+        }
+    }
+
+    /// The security mode that this key exchange belongs to.
+    #[must_use]
+    pub const fn security(self) -> SecurityMode {
+        match self {
+            Self::SecP384r1MlKem1024 => SecurityMode::Tls,
+            Self::XWing | Self::XWingFrodoKem1344 => SecurityMode::E2ee,
+        }
+    }
+
+    const fn session(self) -> Option<SessionKeyExchange> {
+        match self {
+            Self::SecP384r1MlKem1024 => None,
+            Self::XWing => Some(SessionKeyExchange::XWing),
+            Self::XWingFrodoKem1344 => Some(SessionKeyExchange::XWingFrodoKem1344),
+        }
+    }
+}
+
+/// A name that no key exchange has.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("key exchange must be secp384r1mlkem1024, x-wing or x-wing-frodokem-1344")]
+pub struct UnknownKeyExchange;
+
+impl std::str::FromStr for KeyExchange {
+    type Err = UnknownKeyExchange;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|exchange| exchange.name() == name)
+            .ok_or(UnknownKeyExchange)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TransportOptions {
     pub environment: Environment,
     pub security: SecurityMode,
+    /// A key exchange of the security mode, or `None` for the mode's default.
+    pub key_exchange: Option<KeyExchange>,
     /// Maximum reusable connections or E2EE sessions. Opened lazily under capacity pressure.
     pub max_connections: usize,
     /// Optional HTTPS origin; compiled evidence authorities remain fixed.
@@ -167,6 +245,7 @@ impl Default for TransportOptions {
         Self {
             environment: Environment::Production,
             security: SecurityMode::Tls,
+            key_exchange: None,
             max_connections: 4,
             base_url: None,
             proxy: None,
@@ -180,6 +259,16 @@ impl TransportOptions {
     fn validate(&self) -> Result<(), TransportError> {
         if self.max_connections == 0 {
             return Err(TransportError::options("max_connections must be positive"));
+        }
+        // A key exchange of the other mode is an error, never a silent default.
+        if let Some(exchange) = self.key_exchange
+            && exchange.security() != self.security
+        {
+            return Err(TransportError::options(format!(
+                "{} is not a key exchange of security mode {}",
+                exchange.name(),
+                self.security.name()
+            )));
         }
         if self
             .encryption_keys
@@ -478,6 +567,22 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_key_exchange_belongs_to_one_security_mode() {
+        for exchange in KeyExchange::ALL {
+            assert_eq!(exchange.name().parse(), Ok(exchange));
+            for security in [SecurityMode::Tls, SecurityMode::E2ee] {
+                let options = TransportOptions {
+                    security,
+                    key_exchange: Some(exchange),
+                    ..TransportOptions::default()
+                };
+                assert_eq!(options.validate().is_ok(), exchange.security() == security);
+            }
+        }
+        assert_eq!("kyber".parse::<KeyExchange>(), Err(UnknownKeyExchange));
     }
 
     #[test]

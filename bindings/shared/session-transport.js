@@ -1,9 +1,5 @@
 import { TransportError, readBoundedBody, notifyRequestProgress } from './http.js';
-import {
-	MAX_SETUP_RESPONSE_BYTES,
-	SESSION_CONTENT_TYPE,
-	sendSessionRequest
-} from './channel-http.js';
+import { SESSION_CONTENT_TYPE, sendSessionRequest } from './channel-http.js';
 import { SETUP_TIMEOUT_MS, deadlineSignal, waitWithSignal } from './evidence-client.js';
 import { wantsReceipt } from './receipt-response.js';
 
@@ -16,6 +12,7 @@ export class SessionTransport {
 	#Setup;
 	#evidence;
 	#environment;
+	#keyExchange;
 	#endpoint;
 	#fetch;
 	#maximum;
@@ -33,6 +30,7 @@ export class SessionTransport {
 		Setup,
 		evidence,
 		environment,
+		keyExchange,
 		endpoint,
 		fetch,
 		maxSessions = 1,
@@ -45,6 +43,7 @@ export class SessionTransport {
 		this.#Setup = Setup;
 		this.#evidence = evidence;
 		this.#environment = environment;
+		this.#keyExchange = keyExchange;
 		this.#endpoint = endpoint;
 		this.#fetch = fetch;
 		this.#maximum = maxSessions;
@@ -202,7 +201,7 @@ export class SessionTransport {
 
 	async #open(signal) {
 		const started = Date.now();
-		const setup = new this.#Setup(this.#environment);
+		const setup = new this.#Setup(this.#environment, this.#keyExchange);
 		try {
 			// Initialize evidence before setup. Acquiring it does not release any
 			// application credentials and shares the same absolute setup deadline.
@@ -226,7 +225,7 @@ export class SessionTransport {
 				await response.body?.cancel().catch(() => {});
 				throw new Error('origin did not return an encrypted setup');
 			}
-			const bytes = await readBoundedBody(response, MAX_SETUP_RESPONSE_BYTES, signal);
+			const bytes = await readBoundedBody(response, setup.maxResponseBytes, signal);
 			const verify = (snapshot) => setup.complete(bytes, snapshot);
 			let core;
 			try {

@@ -2,7 +2,9 @@
 
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyBytes};
 use std::time::{SystemTime, UNIX_EPOCH};
-use stogas_sdk::{SecurityMode, Transport as ManagedTransport, TransportError, TransportOptions};
+use stogas_sdk::{
+    KeyExchange, SecurityMode, Transport as ManagedTransport, TransportError, TransportOptions,
+};
 mod evidence;
 
 /// The same stable codes as every other binding, on `VerificationError`, a `ValueError`.
@@ -22,11 +24,12 @@ impl PythonTransport {
         clippy::too_many_arguments,
         reason = "one parameter for each Python keyword"
     )]
-    #[pyo3(signature = (*, environment = "prod", security = "tls", max_connections = 4, base_url = None, proxy = None, onion = false, encryption_keys = None))]
+    #[pyo3(signature = (*, environment = "prod", security = "tls", key_exchange = None, max_connections = 4, base_url = None, proxy = None, onion = false, encryption_keys = None))]
     fn new(
         py: Python<'_>,
         environment: &str,
         security: &str,
+        key_exchange: Option<&str>,
         max_connections: usize,
         base_url: Option<String>,
         proxy: Option<String>,
@@ -41,6 +44,10 @@ impl PythonTransport {
                 "e2ee" => SecurityMode::E2ee,
                 _ => return Err(PyValueError::new_err("security must be tls or e2ee")),
             },
+            key_exchange: key_exchange
+                .map(str::parse::<KeyExchange>)
+                .transpose()
+                .map_err(|error| PyValueError::new_err(error.to_string()))?,
             max_connections,
             base_url,
             proxy,

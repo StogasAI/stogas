@@ -3,7 +3,10 @@ pub use request::EncryptedRequest;
 use std::sync::Arc;
 
 use stogas_core::{
-    channel::{ClientSession, Error, setup::PendingSetup},
+    channel::{
+        ClientSession, Error,
+        setup::{KeyExchange, PendingSetup},
+    },
     evidence::{Snapshot, VerifiedSession},
 };
 use wasm_bindgen::prelude::*;
@@ -17,19 +20,56 @@ mod tests;
 #[wasm_bindgen(js_name = EncryptedSetup)]
 pub struct EncryptedSetup {
     core: PendingSetup,
+    exchange: KeyExchange,
+}
+
+fn key_exchange(name: Option<&str>) -> Result<KeyExchange, JsError> {
+    name.map_or(Ok(KeyExchange::default()), |name| {
+        name.parse()
+            .map_err(|()| JsError::new("keyExchange must be x-wing or x-wing-frodokem-1344"))
+    })
 }
 
 #[wasm_bindgen(js_class = EncryptedSetup)]
 impl EncryptedSetup {
     /// # Errors
-    /// Rejects unsupported environments or unavailable secure randomness.
+    /// Rejects unsupported environments, an unknown key exchange or unavailable secure randomness.
     #[wasm_bindgen(constructor)]
-    pub fn new(environment: &str) -> Result<Self, JsError> {
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm-bindgen takes an optional string only by value"
+    )]
+    pub fn new(environment: &str, key_exchange_name: Option<String>) -> Result<Self, JsError> {
         let environment = serde_json::from_value(serde_json::json!(environment))
             .map_err(|_| JsError::new("unsupported verification environment"))?;
+        let exchange = key_exchange(key_exchange_name.as_deref())?;
         Ok(Self {
-            core: PendingSetup::new(environment)?,
+            core: PendingSetup::new(environment, exchange)?,
+            exchange,
         })
+    }
+
+    /// The name of the key exchange that `name` selects, or of the default without one.
+    ///
+    /// # Errors
+    /// Rejects a name that no key exchange has.
+    #[wasm_bindgen(js_name = keyExchange)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm-bindgen takes an optional string only by value"
+    )]
+    pub fn key_exchange(name: Option<String>) -> Result<String, JsError> {
+        Ok(key_exchange(name.as_deref())?.name().to_owned())
+    }
+
+    /// The largest reply that the gateway can send to this setup.
+    #[wasm_bindgen(getter, js_name = maxResponseBytes)]
+    #[expect(
+        clippy::missing_const_for_fn,
+        reason = "wasm-bindgen exports only non-const functions"
+    )]
+    pub fn max_response_bytes(&self) -> usize {
+        self.exchange.max_server_setup_bytes()
     }
 
     #[wasm_bindgen(getter)]

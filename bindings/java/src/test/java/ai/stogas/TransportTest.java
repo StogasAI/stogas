@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assumptions.*;
 
 class TransportTest {
     @Test void rejectsInvalidConfigurationWithNativeCodes() {
-        for (var options : List.of(Map.of("security", "unsupported"), Map.of("environment", "unsupported"), Map.of("max_connections", 0))) {
+        for (var options : List.of(Map.of("security", "unsupported"), Map.of("key_exchange", "x-wing"), Map.of("environment", "unsupported"), Map.of("max_connections", 0))) {
             var error = assertThrows(Transport.VerificationException.class, () -> new Transport(options));
             assertFalse(error.code().isEmpty());
         }

@@ -9,6 +9,8 @@ public sealed record TransportOptions
 {
     [JsonPropertyName("environment")] public string Environment { get; init; } = "prod";
     [JsonPropertyName("security")] public string Security { get; init; } = "tls";
+    /// <summary>A key exchange of the security mode, when not its default.</summary>
+    [JsonPropertyName("key_exchange")] public string? KeyExchange { get; init; }
     [JsonPropertyName("max_connections")] public uint MaxConnections { get; init; } = 4;
     [JsonPropertyName("base_url")] public string? BaseUrl { get; init; }
     [JsonPropertyName("proxy")] public string? Proxy { get; init; }

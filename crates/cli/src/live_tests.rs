@@ -243,6 +243,7 @@ async fn checks_an_encrypted_credential(dashboard: &Dashboard) {
         let gateway = Verified(TransportOptions {
             environment: Environment::Staging,
             security,
+            key_exchange: None,
             base_url: None,
             max_connections: 1,
             proxy: None,
@@ -291,6 +292,7 @@ async fn checks_plugin_settings_before_encrypting_them(dashboard: &Dashboard) {
         let gateway = Verified(TransportOptions {
             environment: Environment::Staging,
             security,
+            key_exchange: None,
             base_url: None,
             max_connections: 1,
             proxy: None,
@@ -335,6 +337,7 @@ async fn edits_a_policy_with_an_organization_key(dashboard: &Dashboard) {
     let gateway = Verified(TransportOptions {
         environment: Environment::Staging,
         security: SecurityMode::E2ee,
+        key_exchange: Some(stogas::KeyExchange::XWingFrodoKem1344),
         base_url: None,
         max_connections: 1,
         proxy: None,

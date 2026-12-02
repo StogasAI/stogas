@@ -1,6 +1,6 @@
 use crate::{
-    SecurityMode, TransportOptions, encrypted_client, evidence_client::EvidenceClient, http2_pool,
-    native_http, network::SETUP_BUDGET,
+    KeyExchange, SecurityMode, TransportOptions, encrypted_client, evidence_client::EvidenceClient,
+    http2_pool, native_http, network::SETUP_BUDGET,
 };
 use anyhow::{Context as _, Result, bail};
 use rustls::pki_types::ServerName;
@@ -78,6 +78,10 @@ impl Upstream {
                 evidence,
                 origin.join("/v1/session")?,
                 options.environment,
+                options
+                    .key_exchange
+                    .and_then(KeyExchange::session)
+                    .unwrap_or_default(),
                 maximum,
             )),
         })

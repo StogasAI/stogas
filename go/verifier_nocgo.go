@@ -17,6 +17,7 @@ var ErrTransportClosed = errors.New("stogas transport is closed")
 type TransportOptions struct {
 	Environment    string
 	Security       string
+	KeyExchange    string
 	MaxConnections uint64
 	BaseURL        string
 	Proxy          string

@@ -21,6 +21,7 @@ const isIgnoredQuery = (url) =>
 	isCatalogRead(url.pathname) || (url.pathname === '/v1/messages' && url.search === '?beta=true');
 const OPTIONS = new Set([
 	'environment',
+	'keyExchange',
 	'baseURL',
 	'maxConnections',
 	'fetch',
@@ -170,6 +171,12 @@ export function createTransportClass({
 				throw new TypeError('encryptionKeys must give a key for each label');
 			if (Object.keys(keys).length)
 				this.#encryptionKeys = `"encryption_keys":${JSON.stringify(keys)}`;
+			if (options.keyExchange !== undefined && typeof options.keyExchange !== 'string')
+				throw new TypeError('keyExchange must be x-wing or x-wing-frodokem-1344');
+			const keyExchange =
+				options.keyExchange === undefined
+					? undefined
+					: EncryptedSetup.keyExchange(options.keyExchange);
 			const patience = proxied ? PROXIED_PATIENCE : 1;
 			const config = transport_configuration(options.environment ?? 'prod');
 			this.#baseURL = baseURL(options.baseURL ?? `${config.e2ee_origin}/v1`);
@@ -186,6 +193,7 @@ export function createTransportClass({
 				Setup: EncryptedSetup,
 				evidence: this.#evidence,
 				environment: config.environment,
+				keyExchange,
 				endpoint: `${this.#baseURL}/session`,
 				fetch,
 				maxSessions: maximum,

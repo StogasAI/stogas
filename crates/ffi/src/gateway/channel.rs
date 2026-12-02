@@ -7,7 +7,7 @@ use std::{
 };
 use stogas_core::channel::{
     Error, Kind, MAX_RECORD_BYTES, MAX_RECORD_PLAINTEXT, ServerReader, ServerSession, ServerWriter,
-    setup::{CLIENT_SETUP_BYTES, prepare_server_setup},
+    setup::{KeyExchange, prepare_server_setup},
 };
 
 pub struct StogasChannelSession(ServerSession);
@@ -67,7 +67,12 @@ pub unsafe extern "C" fn stogas_channel_setup(
             transcript.write_bytes(0, 32);
             response.write(StogasBuffer::EMPTY);
         }
-        if hello.is_null() || hello_len != CLIENT_SETUP_BYTES || boot_hash.is_null() {
+        if hello.is_null()
+            || !KeyExchange::ALL
+                .iter()
+                .any(|exchange| hello_len == exchange.client_setup_bytes())
+            || boot_hash.is_null()
+        {
             return Err(Error::Record);
         }
         let environment = match environment {

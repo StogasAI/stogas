@@ -25,6 +25,7 @@ class Transport:
         *,
         environment: str = "prod",
         security: Literal["tls", "e2ee"] = "tls",
+        key_exchange: Literal["secp384r1mlkem1024", "x-wing", "x-wing-frodokem-1344"] | None = None,
         max_connections: int = 4,
         base_url: str | None = None,
         proxy: str | None = None,

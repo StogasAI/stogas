@@ -1,7 +1,12 @@
-// Shared by every JavaScript runtime. Sends an invalid API key through the
-// environment's encrypted gateway, reads its model list, then checks refresh and close.
+// Shared by every JavaScript runtime. Sends an invalid API key through the environment's
+// encrypted gateway with each key exchange, reads its model list, then checks refresh and close.
 export async function checkLiveGateway(StogasTransport, environment) {
-	const transport = await StogasTransport.create({ environment });
+	for (const keyExchange of ['x-wing', 'x-wing-frodokem-1344'])
+		await checkKeyExchange(StogasTransport, environment, keyExchange);
+}
+
+async function checkKeyExchange(StogasTransport, environment, keyExchange) {
+	const transport = await StogasTransport.create({ environment, keyExchange });
 	try {
 		const response = await transport.fetch(`${transport.baseURL}/chat/completions`, {
 			method: 'POST',

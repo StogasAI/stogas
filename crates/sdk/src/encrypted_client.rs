@@ -19,7 +19,7 @@ use std::{
 };
 use stogas_core::{
     authority::Environment,
-    channel::{self, ClientRequest, ClientSession},
+    channel::{self, ClientRequest, ClientSession, setup::KeyExchange},
 };
 use tokio::{
     sync::Notify,
@@ -85,6 +85,7 @@ struct Inner {
     http: HttpsClient,
     endpoint: Url,
     environment: Environment,
+    exchange: KeyExchange,
     maximum: NonZeroUsize,
     state: Mutex<State>,
     changed: Arc<Notify>,
@@ -207,6 +208,7 @@ impl Client {
         evidence: Arc<EvidenceClient>,
         endpoint: Url,
         environment: Environment,
+        exchange: KeyExchange,
         maximum: NonZeroUsize,
     ) -> Self {
         Self {
@@ -215,6 +217,7 @@ impl Client {
                 evidence,
                 endpoint,
                 environment,
+                exchange,
                 maximum,
                 state: Mutex::new(State {
                     owners: Vec::new(),
@@ -344,7 +347,7 @@ impl Client {
                         let connection = tokio::select! {
                             biased;
                             () = &mut closing => return Err(Error::Closed),
-                            result = encrypted_setup::connect(&self.inner.evidence, &self.inner.http, self.inner.endpoint.clone(), self.inner.environment, setup_deadline) => result?,
+                            result = encrypted_setup::connect(&self.inner.evidence, &self.inner.http, self.inner.endpoint.clone(), self.inner.environment, self.inner.exchange, setup_deadline) => result?,
                         };
                         let owner = Arc::new(Owner::new(connection, Arc::clone(&self.inner.changed), started));
                         let mut state = self.inner.state.lock().map_err(|_| Error::State)?;

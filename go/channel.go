@@ -71,7 +71,7 @@ func PrepareChannelSetup(environment byte, idleSeconds uint32, bootHash [32]byte
 		return nil, err
 	}
 	defer C.stogas_buffer_free(response)
-	if handle == nil || response.data == nil || response.len != 6+32+4+1120+ChannelPublicKeyBytes+32 {
+	if handle == nil || response.data == nil {
 		C.stogas_channel_session_free(handle)
 		return nil, ErrChannelCrypto
 	}

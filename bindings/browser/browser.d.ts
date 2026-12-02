@@ -3,6 +3,11 @@ export { default } from '../../pkg/browser/stogas.js';
 export interface StogasTransportOptions {
 	baseURL?: string;
 	environment?: 'prod' | 'staging';
+	/**
+	 * The key exchange of each session setup. `x-wing-frodokem-1344` adds FrodoKEM-1344, a
+	 * post-quantum scheme of another family, and 43 KB to each setup. Default: `x-wing`.
+	 */
+	keyExchange?: 'x-wing' | 'x-wing-frodokem-1344';
 	/** One initial session, growing on capacity pressure to this maximum. Default: four. */
 	maxConnections?: number;
 	/** Carries every request, evidence included. One that uses a proxy, such as Tor, sends them all through it. */

@@ -3,6 +3,10 @@ use crate::channel::{Kind, ServerSession};
 use serde::Deserialize;
 use std::cell::Cell;
 
+const CLIENT_SETUP_BYTES: usize = KeyExchange::XWing.client_setup_bytes();
+const SERVER_PREFIX_BYTES: usize = KeyExchange::XWing.server_prefix_bytes();
+const MAX_SERVER_SETUP_BYTES: usize = KeyExchange::XWing.max_server_setup_bytes();
+
 #[derive(Deserialize)]
 struct Fixture {
     #[serde(rename = "seed_hex")]
@@ -29,8 +33,10 @@ fn pending(vector: &Fixture) -> PendingSetup {
             <XWing as hpke::Kem>::PrivateKey::from_bytes(&hex::decode(&vector.seed).unwrap())
                 .unwrap(),
         ),
+        frodo: None,
         hello: hex::decode(&vector.hello).unwrap(),
         environment: Environment::Production,
+        exchange: KeyExchange::XWing,
     }
 }
 
@@ -72,7 +78,7 @@ fn setup_recipient_policy_matches_wycheproof_mlkem_encapsulation_keys() {
         for case in group["tests"].as_array().unwrap() {
             let public = hex::decode(case["ek"].as_str().unwrap()).unwrap();
             let hello = [
-                &original[..CLIENT_HEADER.len() + 1 + 32],
+                &original[..HEADER_BYTES + 1 + 32],
                 &public,
                 &original[CLIENT_SETUP_BYTES - 32..],
             ]
@@ -114,6 +120,8 @@ fn incompatible_setup_is_rejected_even_with_genuine_hardware_evidence() {
             .decode(fixture["e2ee"]["hello"].as_str().unwrap())
             .unwrap(),
         environment: Environment::Staging,
+        frodo: None,
+        exchange: KeyExchange::XWing,
     };
     let response = URL_SAFE_NO_PAD
         .decode(fixture["e2ee"]["response"].as_str().unwrap())
@@ -226,7 +234,7 @@ fn setup_checks_binding_possession_and_policy_before_session_release() {
     assert!(
         matches!(rejected, Err(SetupError::Verification(crate::Error::Node(message))) if message == "fixture policy rejection")
     );
-    let fresh = PendingSetup::new(Environment::Production).unwrap();
+    let fresh = PendingSetup::new(Environment::Production, KeyExchange::XWing).unwrap();
     assert_eq!(fresh.hello().len(), CLIENT_SETUP_BYTES);
     assert_ne!(fresh.hello(), pending(&vector).hello());
     assert!(fresh.inspect(&response).is_err());
@@ -286,4 +294,90 @@ fn evidence_recovery_keeps_setup_but_completion_never_reuses_its_secret() {
         setup.complete(&response, |_| Ok(())),
         Err(SetupError::Protocol(Error::Closed))
     ));
+}
+
+#[path = "../../../../../tests/support/evidence.rs"]
+mod evidence;
+
+// The server's real entry point answers a fresh hello; the evidence is synthetic.
+fn exchanged(exchange: KeyExchange) -> (PendingSetup, PreparedServerSetup, Vec<u8>) {
+    let pending = PendingSetup::new(Environment::Production, exchange).unwrap();
+    let boot = br#"{"fixture":"key exchange"}"#;
+    let prepared = prepare_server_setup(
+        Environment::Production,
+        pending.hello(),
+        600,
+        &Sha256::digest(boot).into(),
+    )
+    .unwrap();
+    let mut response = prepared.response_prefix.clone();
+    response.extend_from_slice(&evidence::framed(boot, &prepared.transcript));
+    (pending, prepared, response)
+}
+
+#[test]
+fn every_key_exchange_establishes_a_session_that_carries_a_request() {
+    for exchange in KeyExchange::ALL {
+        let (mut pending, mut prepared, response) = exchanged(exchange);
+        assert_eq!(pending.hello().len(), exchange.client_setup_bytes());
+        assert_eq!(
+            prepared.response_prefix.len(),
+            exchange.server_prefix_bytes() + 32
+        );
+        assert_eq!(exchange.name().parse(), Ok(exchange));
+        let mut client = pending.complete(&response, |_| Ok(())).unwrap();
+        let mut request = client.request().unwrap();
+        let mut start = request.seal(Kind::Metadata, b"metadata").unwrap();
+        let (_, _, metadata) = prepared
+            .session
+            .accept_start(request.number(), &mut start, 0)
+            .unwrap();
+        assert_eq!(metadata, b"metadata");
+    }
+}
+
+#[test]
+fn the_frodokem_secret_decides_the_session_keys() {
+    let sizes = FRODO.params();
+    assert_eq!(
+        (
+            sizes.encryption_key_length,
+            sizes.ciphertext_length,
+            sizes.shared_secret_length
+        ),
+        (FRODO_PUBLIC_KEY_BYTES, FRODO_CIPHERTEXT_BYTES, 32)
+    );
+    // Another private key decapsulates another secret under the same transcript, and X-Wing
+    // alone no longer confirms the exchange.
+    let (mut pending, _, response) = exchanged(KeyExchange::XWingFrodoKem1344);
+    pending.frodo = Some(Zeroizing::new(
+        FRODO.generate_keypair(&mut UnwrapErr(SysRng)).1,
+    ));
+    assert!(matches!(
+        pending.complete(&response, |_| Ok(())),
+        Err(SetupError::Protocol(Error::Authentication))
+    ));
+}
+
+#[test]
+fn a_message_of_one_key_exchange_is_refused_as_another() {
+    let (first, _, first_response) = exchanged(KeyExchange::XWing);
+    let (second, _, second_response) = exchanged(KeyExchange::XWingFrodoKem1344);
+    assert!(first.inspect(&second_response).is_err());
+    assert!(second.inspect(&first_response).is_err());
+    for (hello, other) in [(first.hello(), 2), (second.hello(), 1)] {
+        let mut renamed = hello.to_vec();
+        renamed[4] = other;
+        assert!(matches!(
+            prepare_server_setup(Environment::Production, &renamed, 600, &[0; 32]),
+            Err(Error::Record)
+        ));
+    }
+    // Without its FrodoKEM public key, the second hello is the first one under another number.
+    let mut stripped = second.hello()[..KeyExchange::XWing.client_setup_bytes()].to_vec();
+    stripped[4] = 1;
+    let prepared = prepare_server_setup(Environment::Production, &stripped, 600, &[0; 32]).unwrap();
+    let mut response = prepared.response_prefix.clone();
+    response.extend_from_slice(&evidence::framed(b"", &prepared.transcript));
+    assert!(second.inspect(&response).is_err());
 }

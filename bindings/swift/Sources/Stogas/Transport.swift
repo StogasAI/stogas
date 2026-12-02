@@ -4,6 +4,8 @@ import Foundation
 public struct TransportOptions: Encodable, Sendable {
     public var environment: String
     public var security: String
+    /// A key exchange of the security mode, when not its default.
+    public var keyExchange: String?
     public var maxConnections: UInt32
     public var baseURL: String?
     /// A `socks5h://` or `http://` proxy, such as Tor's `socks5h://127.0.0.1:9050`, for every
@@ -15,11 +17,12 @@ public struct TransportOptions: Encodable, Sendable {
     public var encryptionKeys: [String: String]
 
     public init(
-        environment: String = "prod", security: String = "tls", maxConnections: UInt32 = 4, baseURL: String? = nil,
-        proxy: String? = nil, onion: Bool = false, encryptionKeys: [String: String] = [:]
+        environment: String = "prod", security: String = "tls", keyExchange: String? = nil,
+        maxConnections: UInt32 = 4, baseURL: String? = nil, proxy: String? = nil, onion: Bool = false, encryptionKeys: [String: String] = [:]
     ) {
         self.environment = environment
         self.security = security
+        self.keyExchange = keyExchange
         self.maxConnections = maxConnections
         self.baseURL = baseURL
         self.proxy = proxy
@@ -29,6 +32,7 @@ public struct TransportOptions: Encodable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case environment, security, proxy, onion
+        case keyExchange = "key_exchange"
         case maxConnections = "max_connections"
         case baseURL = "base_url"
         case encryptionKeys = "encryption_keys"

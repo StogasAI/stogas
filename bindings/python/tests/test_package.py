@@ -124,6 +124,8 @@ class PackageTests(unittest.TestCase):
         for options in (
             {"environment": "unknown"},
             {"security": "both"},
+            {"key_exchange": "x-wing"},
+            {"security": "e2ee", "key_exchange": "kyber"},
             {"max_connections": 0},
             {"base_url": "http://api.example"},
             {"base_url": "https://key:secret@api.example"},
@@ -152,16 +154,24 @@ class PackageTests(unittest.TestCase):
                 Transport(**options)
 
     @unittest.skipUnless(os.environ.get("STOGAS_LIVE"), "set STOGAS_LIVE to staging or prod")
-    def test_live_gateway_rejects_an_invalid_key_through_each_security_mode(self):
+    def test_live_gateway_rejects_an_invalid_key_through_each_key_exchange(self):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         body = b'{"model":"stogas-status-monitor","messages":[{"role":"user","content":"ping"}]}'
         headers = {
             "Authorization": "Bearer stogas-status-monitor-uncredentialed",
             "Content-Type": "application/json",
         }
-        for security in ("tls", "e2ee"):
-            with self.subTest(security=security):
-                transport = Transport(environment=os.environ["STOGAS_LIVE"], security=security)
+        for security, key_exchange in (
+            ("tls", None),
+            ("e2ee", None),
+            ("e2ee", "x-wing-frodokem-1344"),
+        ):
+            with self.subTest(security=security, key_exchange=key_exchange):
+                transport = Transport(
+                    environment=os.environ["STOGAS_LIVE"],
+                    security=security,
+                    key_exchange=key_exchange,
+                )
                 try:
                     self.assertEqual(
                         urllib.parse.urlsplit(transport.base_url).hostname, "127.0.0.1"

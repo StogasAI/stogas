@@ -753,7 +753,7 @@ async fn warm_rejection_preserves_cause_and_old_requests_without_reusing_stale_e
 #[tokio::test]
 async fn encrypted_setup_bounds_delivery_and_never_recovers_invalid_protocol_data() {
     use crate::encrypted_setup::{self, CONTENT_TYPE, Error};
-    use stogas_core::channel::setup::{CLIENT_SETUP_BYTES, MAX_SERVER_SETUP_BYTES};
+    use stogas_core::channel::setup::KeyExchange::XWing;
 
     let (root, document) = fixture();
     let origins = Server::new([
@@ -774,10 +774,10 @@ async fn encrypted_setup_bounds_delivery_and_never_recovers_invalid_protocol_dat
                 assert!(!request.headers().contains_key("authorization"));
                 assert!(!request.headers().contains_key("stogas-node-id"));
                 assert_eq!(request.headers()["content-type"], CONTENT_TYPE);
-                let hello = to_bytes(request.into_body(), CLIENT_SETUP_BYTES)
+                let hello = to_bytes(request.into_body(), XWing.client_setup_bytes())
                     .await
                     .unwrap();
-                assert_eq!(hello.len(), CLIENT_SETUP_BYTES);
+                assert_eq!(hello.len(), XWing.client_setup_bytes());
                 assert_eq!(&hello[..6], b"STGS\x01\x01");
                 let mut response = Response::builder().header("content-type", CONTENT_TYPE);
                 let body = match case.as_str() {
@@ -789,9 +789,12 @@ async fn encrypted_setup_bounds_delivery_and_never_recovers_invalid_protocol_dat
                         response = Response::builder().header("content-type", "text/html");
                         Body::from("an edge error")
                     }
-                    "length" => Body::from(vec![0; MAX_SERVER_SETUP_BYTES + 1]),
+                    "length" => Body::from(vec![0; XWing.max_server_setup_bytes() + 1]),
                     "chunked" => Body::from_stream(stream::iter([
-                        Ok::<_, std::io::Error>(Bytes::from(vec![0; MAX_SERVER_SETUP_BYTES])),
+                        Ok::<_, std::io::Error>(Bytes::from(vec![
+                            0;
+                            XWing.max_server_setup_bytes()
+                        ])),
                         Ok(Bytes::from_static(b"x")),
                     ])),
                     "malformed" => Body::from("invalid setup"),
@@ -808,20 +811,17 @@ async fn encrypted_setup_bounds_delivery_and_never_recovers_invalid_protocol_dat
     let address = listener.local_addr().unwrap();
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let http = evidence.client.clone();
+    let connect = |case: &str, deadline| {
+        let url = Url::parse(&format!("http://{address}/{case}")).unwrap();
+        encrypted_setup::connect(&evidence, &http, url, Environment::Staging, XWing, deadline)
+    };
     for case in ["status", "type", "length", "chunked", "malformed", "stall"] {
         let limit = if case == "stall" {
             Duration::from_millis(100)
         } else {
             Duration::from_secs(5)
         };
-        let result = encrypted_setup::connect(
-            &evidence,
-            &http,
-            Url::parse(&format!("http://{address}/{case}")).unwrap(),
-            Environment::Staging,
-            Instant::now() + limit,
-        )
-        .await;
+        let result = connect(case, Instant::now() + limit).await;
         match case {
             "malformed" => assert!(matches!(result, Err(Error::Setup(_)))),
             // The same absolute deadline also bounds setup-key generation. On
@@ -844,14 +844,7 @@ async fn encrypted_setup_bounds_delivery_and_never_recovers_invalid_protocol_dat
         1,
         "bad protocol data must not fetch evidence"
     );
-    let result = encrypted_setup::connect(
-        &evidence,
-        &http,
-        Url::parse(&format!("http://{address}/malformed")).unwrap(),
-        Environment::Staging,
-        Instant::now(),
-    )
-    .await;
+    let result = connect("malformed", Instant::now()).await;
     assert!(matches!(result, Err(Error::Deadline)));
     assert_eq!(calls.load(Ordering::SeqCst), calls_before_expired_setup);
     task.abort();

@@ -25,7 +25,7 @@ public final class Transport implements AutoCloseable {
 
     public Transport() { this(Collections.emptyMap()); }
 
-    /** Options use the native names: environment, security, max_connections, base_url, proxy, onion and encryption_keys. */
+    /** Options use the native names: environment, security, key_exchange, max_connections, base_url, proxy, onion and encryption_keys. */
     public Transport(Map<String, ?> options) {
         Api api = Loaded.API;
         if (api.stogas_abi_version() != 1) throw new IllegalStateException("Unsupported Stogas native ABI.");

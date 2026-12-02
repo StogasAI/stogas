@@ -1384,6 +1384,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "frodo-kem"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b0e5e1969f9d7cbfb3a2ce3c7e76a42f1b145a14f686160bc6210a494450591"
+dependencies = [
+ "aes",
+ "rand_core 0.10.1",
+ "serdect",
+ "sha3 0.11.0",
+ "subtle",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "fs_extra"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4011,6 +4026,7 @@ dependencies = [
  "const-oid 0.10.3",
  "der 0.8.3",
  "ed25519-dalek",
+ "frodo-kem",
  "getrandom 0.4.3",
  "ghash",
  "hex",

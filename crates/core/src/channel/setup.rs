@@ -10,24 +10,130 @@ use crate::{
     authority::Environment,
     kem::XWing,
 };
+use frodo_kem::Algorithm;
+use getrandom::SysRng;
 use hpke::{
-    Deserializable as _, Kem as _, OpModeR, OpModeS, Serializable as _, aead::ExportOnlyAead,
-    kdf::HkdfSha256, setup_receiver, setup_sender,
+    Deserializable as _, Kem as _, OpModeR, OpModeS, PskBundle, Serializable as _,
+    aead::ExportOnlyAead, kdf::HkdfSha256, rand_core::UnwrapErr, setup_receiver, setup_sender,
 };
 use sha2::{Digest as _, Sha256};
+use std::str::FromStr;
 use subtle::ConstantTimeEq as _;
 use thiserror::Error as ThisError;
 use zeroize::Zeroizing;
 
-const CLIENT_HEADER: &[u8] = b"STGS\x01\x01";
-const SERVER_HEADER: &[u8] = b"STGS\x01\x02";
-pub const CLIENT_SETUP_BYTES: usize = CLIENT_HEADER.len() + 1 + 32 + 1216;
-const SERVER_PREFIX_BYTES: usize = SERVER_HEADER.len() + 32 + 4 + 1120 + PUBLIC_KEY_BYTES;
-pub const MAX_SERVER_SETUP_BYTES: usize = SERVER_PREFIX_BYTES + 32 + 4 + MAX_EVIDENCE_BYTES;
+const HEADER_BYTES: usize = 6;
+const CLIENT_MESSAGE: u8 = 1;
+const SERVER_MESSAGE: u8 = 2;
+const XWING_PUBLIC_KEY_BYTES: usize = 1216;
+const XWING_ENCAPSULATION_BYTES: usize = 1120;
+// Every hello starts with the header, environment, challenge and X-Wing public key. Every server
+// prefix starts with the header, session ID, idle seconds, X-Wing encapsulation and ratchet key.
+// A key exchange that adds a second exchange appends its public key and ciphertext to them.
+const HELLO_BYTES: usize = HEADER_BYTES + 1 + 32 + XWING_PUBLIC_KEY_BYTES;
+const PREFIX_BYTES: usize = HEADER_BYTES + 32 + 4 + XWING_ENCAPSULATION_BYTES + PUBLIC_KEY_BYTES;
+const FRODO: Algorithm = Algorithm::FrodoKem1344Aes;
+const FRODO_PUBLIC_KEY_BYTES: usize = 21_520;
+const FRODO_CIPHERTEXT_BYTES: usize = 21_696;
+const PSK_ID_DOMAIN: &[u8] = b"stogas.e2ee.psk.v1\0";
 const INFO_DOMAIN: &[u8] = b"stogas.e2ee.setup.v1\0";
 const TRANSCRIPT_DOMAIN: &[u8] = b"stogas.e2ee.transcript.v1\0";
 const ROOT_DOMAIN: &[u8] = b"stogas.e2ee.root.v1\0";
 const CONFIRMATION_DOMAIN: &[u8] = b"stogas.e2ee.confirmation.v1\0";
+
+/// The key exchange of a session's setup.
+///
+/// Its number is the version byte in the header of both setup messages, so a message names its
+/// whole cryptographic profile and has that profile's exact size. The client chooses, and the
+/// transcript that every session key derives from holds the choice, so nobody between the two
+/// ends can change it. Add a key exchange as a new number and remove one by refusing its number.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum KeyExchange {
+    /// X-Wing (X25519 with ML-KEM-768) in HPKE's base mode.
+    #[default]
+    XWing,
+    /// X-Wing in HPKE's pre-shared key mode (RFC 9180, section 5.1.2), keyed with the secret of
+    /// a FrodoKEM-1344-AES exchange in the same two messages. A recorded session stays private
+    /// while ML-KEM or `FrodoKEM` holds.
+    XWingFrodoKem1344,
+}
+
+impl KeyExchange {
+    pub const ALL: [Self; 2] = [Self::XWing, Self::XWingFrodoKem1344];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::XWing => "x-wing",
+            Self::XWingFrodoKem1344 => "x-wing-frodokem-1344",
+        }
+    }
+
+    const fn frodo(self) -> bool {
+        matches!(self, Self::XWingFrodoKem1344)
+    }
+
+    const fn header(self, message: u8) -> [u8; HEADER_BYTES] {
+        let version = match self {
+            Self::XWing => 1,
+            Self::XWingFrodoKem1344 => 2,
+        };
+        [b'S', b'T', b'G', b'S', version, message]
+    }
+
+    #[must_use]
+    pub const fn client_setup_bytes(self) -> usize {
+        HELLO_BYTES
+            + if self.frodo() {
+                FRODO_PUBLIC_KEY_BYTES
+            } else {
+                0
+            }
+    }
+
+    const fn server_prefix_bytes(self) -> usize {
+        PREFIX_BYTES
+            + if self.frodo() {
+                FRODO_CIPHERTEXT_BYTES
+            } else {
+                0
+            }
+    }
+
+    #[must_use]
+    pub const fn max_server_setup_bytes(self) -> usize {
+        self.server_prefix_bytes() + 32 + 4 + MAX_EVIDENCE_BYTES
+    }
+
+    /// The key exchange that a hello names, when the hello has that exchange's size.
+    #[must_use]
+    pub fn of_hello(hello: &[u8]) -> Option<Self> {
+        Self::ALL.into_iter().find(|exchange| {
+            hello.len() == exchange.client_setup_bytes()
+                && hello[..HEADER_BYTES] == exchange.header(CLIENT_MESSAGE)
+        })
+    }
+}
+
+impl FromStr for KeyExchange {
+    type Err = ();
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|exchange| exchange.name() == name)
+            .ok_or(())
+    }
+}
+
+/// Names the pre-shared key by the ciphertext that carries it, so HPKE's key schedule holds the
+/// whole `FrodoKEM` exchange: the hello in `info` holds its public key.
+fn psk_id(ciphertext: &[u8]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(PSK_ID_DOMAIN);
+    hash.update(ciphertext);
+    hash.finalize().into()
+}
 
 /// A locally prepared exchange with one opaque secret owner.
 ///
@@ -53,40 +159,63 @@ pub fn prepare_server_setup(
     idle_seconds: u32,
     boot_hash: &[u8; 32],
 ) -> Result<PreparedServerSetup, Error> {
-    if hello.len() != CLIENT_SETUP_BYTES
-        || &hello[..CLIENT_HEADER.len()] != CLIENT_HEADER
-        || hello[CLIENT_HEADER.len()] != crate::attestation::environment_byte(environment)
-        || idle_seconds == 0
+    let exchange = KeyExchange::of_hello(hello).ok_or(Error::Record)?;
+    if hello[HEADER_BYTES] != crate::attestation::environment_byte(environment) || idle_seconds == 0
     {
         return Err(Error::Record);
     }
     // Preserve the server's contributory-X25519 policy. X-Wing permits either
     // RFC 7748 behavior, and its encapsulator does not expose the DH result.
     // A fixed public scalar validates low-order inputs without creating secrets.
-    let classical = hello[CLIENT_SETUP_BYTES - 32..]
+    let classical = hello[HELLO_BYTES - 32..HELLO_BYTES]
         .try_into()
         .map_err(|_| Error::Record)?;
     if libcrux_curve25519::ecdh(&mut [0; 32], classical, &[0; 32]).is_err() {
         return Err(Error::Record);
     }
     let public_key =
-        <XWing as hpke::Kem>::PublicKey::from_bytes(&hello[CLIENT_HEADER.len() + 1 + 32..])
+        <XWing as hpke::Kem>::PublicKey::from_bytes(&hello[HEADER_BYTES + 1 + 32..HELLO_BYTES])
             .map_err(|_| Error::Record)?;
+    // FrodoKEM runs first, because its secret keys HPKE's schedule.
+    let frodo = if exchange.frodo() {
+        let key = FRODO
+            .encryption_key_from_bytes(&hello[HELLO_BYTES..])
+            .map_err(|_| Error::Record)?;
+        let (ciphertext, secret) = FRODO
+            .encapsulate_with_rng(&key, &mut UnwrapErr(SysRng))
+            .map_err(|_| Error::Crypto)?;
+        // frodo-kem 0.1.0 marks its secrets as erased on drop but never erases them.
+        Some((ciphertext, Zeroizing::new(secret)))
+    } else {
+        None
+    };
+    let psk_id = frodo
+        .as_ref()
+        .map(|(ciphertext, _)| psk_id(ciphertext.value()));
+    let mode = match (&frodo, &psk_id) {
+        (Some((_, secret)), Some(id)) => {
+            OpModeS::Psk(PskBundle::new(secret.value(), id).map_err(|_| Error::Crypto)?)
+        }
+        _ => OpModeS::Base,
+    };
     // Info can bind only the client hello: including enc would be circular.
     // Both exports and the quote also bind the complete server prefix.
     let info = [INFO_DOMAIN, &Sha256::digest(hello)].concat();
     let (enc, sender) =
-        setup_sender::<ExportOnlyAead, HkdfSha256, XWing>(&OpModeS::Base, &public_key, &info)
+        setup_sender::<ExportOnlyAead, HkdfSha256, XWing>(&mode, &public_key, &info)
             .map_err(|_| Error::Crypto)?;
     let mut session_id = [0; 32];
     getrandom::fill(&mut session_id).map_err(|_| Error::Crypto)?;
     let initial = InitialKey::generate()?;
-    let mut response_prefix = Vec::with_capacity(SERVER_PREFIX_BYTES + 32);
-    response_prefix.extend_from_slice(SERVER_HEADER);
+    let mut response_prefix = Vec::with_capacity(exchange.server_prefix_bytes() + 32);
+    response_prefix.extend_from_slice(&exchange.header(SERVER_MESSAGE));
     response_prefix.extend_from_slice(&session_id);
     response_prefix.extend_from_slice(&idle_seconds.to_be_bytes());
     response_prefix.extend_from_slice(&enc.to_bytes());
     response_prefix.extend_from_slice(initial.public_key());
+    if let Some((ciphertext, _)) = &frodo {
+        response_prefix.extend_from_slice(ciphertext.value());
+    }
     let transcript = transcript_hash(hello, &response_prefix, boot_hash);
     let mut root = Zeroizing::new([0; 32]);
     sender
@@ -135,14 +264,16 @@ pub enum SetupError {
 /// private key; failed evidence appraisal may recover without sending another hello.
 pub struct PendingSetup {
     private_key: Option<<XWing as hpke::Kem>::PrivateKey>,
+    frodo: Option<Zeroizing<frodo_kem::DecryptionKey>>,
     hello: Vec<u8>,
     environment: Environment,
+    exchange: KeyExchange,
 }
 
 impl PendingSetup {
     /// # Errors
     /// Returns Crypto if the platform's secure random generator fails.
-    pub fn new(environment: Environment) -> Result<Self, SetupError> {
+    pub fn new(environment: Environment, exchange: KeyExchange) -> Result<Self, SetupError> {
         let mut seed = Zeroizing::new([0_u8; 32]);
         getrandom::fill(seed.as_mut()).map_err(|_| Error::Crypto)?;
         let private_key = <XWing as hpke::Kem>::PrivateKey::from_bytes(seed.as_ref())
@@ -150,15 +281,22 @@ impl PendingSetup {
         let public_key = XWing::sk_to_pk(&private_key);
         let mut challenge = [0_u8; 32];
         getrandom::fill(&mut challenge).map_err(|_| Error::Crypto)?;
-        let mut hello = Vec::with_capacity(CLIENT_SETUP_BYTES);
-        hello.extend_from_slice(CLIENT_HEADER);
+        let mut hello = Vec::with_capacity(exchange.client_setup_bytes());
+        hello.extend_from_slice(&exchange.header(CLIENT_MESSAGE));
         hello.push(crate::attestation::environment_byte(environment));
         hello.extend_from_slice(&challenge);
         hello.extend_from_slice(&public_key.to_bytes());
+        let frodo = exchange.frodo().then(|| {
+            let (public, private) = FRODO.generate_keypair(&mut UnwrapErr(SysRng));
+            hello.extend_from_slice(public.value());
+            Zeroizing::new(private)
+        });
         Ok(Self {
             private_key: Some(private_key),
+            frodo,
             hello,
             environment,
+            exchange,
         })
     }
 
@@ -176,7 +314,7 @@ impl PendingSetup {
         if self.private_key.is_none() {
             return Err(Error::Closed.into());
         }
-        let parsed = SetupEvidence::parse(response)?;
+        let parsed = SetupEvidence::parse(response, self.exchange)?;
         let transcript = self.transcript(&parsed);
         parsed.evidence.proof.verify(
             &Binding::E2eeSession {
@@ -260,13 +398,30 @@ impl PendingSetup {
         let enc =
             <XWing as hpke::Kem>::EncappedKey::from_bytes(parsed.enc).map_err(|_| Error::Crypto)?;
         let private_key = self.private_key.take().ok_or(Error::Closed)?;
-        let recipient = setup_receiver::<ExportOnlyAead, HkdfSha256, XWing>(
-            &OpModeR::Base,
-            &private_key,
-            &enc,
-            &info,
-        )
-        .map_err(|_| Error::Crypto)?;
+        // A changed ciphertext yields another secret, which the confirmation below refuses.
+        let frodo = match (self.frodo.take(), parsed.frodo) {
+            (Some(key), Some(ciphertext)) => {
+                let ciphertext = FRODO
+                    .ciphertext_from_bytes(ciphertext)
+                    .map_err(|_| Error::Record)?;
+                let (secret, message) = FRODO
+                    .decapsulate(&key, &ciphertext)
+                    .map_err(|_| Error::Crypto)?;
+                drop(Zeroizing::new(message));
+                Some(Zeroizing::new(secret))
+            }
+            _ => None,
+        };
+        let psk_id = parsed.frodo.map(psk_id);
+        let mode = match (&frodo, &psk_id) {
+            (Some(secret), Some(id)) => {
+                OpModeR::Psk(PskBundle::new(secret.value(), id).map_err(|_| Error::Crypto)?)
+            }
+            _ => OpModeR::Base,
+        };
+        let recipient =
+            setup_receiver::<ExportOnlyAead, HkdfSha256, XWing>(&mode, &private_key, &enc, &info)
+                .map_err(|_| Error::Crypto)?;
         let transcript = self.transcript(parsed);
         let mut confirmation = Zeroizing::new([0_u8; 32]);
         let context = [CONFIRMATION_DOMAIN, &transcript].concat();
@@ -303,6 +458,7 @@ impl PendingSetup {
 pub struct SetupEvidence<'a> {
     prefix: &'a [u8],
     enc: &'a [u8],
+    frodo: Option<&'a [u8]>,
     confirmation: &'a [u8],
     ratchet_key: &'a [u8; PUBLIC_KEY_BYTES],
     pub session_id: [u8; 32],
@@ -311,14 +467,15 @@ pub struct SetupEvidence<'a> {
 }
 
 impl<'a> SetupEvidence<'a> {
-    fn parse(response: &'a [u8]) -> Result<Self, SetupError> {
-        if response.len() < SERVER_PREFIX_BYTES + 36
-            || response.len() > MAX_SERVER_SETUP_BYTES
-            || &response[..SERVER_HEADER.len()] != SERVER_HEADER
+    fn parse(response: &'a [u8], exchange: KeyExchange) -> Result<Self, SetupError> {
+        let prefix = exchange.server_prefix_bytes();
+        if response.len() < prefix + 36
+            || response.len() > exchange.max_server_setup_bytes()
+            || response[..HEADER_BYTES] != exchange.header(SERVER_MESSAGE)
         {
             return Err(Error::Record.into());
         }
-        let start = SERVER_HEADER.len();
+        let start = HEADER_BYTES;
         let session_id = response[start..start + 32]
             .try_into()
             .map_err(|_| Error::Record)?;
@@ -331,21 +488,22 @@ impl<'a> SetupEvidence<'a> {
             return Err(Error::Record.into());
         }
         let length = u32::from_be_bytes(
-            response[SERVER_PREFIX_BYTES + 32..SERVER_PREFIX_BYTES + 36]
+            response[prefix + 32..prefix + 36]
                 .try_into()
                 .map_err(|_| Error::Record)?,
         ) as usize;
-        let payload = &response[SERVER_PREFIX_BYTES + 36..];
+        let payload = &response[prefix + 36..];
         if length != payload.len() {
             return Err(Error::Record.into());
         }
         Ok(Self {
-            prefix: &response[..SERVER_PREFIX_BYTES],
-            enc: &response[start + 36..SERVER_PREFIX_BYTES - PUBLIC_KEY_BYTES],
-            ratchet_key: response[SERVER_PREFIX_BYTES - PUBLIC_KEY_BYTES..SERVER_PREFIX_BYTES]
+            prefix: &response[..prefix],
+            enc: &response[start + 36..PREFIX_BYTES - PUBLIC_KEY_BYTES],
+            frodo: exchange.frodo().then(|| &response[PREFIX_BYTES..prefix]),
+            ratchet_key: response[PREFIX_BYTES - PUBLIC_KEY_BYTES..PREFIX_BYTES]
                 .try_into()
                 .map_err(|_| Error::Record)?,
-            confirmation: &response[SERVER_PREFIX_BYTES..SERVER_PREFIX_BYTES + 32],
+            confirmation: &response[prefix..prefix + 32],
             session_id,
             idle_seconds,
             evidence: SessionEvidence::from_bytes(payload)?,

@@ -27,6 +27,7 @@ async function fixture(inference, maxRetries = 0) {
 		},
 		EncryptedSetup: class {
 			hello = new Uint8Array([99]);
+			maxResponseBytes = 1024;
 			complete() {
 				return {
 					node_id: 'example-node',

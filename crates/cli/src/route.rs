@@ -69,6 +69,7 @@ impl Route {
         TransportOptions {
             environment: Environment::Production,
             security: SecurityMode::Tls,
+            key_exchange: None,
             base_url: None,
             max_connections: 1,
             proxy: self.proxy.clone(),

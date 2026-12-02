@@ -27,11 +27,13 @@ var ErrTransportClosed = errors.New("stogas transport is closed")
 // socks5h:// or http:// proxy for every connection, such as Tor's socks5h://127.0.0.1:9050,
 // with an optional username:password@; Onion reaches the environment at the onion address
 // that its verified evidence names, through Proxy, and leaves through the proxy's exit while
-// the evidence names none. EncryptionKeys holds organization keys by registered label, which
+// the evidence names none. KeyExchange names a key exchange of the security mode, when not
+// its default. EncryptionKeys holds organization keys by registered label, which
 // go as encryption_keys with each request that sends none.
 type TransportOptions struct {
 	Environment    string            `json:"environment,omitempty"`
 	Security       string            `json:"security,omitempty"`
+	KeyExchange    string            `json:"key_exchange,omitempty"`
 	MaxConnections uint64            `json:"max_connections,omitempty"`
 	BaseURL        string            `json:"base_url,omitempty"`
 	Proxy          string            `json:"proxy,omitempty"`

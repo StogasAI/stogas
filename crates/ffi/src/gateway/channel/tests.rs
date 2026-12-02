@@ -3,7 +3,10 @@ use crate::gateway::stogas_buffer_free;
 use sha2::{Digest as _, Sha256};
 use stogas_core::{
     authority::Environment,
-    channel::{ClientSession, setup::PendingSetup},
+    channel::{
+        ClientSession,
+        setup::{KeyExchange, PendingSetup},
+    },
 };
 
 #[path = "../../../../../tests/support/evidence.rs"]
@@ -15,8 +18,8 @@ fn bytes(value: &serde_json::Value, field: &str) -> Vec<u8> {
 
 // The production setup entry point establishes every session; the Rust client
 // accepts synthetic evidence only because these tests appraise no hardware.
-fn established() -> (ClientSession, *mut StogasChannelSession) {
-    let mut pending = PendingSetup::new(Environment::Production).unwrap();
+fn established(exchange: KeyExchange) -> (ClientSession, *mut StogasChannelSession) {
+    let mut pending = PendingSetup::new(Environment::Production, exchange).unwrap();
     let boot = br#"{"fixture":"C ABI setup"}"#;
     let boot_hash: [u8; 32] = Sha256::digest(boot).into();
     let mut session = ptr::null_mut();
@@ -119,7 +122,8 @@ fn setup_abi_rejects_bad_inputs_without_publishing_owners() {
     reason = "One ABI ownership lifecycle, including failure, replay and child handles outliving their session"
 )]
 fn binary_abi_authentication_ownership_and_fail_closed_boundaries() {
-    let (mut client, session) = established();
+    // The other test's sessions use X-Wing alone, so both key exchanges cross this boundary.
+    let (mut client, session) = established(KeyExchange::XWingFrodoKem1344);
     let mut request = client.request().unwrap();
     let start = request.seal(Kind::Metadata, b"credentials").unwrap();
     // SAFETY: every pointer below refers to live owned storage, outputs are
@@ -247,7 +251,7 @@ fn binary_abi_authentication_ownership_and_fail_closed_boundaries() {
 fn invalid_binary_arguments_close_record_owners_and_panics_have_a_distinct_status() {
     assert_eq!(status(|| panic!("contained boundary panic")), 255);
     for kind in [0, 5, 255] {
-        let (mut client, session) = established();
+        let (mut client, session) = established(KeyExchange::XWing);
         let mut start = client
             .request()
             .unwrap()
