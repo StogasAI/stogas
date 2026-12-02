@@ -659,8 +659,7 @@ fn describe(payment: &Payment) -> (String, Next) {
             Next::Stop,
         ),
         "review" if card.is_some() && payment.status == "pending" => (
-            "We're reviewing this payment before we charge your card. This can take up to 7 days."
-                .to_owned(),
+            "We're reviewing this payment. Your card won't be charged.".to_owned(),
             Next::Stop,
         ),
         "review" => (
@@ -1008,12 +1007,12 @@ mod tests {
                 "Paid $26.62 by card. Added $25.00 in credit.",
                 Next::Done,
             ),
-            // A review before the charge can take 7 days, so the wait ends.
+            // A card payment in review is never charged, so the wait ends.
             (
                 "review",
                 "pending",
                 Value::Null,
-                "We're reviewing this payment before we charge your card. This can take up to 7 days.",
+                "We're reviewing this payment. Your card won't be charged.",
                 Next::Stop,
             ),
             (
