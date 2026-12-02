@@ -8,6 +8,9 @@ use aes_gcm::{
     Aes256Gcm,
     aead::{AeadInOut as _, KeyInit as _},
 };
+use frodo_kem::Algorithm::FrodoKem1344Aes as FRODO;
+use getrandom::SysRng;
+use hpke::rand_core::UnwrapErr;
 use libcrux_ml_kem::mlkem768 as kem;
 use std::hint::black_box;
 
@@ -38,7 +41,7 @@ fn main() {
     );
     let case = std::env::args()
         .nth(1)
-        .expect("aes|hkdf|records|mlkem|xwing|x25519|control");
+        .expect("aes|hkdf|records|mlkem|frodokem|xwing|x25519|control");
     match case.as_str() {
         "aes" => {
             let mut key = [42; 32];
@@ -92,6 +95,37 @@ fn main() {
                 black_box(output);
             }
             public(&mut key[..2400]);
+        }
+        "frodokem" => {
+            // The client of `x-wing-frodokem-1344` decapsulates. The key is the rejection
+            // secret, the public key, the secret matrix and the public key's hash; only the
+            // two secret parts are tainted.
+            let (public_key, private_key) = FRODO.generate_keypair(&mut UnwrapErr(SysRng));
+            let (ciphertext, expected) = FRODO
+                .encapsulate_with_rng(&public_key, &mut UnwrapErr(SysRng))
+                .unwrap();
+            let mut bytes = private_key.value().to_vec();
+            let matrix = 32 + public_key.value().len();
+            secret(&mut bytes[..32]);
+            secret(&mut bytes[matrix..matrix + 21_504]);
+            let key = FRODO.decryption_key_from_bytes(&bytes).unwrap();
+            let (actual, mut message) = FRODO.decapsulate(&key, &ciphertext).unwrap();
+            let mut actual = actual.value().to_vec();
+            public(&mut actual);
+            public(&mut message);
+            assert_eq!(actual, expected.value());
+            // A changed ciphertext takes the implicit rejection path.
+            for index in [0, 21_503, 21_695] {
+                let mut changed = ciphertext.value().to_vec();
+                changed[index] ^= 1;
+                let changed = FRODO.ciphertext_from_bytes(&changed).unwrap();
+                let (rejected, mut message) = FRODO.decapsulate(&key, &changed).unwrap();
+                let mut rejected = rejected.value().to_vec();
+                public(&mut rejected);
+                public(&mut message);
+                black_box(rejected);
+            }
+            public(&mut bytes);
         }
         "control" => {
             let mut key = [1; 32];

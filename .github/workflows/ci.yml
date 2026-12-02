@@ -254,7 +254,7 @@ jobs:
             if [ "$backend" = soft ]; then export RUSTFLAGS='--cfg aes_backend="soft"'; fi
             cargo build --locked --release --manifest-path tests/security/probe/Cargo.toml
             probe=tests/security/probe/target/release/stogas-constant-time-probe
-            for primitive in aes hkdf records mlkem xwing x25519; do
+            for primitive in aes hkdf records mlkem frodokem xwing x25519; do
               valgrind --tool=memcheck --error-exitcode=99 --track-origins=yes --leak-check=no "$probe" "$primitive"
             done
             # The control branches on a secret, so the probe must report it.

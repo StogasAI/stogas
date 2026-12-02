@@ -12,7 +12,8 @@ use stogas_core::{
 
 fuzz_target!(|data: &[u8]| {
     static SETUP: OnceLock<PendingSetup> = OnceLock::new();
-    let setup = SETUP.get_or_init(|| PendingSetup::new(Environment::Staging, KeyExchange::XWing).unwrap());
+    let setup =
+        SETUP.get_or_init(|| PendingSetup::new(Environment::Staging, KeyExchange::XWing).unwrap());
     let _ = setup.inspect(data);
     let _ = prepare_server_setup(Environment::Staging, data, 600, &[0; 32]);
     let _ = record_size(data);
