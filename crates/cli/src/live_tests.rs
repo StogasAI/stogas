@@ -30,7 +30,9 @@ async fn signs_up_tops_up_and_signs_out() {
             .is_some_and(|left| left <= 7 * 86_400)
     );
     let dashboard = Dashboard::new(&origin, Some(token.clone()), Network::direct()).unwrap();
-    let base = "/api/funding";
+    // Sign-up creates an organization in which the account is the only member.
+    let organization = account::default_organization(&dashboard).await.unwrap();
+    let base = &format!("/api/{organization}/funding");
 
     // A new account has no billing location, so this asks for one first.
     topup::wallet(&dashboard, base, "BTC".into(), "5")
@@ -121,10 +123,10 @@ impl PolicyApi for Overtaken<'_> {
     }
 }
 
-/// `stogas policy edit organization` on the personal organization: a save, a save that someone
+/// `stogas policy edit organization` on the first organization: a save, a save that someone
 /// else's overtook, and a policy that the dashboard refuses until it is fixed.
 async fn edits_the_organization_policy(dashboard: &Dashboard) {
-    let organization = account::personal_organization(dashboard).await.unwrap();
+    let organization = account::default_organization(dashboard).await.unwrap();
     let remote = || policy::Remote::new(dashboard, &organization, "organization", &organization);
     let initial = remote().read().await.unwrap().revision;
 
@@ -197,7 +199,7 @@ async fn checks_an_encrypted_credential(dashboard: &Dashboard) {
     use stogas::{Environment, SecurityMode, TransportOptions};
 
     const REFUSED: &str = "OpenAI did not accept this API key or configuration";
-    let organization = account::personal_organization(dashboard).await.unwrap();
+    let organization = account::default_organization(dashboard).await.unwrap();
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random).unwrap();
     let directory = std::env::temp_dir().join(format!("stogas-live-byok-{}", hex::encode(random)));
@@ -287,7 +289,7 @@ async fn checks_plugin_settings_before_encrypting_them(dashboard: &Dashboard) {
     use crate::policy_check::{self, Verified};
     use stogas::{Environment, SecurityMode, TransportOptions};
 
-    let organization = account::personal_organization(dashboard).await.unwrap();
+    let organization = account::default_organization(dashboard).await.unwrap();
     for security in [SecurityMode::Tls, SecurityMode::E2ee] {
         let gateway = Verified(TransportOptions {
             environment: Environment::Staging,
@@ -327,7 +329,7 @@ async fn edits_a_policy_with_an_organization_key(dashboard: &Dashboard) {
     use crate::{customer_encryption, policy::Opening, policy_check::Verified};
     use stogas::{Environment, SecurityMode, TransportOptions};
 
-    let organization = account::personal_organization(dashboard).await.unwrap();
+    let organization = account::default_organization(dashboard).await.unwrap();
     let key = customer_encryption::generate().unwrap();
     let registration = format!("/api/{organization}/encryption-keys/{}", key.id);
     let _: Value = dashboard

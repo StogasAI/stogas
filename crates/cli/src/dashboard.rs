@@ -316,7 +316,7 @@ mod tests {
         );
         assert_eq!(
             dashboard
-                .url("/api/funding/payments?limit=10")
+                .url("/api/0192f3a4-5b6c-7d8e-9f01-23456789abcd/funding/payments?limit=10")
                 .unwrap()
                 .query(),
             Some("limit=10")

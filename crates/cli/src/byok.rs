@@ -38,7 +38,7 @@ pub struct CheckArgs {
     /// The credentials' IDs, which Copy ID in a credential's menu on the dashboard copies.
     #[arg(required = true, value_parser = parse_id)]
     credentials: Vec<String>,
-    /// The organization that holds the credentials. Without it, your personal organization.
+    /// The organization that holds the credentials. Without it, the first organization you joined.
     #[arg(long, value_parser = parse_organization)]
     organization: Option<String>,
     /// The file with the key that encrypted the credentials, as `stogas encryption-key` wrote it.
@@ -274,7 +274,7 @@ pub async fn run(args: CheckArgs, network: &Network, gateway: TransportOptions) 
     let named = args.organization.is_some();
     let organization = match args.organization {
         Some(organization) => organization,
-        None => account::personal_organization(&dashboard).await?,
+        None => account::default_organization(&dashboard).await?,
     };
     let keys = Keys::new(
         args.key_file

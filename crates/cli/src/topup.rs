@@ -2,7 +2,7 @@
 //! the payment's progress.
 
 use crate::{
-    account::{read_line, signed_in},
+    account::{default_organization, read_line, signed_in},
     dashboard::{ApiError, Dashboard, printable},
 };
 use anyhow::{Context as _, Result, bail};
@@ -33,7 +33,7 @@ pub struct Args {
     /// The token's network, such as ETH or TRX, when it has several.
     #[arg(long)]
     network: Option<String>,
-    /// A team organization's ID; without it, your personal organization.
+    /// The organization's ID; without it, the first organization you joined.
     #[arg(long, value_parser = parse_organization)]
     organization: Option<String>,
 }
@@ -109,10 +109,11 @@ pub async fn run(args: Args, network: &Network, onion: bool) -> Result<()> {
     let card = currency == "CARD";
     one_network(&currency, args.network.as_deref())?;
     let dashboard = signed_in(network).await?;
-    let base = args.organization.map_or_else(
-        || "/api/funding".to_owned(),
-        |organization| format!("/api/{organization}/funding"),
-    );
+    let organization = match args.organization {
+        Some(organization) => organization,
+        None => default_organization(&dashboard).await?,
+    };
+    let base = format!("/api/{organization}/funding");
     // Payments listed now belong to earlier top-ups.
     let earlier: HashSet<String> = payments(&dashboard, &base)
         .await?

@@ -28,26 +28,22 @@ pub async fn signed_in(network: &Network) -> Result<Dashboard> {
     Dashboard::new(ORIGIN, Some(token), network.clone())
 }
 
-/// Your personal organization, which the organization list names first.
-pub async fn personal_organization(dashboard: &Dashboard) -> Result<String> {
+/// The first organization you joined that the access token covers, which commands use when you
+/// name none.
+pub async fn default_organization(dashboard: &Dashboard) -> Result<String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
-    struct Organization {
-        organization_id: String,
-        organization_type: String,
+    struct Selection {
+        selected_organization_id: Option<String>,
     }
-    #[derive(Deserialize)]
-    struct Page {
-        items: Vec<Organization>,
-    }
-    let page: Page = dashboard.get("/api/organizations?limit=1").await?;
-    page.items
-        .into_iter()
-        .find(|organization| organization.organization_type == "personal")
-        .and_then(|organization| uuid(&organization.organization_id))
+    let selection: Selection = dashboard.get("/api/organizations/selection").await?;
+    selection
+        .selected_organization_id
+        .as_deref()
+        .and_then(uuid)
         .context(
-            "your access token does not cover your personal organization; name an organization \
-             with --organization",
+            "you belong to no organization that your access token covers; create one in the \
+             dashboard, or name one with --organization",
         )
 }
 

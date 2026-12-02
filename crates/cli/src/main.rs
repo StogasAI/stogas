@@ -257,7 +257,7 @@ struct ProofArgs {
         conflicts_with_all = ["proof", "stream", "request", "response", "hide"]
     )]
     request_id: Option<String>,
-    /// The organization of --request-id; without it, your personal organization.
+    /// The organization of --request-id; without it, the first organization you joined.
     // clap drops `requires` when a present argument conflicts with the required one, so this
     // names the same conflicts.
     #[arg(
@@ -762,7 +762,7 @@ async fn fetch_log_proof(input: &ProofArgs, id: &str, network: &Network) -> Resu
     let dashboard = account::signed_in(network).await?;
     let organization = match &input.organization {
         Some(organization) => organization.clone(),
-        None => account::personal_organization(&dashboard).await?,
+        None => account::default_organization(&dashboard).await?,
     };
     let proof: serde_json::Value = dashboard
         .get(&format!(

@@ -54,7 +54,7 @@ pub struct Target {
     /// scope needs none.
     #[arg(value_parser = parse_id)]
     id: Option<String>,
-    /// The organization's ID; without it, your personal organization.
+    /// The organization's ID; without it, the first organization you joined.
     #[arg(long, value_parser = parse_organization)]
     organization: Option<String>,
     /// The file with your organization key. Each value that the key encrypts then reads in plain
@@ -135,7 +135,7 @@ pub async fn run(command: Command, network: &Network, gateway: TransportOptions)
     let dashboard = account::signed_in(network).await?;
     let organization = match organization {
         Some(organization) => organization,
-        None => account::personal_organization(&dashboard).await?,
+        None => account::default_organization(&dashboard).await?,
     };
     let id = id.unwrap_or_else(|| organization.clone());
     let mut keys = Vec::new();

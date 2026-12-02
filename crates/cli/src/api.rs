@@ -57,7 +57,7 @@ pub struct Args {
     /// Print no response body.
     #[arg(long)]
     silent: bool,
-    /// The organization that {org} names. Without it, your personal organization.
+    /// The organization that {org} names. Without it, the first organization you joined.
     #[arg(long, env = "STOGAS_ORG", value_parser = topup::parse_organization)]
     organization: Option<String>,
 }
@@ -201,7 +201,7 @@ async fn prepare(args: &Args, method: &Method, dashboard: &Dashboard) -> Result<
     let organization = match (names_organization, &args.organization) {
         (false, _) => None,
         (true, Some(organization)) => Some(organization.clone()),
-        (true, None) => Some(account::personal_organization(dashboard).await?),
+        (true, None) => Some(account::default_organization(dashboard).await?),
     };
     let substitute = |text: &str| {
         organization.as_ref().map_or_else(
