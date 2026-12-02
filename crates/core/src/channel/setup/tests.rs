@@ -18,6 +18,10 @@ struct Fixture {
     #[serde(rename = "root_hex")]
     root: String,
     initial_private_hex: String,
+    #[serde(default, rename = "frodokem_private_key_hex")]
+    frodo_private_key: String,
+    #[serde(default, rename = "frodokem_shared_secret_hex")]
+    frodo_secret: String,
 }
 
 fn fixture() -> Fixture {
@@ -380,4 +384,61 @@ fn a_message_of_one_key_exchange_is_refused_as_another() {
     let mut response = prepared.response_prefix.clone();
     response.extend_from_slice(&evidence::framed(b"", &prepared.transcript));
     assert!(second.inspect(&response).is_err());
+}
+
+// The FrodoKEM team's own vector fixes the FrodoKEM part, and the fixture's root was derived a
+// second time from RFC 9180's pre-shared key mode with Go's standard library, so this test holds
+// the whole key exchange to results that this code did not produce.
+#[test]
+fn frodokem_setup_matches_the_official_vector_and_an_independent_root() {
+    let vector: Fixture = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/channel-setup-frodokem.json"
+    ))
+    .unwrap();
+    let exchange = KeyExchange::XWingFrodoKem1344;
+    let response = hex::decode(&vector.response).unwrap();
+    let frodo = || {
+        FRODO
+            .decryption_key_from_bytes(hex::decode(&vector.frodo_private_key).unwrap())
+            .unwrap()
+    };
+    let ciphertext = PREFIX_BYTES..exchange.server_prefix_bytes();
+    let (secret, _) = FRODO
+        .decapsulate(
+            &frodo(),
+            &FRODO
+                .ciphertext_from_bytes(&response[ciphertext.clone()])
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(hex::encode(secret.value()), vector.frodo_secret);
+    let pending = || PendingSetup {
+        private_key: Some(
+            <XWing as hpke::Kem>::PrivateKey::from_bytes(&hex::decode(&vector.seed).unwrap())
+                .unwrap(),
+        ),
+        frodo: Some(Zeroizing::new(frodo())),
+        hello: hex::decode(&vector.hello).unwrap(),
+        environment: Environment::Production,
+        exchange,
+    };
+    let mut session = pending().complete(&response, |_| Ok(())).unwrap();
+    let root: [u8; 32] = hex::decode(&vector.root).unwrap().try_into().unwrap();
+    let initial = crate::channel::ratchet::InitialKey::from_bytes(Zeroizing::new(
+        hex::decode(&vector.initial_private_hex)
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    ));
+    let mut server = ServerSession::new(Zeroizing::new(root), *session.id(), initial);
+    let mut request = session.request().unwrap();
+    let mut start = request.seal(Kind::Metadata, b"credentials").unwrap();
+    let (_, _, metadata) = server
+        .accept_start(request.number(), &mut start, 0)
+        .unwrap();
+    assert_eq!(metadata, b"credentials");
+    // The quoted transcript holds the ciphertext, so the network cannot replace it.
+    let mut changed = response;
+    changed[ciphertext.start] ^= 1;
+    assert!(pending().complete(&changed, |_| Ok(())).is_err());
 }

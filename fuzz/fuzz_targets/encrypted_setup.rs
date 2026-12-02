@@ -11,10 +11,13 @@ use stogas_core::{
 };
 
 fuzz_target!(|data: &[u8]| {
-    static SETUP: OnceLock<PendingSetup> = OnceLock::new();
-    let setup =
-        SETUP.get_or_init(|| PendingSetup::new(Environment::Staging, KeyExchange::XWing).unwrap());
-    let _ = setup.inspect(data);
+    static SETUPS: OnceLock<[PendingSetup; 2]> = OnceLock::new();
+    let setups = SETUPS.get_or_init(|| {
+        KeyExchange::ALL.map(|exchange| PendingSetup::new(Environment::Staging, exchange).unwrap())
+    });
+    for setup in setups {
+        let _ = setup.inspect(data);
+    }
     let _ = prepare_server_setup(Environment::Staging, data, 600, &[0; 32]);
     let _ = record_size(data);
 });

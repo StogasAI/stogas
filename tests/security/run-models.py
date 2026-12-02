@@ -14,30 +14,48 @@ base = pathlib.Path(__file__).parent
 setup = (base / "setup.pv").read_text()
 recovery = (base / "recovery.pv").read_text()
 records = (base / "records.pv").read_text()
+BREAK_MLKEM, BREAK_FRODOKEM = "(* BREAK_MLKEM *)", "(* BREAK_FRODOKEM *)"
 variants = {
     "records-live-chain-capture": (records, [True, False, False]),
     "records-initial-retained": (
         records.replace("(* RETAIN_INITIAL *)", "out(net,initial);"),
         [False, False, False],
     ),
-    "setup-classical-broken": (setup, [True, True]),
-    "setup-both-broken": (setup.replace("(* BREAK_BOTH *)", "out(net,pq);"), [False, True]),
+    "setup-classical-broken": (setup, [True, True, True]),
+    # Key exchange two stays secret without ML-KEM, and without FrodoKEM, but not without both.
+    "setup-mlkem-broken": (setup.replace(BREAK_MLKEM, "out(net,pq);"), [False, True, True]),
+    "setup-frodokem-broken": (
+        setup.replace(BREAK_FRODOKEM, "out(net,frodo);"),
+        [True, True, True],
+    ),
+    "setup-every-kem-broken": (
+        setup.replace(BREAK_MLKEM, "out(net,pq);").replace(BREAK_FRODOKEM, "out(net,frodo);"),
+        [False, False, True],
+    ),
     "setup-attestation-broken": (
         setup.replace(
             "out(net,public(attestation));", "out(net,(public(attestation),attestation));"
         ),
-        [False, False],
+        [False, False, False],
     ),
     "setup-exporter-alias": (
         setup.replace("confirm(exporter,t)", "root(exporter,t)"),
-        [False, True],
+        [False, False, True],
     ),
     "setup-unbound-ratchet": (
-        setup.replace("prefix(sid,expiry,ec,ep,ratchet)", "prefix(sid,expiry,ec,ep,boot)")
-        .replace("prefix(sid,idle,ec,ep,ratchet)", "prefix(sid,idle,ec,ep,boot)")
+        setup.replace(",ratchet) in", ",boot) in")
         .replace("event accepted((h,p,boot),key)", "event accepted((h,p,boot,ratchet),key)")
         .replace("event issued((h,p,boot),key)", "event issued((h,p,boot,ratchet),key)"),
-        [True, False],
+        [True, True, False],
+    ),
+    # Without ML-KEM, a transcript that leaves out the FrodoKEM exchange lets the network
+    # replace it with its own.
+    "setup-unbound-frodokem": (
+        setup.replace(BREAK_MLKEM, "out(net,pq);")
+        .replace("public(pq),public(frodo)) in", "public(pq),absent) in")
+        .replace("hello(two,env,challenge,pc,pp,pf)", "hello(two,env,challenge,pc,pp,absent)")
+        .replace(",ec,ep,ef,ratchet) in", ",ec,ep,none,ratchet) in"),
+        [False, False, False],
     ),
     "recovery": (recovery, [False, True, True]),
     "recovery-classical-broken": (
