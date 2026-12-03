@@ -14,15 +14,16 @@ import (
 // tests use it to check what the Rust producer emits for each channel.
 
 const (
-	ReportBytes    = 1184
-	MediaType      = "application/vnd.stogas.native-tls.v1"
-	maxBatchLeaves = 1024
-	maxProofHashes = 10
-	batchDomain    = "stogas.quote-batch.v1\x00"
-	tlsLeafDomain  = "stogas.native-tls.v1\x00"
-	e2eeLeafDomain = "stogas.e2ee-session.v1\x00"
-	leafPrefix     = 0
-	interiorPrefix = 1
+	ReportBytes          = 1184
+	batchSignatureDomain = "stogas.quote-batch-signature.v1\x00"
+	MediaType            = "application/vnd.stogas.native-tls.v1"
+	maxBatchLeaves       = 1024
+	maxProofHashes       = 10
+	batchDomain          = "stogas.quote-batch.v1\x00"
+	tlsLeafDomain        = "stogas.native-tls.v1\x00"
+	e2eeLeafDomain       = "stogas.e2ee-session.v1\x00"
+	leafPrefix           = 0
+	interiorPrefix       = 1
 )
 
 func leaf(domain string, environment byte, fields ...[32]byte) [64]byte {
@@ -98,16 +99,17 @@ func depth(count, index uint16) int {
 
 // SessionEvidence is the decoded payload of a certificate or encrypted setup.
 type SessionEvidence struct {
-	Report, Proof, Document, Inclusion []byte
+	Report, BootSignature, Proof, Document, Inclusion []byte
 }
 
-// ParseSessionEvidence decodes report, proof and the two length-prefixed boot fields.
+// ParseSessionEvidence decodes report, boot signature, proof and the two length-prefixed
+// boot fields.
 func ParseSessionEvidence(payload []byte) (SessionEvidence, error) {
-	if len(payload) < ReportBytes+2 {
+	if len(payload) < ReportBytes+SignatureBytes+2 {
 		return SessionEvidence{}, errors.New("truncated evidence")
 	}
-	evidence := SessionEvidence{Report: payload[:ReportBytes]}
-	payload = payload[ReportBytes:]
+	evidence := SessionEvidence{Report: payload[:ReportBytes], BootSignature: payload[ReportBytes : ReportBytes+SignatureBytes]}
+	payload = payload[ReportBytes+SignatureBytes:]
 	length := int(binary.BigEndian.Uint16(payload))
 	if len(payload) < 2+length {
 		return SessionEvidence{}, errors.New("truncated proof")
@@ -124,6 +126,11 @@ func ParseSessionEvidence(payload []byte) (SessionEvidence, error) {
 		return SessionEvidence{}, errors.New("trailing evidence bytes")
 	}
 	return evidence, nil
+}
+
+// VerifyBatchSignature checks the boot key's signature over a batch's report data.
+func VerifyBatchSignature(bootPublicKey []byte, reportData [64]byte, signature []byte) error {
+	return VerifySignature(bootPublicKey, append([]byte(batchSignatureDomain), reportData[:]...), signature)
 }
 
 // ParseCertificateExtension decodes the CMW record carried in a native certificate.

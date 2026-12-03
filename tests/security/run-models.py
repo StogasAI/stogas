@@ -15,6 +15,9 @@ setup = (base / "setup.pv").read_text()
 recovery = (base / "recovery.pv").read_text()
 records = (base / "records.pv").read_text()
 BREAK_MLKEM, BREAK_FRODOKEM = "(* BREAK_MLKEM *)", "(* BREAK_FRODOKEM *)"
+BREAK_HARDWARE, BREAK_BOOT_KEY = "(* BREAK_HARDWARE *)", "(* BREAK_BOOT_KEY *)"
+BOOT_KEY_CHECK = "  if check(signed,bootkey) = t then\n"
+assert setup.count(BOOT_KEY_CHECK) == 2
 variants = {
     "records-live-chain-capture": (records, [True, False, False]),
     "records-initial-retained": (
@@ -32,10 +35,25 @@ variants = {
         setup.replace(BREAK_MLKEM, "out(net,pq);").replace(BREAK_FRODOKEM, "out(net,frodo);"),
         [False, False, True],
     ),
+    # AMD signs reports with ECDSA alone. A session survives a forged report, and a leaked
+    # boot key, but not both, and not a forged report once the client stops checking the
+    # boot key's signature.
+    "setup-hardware-broken": (
+        setup.replace(BREAK_HARDWARE, "out(net,attestation);"),
+        [True, True, True],
+    ),
+    "setup-boot-key-broken": (
+        setup.replace(BREAK_BOOT_KEY, "out(net,bootkey);"),
+        [True, True, True],
+    ),
     "setup-attestation-broken": (
-        setup.replace(
-            "out(net,public(attestation));", "out(net,(public(attestation),attestation));"
+        setup.replace(BREAK_HARDWARE, "out(net,attestation);").replace(
+            BREAK_BOOT_KEY, "out(net,bootkey);"
         ),
+        [False, False, False],
+    ),
+    "setup-hardware-broken-without-boot-signature": (
+        setup.replace(BREAK_HARDWARE, "out(net,attestation);").replace(BOOT_KEY_CHECK, ""),
         [False, False, False],
     ),
     "setup-exporter-alias": (

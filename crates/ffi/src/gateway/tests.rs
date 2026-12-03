@@ -282,6 +282,19 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
     }
     let framed = take(proofs);
     let report_data: [u8; 64] = report[0x50..0x90].try_into().unwrap();
+    let boot = boot();
+    let mut signature = [0; SIGNATURE_BYTES];
+    // SAFETY: the keys are live, report data addresses 64 bytes and the output a signature.
+    unsafe {
+        assert_eq!(
+            stogas_node_sign_quote_batch(boot.keys, report_data.as_ptr(), signature.as_mut_ptr()),
+            0
+        );
+        assert_eq!(
+            stogas_node_sign_quote_batch(boot.keys, report_data.as_ptr(), ptr::null_mut()),
+            1
+        );
+    }
     let evidence = |proof: &[u8], document_len| {
         let mut output = StogasBuffer::EMPTY;
         // SAFETY: inputs address their declared lengths or fail before any read.
@@ -289,6 +302,7 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
             stogas_session_evidence(
                 report.as_ptr(),
                 report.len(),
+                signature.as_ptr(),
                 proof.as_ptr(),
                 proof.len(),
                 b"{}".as_ptr(),

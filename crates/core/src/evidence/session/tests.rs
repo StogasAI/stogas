@@ -1,6 +1,5 @@
 use super::*;
 use crate::receipt::{Side, canonical::commitment};
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::Value;
 use sha2::Digest as _;
 
@@ -487,4 +486,63 @@ fn learned_release_withdrawal_blocks_warm_reappraisal_but_keeps_owned_request_ev
             &metadata,
         )
         .unwrap();
+}
+
+// AMD signs reports with ECDSA alone, so someone who forges that signature can present any
+// report data under a logged boot's chip. Only that boot's key makes the second signature.
+#[test]
+fn a_session_needs_the_boot_keys_signature_over_its_own_report_data() {
+    use crate::signing::{SIGNATURE_BYTES, SigningKey, mldsa};
+    let (mut verifier, evidence, certificate, challenge, now) = fixture();
+    let snapshot = verifier
+        .refresh(&serde_json::to_vec(&evidence).unwrap(), now)
+        .unwrap();
+    let parsed = ParsedNativeCertificate::parse(&certificate).unwrap();
+    let report_data: [u8; 64] = parsed.evidence.report[0x50..0x90].try_into().unwrap();
+    let offset = certificate
+        .windows(SIGNATURE_BYTES)
+        .position(|window| window == parsed.evidence.boot_signature)
+        .unwrap();
+    let with = |signature: &[u8]| {
+        let mut changed = certificate.clone();
+        changed[offset..offset + SIGNATURE_BYTES].copy_from_slice(signature);
+        snapshot.verify_native_certificate(&changed, challenge, now)
+    };
+    let refused = |signature: &[u8]| matches!(with(signature), Err(Error::Attestation(reason)) if reason.contains("boot key"));
+    // The probe's public test key: both seeds are 32 bytes of 42.
+    let boot_key = SigningKey::from_seeds(&[[42; 32]; 2]);
+    let sign =
+        |key: &SigningKey, data: &[u8; 64]| key.sign(&batch_signature_message(data)).unwrap();
+    assert!(with(&sign(&boot_key, &report_data)).is_ok());
+    // Either component alone is not enough.
+    for index in [0, mldsa::SIGNATURE_BYTES] {
+        let mut changed = parsed.evidence.boot_signature.to_vec();
+        changed[index] ^= 1;
+        assert!(refused(&changed));
+    }
+    // Another batch of the same boot, another key, and the boot's signature for another purpose.
+    let mut other_batch = report_data;
+    other_batch[0] ^= 1;
+    assert!(refused(&sign(&boot_key, &other_batch)));
+    assert!(refused(&sign(
+        &SigningKey::from_seeds(&[[43; 32]; 2]),
+        &report_data
+    )));
+    assert!(refused(&boot_key.sign(&report_data).unwrap()));
+    let request = crate::evidence::boot::request_message(
+        crate::evidence::boot::BootRequestPurpose::Complete,
+        peer_node_id(&snapshot, &certificate, challenge, now).as_str(),
+        now,
+    );
+    assert!(refused(&boot_key.sign(&request).unwrap()));
+}
+
+fn peer_node_id(snapshot: &Snapshot, certificate: &[u8], challenge: [u8; 32], now: i64) -> String {
+    snapshot
+        .verify_native_certificate(certificate, challenge, now)
+        .unwrap()
+        .boot()
+        .hardware()
+        .node_id()
+        .to_owned()
 }

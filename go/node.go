@@ -12,6 +12,7 @@ uint32_t stogas_node_keys_new(uint8_t *, uint8_t *, StogasNodeKeys **);
 uint32_t stogas_node_report_data(const StogasNodeKeys *, uint8_t, const uint8_t *, const uint8_t *, uint8_t *);
 uint32_t stogas_node_boot_document(const StogasNodeKeys *, uint8_t, const uint8_t *, const uint8_t *, const uint8_t *, size_t, const uint8_t *, StogasBuffer *);
 uint32_t stogas_node_sign_boot_request(const StogasNodeKeys *, uint8_t, const uint8_t *, size_t, int64_t, uint8_t *);
+uint32_t stogas_node_sign_quote_batch(const StogasNodeKeys *, const uint8_t *, uint8_t *);
 uint32_t stogas_node_sign_receipt(const StogasNodeKeys *, const uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, size_t, StogasBuffer *);
 uint32_t stogas_node_open_provisioning(const StogasNodeKeys *, const uint8_t *, const uint8_t *, size_t, StogasBuffer *);
 void stogas_node_keys_free(StogasNodeKeys *);
@@ -34,8 +35,8 @@ import (
 )
 
 const (
-	// Composite ML-DSA-65 and Ed25519 signatures for boot requests and receipts.
-	signatureBytes = 3373
+	// SignatureBytes is one composite ML-DSA-65 and Ed25519 signature, as the boot key makes.
+	SignatureBytes = 3373
 	// Pure ML-DSA-65 for per-connection TLS keys.
 	tlsPublicKeyBytes = 1952
 	tlsSignatureBytes = 3309
@@ -136,10 +137,23 @@ func (k *NodeKeys) BootDocument(environment byte, tlsSPKISHA256, challenge [32]b
 
 // SignBootRequest authorizes one renewal or registration acknowledgement at issuedAt.
 func (k *NodeKeys) SignBootRequest(purpose BootRequestPurpose, nodeID string, issuedAt time.Time) ([]byte, error) {
-	signature := make([]byte, signatureBytes)
+	signature := make([]byte, SignatureBytes)
 	id := []byte(nodeID)
 	err := k.call(func(handle *C.StogasNodeKeys) C.uint32_t {
 		return C.stogas_node_sign_boot_request(handle, C.uint8_t(purpose), bytePointer(id), C.size_t(len(id)), C.int64_t(issuedAt.UnixMilli()), bytePointer(signature))
+	})
+	if err != nil {
+		return nil, err
+	}
+	return signature, nil
+}
+
+// SignQuoteBatch signs the report data of one quote batch, which binds its sessions to this
+// boot under a key that hardware attestation does not hold.
+func (k *NodeKeys) SignQuoteBatch(reportData [64]byte) ([]byte, error) {
+	signature := make([]byte, SignatureBytes)
+	err := k.call(func(handle *C.StogasNodeKeys) C.uint32_t {
+		return C.stogas_node_sign_quote_batch(handle, bytePointer(reportData[:]), bytePointer(signature))
 	})
 	if err != nil {
 		return nil, err

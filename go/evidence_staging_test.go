@@ -251,7 +251,8 @@ func fixtureBoot(t *testing.T, encoded string) ([]byte, []byte) {
 			continue
 		}
 		payload := extension.Value[4+3+len("application/vnd.stogas.native-tls.v1")+3:]
-		payload = payload[1184:]
+		// The report, then the boot key's signature.
+		payload = payload[1184+3373:]
 		payload = payload[2+int(binary.BigEndian.Uint16(payload)):]
 		var fields [][]byte
 		for range 2 {

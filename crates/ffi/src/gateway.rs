@@ -585,15 +585,45 @@ pub unsafe extern "C" fn stogas_quote_batch(
     })
 }
 
+/// Sign one quote batch's report data with this boot's key.
+///
+/// # Safety
+/// Keys are live; report data addresses 64 readable bytes; the signature output
+/// addresses 3,373 writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stogas_node_sign_quote_batch(
+    keys: *const StogasNodeKeys,
+    report_data: *const u8,
+    signature: *mut u8,
+) -> u32 {
+    status(|| {
+        if signature.is_null() {
+            return Err(Status::Input);
+        }
+        // SAFETY: the caller supplies live keys and 64 readable bytes.
+        let signed = unsafe {
+            keys.as_ref()
+                .ok_or(Status::Input)?
+                .0
+                .sign_quote_batch(array(report_data)?)?
+        };
+        // SAFETY: the output addresses a full signature.
+        unsafe { signature.copy_from_nonoverlapping(signed.as_ptr(), signed.len()) };
+        Ok(())
+    })
+}
+
 /// Certificate 1 returns the native TLS CMW extension value; 0 returns the
 /// bare payload used by encrypted setup.
 ///
 /// # Safety
-/// Each input addresses its declared readable length; the output is writable.
+/// Each input addresses its declared readable length, and the boot signature 3,373
+/// readable bytes; the output is writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_session_evidence(
     report: *const u8,
     report_len: usize,
+    boot_signature: *const u8,
     proof: *const u8,
     proof_len: usize,
     boot_document: *const u8,
@@ -617,6 +647,7 @@ pub unsafe extern "C" fn stogas_session_evidence(
         let bytes = unsafe {
             gateway::session_evidence(
                 input(report, report_len)?,
+                array(boot_signature)?,
                 input(proof, proof_len)?,
                 input(boot_document, boot_document_len)?,
                 input(boot_inclusion, boot_inclusion_len)?,

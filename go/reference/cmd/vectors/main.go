@@ -3,16 +3,25 @@ package main
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/hpke"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"crypto/sha512"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
+	"math/big"
 	"os"
 	"path/filepath"
+	"time"
 
 	ref "github.com/StogasAI/stogas/go/reference"
 )
@@ -86,6 +95,71 @@ func main() {
 	write(*out, "channel-exchange.json", map[string]any{"description": "Independent Go request and response records. Server runtime responses use fresh entropy and are independently decrypted by the Go binding test.", "root_hex": hx(root), "session_id_hex": hx(id), "initial_private_hex": hx(filled(3)), "alice_seed_hex": hx(seed[:]), "after_request_root_hex": hx(rootAfterRequest), "request_number": 0, "request": request, "response": response})
 	codec(*out, first.Header)
 	setup(*out, initial)
+	certificate(*out)
+}
+
+// deterministic makes the certificate the same on every run.
+type deterministic struct{ *mldsa.PrivateKey }
+
+func (key deterministic) Sign(_ io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return key.SignDeterministic(message, opts)
+}
+
+// A native TLS certificate as the gateway issues it, under the public test key of
+// mldsa65-v1.json, with a synthetic SNP report, boot and inclusion and an empty boot signature.
+func certificate(out string) {
+	var signer struct {
+		Seed string `json:"seed"`
+	}
+	encoded, err := os.ReadFile(filepath.Join(out, "mldsa65-v1.json"))
+	if err != nil || json.Unmarshal(encoded, &signer) != nil {
+		panic("mldsa65-v1.json")
+	}
+	seed, err := hex.DecodeString(signer.Seed)
+	if err != nil {
+		panic(err)
+	}
+	key, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), seed)
+	if err != nil {
+		panic(err)
+	}
+	spki, err := x509.MarshalPKIXPublicKey(key.Public())
+	if err != nil {
+		panic(err)
+	}
+	boot, inclusion := `{"schema":"synthetic.boot.test"}`, `{"synthetic":true,"not_a_trusted_log_proof":true}`
+	signerHash := sha256.Sum256(spki)
+	leaf := ref.TLSLeaf(1, sha256.Sum256([]byte(boot)), [32]byte{1}, signerHash)
+	batch := sha512.New()
+	batch.Write([]byte("stogas.quote-batch.v1\x00"))
+	batch.Write([]byte{0, 1})
+	batch.Write(leaf[:])
+	payload := make([]byte, ref.ReportBytes)
+	copy(payload[0x50:0x90], batch.Sum(nil))
+	payload = append(payload, make([]byte, ref.SignatureBytes)...)
+	payload = append(payload, 0, 4, 0, 1, 0, 0)
+	for _, field := range []string{boot, inclusion} {
+		payload = binary.BigEndian.AppendUint32(payload, uint32(len(field)))
+		payload = append(payload, field...)
+	}
+	cmw := append([]byte{0x82, 0x78, byte(len(ref.MediaType))}, ref.MediaType...)
+	cmw = binary.BigEndian.AppendUint16(append(cmw, 0x59), uint16(len(payload)))
+	extension, err := asn1.Marshal(append(cmw, payload...))
+	if err != nil {
+		panic(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), DNSNames: []string{"gateway.test"},
+		NotBefore: time.Date(2025, 6, 15, 15, 6, 40, 0, time.UTC), NotAfter: time.Date(2031, 10, 17, 10, 40, 0, 0, time.UTC),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		ExtraExtensions: []pkix.Extension{{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 1, 35}, Value: extension}},
+	}
+	der, err := x509.CreateCertificate(nil, template, template, key.Public(), deterministic{key})
+	if err != nil {
+		panic(err)
+	}
+	b64 := base64.RawURLEncoding.EncodeToString
+	write(out, "native-certificate-v1.json", map[string]any{"boot_document": boot, "boot_inclusion": inclusion, "certificate": b64(der), "extension": b64(extension), "signer_spki_sha256": hx(signerHash[:])})
 }
 func codec(out string, header []byte) {
 	root, id := make([]byte, 32), make([]byte, 32)
@@ -170,6 +244,7 @@ func setup(out string, initial *ref.Keys) {
 	binary.LittleEndian.PutUint32(evidence, 3)
 	binary.LittleEndian.PutUint32(evidence[0x34:], 1)
 	copy(evidence[0x50:0x90], batch.Sum(nil))
+	evidence = append(evidence, make([]byte, ref.SignatureBytes)...)
 	evidence = append(evidence, 0, 4, 0, 1, 0, 0)
 	evidence = binary.BigEndian.AppendUint32(evidence, uint32(len(boot)))
 	evidence = append(evidence, boot...)
@@ -178,5 +253,5 @@ func setup(out string, initial *ref.Keys) {
 	response := append(prefix, confirmation...)
 	response = binary.BigEndian.AppendUint32(response, uint32(len(evidence)))
 	response = append(response, evidence...)
-	write(out, "channel-setup.json", map[string]any{"description": "Go HPKE X-Wing setup with synthetic, unsigned SNP report for transcript framing tests only.", "seed_hex": hx(seed), "hello_hex": hx(hello), "response_hex": hx(response), "root_hex": hx(root), "initial_private_hex": hx(filled(3)), "initial_public_hex": hx(initial.Public[:])})
+	write(out, "channel-setup.json", map[string]any{"description": "Go HPKE X-Wing setup with a synthetic, unsigned SNP report and an empty boot signature for transcript framing tests only.", "seed_hex": hx(seed), "hello_hex": hx(hello), "response_hex": hx(response), "root_hex": hx(root), "initial_private_hex": hx(filled(3)), "initial_public_hex": hx(initial.Public[:])})
 }

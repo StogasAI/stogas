@@ -2,6 +2,7 @@
 //! Parsing supplies untrusted bytes; hardware, boot and current evidence appraisal follow.
 
 use super::BatchProof;
+use crate::signing::SIGNATURE_BYTES;
 use thiserror::Error;
 
 pub const MAX_EVIDENCE_BYTES: usize = 58 * 1024;
@@ -20,6 +21,9 @@ pub enum Error {
 #[derive(Debug)]
 pub struct SessionEvidence<'a> {
     pub report: &'a [u8],
+    /// The boot key's signature over the report data. The hardware signature on the report is
+    /// classical, so a session must not rest on it alone.
+    pub boot_signature: &'a [u8],
     pub proof: BatchProof,
     pub boot_document: &'a [u8],
     pub boot_inclusion: &'a [u8],
@@ -35,6 +39,7 @@ impl<'a> SessionEvidence<'a> {
             return Err(Error::TooLarge);
         }
         let report = take(&mut payload, REPORT_BYTES)?;
+        let boot_signature = take(&mut payload, SIGNATURE_BYTES)?;
         let proof_len = take(&mut payload, 2)?;
         let proof_len = usize::from(u16::from_be_bytes([proof_len[0], proof_len[1]]));
         let proof = BatchProof::from_bytes(take(&mut payload, proof_len)?)?;
@@ -45,6 +50,7 @@ impl<'a> SessionEvidence<'a> {
         }
         Ok(Self {
             report,
+            boot_signature,
             proof,
             boot_document,
             boot_inclusion,
@@ -60,6 +66,7 @@ impl SessionEvidence<'_> {
     #[cfg(feature = "gateway")]
     pub fn encode(
         report: &[u8],
+        boot_signature: &[u8; SIGNATURE_BYTES],
         proof: &BatchProof,
         boot_document: &[u8],
         boot_inclusion: &[u8],
@@ -68,13 +75,20 @@ impl SessionEvidence<'_> {
         if report.len() != REPORT_BYTES || boot_document.is_empty() || boot_inclusion.is_empty() {
             return Err(Error::Framing);
         }
-        let size =
-            REPORT_BYTES + 2 + proof.len() + 4 + boot_document.len() + 4 + boot_inclusion.len();
+        let size = REPORT_BYTES
+            + SIGNATURE_BYTES
+            + 2
+            + proof.len()
+            + 4
+            + boot_document.len()
+            + 4
+            + boot_inclusion.len();
         if size > MAX_EVIDENCE_BYTES {
             return Err(Error::TooLarge);
         }
         let mut payload = Vec::with_capacity(size);
         payload.extend_from_slice(report);
+        payload.extend_from_slice(boot_signature);
         payload.extend_from_slice(
             &u16::try_from(proof.len())
                 .map_err(|_| Error::Framing)?

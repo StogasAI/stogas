@@ -129,6 +129,17 @@ impl NodeKeys {
             .sign(&boot::request_message(purpose, node_id, issued_at_ms))?)
     }
 
+    /// Sign one quote batch's report data, which binds its sessions to this boot under a key
+    /// that hardware attestation does not hold.
+    ///
+    /// # Errors
+    /// Fails only when signing fails.
+    pub fn sign_quote_batch(&self, report_data: &[u8; 64]) -> Result<[u8; SIGNATURE_BYTES], Error> {
+        Ok(self
+            .signing
+            .sign(&crate::attestation::batch_signature_message(report_data))?)
+    }
+
     /// Sign the request and response under fresh salts, and the metadata bag without its
     /// `receipt` and `salts` members. The salts are returned once and kept nowhere.
     ///
@@ -366,14 +377,21 @@ pub fn quote_batch(leaves: &[[u8; 64]]) -> Result<([u8; 64], Vec<BatchProof>), E
 /// Rejects invalid fields and evidence beyond the transport limit.
 pub fn session_evidence(
     report: &[u8],
+    boot_signature: &[u8; SIGNATURE_BYTES],
     proof: &[u8],
     boot_document: &[u8],
     boot_inclusion: &[u8],
     certificate: bool,
 ) -> Result<Vec<u8>, Error> {
     let proof = BatchProof::from_bytes(proof).map_err(|_| Error::Input("quote proof"))?;
-    let payload = SessionEvidence::encode(report, &proof, boot_document, boot_inclusion)
-        .map_err(|_| Error::Input("session evidence"))?;
+    let payload = SessionEvidence::encode(
+        report,
+        boot_signature,
+        &proof,
+        boot_document,
+        boot_inclusion,
+    )
+    .map_err(|_| Error::Input("session evidence"))?;
     if certificate {
         SessionEvidence::extension(&payload).map_err(|_| Error::Input("session evidence"))
     } else {

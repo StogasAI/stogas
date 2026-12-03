@@ -11,6 +11,7 @@ pub use identity::snp_node_id;
 pub const MAX_BATCH_LEAVES: u16 = 1_024;
 pub const MAX_PROOF_HASHES: usize = 10;
 const BATCH_DOMAIN: &[u8] = b"stogas.quote-batch.v1\0";
+const BATCH_SIGNATURE_DOMAIN: &[u8] = b"stogas.quote-batch-signature.v1\0";
 const TLS_DOMAIN: &[u8] = b"stogas.native-tls.v1\0";
 const E2EE_DOMAIN: &[u8] = b"stogas.e2ee-session.v1\0";
 
@@ -208,6 +209,12 @@ pub(crate) fn batch_report_data(leaf_count: u16, root: &[u8; 64]) -> [u8; 64] {
     hash.update(leaf_count.to_be_bytes());
     hash.update(root);
     hash.finalize().into()
+}
+
+/// What a boot's signing key signs for one quote batch. Every leaf under the report data
+/// already commits the environment and the logged boot, so the message needs neither.
+pub(crate) fn batch_signature_message(report_data: &[u8; 64]) -> Vec<u8> {
+    [BATCH_SIGNATURE_DOMAIN, report_data].concat()
 }
 
 fn parent_hash(left: &[u8; 64], right: &[u8; 64]) -> [u8; 64] {

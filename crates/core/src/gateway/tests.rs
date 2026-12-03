@@ -69,9 +69,11 @@ fn session_evidence_reproduces_the_independent_certificate_extension() {
     let extension = bytes("extension");
     let parsed = SessionEvidence::from_extension(&extension).unwrap();
     let proof = parsed.proof.to_bytes();
+    let signature: &[u8; SIGNATURE_BYTES] = parsed.boot_signature.try_into().unwrap();
     let encode = |certificate| {
         session_evidence(
             parsed.report,
+            signature,
             &proof,
             parsed.boot_document,
             parsed.boot_inclusion,
@@ -87,8 +89,8 @@ fn session_evidence_reproduces_the_independent_certificate_extension() {
     assert_eq!(certificate.evidence.boot_document, parsed.boot_document);
     // Evidence beyond the transport bound is never produced.
     let large = vec![b'x'; crate::attestation::evidence::MAX_EVIDENCE_BYTES];
-    assert!(session_evidence(parsed.report, &proof, &large, b"{}", false).is_err());
-    assert!(session_evidence(&parsed.report[1..], &proof, b"{}", b"{}", false).is_err());
+    assert!(session_evidence(parsed.report, signature, &proof, &large, b"{}", false).is_err());
+    assert!(session_evidence(&parsed.report[1..], signature, &proof, b"{}", b"{}", false).is_err());
 }
 
 #[test]

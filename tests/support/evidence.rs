@@ -1,5 +1,6 @@
 //! Synthetic, unsigned session evidence for transport tests. The report has no
-//! hardware signature, so every genuine appraisal path rejects it.
+//! hardware signature and the boot signature is empty, so every genuine appraisal path
+//! rejects it.
 use sha2::{Digest as _, Sha256, Sha512};
 
 /// The length-prefixed evidence that follows a production E2EE setup prefix.
@@ -23,6 +24,8 @@ pub fn framed(boot: &[u8], transcript: &[u8]) -> Vec<u8> {
     );
     let mut evidence = vec![0_u8; 1184];
     evidence[0x50..0x90].copy_from_slice(&report_data);
+    // One composite signature: ML-DSA-65, then Ed25519.
+    evidence.extend_from_slice(&[0; 3309 + 64]);
     evidence.extend_from_slice(&[0, 4, 0, 1, 0, 0]);
     for field in [boot, b"test inclusion"] {
         evidence.extend_from_slice(&u32::try_from(field.len()).unwrap().to_be_bytes());

@@ -9,7 +9,7 @@ typedef struct StogasBuffer { uint8_t *data; size_t len; } StogasBuffer;
 uint32_t stogas_tls_leaf(uint8_t, const uint8_t *, const uint8_t *, const uint8_t *, uint8_t *);
 uint32_t stogas_e2ee_leaf(uint8_t, const uint8_t *, const uint8_t *, uint8_t *);
 uint32_t stogas_quote_batch(const uint8_t *, size_t, uint8_t *, StogasBuffer *);
-uint32_t stogas_session_evidence(const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, uint8_t, StogasBuffer *);
+uint32_t stogas_session_evidence(const uint8_t *, size_t, const uint8_t *, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, uint8_t, StogasBuffer *);
 void stogas_buffer_free(StogasBuffer);
 */
 import "C"
@@ -64,15 +64,19 @@ func QuoteBatch(leaves [][64]byte) ([64]byte, [][]byte, error) {
 	return reportData, proofs, nil
 }
 
-// SessionEvidence encodes a quoted channel's report, proof and logged boot.
+// SessionEvidence encodes a quoted channel's report, the boot key's signature over its
+// report data from NodeKeys.SignQuoteBatch, its proof and the logged boot.
 // Certificate selects the native TLS extension value instead of the setup payload.
-func SessionEvidence(report, proof, bootDocument, bootInclusion []byte, certificate bool) ([]byte, error) {
+func SessionEvidence(report, bootSignature, proof, bootDocument, bootInclusion []byte, certificate bool) ([]byte, error) {
+	if len(bootSignature) != SignatureBytes {
+		return nil, ErrGatewayInput
+	}
 	form := C.uint8_t(0)
 	if certificate {
 		form = 1
 	}
 	var buffer C.StogasBuffer
-	err := gatewayStatus(C.stogas_session_evidence(bytePointer(report), C.size_t(len(report)), bytePointer(proof), C.size_t(len(proof)),
+	err := gatewayStatus(C.stogas_session_evidence(bytePointer(report), C.size_t(len(report)), bytePointer(bootSignature), bytePointer(proof), C.size_t(len(proof)),
 		bytePointer(bootDocument), C.size_t(len(bootDocument)), bytePointer(bootInclusion), C.size_t(len(bootInclusion)), form, &buffer))
 	if err != nil {
 		return nil, err

@@ -1,5 +1,8 @@
 use super::{Error, Snapshot, Validity, VerifiedSnpReport, boot::VerifiedBoot};
-use crate::attestation::{certificate::ParsedNativeCertificate, evidence::SessionEvidence};
+use crate::attestation::{
+    batch_signature_message, certificate::ParsedNativeCertificate, evidence::SessionEvidence,
+};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use std::sync::Arc;
 
 /// The live channel and its immutable boot belong to the same approved hardware guest.
@@ -99,14 +102,32 @@ impl Snapshot {
         evidence: &SessionEvidence<'_>,
         now_unix_ms: i64,
     ) -> Result<VerifiedSession, Error> {
-        self.appraise_session(
+        let session = self.appraise_session(
             Arc::new(Artifacts {
                 report: evidence.report.into(),
                 boot_document: evidence.boot_document.into(),
                 boot_inclusion: evidence.boot_inclusion.into(),
             }),
             now_unix_ms,
+        )?;
+        // AMD signs reports with ECDSA alone. The logged boot's composite key signs the same
+        // report data, so a forged hardware signature cannot bind a session to this boot. The
+        // report never changes, so reappraisal does not repeat this check.
+        let key = URL_SAFE_NO_PAD
+            .decode(&session.boot.record().report_data.signing_public_key)
+            .map_err(invalid)?;
+        let report_data = evidence
+            .report
+            .get(0x50..0x90)
+            .and_then(|data| data.try_into().ok())
+            .ok_or_else(|| invalid("report length"))?;
+        crate::signing::verify(
+            &key,
+            &batch_signature_message(report_data),
+            evidence.boot_signature,
         )
+        .map_err(|_| invalid("boot key did not sign this report data"))?;
+        Ok(session)
     }
 
     fn appraise_session(
