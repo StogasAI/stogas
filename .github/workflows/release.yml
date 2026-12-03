@@ -339,12 +339,8 @@ jobs:
         run: |
           set -euo pipefail
           cp "$ATTESTATION_PATH" "$RUNNER_TEMP/sdk-packages/github-attestation.jsonl"
-          # Whoever adds another proof to the draft, such as a second builder's, adds its command.
-          verify="gh attestation verify <file> --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release.yml --source-ref $GITHUB_REF --deny-self-hosted-runners"
           # shellcheck disable=SC2016 # Markdown code spans need literal backticks.
-          notes=$(printf '## Verify\n\nCheck a download against its GitHub build attestation:\n\n```console\n%s\n```' "$verify")
-          # shellcheck disable=SC2016 # Markdown code spans need literal backticks.
-          notes=$(printf '%s\n\nContainer image: `ghcr.io/stogasai/stogas:%s@%s`' "$notes" "${GITHUB_REF_NAME#v}" "$IMAGE_DIGEST")
+          notes=$(printf 'To verify a download, see [Verify an SDK download](https://stogas.ai/docs/reproducible-builds#verify-an-sdk-download).\n\nContainer image: `ghcr.io/stogasai/stogas:%s@%s`' "${GITHUB_REF_NAME#v}" "$IMAGE_DIGEST")
           prerelease=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then prerelease=(--prerelease); fi
           # The draft names no target commit, because GitHub refuses the workflow token a release
