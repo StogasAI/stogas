@@ -342,7 +342,7 @@ jobs:
           # Whoever adds another proof to the draft, such as a second builder's, adds its command.
           verify="gh attestation verify <file> --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release.yml --source-ref $GITHUB_REF --deny-self-hosted-runners"
           # shellcheck disable=SC2016 # Markdown code spans need literal backticks.
-          notes=$(printf 'Check each download with its GitHub build attestation:\n\n```console\n%s\n```' "$verify")
+          notes=$(printf '## Verify\n\nCheck a download against its GitHub build attestation:\n\n```console\n%s\n```' "$verify")
           # shellcheck disable=SC2016 # Markdown code spans need literal backticks.
           notes=$(printf '%s\n\nContainer image: `ghcr.io/stogasai/stogas:%s@%s`' "$notes" "${GITHUB_REF_NAME#v}" "$IMAGE_DIGEST")
           prerelease=()
@@ -359,6 +359,7 @@ jobs:
           if [ ${#prerelease[@]} -eq 0 ]; then earlier+=(--exclude-pre-releases); fi
           previous=$(gh release list "${earlier[@]}" --limit 1 --json tagName --jq '.[0].tagName // empty')
           if [ -n "$previous" ]; then changes+=(--notes-start-tag "$previous"); fi
+          # The notes end with a newline, so that a blank line comes before GitHub's link.
           gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/sdk-packages/"* \
             --draft "${prerelease[@]}" --verify-tag --title "Stogas SDK $GITHUB_REF_NAME" \
-            --notes "$notes" "${changes[@]}"
+            --notes "$notes"$'\n' "${changes[@]}"
