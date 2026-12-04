@@ -58,11 +58,14 @@ const STAGING_PROVENANCE_TYPE: &str = "https://stogas.ai/attestations/staging-de
 const STOGAS_SIGNATURE_DOMAIN: &[u8] = b"stogas signed document v1\n";
 
 /// The flags that a product's gateway launches set. Genoa and later encrypt memory with
-/// AES-256-XTS, which Milan cannot.
+/// AES-256-XTS, which Milan cannot, and Turin is the first to hide ciphertext from the host.
 const fn launch_required(product: Product) -> u64 {
     match product {
         Product::Milan => LAUNCH_REQUIRED,
-        Product::Genoa | Product::Turin => LAUNCH_REQUIRED | guest_policy::MEM_AES_256_XTS,
+        Product::Genoa => LAUNCH_REQUIRED | guest_policy::MEM_AES_256_XTS,
+        Product::Turin => {
+            LAUNCH_REQUIRED | guest_policy::MEM_AES_256_XTS | guest_policy::CIPHERTEXT_HIDING
+        }
     }
 }
 
@@ -1248,6 +1251,7 @@ mod tests {
         with(vec![
             product("Genoa", "0x000000000253013a"),
             product("Milan", "0x000000000213013a"),
+            product("Turin", "0x000000000353013a"),
         ])
         .unwrap();
         for (policies, message) in [
@@ -1259,6 +1263,10 @@ mod tests {
             (
                 vec![product("Genoa", "0x000000000213013a")],
                 "required Genoa protections",
+            ),
+            (
+                vec![product("Turin", "0x000000000253013a")],
+                "required Turin protections",
             ),
             (
                 vec![product("Milan", "0x000000000213012f")],

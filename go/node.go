@@ -35,11 +35,11 @@ import (
 )
 
 const (
-	// SignatureBytes is one composite ML-DSA-65 and Ed25519 signature, as the boot key makes.
-	SignatureBytes = 3373
-	// Pure ML-DSA-65 for per-connection TLS keys.
-	tlsPublicKeyBytes = 1952
-	tlsSignatureBytes = 3309
+	// SignatureBytes is one composite ML-DSA-87 and Ed25519 signature, as the boot key makes.
+	SignatureBytes = 4691
+	// Pure ML-DSA-87 for per-connection TLS keys.
+	tlsPublicKeyBytes = 2592
+	tlsSignatureBytes = 4627
 )
 
 var (
@@ -201,7 +201,7 @@ func (k *NodeKeys) Close() {
 	}
 }
 
-// TLSKey is a fresh per-connection ML-DSA-65 key for one native TLS certificate
+// TLSKey is a fresh per-connection ML-DSA-87 key for one native TLS certificate
 // and handshake. Rust erases it when the key becomes unreachable.
 type TLSKey struct {
 	handle *C.StogasTlsKey
@@ -223,7 +223,7 @@ func GenerateTLSKey() (*TLSKey, error) {
 // PublicKey returns the FIPS 204 encoded public key.
 func (k *TLSKey) PublicKey() []byte { return append([]byte(nil), k.public...) }
 
-// Sign signs a message with pure ML-DSA-65 and an empty context, as TLS 1.3 and X.509 require.
+// Sign signs a message with pure ML-DSA-87 and an empty context, as TLS 1.3 and X.509 require.
 func (k *TLSKey) Sign(message []byte) ([]byte, error) {
 	signature := make([]byte, tlsSignatureBytes)
 	err := gatewayStatus(C.stogas_tls_key_sign(k.handle, bytePointer(message), C.size_t(len(message)), bytePointer(signature)))

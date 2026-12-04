@@ -4,12 +4,12 @@ use js_sys::{Object, Reflect, Uint8Array};
 use stogas_core::signing;
 use wasm_bindgen::prelude::*;
 
-/// Verify a composite ML-DSA-65 and Ed25519 signature with a DER public key.
+/// Verify a composite ML-DSA-87 and Ed25519 signature with a DER public key.
 ///
 /// # Errors
 /// Rejects other algorithms, malformed encodings or a signature mismatch.
 #[wasm_bindgen]
-pub fn verify_mldsa65_ed25519(
+pub fn verify_composite_signature(
     public_key_spki: &[u8],
     message: &[u8],
     signature: &[u8],
@@ -21,17 +21,14 @@ pub fn verify_mldsa65_ed25519(
     signing::verify(key, message, signature).map_err(error)
 }
 
-/// Prepare composite signing by two remote component keys: ML-DSA-65 signs
+/// Prepare composite signing by two remote component keys: ML-DSA-87 signs
 /// `mldsa_mu` and Ed25519 signs `ed25519_message`. Callers join the signatures in
 /// that order and verify the result.
 ///
 /// # Errors
 /// Rejects malformed public keys and oversized messages.
 #[wasm_bindgen(unchecked_return_type = "{ mldsa_mu: Uint8Array; ed25519_message: Uint8Array }")]
-pub fn mldsa65_ed25519_signing_input(
-    public_key_spki: &[u8],
-    message: &[u8],
-) -> Result<JsValue, JsError> {
+pub fn composite_signing_input(public_key_spki: &[u8], message: &[u8]) -> Result<JsValue, JsError> {
     let key = signing::public_key_from_spki(public_key_spki).map_err(error)?;
     let input = signing::remote_signing_input(key, message).map_err(error)?;
     let output = Object::new();

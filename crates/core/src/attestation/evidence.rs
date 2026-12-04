@@ -5,7 +5,7 @@ use super::BatchProof;
 use crate::signing::SIGNATURE_BYTES;
 use thiserror::Error;
 
-pub const MAX_EVIDENCE_BYTES: usize = 58 * 1024;
+pub const MAX_EVIDENCE_BYTES: usize = 56 * 1024;
 pub(crate) const REPORT_BYTES: usize = 1184;
 
 #[derive(Debug, Error)]

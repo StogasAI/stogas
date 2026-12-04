@@ -24,8 +24,8 @@ pub fn framed(boot: &[u8], transcript: &[u8]) -> Vec<u8> {
     );
     let mut evidence = vec![0_u8; 1184];
     evidence[0x50..0x90].copy_from_slice(&report_data);
-    // One composite signature: ML-DSA-65, then Ed25519.
-    evidence.extend_from_slice(&[0; 3309 + 64]);
+    // One composite signature: ML-DSA-87, then Ed25519.
+    evidence.extend_from_slice(&[0; 4627 + 64]);
     evidence.extend_from_slice(&[0, 4, 0, 1, 0, 0]);
     for field in [boot, b"test inclusion"] {
         evidence.extend_from_slice(&u32::try_from(field.len()).unwrap().to_be_bytes());

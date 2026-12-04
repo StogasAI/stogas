@@ -518,7 +518,7 @@ fn unattested_peer() -> tokio_rustls::TlsAcceptor {
     ))
     .unwrap();
     let signer: Value =
-        serde_json::from_str(include_str!("../../../../tests/fixtures/mldsa65-v1.json")).unwrap();
+        serde_json::from_str(include_str!("../../../../tests/fixtures/mldsa87-v1.json")).unwrap();
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
     provider.kx_groups = vec![crate::native_tls::key_exchange::SECP384R1MLKEM1024];
     let mut config = ServerConfig::builder_with_provider(Arc::new(provider))

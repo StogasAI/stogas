@@ -39,7 +39,7 @@ pub fn verify_boot_request(
     now_unix_ms: i64,
     purpose: BootRequestPurpose,
 ) -> Result<(), Error> {
-    if request.len() > 5 * 1024 {
+    if request.len() > 7 * 1024 {
         return Err(Error::TooLarge);
     }
     let request: BootRequestAuthorization =

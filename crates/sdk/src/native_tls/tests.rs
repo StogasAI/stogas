@@ -57,7 +57,7 @@ fn every_attempt_has_a_fresh_nonce_and_only_the_hybrid_tls13_profile() {
         );
         assert_eq!(
             handshake.verifier.supported_verify_schemes(),
-            [SignatureScheme::ML_DSA_65]
+            [SignatureScheme::ML_DSA_87]
         );
     }
 }
@@ -108,7 +108,7 @@ async fn real_tls_rejects_unsupported_profiles_and_unattested_certificates_befor
     ))
     .unwrap();
     let signer: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../tests/fixtures/mldsa65-v1.json")).unwrap();
+        serde_json::from_str(include_str!("../../../../tests/fixtures/mldsa87-v1.json")).unwrap();
     // A genuine ML-DSA certificate/key pair, but deliberately synthetic boot
     // evidence. The wire handshake must reach and fail hardware appraisal.
     let key = Arc::new(CertifiedKey::new(

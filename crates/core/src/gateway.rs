@@ -56,7 +56,7 @@ pub struct NodeKeys {
 }
 
 impl NodeKeys {
-    /// Derive both keys from independent random seeds: composite ML-DSA-65 and
+    /// Derive both keys from independent random seeds: composite ML-DSA-87 and
     /// Ed25519 for signing and X-Wing for provisioning. The caller erases its seed copies.
     #[must_use]
     pub fn from_seeds(signing: &[[u8; signing::SEED_BYTES]; 2], provisioning: &[u8; 32]) -> Self {
@@ -293,7 +293,7 @@ impl NodeKeys {
     }
 }
 
-/// Fresh per-connection native TLS signer using pure ML-DSA-65. Its SPKI digest
+/// Fresh per-connection native TLS signer using pure ML-DSA-87. Its SPKI digest
 /// enters the quote batch.
 pub struct TlsKey(mldsa::SigningKey);
 

@@ -174,7 +174,7 @@ pub struct ParsedNativeCertificate<'a> {
 
 impl<'a> ParsedNativeCertificate<'a> {
     /// # Errors
-    /// Rejects malformed/oversized certificates, non-ML-DSA-65 keys and missing or
+    /// Rejects malformed/oversized certificates, non-ML-DSA-87 keys and missing or
     /// duplicate evidence. The TLS stack must still verify `CertificateVerify`.
     pub fn parse(der: &'a [u8]) -> Result<Self, Error> {
         if der.len() > MAX_CERTIFICATE_BYTES {

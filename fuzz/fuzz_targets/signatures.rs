@@ -16,14 +16,20 @@ fuzz_target!(|data: &[u8]| {
     let data = if data.first() == Some(&b'S') {
         candidate = VALID
             .get_or_init(|| {
-                let vector: serde_json::Value = serde_json::from_str(include_str!(
-                    "../../tests/fixtures/mldsa65-ed25519-ietf.json"
+                let fixture: serde_json::Value = serde_json::from_str(include_str!(
+                    "../../tests/fixtures/mldsa87-ed25519-remote-v1.json"
                 ))
                 .unwrap();
-                ["pk", "s", "m"]
-                    .into_iter()
-                    .flat_map(|field| STANDARD.decode(vector[field].as_str().unwrap()).unwrap())
-                    .collect()
+                let field =
+                    |value: &serde_json::Value| STANDARD.decode(value.as_str().unwrap()).unwrap();
+                let vector = &fixture["vectors"][1];
+                let spki = field(&fixture["public_key"]);
+                [
+                    signing::public_key_from_spki(&spki).unwrap().to_vec(),
+                    field(&vector["signature"]),
+                    field(&vector["message"]),
+                ]
+                .concat()
             })
             .clone();
         for mutation in data[1..].chunks_exact(3) {

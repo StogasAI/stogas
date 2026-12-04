@@ -2,8 +2,8 @@ import wasmModule from '../../target/operator/stogas_bg.wasm';
 import {
 	initSync,
 	EvidenceVerifier,
-	verify_mldsa65_ed25519,
-	mldsa65_ed25519_signing_input,
+	verify_composite_signature,
+	composite_signing_input,
 	prepare_rekor_submission
 } from '../../target/operator/stogas.js';
 import { verify_build_attestation } from '../../packages/sigstore/bindings/worker/worker.js';
@@ -33,8 +33,8 @@ export default {
 		const remoteKey = base64(remote.public_key);
 		const representatives = remote.vectors.map((vector) => {
 			const [message, signature] = [vector.message, vector.signature].map(base64);
-			verify_mldsa65_ed25519(remoteKey, message, signature);
-			const input = mldsa65_ed25519_signing_input(remoteKey, message);
+			verify_composite_signature(remoteKey, message, signature);
+			const input = composite_signing_input(remoteKey, message);
 			return (
 				hex(input.mldsa_mu) === hex(base64(vector.mldsa_mu)) &&
 				hex(input.ed25519_message) === hex(base64(vector.ed25519_message))
@@ -65,7 +65,7 @@ export default {
 		try {
 			return Response.json({
 				wrongMessage: rejects(() =>
-					verify_mldsa65_ed25519(remoteKey, message, base64(remote.vectors[0].signature))
+					verify_composite_signature(remoteKey, message, base64(remote.vectors[0].signature))
 				),
 				representatives,
 				rekorSignature: submission.hashedRekordRequestV002.signature.content,

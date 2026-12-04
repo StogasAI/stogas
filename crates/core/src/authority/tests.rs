@@ -10,7 +10,7 @@ fn key(seed: u8) -> (OnlineKey, SigningKey) {
     (
         OnlineKey {
             key_id: format!("key-{seed}"),
-            public_key: STANDARD.encode(signer.public_key_spki().unwrap()),
+            public_key: STANDARD.encode(signer.public_key_spki()),
             rekor_public_key: STANDARD.encode(rekor_key(seed)),
         },
         signer,
@@ -896,9 +896,9 @@ fn compiled_staging_root_verifies_actual_logged_operational_delegation() {
     let keys = verifier.verify_key_manifest(bytes, sigstore, now).unwrap();
     assert_eq!(
         keys.active_key.key_id,
-        "staging-stogas-online-2026-11-23-01"
+        "staging-stogas-online-2026-12-04-01"
     );
-    assert_eq!(keys.generation, 5);
+    assert_eq!(keys.generation, 1);
     assert!(keys.retired_keys.is_empty());
     let mut changed = value;
     changed["document"]["generation"] = json!(6);

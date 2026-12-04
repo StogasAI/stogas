@@ -134,8 +134,8 @@ fn certificate_boundary_rejects_missing_extensions_and_trailing_der() {
     assert!(ParsedNativeCertificate::parse(&der).is_err());
     der.pop();
     // Keep the DER framing and key bytes unchanged while substituting the
-    // ML-DSA parameter set. Native attestation accepts only ML-DSA-65.
-    let oid65 = [0x60, 0x86, 0x48, 1, 0x65, 3, 4, 3, 0x12];
+    // ML-DSA parameter set. Native attestation accepts only ML-DSA-87.
+    let oid87 = [0x60, 0x86, 0x48, 1, 0x65, 3, 4, 3, 0x13];
     let spki = super::Certificate::from_der(&der)
         .unwrap()
         .tbs
@@ -143,10 +143,10 @@ fn certificate_boundary_rejects_missing_extensions_and_trailing_der() {
         .to_der()
         .unwrap();
     let spki_at = der.windows(spki.len()).position(|v| v == spki).unwrap();
-    let algorithm_at = spki.windows(oid65.len()).position(|v| v == oid65).unwrap();
-    for other_parameter_set in [0x11, 0x13] {
+    let algorithm_at = spki.windows(oid87.len()).position(|v| v == oid87).unwrap();
+    for other_parameter_set in [0x11, 0x12] {
         let mut changed = der.clone();
-        changed[spki_at + algorithm_at + oid65.len() - 1] = other_parameter_set;
+        changed[spki_at + algorithm_at + oid87.len() - 1] = other_parameter_set;
         assert!(matches!(
             ParsedNativeCertificate::parse(&changed),
             Err(Error::Certificate)

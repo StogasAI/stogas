@@ -106,20 +106,20 @@ func (key deterministic) Sign(_ io.Reader, message []byte, opts crypto.SignerOpt
 }
 
 // A native TLS certificate as the gateway issues it, under the public test key of
-// mldsa65-v1.json, with a synthetic SNP report, boot and inclusion and an empty boot signature.
+// mldsa87-v1.json, with a synthetic SNP report, boot and inclusion and an empty boot signature.
 func certificate(out string) {
 	var signer struct {
 		Seed string `json:"seed"`
 	}
-	encoded, err := os.ReadFile(filepath.Join(out, "mldsa65-v1.json"))
+	encoded, err := os.ReadFile(filepath.Join(out, "mldsa87-v1.json"))
 	if err != nil || json.Unmarshal(encoded, &signer) != nil {
-		panic("mldsa65-v1.json")
+		panic("mldsa87-v1.json")
 	}
 	seed, err := hex.DecodeString(signer.Seed)
 	if err != nil {
 		panic(err)
 	}
-	key, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), seed)
+	key, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), seed)
 	if err != nil {
 		panic(err)
 	}

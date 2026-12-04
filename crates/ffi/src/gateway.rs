@@ -132,7 +132,7 @@ unsafe fn array<'a, const N: usize>(data: *const u8) -> Result<&'a [u8; N], Stat
 }
 
 /// Derive one boot's keys from independent random seeds, erasing them: 64 bytes
-/// for the composite signing key (ML-DSA-65, then Ed25519) and 32 for provisioning.
+/// for the composite signing key (ML-DSA-87, then Ed25519) and 32 for provisioning.
 ///
 /// # Safety
 /// The signing seed addresses 64 writable bytes and the provisioning seed 32; the
@@ -235,7 +235,7 @@ pub unsafe extern "C" fn stogas_node_boot_document(
 ///
 /// # Safety
 /// Keys are live; the node ID addresses its readable length; the signature
-/// output addresses 3,373 writable bytes.
+/// output addresses 4,691 writable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_node_sign_boot_request(
     keys: *const StogasNodeKeys,
@@ -263,7 +263,7 @@ pub unsafe extern "C" fn stogas_node_sign_boot_request(
         };
         let node_id = std::str::from_utf8(node_id).map_err(|_| Status::Input)?;
         let bytes = keys.0.sign_boot_request(purpose, node_id, issued_at_ms)?;
-        // SAFETY: the output addresses 3,373 writable bytes.
+        // SAFETY: the output addresses 4,691 writable bytes.
         unsafe { signature.copy_from_nonoverlapping(bytes.as_ptr(), SIGNATURE_BYTES) };
         Ok(())
     })
@@ -589,7 +589,7 @@ pub unsafe extern "C" fn stogas_quote_batch(
 ///
 /// # Safety
 /// Keys are live; report data addresses 64 readable bytes; the signature output
-/// addresses 3,373 writable bytes.
+/// addresses 4,691 writable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_node_sign_quote_batch(
     keys: *const StogasNodeKeys,
@@ -617,7 +617,7 @@ pub unsafe extern "C" fn stogas_node_sign_quote_batch(
 /// bare payload used by encrypted setup.
 ///
 /// # Safety
-/// Each input addresses its declared readable length, and the boot signature 3,373
+/// Each input addresses its declared readable length, and the boot signature 4,691
 /// readable bytes; the output is writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_session_evidence(

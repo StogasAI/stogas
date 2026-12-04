@@ -83,7 +83,7 @@ pub struct Batch {
     pub leaf_count: u32,
     /// Lowercase hex of the 64-byte root.
     pub root: String,
-    /// Base64url without padding of the composite ML-DSA-65 and Ed25519 signature.
+    /// Base64url without padding of the composite ML-DSA-87 and Ed25519 signature.
     pub signature: String,
 }
 

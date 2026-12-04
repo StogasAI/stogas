@@ -7,15 +7,15 @@ import (
 	"errors"
 )
 
-// Independent composite MLDSA65-Ed25519-SHA512 verification with an empty
+// Independent composite ML-DSA-87 with Ed25519 and SHA-512 verification with an empty
 // application context (draft-ietf-lamps-pq-composite-sigs).
 
 const (
-	mldsaPublicKeyBytes   = 1952
-	mldsaSignatureBytes   = 3309
+	mldsaPublicKeyBytes   = 2592
+	mldsaSignatureBytes   = 4627
 	SigningPublicKeyBytes = mldsaPublicKeyBytes + ed25519.PublicKeySize
 	SignatureBytes        = mldsaSignatureBytes + ed25519.SignatureSize
-	compositeLabel        = "COMPSIG-MLDSA65-Ed25519-SHA512"
+	compositeLabel        = "COMPSIG-MLDSA87-Ed25519-SHA512"
 )
 
 // VerifySignature requires both component signatures over the composite message representative.
@@ -23,7 +23,7 @@ func VerifySignature(public, message, signature []byte) error {
 	if len(public) != SigningPublicKeyBytes || len(signature) != SignatureBytes {
 		return errors.New("invalid composite key or signature length")
 	}
-	key, err := mldsa.NewPublicKey(mldsa.MLDSA65(), public[:mldsaPublicKeyBytes])
+	key, err := mldsa.NewPublicKey(mldsa.MLDSA87(), public[:mldsaPublicKeyBytes])
 	if err != nil {
 		return err
 	}

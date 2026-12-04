@@ -11,7 +11,7 @@ const json = async (path) => JSON.parse(await readFile(resolve(root, path), 'utf
 // The operator build runs in Stogas services and the CLI, never in customer
 // packages. Run it in workerd, the runtime that uses it.
 test('operator Worker verifies remote signatures, Rekor submissions, key manifests and attestations', async () => {
-	const signing = await json('tests/fixtures/mldsa65-v1.json');
+	const signing = await json('tests/fixtures/mldsa87-v1.json');
 	// The fixture authority's manifest stays valid at the Worker's own clock.
 	const session = await json('tests/fixtures/hardware-session-v1.json');
 	const trustedRoot = await readFile(
@@ -20,7 +20,7 @@ test('operator Worker verifies remote signatures, Rekor submissions, key manifes
 	);
 	const fixtures = {
 		signing,
-		remote: await json('tests/fixtures/mldsa65-ed25519-remote-v1.json'),
+		remote: await json('tests/fixtures/mldsa87-ed25519-remote-v1.json'),
 		root: session.root,
 		manifest: session.evidence.document.keys,
 		sigstore: session.evidence.document.sigstore,

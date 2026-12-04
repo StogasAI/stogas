@@ -23,7 +23,7 @@ pub use canonical::{
 pub use events::StreamContent;
 
 pub const SCHEMA: &str = "stogas.receipt.v2";
-pub const MAX_BYTES: usize = 5 * 1024;
+pub const MAX_BYTES: usize = 7 * 1024;
 // The largest `stogas` object that a gateway can write: the caller's part of the largest request
 // record, with its receipt and salts.
 pub const MAX_METADATA_BYTES: usize = 64 * 1024;
@@ -406,7 +406,7 @@ pub fn verify_metadata(
 }
 
 /// SHA-512 of the RFC 8785 bag without its receipt and salts. Part of the bag, such as the policy
-/// hashes, comes from what customers wrote, so its hash resists collisions at ML-DSA-65's level.
+/// hashes, comes from what customers wrote, so its hash resists collisions at ML-DSA-87's level.
 pub(crate) fn metadata_digest(metadata: &serde_json::Value) -> Result<[u8; 64], Error> {
     use sha2::{Digest as _, Sha512};
     let mut object = metadata.as_object().ok_or(Error::Invalid)?.clone();

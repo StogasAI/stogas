@@ -84,7 +84,7 @@ fn certificate_renewal_matches_independent_vector_and_rejects_replay_outside_its
     }
     assert!(
         verify_boot_request(
-            &vec![b' '; 5 * 1024 + 1],
+            &vec![b' '; 7 * 1024 + 1],
             node,
             &key,
             now,

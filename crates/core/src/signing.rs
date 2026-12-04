@@ -1,30 +1,37 @@
-//! Composite MLDSA65-Ed25519-SHA512 for every Stogas-controlled signature.
+//! Composite ML-DSA-87 with Ed25519 and SHA-512 for every Stogas-controlled signature.
 //!
-//! Per draft-ietf-lamps-pq-composite-sigs, ML-DSA-65 and Ed25519 both sign one
-//! message representative and both must verify, so forging a signature requires
-//! breaking both algorithms. Formats own their purpose separation and encodings,
-//! so the composite application context is always empty.
+//! The construction is that of draft-ietf-lamps-pq-composite-sigs: ML-DSA-87 and Ed25519
+//! both sign one message representative and both must verify, so forging a signature
+//! requires breaking both algorithms. The draft registers ML-DSA-87 only with P-384, P-521,
+//! brainpoolP384r1, Ed448 and RSA, so this pair has its own label and its own object
+//! identifier, and no other party's software reads it. Formats own their purpose separation
+//! and encodings, so the composite application context is always empty.
 
 use ed25519_dalek::{Signature, Signer as _, VerifyingKey};
 use sha2::{Digest as _, Sha512};
-use spki::{
-    AlgorithmIdentifierRef, ObjectIdentifier, SubjectPublicKeyInfoRef,
-    der::{Decode as _, Encode as _, asn1::BitStringRef},
-};
+use spki::{ObjectIdentifier, SubjectPublicKeyInfoRef, der::Decode as _};
 
 pub mod mldsa;
 
-/// The ML-DSA-65 public key, then the Ed25519 public key.
+/// The ML-DSA-87 public key, then the Ed25519 public key.
 pub const PUBLIC_KEY_BYTES: usize = mldsa::PUBLIC_KEY_BYTES + 32;
-/// The ML-DSA-65 signature, then the Ed25519 signature.
+/// The ML-DSA-87 signature, then the Ed25519 signature.
 pub const SIGNATURE_BYTES: usize = mldsa::SIGNATURE_BYTES + 64;
-/// Each component's private key: an ML-DSA-65 key-generation seed or an Ed25519 secret.
+/// Each component's private key: an ML-DSA-87 key-generation seed or an Ed25519 secret.
 pub const SEED_BYTES: usize = 32;
 /// The message representative each component signs.
 pub const REPRESENTATIVE_BYTES: usize = PREFIX.len() + LABEL.len() + 1 + 64;
-const OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.6.48");
+/// The DER `SubjectPublicKeyInfo` of a composite key up to the key itself: the algorithm
+/// 2.25.267206520927068914788145359290487281540, without parameters, and the header of the bit
+/// string. The identifier is the UUID c9061a9f-abf8-45f5-a3ad-702e1d5c1784 under ITU-T X.667's
+/// arc, which needs no registration. The key has one length, so this is the only encoding.
+const SPKI_PREFIX: [u8; 33] = [
+    0x30, 0x82, 0x0a, 0x5d, 0x30, 0x16, 0x06, 0x14, 0x69, 0x83, 0x92, 0x86, 0x8d, 0xa7, 0xf5, 0xbf,
+    0xc2, 0x97, 0xeb, 0xa3, 0xd6, 0xdc, 0x85, 0xe1, 0xea, 0xf0, 0xaf, 0x04, 0x03, 0x82, 0x0a, 0x41,
+    0x00,
+];
 const PREFIX: &[u8] = b"CompositeAlgorithmSignatures2025";
-const LABEL: &[u8] = b"COMPSIG-MLDSA65-Ed25519-SHA512";
+const LABEL: &[u8] = b"COMPSIG-MLDSA87-Ed25519-SHA512";
 
 /// Signature errors contain no key or document material.
 #[derive(Clone, Copy, Debug, thiserror::Error)]
@@ -61,7 +68,7 @@ pub struct SigningKey {
 }
 
 impl SigningKey {
-    /// Derive a key from two independent random component seeds, ML-DSA-65 first;
+    /// Derive a key from two independent random component seeds, ML-DSA-87 first;
     /// the caller owns seed erasure.
     #[must_use]
     pub fn from_seeds([mldsa_seed, ed25519_secret]: &[[u8; SEED_BYTES]; 2]) -> Self {
@@ -85,23 +92,12 @@ impl SigningKey {
     }
 
     /// Encode the public key as DER `SubjectPublicKeyInfo`.
-    ///
-    /// # Errors
-    /// Returns an error if DER encoding fails.
-    pub fn public_key_spki(&self) -> Result<Vec<u8>, Error> {
-        SubjectPublicKeyInfoRef {
-            algorithm: AlgorithmIdentifierRef {
-                oid: OID,
-                parameters: None,
-            },
-            subject_public_key: BitStringRef::from_bytes(&self.public)
-                .map_err(|_| Error::PublicKey)?,
-        }
-        .to_der()
-        .map_err(|_| Error::PublicKey)
+    #[must_use]
+    pub fn public_key_spki(&self) -> Vec<u8> {
+        [SPKI_PREFIX.as_slice(), &self.public].concat()
     }
 
-    /// Sign with hedged ML-DSA-65 and deterministic Ed25519.
+    /// Sign with hedged ML-DSA-87 and deterministic Ed25519.
     ///
     /// # Errors
     /// Fails when randomness is unavailable or either component fails.
@@ -128,16 +124,19 @@ pub fn verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<(),
     let (mldsa_signature, ed25519_signature) = signature.split_at(mldsa::SIGNATURE_BYTES);
     let representative = representative(message);
     mldsa::verify(mldsa_key, &representative, LABEL, mldsa_signature)?;
-    VerifyingKey::try_from(ed25519_key)
-        .and_then(|key| {
-            key.verify_strict(&representative, &Signature::from_slice(ed25519_signature)?)
-        })
+    verify_ed25519(ed25519_key, &representative, ed25519_signature)
+}
+
+/// Strict Ed25519 (RFC 8032) verification of the classical component.
+fn verify_ed25519(public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), Error> {
+    VerifyingKey::try_from(public_key)
+        .and_then(|key| key.verify_strict(message, &Signature::from_slice(signature)?))
         .map_err(|_| Error::Verification)
 }
 
 /// What each component key signs when the two keys are remote, such as two Transit keys.
 ///
-/// ML-DSA-65 signs `mldsa_mu` as FIPS 204's external message representative;
+/// ML-DSA-87 signs `mldsa_mu` as FIPS 204's external message representative;
 /// Ed25519 signs `ed25519_message`. Join the signatures in that order and verify
 /// the result before use.
 pub struct RemoteSigningInput {
@@ -175,7 +174,8 @@ pub fn remote_signing_input(
 /// # Errors
 /// Rejects trailing bytes, algorithm parameters, other algorithms and wrong key lengths.
 pub fn public_key_from_spki(der: &[u8]) -> Result<&[u8; PUBLIC_KEY_BYTES], Error> {
-    spki_key(der, OID)
+    let key = der.strip_prefix(&SPKI_PREFIX).ok_or(Error::PublicKey)?;
+    key.try_into().map_err(|_| Error::Length)
 }
 
 /// `M' = Prefix || Label || len(ctx) || ctx || SHA-512(M)` with an empty context.

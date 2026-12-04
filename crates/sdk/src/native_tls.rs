@@ -346,8 +346,8 @@ impl ServerCertVerifier for CertificateVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, TlsError> {
-        if dss.scheme != SignatureScheme::ML_DSA_65 {
-            return Err(TlsError::General("attested TLS requires ML-DSA-65".into()));
+        if dss.scheme != SignatureScheme::ML_DSA_87 {
+            return Err(TlsError::General("attested TLS requires ML-DSA-87".into()));
         }
         rustls::crypto::verify_tls13_signature(
             message,
@@ -358,7 +358,7 @@ impl ServerCertVerifier for CertificateVerifier {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        vec![SignatureScheme::ML_DSA_65]
+        vec![SignatureScheme::ML_DSA_87]
     }
 }
 

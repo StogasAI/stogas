@@ -68,7 +68,7 @@ func TestLogBatchesSealTheSharedVectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Signatures are randomized, so only their length is fixed.
-	if signature, _ := batch["signature"].(string); len(signature) != 4498 {
+	if signature, _ := batch["signature"].(string); len(signature) != 6255 {
 		t.Fatalf("signature has %d characters", len(signature))
 	}
 	batch["signature"] = vectors.Batch["signature"]

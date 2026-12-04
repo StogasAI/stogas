@@ -1,23 +1,23 @@
-//! Pure ML-DSA-65 (FIPS 204): per-connection TLS keys, whose TLS stacks support
+//! Pure ML-DSA-87 (FIPS 204): per-connection TLS keys, whose TLS stacks support
 //! no composite scheme, and the post-quantum component of the composite profile.
 
 use super::{Error, SEED_BYTES, spki_key};
 // libcrux builds add AVX2 on x86-64 and NEON on ARM64, and pick a backend at run time.
-use libcrux_ml_dsa::ml_dsa_65::{
-    self as ml_dsa, MLDSA65Signature, MLDSA65SigningKey, MLDSA65VerificationKey,
+use libcrux_ml_dsa::ml_dsa_87::{
+    self as ml_dsa, MLDSA87Signature, MLDSA87SigningKey, MLDSA87VerificationKey,
 };
 use spki::ObjectIdentifier;
 use zeroize::{Zeroize as _, Zeroizing};
 
-/// FIPS 204 ML-DSA-65 public key length.
-pub const PUBLIC_KEY_BYTES: usize = 1952;
-/// FIPS 204 ML-DSA-65 signature length.
-pub const SIGNATURE_BYTES: usize = 3309;
-const OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.18");
+/// FIPS 204 ML-DSA-87 public key length.
+pub const PUBLIC_KEY_BYTES: usize = 2592;
+/// FIPS 204 ML-DSA-87 signature length.
+pub const SIGNATURE_BYTES: usize = 4627;
+const OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.19");
 
 /// An expanded signing key, erased on drop and never implicitly cloned or formatted.
 pub struct SigningKey {
-    secret: MLDSA65SigningKey,
+    secret: MLDSA87SigningKey,
     public: [u8; PUBLIC_KEY_BYTES],
 }
 
@@ -77,7 +77,7 @@ impl SigningKey {
     }
 }
 
-/// Verify pure ML-DSA-65 using a raw public key and the exact signed message/context.
+/// Verify pure ML-DSA-87 using a raw public key and the exact signed message/context.
 ///
 /// # Errors
 /// Rejects wrong lengths, overlong contexts and invalid signatures.
@@ -88,8 +88,8 @@ pub fn verify(
     signature: &[u8],
 ) -> Result<(), Error> {
     check_context(context)?;
-    let public_key = MLDSA65VerificationKey::new(public_key.try_into().map_err(|_| Error::Length)?);
-    let signature = MLDSA65Signature::new(signature.try_into().map_err(|_| Error::Length)?);
+    let public_key = MLDSA87VerificationKey::new(public_key.try_into().map_err(|_| Error::Length)?);
+    let signature = MLDSA87Signature::new(signature.try_into().map_err(|_| Error::Length)?);
     ml_dsa::verify(&public_key, message, context, &signature).map_err(|_| Error::Verification)
 }
 
@@ -116,7 +116,7 @@ pub(super) fn message_representative(
     Ok(mu)
 }
 
-/// Extract an ML-DSA-65 public key from its strict RFC 9881 `SubjectPublicKeyInfo`.
+/// Extract an ML-DSA-87 public key from its strict RFC 9881 `SubjectPublicKeyInfo`.
 ///
 /// # Errors
 /// Rejects trailing bytes, algorithm parameters, other algorithms and wrong key lengths.
