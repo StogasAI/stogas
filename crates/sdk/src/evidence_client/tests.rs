@@ -780,6 +780,7 @@ async fn encrypted_setup_bounds_delivery_and_never_recovers_invalid_protocol_dat
                 assert_eq!(hello.len(), MlKem1024P384.client_setup_bytes());
                 assert_eq!(&hello[..6], b"STGS\x01\x01");
                 let mut response = Response::builder().header("content-type", CONTENT_TYPE);
+                let max = MlKem1024P384.max_server_setup_bytes();
                 let body = match case.as_str() {
                     "status" => {
                         response = response.status(503);
@@ -789,13 +790,9 @@ async fn encrypted_setup_bounds_delivery_and_never_recovers_invalid_protocol_dat
                         response = Response::builder().header("content-type", "text/html");
                         Body::from("an edge error")
                     }
-                    "length" => Body::from(vec![0; MlKem1024P384.max_server_setup_bytes() + 1]),
+                    "length" => Body::from(vec![0; max + 1]),
                     "chunked" => Body::from_stream(stream::iter([
-                        Ok::<_, std::io::Error>(Bytes::from(vec![
-                            0;
-                            MlKem1024P384
-                                .max_server_setup_bytes()
-                        ])),
+                        Ok::<_, std::io::Error>(Bytes::from(vec![0; max])),
                         Ok(Bytes::from_static(b"x")),
                     ])),
                     "malformed" => Body::from("invalid setup"),

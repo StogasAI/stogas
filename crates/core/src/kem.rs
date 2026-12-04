@@ -155,7 +155,7 @@ impl Deserializable for EncappedKey {
     }
 }
 
-/// C2PRICombiner: SHA3-256 over both secrets, the ephemeral point, the recipient's point
+/// `C2PRICombiner`: SHA3-256 over both secrets, the ephemeral point, the recipient's point
 /// and the label.
 fn combine(
     mlkem_secret: &[u8; 32],

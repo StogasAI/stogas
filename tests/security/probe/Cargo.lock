@@ -1392,7 +1392,6 @@ dependencies = [
  "libcrux-ml-dsa",
  "libcrux-ml-kem",
  "libcrux-sha3",
- "p256",
  "p384",
  "pkcs8",
  "serde",
