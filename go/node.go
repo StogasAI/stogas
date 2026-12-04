@@ -11,8 +11,8 @@ typedef struct StogasBuffer { uint8_t *data; size_t len; } StogasBuffer;
 uint32_t stogas_node_keys_new(uint8_t *, uint8_t *, StogasNodeKeys **);
 uint32_t stogas_node_report_data(const StogasNodeKeys *, uint8_t, const uint8_t *, const uint8_t *, uint8_t *);
 uint32_t stogas_node_boot_document(const StogasNodeKeys *, uint8_t, const uint8_t *, const uint8_t *, const uint8_t *, size_t, const uint8_t *, StogasBuffer *);
-uint32_t stogas_node_sign_boot_request(const StogasNodeKeys *, uint8_t, const uint8_t *, size_t, int64_t, uint8_t *);
-uint32_t stogas_node_sign_quote_batch(const StogasNodeKeys *, const uint8_t *, uint8_t *);
+uint32_t stogas_node_sign_boot_request(const StogasNodeKeys *, uint8_t, const uint8_t *, size_t, int64_t, StogasBuffer *);
+uint32_t stogas_node_sign_quote_batch(const StogasNodeKeys *, const uint8_t *, StogasBuffer *);
 uint32_t stogas_node_sign_receipt(const StogasNodeKeys *, const uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, size_t, StogasBuffer *);
 uint32_t stogas_node_open_provisioning(const StogasNodeKeys *, const uint8_t *, const uint8_t *, size_t, StogasBuffer *);
 void stogas_node_keys_free(StogasNodeKeys *);
@@ -35,8 +35,9 @@ import (
 )
 
 const (
-	// SignatureBytes is one composite ML-DSA-87 and Ed25519 signature, as the boot key makes.
-	SignatureBytes = 4691
+	// MaxSignatureBytes bounds one composite ML-DSA-87 and ECDSA P-384 signature, as the boot
+	// key makes: the ML-DSA signature, then a DER ECDSA signature of at most 104 bytes.
+	MaxSignatureBytes = 4627 + 104
 	// Pure ML-DSA-87 for per-connection TLS keys.
 	tlsPublicKeyBytes = 2592
 	tlsSignatureBytes = 4627
@@ -81,8 +82,8 @@ type NodeKeys struct {
 	handle *C.StogasNodeKeys
 }
 
-// GenerateNodeKeys derives one boot's keys from 96 bytes of random, which defaults
-// to crypto/rand: 64 for the composite signing key and 32 for provisioning. Rust
+// GenerateNodeKeys derives one boot's keys from 112 bytes of random, which defaults
+// to crypto/rand: 80 for the composite signing key and 32 for provisioning. Rust
 // erases the seeds after deriving the keys.
 func GenerateNodeKeys(random io.Reader) (*NodeKeys, error) {
 	if err := checkNativeABI(); err != nil {
@@ -91,13 +92,13 @@ func GenerateNodeKeys(random io.Reader) (*NodeKeys, error) {
 	if random == nil {
 		random = rand.Reader
 	}
-	seeds := make([]byte, 96)
+	seeds := make([]byte, 112)
 	defer clear(seeds)
 	if _, err := io.ReadFull(random, seeds); err != nil {
 		return nil, err
 	}
 	var handle *C.StogasNodeKeys
-	if err := gatewayStatus(C.stogas_node_keys_new(bytePointer(seeds[:64]), bytePointer(seeds[64:]), &handle)); err != nil {
+	if err := gatewayStatus(C.stogas_node_keys_new(bytePointer(seeds[:80]), bytePointer(seeds[80:]), &handle)); err != nil {
 		return nil, err
 	}
 	return &NodeKeys{handle: handle}, nil
@@ -137,28 +138,28 @@ func (k *NodeKeys) BootDocument(environment byte, tlsSPKISHA256, challenge [32]b
 
 // SignBootRequest authorizes one renewal or registration acknowledgement at issuedAt.
 func (k *NodeKeys) SignBootRequest(purpose BootRequestPurpose, nodeID string, issuedAt time.Time) ([]byte, error) {
-	signature := make([]byte, SignatureBytes)
+	var buffer C.StogasBuffer
 	id := []byte(nodeID)
 	err := k.call(func(handle *C.StogasNodeKeys) C.uint32_t {
-		return C.stogas_node_sign_boot_request(handle, C.uint8_t(purpose), bytePointer(id), C.size_t(len(id)), C.int64_t(issuedAt.UnixMilli()), bytePointer(signature))
+		return C.stogas_node_sign_boot_request(handle, C.uint8_t(purpose), bytePointer(id), C.size_t(len(id)), C.int64_t(issuedAt.UnixMilli()), &buffer)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return signature, nil
+	return takeBuffer(buffer), nil
 }
 
 // SignQuoteBatch signs the report data of one quote batch, which binds its sessions to this
 // boot under a key that hardware attestation does not hold.
 func (k *NodeKeys) SignQuoteBatch(reportData [64]byte) ([]byte, error) {
-	signature := make([]byte, SignatureBytes)
+	var buffer C.StogasBuffer
 	err := k.call(func(handle *C.StogasNodeKeys) C.uint32_t {
-		return C.stogas_node_sign_quote_batch(handle, bytePointer(reportData[:]), bytePointer(signature))
+		return C.stogas_node_sign_quote_batch(handle, bytePointer(reportData[:]), &buffer)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return signature, nil
+	return takeBuffer(buffer), nil
 }
 
 // SignReceipt signs content digests from RequestDigest, ResponseDigest or a StreamContent

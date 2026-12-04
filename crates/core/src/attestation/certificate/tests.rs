@@ -1,5 +1,5 @@
 use super::*;
-use crate::{attestation::evidence::REPORT_BYTES, signing::SIGNATURE_BYTES};
+use crate::attestation::evidence::REPORT_BYTES;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 
@@ -86,9 +86,13 @@ fn framing_rejects_all_truncations_trailing_bytes_and_length_overflows() {
         );
     }
     let payload = 4 + 3 + MEDIA_TYPE.len() + 3;
+    let signature_bytes = SessionEvidence::from_extension(&extension)
+        .unwrap()
+        .boot_signature
+        .len();
     for (index, width) in [
-        (payload + REPORT_BYTES + SIGNATURE_BYTES, 2),
-        (payload + REPORT_BYTES + SIGNATURE_BYTES + 2 + 4, 4),
+        (payload + REPORT_BYTES + signature_bytes, 2),
+        (payload + REPORT_BYTES + signature_bytes + 2 + 4, 4),
     ] {
         let mut changed = extension.clone();
         changed[index..index + width].fill(255);
@@ -110,9 +114,13 @@ fn altered_boot_and_report_are_not_valid_channel_bindings() {
     let mut challenge = [0; 32];
     challenge[0] = 1;
     let payload = 4 + 3 + MEDIA_TYPE.len() + 3;
+    let signature_bytes = SessionEvidence::from_extension(&extension)
+        .unwrap()
+        .boot_signature
+        .len();
     for index in [
         payload + 0x50,
-        payload + REPORT_BYTES + SIGNATURE_BYTES + 2 + 4 + 4,
+        payload + REPORT_BYTES + signature_bytes + 2 + 4 + 4,
     ] {
         let mut changed = extension.clone();
         changed[index] ^= 1;

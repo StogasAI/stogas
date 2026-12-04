@@ -170,7 +170,7 @@ enum Command {
         /// HTTPS.
         #[arg(long, value_parser = security_parser(), default_value = "tls")]
         security: SecurityMode,
-        /// A key exchange of the security mode, when not its default. `x-wing-frodokem-1344` adds
+        /// A key exchange of the security mode, when not its default. `mlkem1024-p384-frodokem-1344` adds
         /// FrodoKEM-1344 to each `e2ee` session setup.
         #[arg(long, value_parser = key_exchange_parser())]
         key_exchange: Option<stogas::KeyExchange>,
@@ -348,7 +348,7 @@ struct ServeArgs {
     /// `tls` ends TLS inside the attested gateway; `e2ee` encrypts each request to it over HTTPS.
     #[arg(long, value_parser = security_parser(), default_value = "tls")]
     security: SecurityMode,
-    /// A key exchange of the security mode, when not its default. `x-wing-frodokem-1344` adds
+    /// A key exchange of the security mode, when not its default. `mlkem1024-p384-frodokem-1344` adds
     /// FrodoKEM-1344 to each `e2ee` session setup.
     #[arg(long, value_parser = key_exchange_parser())]
     key_exchange: Option<stogas::KeyExchange>,

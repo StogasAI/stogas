@@ -9,7 +9,10 @@ import (
 )
 
 // SetupPrefixBytes is the server setup prefix before its possession confirmation.
-const SetupPrefixBytes = 6 + 32 + 4 + 1120 + PublicBytes
+const SetupPrefixBytes = 6 + 32 + 4 + encapsulationBytes + PublicBytes
+
+// One ML-KEM-1024 ciphertext, then an uncompressed P-384 point.
+const encapsulationBytes = 1568 + 97
 
 // Setup is an independent client hello. Go HPKE derives the session root that
 // the Rust server keeps private; no test needs a server-side key export.
@@ -19,7 +22,7 @@ type Setup struct {
 }
 
 func NewSetup(environment byte, seed []byte) (*Setup, error) {
-	key, err := hpke.MLKEM768X25519().NewPrivateKey(seed)
+	key, err := hpke.MLKEM1024P384().NewPrivateKey(seed)
 	if err != nil {
 		return nil, err
 	}
@@ -52,9 +55,9 @@ func (s *Setup) Complete(prefix []byte, bootHash [32]byte) (*Session, error) {
 	transcript.Write(s.Hello)
 	transcript.Write(prefix[:SetupPrefixBytes])
 	transcript.Write(bootHash[:])
-	session := &Session{ID: [32]byte(prefix[6:38]), IdleSeconds: binary.BigEndian.Uint32(prefix[38:42]), Transcript: [32]byte(transcript.Sum(nil)), Initial: [PublicBytes]byte(prefix[1162:SetupPrefixBytes])}
+	session := &Session{ID: [32]byte(prefix[6:38]), IdleSeconds: binary.BigEndian.Uint32(prefix[38:42]), Transcript: [32]byte(transcript.Sum(nil)), Initial: [PublicBytes]byte(prefix[SetupPrefixBytes-PublicBytes : SetupPrefixBytes])}
 	info := sha256.Sum256(s.Hello)
-	recipient, err := hpke.NewRecipient(prefix[42:1162], s.key, hpke.HKDFSHA256(), hpke.ExportOnly(), append([]byte("stogas.e2ee.setup.v1\x00"), info[:]...))
+	recipient, err := hpke.NewRecipient(prefix[42:42+encapsulationBytes], s.key, hpke.HKDFSHA384(), hpke.ExportOnly(), append([]byte("stogas.e2ee.setup.v1\x00"), info[:]...))
 	if err != nil {
 		return nil, err
 	}

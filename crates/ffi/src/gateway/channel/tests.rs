@@ -122,8 +122,8 @@ fn setup_abi_rejects_bad_inputs_without_publishing_owners() {
     reason = "One ABI ownership lifecycle, including failure, replay and child handles outliving their session"
 )]
 fn binary_abi_authentication_ownership_and_fail_closed_boundaries() {
-    // The other test's sessions use X-Wing alone, so both key exchanges cross this boundary.
-    let (mut client, session) = established(KeyExchange::XWingFrodoKem1344);
+    // The other test's sessions use MLKEM1024-P384 alone, so both key exchanges cross this boundary.
+    let (mut client, session) = established(KeyExchange::MlKem1024P384FrodoKem1344);
     let mut request = client.request().unwrap();
     let start = request.seal(Kind::Metadata, b"credentials").unwrap();
     // SAFETY: every pointer below refers to live owned storage, outputs are
@@ -251,7 +251,7 @@ fn binary_abi_authentication_ownership_and_fail_closed_boundaries() {
 fn invalid_binary_arguments_close_record_owners_and_panics_have_a_distinct_status() {
     assert_eq!(status(|| panic!("contained boundary panic")), 255);
     for kind in [0, 5, 255] {
-        let (mut client, session) = established(KeyExchange::XWing);
+        let (mut client, session) = established(KeyExchange::MlKem1024P384);
         let mut start = client
             .request()
             .unwrap()

@@ -4,10 +4,10 @@ export interface StogasTransportOptions {
 	baseURL?: string;
 	environment?: 'prod' | 'staging';
 	/**
-	 * The key exchange of each session setup. `x-wing-frodokem-1344` adds FrodoKEM-1344, a
-	 * post-quantum scheme of another family, and 43 KB to each setup. Default: `x-wing`.
+	 * The key exchange of each session setup. `mlkem1024-p384-frodokem-1344` adds FrodoKEM-1344, a
+	 * post-quantum scheme of another family, and 43 KB to each setup. Default: `mlkem1024-p384`.
 	 */
-	keyExchange?: 'x-wing' | 'x-wing-frodokem-1344';
+	keyExchange?: 'mlkem1024-p384' | 'mlkem1024-p384-frodokem-1344';
 	/** One initial session, growing on capacity pressure to this maximum. Default: four. */
 	maxConnections?: number;
 	/** Carries every request, evidence included. One that uses a proxy, such as Tor, sends them all through it. */

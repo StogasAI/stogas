@@ -12,7 +12,7 @@ async fn fixture(maximum: usize) -> (Client, Arc<Owner>, SharedServer, Arc<Reque
         evidence,
         Url::parse("https://example.test/v1/session").unwrap(),
         Environment::Staging,
-        KeyExchange::XWing,
+        KeyExchange::MlKem1024P384,
         NonZeroUsize::new(maximum).unwrap(),
     );
     let context = Arc::new(RequestContext {

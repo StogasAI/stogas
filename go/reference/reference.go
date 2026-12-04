@@ -6,6 +6,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
+	"crypto/elliptic"
 	"crypto/hkdf"
 	"crypto/mlkem"
 	"crypto/mlkem/mlkemtest"
@@ -13,15 +14,19 @@ import (
 	"crypto/sha512"
 	"encoding/binary"
 	"errors"
+	"math/big"
 )
 
-const Protocol = "stogas.e2ee.pqdr.v1_X25519_MLKEM768_HKDFSHA512_AES256GCM"
-const HeaderBytes = 2336
-const PublicBytes = 1216
+const Protocol = "stogas.e2ee.pqdr.v1_P384_MLKEM1024_HKDFSHA512_AES256GCM"
+
+// An uncompressed P-384 point, then an ML-KEM-1024 key.
+const PublicBytes = pointBytes + 1568
+const ciphertextBytes = 1568
+const HeaderBytes = PublicBytes + ciphertextBytes + 16 + 16
 
 type Keys struct {
 	DH     *ecdh.PrivateKey
-	KEM    *mlkem.DecapsulationKey768
+	KEM    *mlkem.DecapsulationKey1024
 	Public [PublicBytes]byte
 }
 
@@ -33,37 +38,39 @@ func KDF(salt, input []byte, label string, length int) []byte {
 	return out
 }
 func KeyPair(seed []byte) *Keys {
-	material := KDF(nil, seed, ":KeyGeneration", 96)
-	dh, err := ecdh.X25519().NewPrivateKey(material[:32])
+	material := KDF(nil, seed, ":KeyGeneration", 112)
+	// The first 48 bytes become the scalar, reduced by the order of the curve.
+	scalar := new(big.Int).Mod(new(big.Int).SetBytes(material[:48]), elliptic.P384().Params().N)
+	dh, err := ecdh.P384().NewPrivateKey(scalar.FillBytes(make([]byte, 48)))
 	if err != nil {
 		panic(err)
 	}
-	kem, err := mlkem.NewDecapsulationKey768(material[32:])
+	kem, err := mlkem.NewDecapsulationKey1024(material[48:])
 	if err != nil {
 		panic(err)
 	}
 	key := &Keys{DH: dh, KEM: kem}
-	copy(key.Public[:32], dh.PublicKey().Bytes())
-	copy(key.Public[32:], kem.EncapsulationKey().Bytes())
+	copy(key.Public[:pointBytes], dh.PublicKey().Bytes())
+	copy(key.Public[pointBytes:], kem.EncapsulationKey().Bytes())
 	return key
 }
 func (k *Keys) Agree(public []byte) []byte {
-	remote, err := ecdh.X25519().NewPublicKey(public[:32])
+	remote, err := ecdh.P384().NewPublicKey(public[:pointBytes])
 	if err != nil {
 		panic(err)
 	}
 	shared, err := k.DH.ECDH(remote)
 	if err != nil {
-		panic("non-contributory X25519")
+		panic(err)
 	}
 	return shared
 }
 func Encap(public, seed []byte) (ciphertext, shared []byte) {
-	key, err := mlkem.NewEncapsulationKey768(public[32:])
+	key, err := mlkem.NewEncapsulationKey1024(public[pointBytes:])
 	if err != nil {
 		panic(err)
 	}
-	shared, ciphertext, err = mlkemtest.Encapsulate768(key, seed)
+	shared, ciphertext, err = mlkemtest.Encapsulate1024(key, seed)
 	if err != nil {
 		panic(err)
 	}
@@ -163,12 +170,12 @@ func (p *Peer) Receive(message Message) []byte {
 		}
 		p.Remote = append([]byte(nil), header[:PublicBytes]...)
 		p.ReceiveHeader = p.NextReceive
-		p.ReceiveChain, p.NextReceive = p.advance(p.Local.Agree(p.Remote), p.Local.Decap(header[PublicBytes:PublicBytes+1088]))
+		p.ReceiveChain, p.NextReceive = p.advance(p.Local.Agree(p.Remote), p.Local.Decap(header[PublicBytes:PublicBytes+ciphertextBytes]))
 		p.Previous = p.Sent
 		p.SendChain = nil
 		p.Received = 0
 	}
-	number := binary.BigEndian.Uint64(header[2312:2320])
+	number := binary.BigEndian.Uint64(header[PublicBytes+ciphertextBytes+8:])
 	if number < p.Received || number-p.Received > 1<<20 {
 		panic("reference counter is out of bounds")
 	}

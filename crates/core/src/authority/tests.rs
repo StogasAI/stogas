@@ -6,7 +6,7 @@ use stogas_sigstore::LogPosition;
 const NOW: i64 = 1_789_900_000_000;
 
 fn key(seed: u8) -> (OnlineKey, SigningKey) {
-    let signer = SigningKey::from_seeds(&[[seed; 32]; 2]);
+    let signer = SigningKey::from_secrets(&[seed; 32], &[seed; 48]).unwrap();
     (
         OnlineKey {
             key_id: format!("key-{seed}"),
@@ -896,7 +896,7 @@ fn compiled_staging_root_verifies_actual_logged_operational_delegation() {
     let keys = verifier.verify_key_manifest(bytes, sigstore, now).unwrap();
     assert_eq!(
         keys.active_key.key_id,
-        "staging-stogas-online-2026-12-04-01"
+        "staging-stogas-online-2026-12-04-02"
     );
     assert_eq!(keys.generation, 1);
     assert!(keys.retired_keys.is_empty());

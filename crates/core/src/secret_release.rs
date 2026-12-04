@@ -1,28 +1,28 @@
 //! Post-quantum boot provisioning: Control seals one envelope to a quote-bound
 //! node key, and only the gateway holding that key opens it.
 
-use crate::kem::XWing;
+use crate::kem::MlKem1024P384;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hpke::{
-    Deserializable as _, OpModeS, Serializable as _, aead::AesGcm256, kdf::HkdfSha256, setup_sender,
+    Deserializable as _, OpModeS, Serializable as _, aead::AesGcm256, kdf::HkdfSha384, setup_sender,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub const PROVISIONING_SCHEMA: &str = "stogas.boot-provisioning.v1";
 const HPKE_INFO: &[u8] = b"stogas.secret-release.v1";
-const XWING_PUBLIC_KEY_BYTES: usize = 1_216;
 #[cfg(feature = "gateway")]
-const ENCAPSULATED_KEY_BYTES: usize = 1_120;
+use crate::kem::ENCAPSULATION_BYTES as ENCAPSULATED_KEY_BYTES;
+use crate::kem::PUBLIC_KEY_BYTES;
 const MAX_SECRET_BYTES: usize = 64 * 1024;
 
-/// One X-Wing HPKE delivery bound to an exact boot document digest.
+/// One MLKEM1024-P384 HPKE delivery bound to an exact boot document digest.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Provisioning {
     pub schema: String,
     pub boot_sha256: String,
-    /// Unpadded base64url X-Wing encapsulated key.
+    /// Unpadded base64url encapsulated key.
     pub encapsulated_key: String,
     /// Unpadded base64url AES-256-GCM ciphertext and tag.
     pub ciphertext: String,
@@ -42,29 +42,32 @@ pub enum Error {
     Authentication,
 }
 
-/// Seal one boot's provisioning with X-Wing, HKDF-SHA-256 and AES-256-GCM.
+/// Seal one boot's provisioning with MLKEM1024-P384, HKDF-SHA-384 and AES-256-GCM.
 ///
 /// # Errors
-/// Rejects an invalid X-Wing key or an empty or oversized secret, and reports
+/// Rejects an invalid public key or an empty or oversized secret, and reports
 /// cryptographic failure.
 pub fn seal_provisioning(
     public_key: &[u8],
     boot_sha256: &[u8; 32],
     plaintext: &[u8],
 ) -> Result<Provisioning, Error> {
-    if public_key.len() != XWING_PUBLIC_KEY_BYTES {
+    if public_key.len() != PUBLIC_KEY_BYTES {
         return Err(Error::InvalidInput(
-            "X-Wing public key must contain 1216 bytes",
+            "provisioning public key must contain 1665 bytes",
         ));
     }
     if plaintext.is_empty() || plaintext.len() > MAX_SECRET_BYTES {
         return Err(Error::InvalidInput("secret has an invalid size"));
     }
-    let public_key = <XWing as hpke::Kem>::PublicKey::from_bytes(public_key)
-        .map_err(|_| Error::InvalidInput("invalid X-Wing public key"))?;
-    let (encapsulated_key, mut sender) =
-        setup_sender::<AesGcm256, HkdfSha256, XWing>(&OpModeS::Base, &public_key, HPKE_INFO)
-            .map_err(|_| Error::Crypto)?;
+    let public_key = <MlKem1024P384 as hpke::Kem>::PublicKey::from_bytes(public_key)
+        .map_err(|_| Error::InvalidInput("invalid provisioning public key"))?;
+    let (encapsulated_key, mut sender) = setup_sender::<AesGcm256, HkdfSha384, MlKem1024P384>(
+        &OpModeS::Base,
+        &public_key,
+        HPKE_INFO,
+    )
+    .map_err(|_| Error::Crypto)?;
     let ciphertext = sender
         .seal(plaintext, &associated_data(boot_sha256))
         .map_err(|_| Error::Crypto)?;
@@ -97,9 +100,9 @@ pub(crate) fn open_provisioning(
     if encapsulated_key.len() != ENCAPSULATED_KEY_BYTES || ciphertext.len() <= 16 {
         return Err(Error::InvalidInput("envelope field size"));
     }
-    let encapsulated_key = <XWing as hpke::Kem>::EncappedKey::from_bytes(&encapsulated_key)
+    let encapsulated_key = <MlKem1024P384 as hpke::Kem>::EncappedKey::from_bytes(&encapsulated_key)
         .map_err(|_| Error::InvalidInput("encapsulated key"))?;
-    let mut recipient = setup_receiver::<AesGcm256, HkdfSha256, XWing>(
+    let mut recipient = setup_receiver::<AesGcm256, HkdfSha384, MlKem1024P384>(
         &OpModeR::Base,
         private_key,
         &encapsulated_key,
@@ -142,17 +145,17 @@ mod tests {
 
     #[test]
     fn seals_for_the_exact_recipient_and_boot() {
-        let (private_key, public_key) = XWing::gen_keypair();
+        let (private_key, public_key) = MlKem1024P384::gen_keypair();
         let sealed =
             seal_provisioning(&public_key.to_bytes(), &[7; 32], b"provider-secret").unwrap();
         assert_eq!(sealed.boot_sha256, hex::encode([7; 32]));
-        let encapsulated = <XWing as hpke::Kem>::EncappedKey::from_bytes(
+        let encapsulated = <MlKem1024P384 as hpke::Kem>::EncappedKey::from_bytes(
             &URL_SAFE_NO_PAD.decode(&sealed.encapsulated_key).unwrap(),
         )
         .unwrap();
         let ciphertext = URL_SAFE_NO_PAD.decode(&sealed.ciphertext).unwrap();
         let receiver = || {
-            setup_receiver::<AesGcm256, HkdfSha256, XWing>(
+            setup_receiver::<AesGcm256, HkdfSha384, MlKem1024P384>(
                 &OpModeR::Base,
                 &private_key,
                 &encapsulated,

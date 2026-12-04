@@ -151,7 +151,7 @@ impl RekorV2Scope {
 #[serde(deny_unknown_fields)]
 pub struct OnlineKey {
     pub key_id: String,
-    /// Canonical standard-base64 composite ML-DSA-87 and Ed25519 `SubjectPublicKeyInfo` DER.
+    /// Canonical standard-base64 composite ML-DSA-87 and ECDSA P-384 `SubjectPublicKeyInfo` DER.
     pub public_key: String,
     /// Canonical standard-base64 P-256 `SubjectPublicKeyInfo` DER of the only key that may log
     /// this key's signatures in Rekor, so a search by it finds every one. It approves nothing.

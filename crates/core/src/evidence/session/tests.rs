@@ -472,7 +472,8 @@ fn learned_release_withdrawal_blocks_warm_reappraisal_but_keeps_owned_request_ev
         request_commitment: hex::encode(commitments[0]),
         response_commitment: hex::encode(commitments[1]),
         signature: URL_SAFE_NO_PAD.encode(
-            SigningKey::from_seeds(&[[42; 32]; 2])
+            SigningKey::from_secrets(&[42; 32], &[42; 48])
+                .unwrap()
                 .sign(&message)
                 .unwrap(),
         ),
@@ -492,30 +493,41 @@ fn learned_release_withdrawal_blocks_warm_reappraisal_but_keeps_owned_request_ev
 // report data under a logged boot's chip. Only that boot's key makes the second signature.
 #[test]
 fn a_session_needs_the_boot_keys_signature_over_its_own_report_data() {
-    use crate::signing::{SIGNATURE_BYTES, SigningKey, mldsa};
+    use crate::signing::{SigningKey, mldsa};
     let (mut verifier, evidence, certificate, challenge, now) = fixture();
     let snapshot = verifier
         .refresh(&serde_json::to_vec(&evidence).unwrap(), now)
         .unwrap();
     let parsed = ParsedNativeCertificate::parse(&certificate).unwrap();
     let report_data: [u8; 64] = parsed.evidence.report[0x50..0x90].try_into().unwrap();
+    let length = parsed.evidence.boot_signature.len();
     let offset = certificate
-        .windows(SIGNATURE_BYTES)
+        .windows(length)
         .position(|window| window == parsed.evidence.boot_signature)
         .unwrap();
     let with = |signature: &[u8]| {
         let mut changed = certificate.clone();
-        changed[offset..offset + SIGNATURE_BYTES].copy_from_slice(signature);
+        changed[offset..offset + length].copy_from_slice(signature);
         snapshot.verify_native_certificate(&changed, challenge, now)
     };
     let refused = |signature: &[u8]| matches!(with(signature), Err(Error::Attestation(reason)) if reason.contains("boot key"));
-    // The probe's public test key: both seeds are 32 bytes of 42.
-    let boot_key = SigningKey::from_seeds(&[[42; 32]; 2]);
+    // Signing is randomized and the ECDSA part's length varies by a few bytes, while the
+    // certificate has room for the boot's own length alone, so each case signs until it fits.
+    let fitting = |sign: &dyn Fn() -> Vec<u8>| {
+        loop {
+            let signature = sign();
+            if signature.len() == length {
+                return signature;
+            }
+        }
+    };
+    // The probe's public test key: both secrets are bytes of 42.
+    let boot_key = SigningKey::from_secrets(&[42; 32], &[42; 48]).unwrap();
     let sign =
         |key: &SigningKey, data: &[u8; 64]| key.sign(&batch_signature_message(data)).unwrap();
-    assert!(with(&sign(&boot_key, &report_data)).is_ok());
+    assert!(with(&fitting(&|| sign(&boot_key, &report_data))).is_ok());
     // Either component alone is not enough.
-    for index in [0, mldsa::SIGNATURE_BYTES] {
+    for index in [0, mldsa::SIGNATURE_BYTES + 6] {
         let mut changed = parsed.evidence.boot_signature.to_vec();
         changed[index] ^= 1;
         assert!(refused(&changed));
@@ -523,18 +535,16 @@ fn a_session_needs_the_boot_keys_signature_over_its_own_report_data() {
     // Another batch of the same boot, another key, and the boot's signature for another purpose.
     let mut other_batch = report_data;
     other_batch[0] ^= 1;
-    assert!(refused(&sign(&boot_key, &other_batch)));
-    assert!(refused(&sign(
-        &SigningKey::from_seeds(&[[43; 32]; 2]),
-        &report_data
-    )));
-    assert!(refused(&boot_key.sign(&report_data).unwrap()));
+    assert!(refused(&fitting(&|| sign(&boot_key, &other_batch))));
+    let other_key = SigningKey::from_secrets(&[43; 32], &[43; 48]).unwrap();
+    assert!(refused(&fitting(&|| sign(&other_key, &report_data))));
+    assert!(refused(&fitting(&|| boot_key.sign(&report_data).unwrap())));
     let request = crate::evidence::boot::request_message(
         crate::evidence::boot::BootRequestPurpose::Complete,
         peer_node_id(&snapshot, &certificate, challenge, now).as_str(),
         now,
     );
-    assert!(refused(&boot_key.sign(&request).unwrap()));
+    assert!(refused(&fitting(&|| boot_key.sign(&request).unwrap())));
 }
 
 fn peer_node_id(snapshot: &Snapshot, certificate: &[u8], challenge: [u8; 32], now: i64) -> String {

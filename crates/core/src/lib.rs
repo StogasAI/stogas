@@ -952,7 +952,7 @@ fn verify_stogas_signature(
     let signature = URL_SAFE_NO_PAD
         .decode(signature_b64url)
         .map_err(|error| error.to_string())?;
-    if signature.len() != signing::SIGNATURE_BYTES
+    if signature.len() > signing::MAX_SIGNATURE_BYTES
         || URL_SAFE_NO_PAD.encode(&signature) != signature_b64url
     {
         return Err("invalid Stogas signature encoding".into());

@@ -4,7 +4,7 @@ use js_sys::{Object, Reflect, Uint8Array};
 use stogas_core::signing;
 use wasm_bindgen::prelude::*;
 
-/// Verify a composite ML-DSA-87 and Ed25519 signature with a DER public key.
+/// Verify a composite ML-DSA-87 and ECDSA P-384 signature with a DER public key.
 ///
 /// # Errors
 /// Rejects other algorithms, malformed encodings or a signature mismatch.
@@ -22,24 +22,40 @@ pub fn verify_composite_signature(
 }
 
 /// Prepare composite signing by two remote component keys: ML-DSA-87 signs
-/// `mldsa_mu` and Ed25519 signs `ed25519_message`. Callers join the signatures in
-/// that order and verify the result.
+/// `mldsa_mu`, and ECDSA P-384 signs `ecdsa_digest` as a SHA-384 digest that it does not hash
+/// again. `join_composite_signature` makes the signature from the two results.
 ///
 /// # Errors
 /// Rejects malformed public keys and oversized messages.
-#[wasm_bindgen(unchecked_return_type = "{ mldsa_mu: Uint8Array; ed25519_message: Uint8Array }")]
+#[wasm_bindgen(unchecked_return_type = "{ mldsa_mu: Uint8Array; ecdsa_digest: Uint8Array }")]
 pub fn composite_signing_input(public_key_spki: &[u8], message: &[u8]) -> Result<JsValue, JsError> {
     let key = signing::public_key_from_spki(public_key_spki).map_err(error)?;
     let input = signing::remote_signing_input(key, message).map_err(error)?;
     let output = Object::new();
     for (name, value) in [
         ("mldsa_mu", input.mldsa_mu.as_slice()),
-        ("ed25519_message", input.ed25519_message.as_slice()),
+        ("ecdsa_digest", input.ecdsa_digest.as_slice()),
     ] {
         Reflect::set(&output, &name.into(), &Uint8Array::from(value))
             .map_err(|_| JsError::new("signing input could not be returned"))?;
     }
     Ok(output.into())
+}
+
+/// Join the two remote component signatures of `composite_signing_input` into one composite
+/// signature, with the ECDSA part as DER in its lower `s` form, and verify the result.
+///
+/// # Errors
+/// Rejects malformed keys and component signatures, and a result that does not verify.
+#[wasm_bindgen]
+pub fn join_composite_signature(
+    public_key_spki: &[u8],
+    message: &[u8],
+    mldsa_signature: &[u8],
+    ecdsa_signature: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    let key = signing::public_key_from_spki(public_key_spki).map_err(error)?;
+    signing::join_remote_signature(key, message, mldsa_signature, ecdsa_signature).map_err(error)
 }
 
 /// Prepare the Rekor v2 request that logs exact signed bytes under the `submitter` P-256

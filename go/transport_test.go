@@ -18,7 +18,7 @@ import (
 func TestTransportRejectsInvalidConfigurationBeforeEvidenceAcquisition(t *testing.T) {
 	for _, options := range []TransportOptions{
 		{Security: "both"},
-		{KeyExchange: "x-wing"},
+		{KeyExchange: "mlkem1024-p384"},
 		{Security: "e2ee", KeyExchange: "kyber"},
 		{Environment: "unknown"},
 		{BaseURL: "http://api.example"},
@@ -72,7 +72,7 @@ func TestLiveGatewayRejectsAnInvalidKeyThroughEachKeyExchange(t *testing.T) {
 	for _, options := range []TransportOptions{
 		{Security: "tls"},
 		{Security: "e2ee"},
-		{Security: "e2ee", KeyExchange: "x-wing-frodokem-1344"},
+		{Security: "e2ee", KeyExchange: "mlkem1024-p384-frodokem-1344"},
 	} {
 		t.Run(options.Security+options.KeyExchange, func(t *testing.T) {
 			options.Environment = environment

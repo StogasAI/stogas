@@ -9,11 +9,11 @@ use crate::{
     },
     authority::Environment,
     evidence::boot::{self, BootRecord, BootReportData, BootRequestPurpose},
-    kem::{PrivateKey, XWing},
+    kem::{MlKem1024P384, PrivateKey},
     log_batch::{self, Batch},
     receipt::{self, ContentDigest, Receipt, Salt, Salts, Side, SignedReceipt, canonical},
     secret_release,
-    signing::{self, SIGNATURE_BYTES, SigningKey, mldsa},
+    signing::{self, SigningKey, mldsa},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hpke::{Kem as _, Serializable as _};
@@ -56,16 +56,24 @@ pub struct NodeKeys {
 }
 
 impl NodeKeys {
-    /// Derive both keys from independent random seeds: composite ML-DSA-87 and
-    /// Ed25519 for signing and X-Wing for provisioning. The caller erases its seed copies.
-    #[must_use]
-    pub fn from_seeds(signing: &[[u8; signing::SEED_BYTES]; 2], provisioning: &[u8; 32]) -> Self {
+    /// Derive both keys from independent random secrets: the ML-DSA-87 seed and the P-384
+    /// scalar of the composite signing key, and the MLKEM1024-P384 seed for provisioning.
+    /// The caller erases its copies.
+    ///
+    /// # Errors
+    /// Rejects a P-384 scalar that is zero or not below the order.
+    pub fn from_secrets(
+        mldsa_seed: &[u8; signing::SEED_BYTES],
+        ecdsa_secret: &[u8; signing::ECDSA_SECRET_BYTES],
+        provisioning: &[u8; 32],
+    ) -> Result<Self, Error> {
         let recipient = PrivateKey::from_seed(Zeroizing::new(*provisioning));
-        Self {
-            signing: SigningKey::from_seeds(signing),
-            recipient_public: URL_SAFE_NO_PAD.encode(XWing::sk_to_pk(&recipient).to_bytes()),
+        Ok(Self {
+            signing: SigningKey::from_secrets(mldsa_seed, ecdsa_secret)?,
+            recipient_public: URL_SAFE_NO_PAD
+                .encode(MlKem1024P384::sk_to_pk(&recipient).to_bytes()),
             recipient: Mutex::new(Some(recipient)),
-        }
+        })
     }
 
     /// SNP report data committing this boot's public keys, TLS key and registration challenge.
@@ -123,7 +131,7 @@ impl NodeKeys {
         purpose: BootRequestPurpose,
         node_id: &str,
         issued_at_ms: i64,
-    ) -> Result<[u8; SIGNATURE_BYTES], Error> {
+    ) -> Result<Vec<u8>, Error> {
         Ok(self
             .signing
             .sign(&boot::request_message(purpose, node_id, issued_at_ms))?)
@@ -134,7 +142,7 @@ impl NodeKeys {
     ///
     /// # Errors
     /// Fails only when signing fails.
-    pub fn sign_quote_batch(&self, report_data: &[u8; 64]) -> Result<[u8; SIGNATURE_BYTES], Error> {
+    pub fn sign_quote_batch(&self, report_data: &[u8; 64]) -> Result<Vec<u8>, Error> {
         Ok(self
             .signing
             .sign(&crate::attestation::batch_signature_message(report_data))?)
@@ -377,7 +385,7 @@ pub fn quote_batch(leaves: &[[u8; 64]]) -> Result<([u8; 64], Vec<BatchProof>), E
 /// Rejects invalid fields and evidence beyond the transport limit.
 pub fn session_evidence(
     report: &[u8],
-    boot_signature: &[u8; SIGNATURE_BYTES],
+    boot_signature: &[u8],
     proof: &[u8],
     boot_document: &[u8],
     boot_inclusion: &[u8],

@@ -25,8 +25,9 @@ pub struct EncryptedSetup {
 
 fn key_exchange(name: Option<&str>) -> Result<KeyExchange, JsError> {
     name.map_or(Ok(KeyExchange::default()), |name| {
-        name.parse()
-            .map_err(|()| JsError::new("keyExchange must be x-wing or x-wing-frodokem-1344"))
+        name.parse().map_err(|()| {
+            JsError::new("keyExchange must be mlkem1024-p384 or mlkem1024-p384-frodokem-1344")
+        })
     })
 }
 

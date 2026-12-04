@@ -1,33 +1,92 @@
-// HPKE's KEM interface over libcrux's maintained X-Wing implementation.
-// Keep primitive arithmetic and the hybrid combiner in the backend. This adapter
-// owns checked serialization, secret lifetimes and HPKE's labeled key derivation.
+// HPKE's KEM interface for MLKEM1024-P384 (draft-ietf-hpke-pq, KEM 0x0051): ML-KEM-1024
+// with ECDH on P-384, joined as draft-irtf-cfrg-hybrid-kems joins a KEM and a group.
+// libcrux supplies ML-KEM and RustCrypto P-384. This adapter owns the combiner, checked
+// serialization, secret lifetimes and HPKE's labeled key derivation.
 use hpke::{Deserializable, HpkeError, Kem, Serializable, kem::SharedSecret, rand_core::CryptoRng};
-use hybrid_array::typenum::{Prod, Sum, U3, U32, U64, U1024};
-use libcrux_kem::XWing as Backend;
-use libcrux_traits::kem::arrayref::Kem as _;
+use hybrid_array::typenum::{Sum, U1, U32, U64, U512, U1024};
+use libcrux_ml_kem::mlkem1024 as mlkem;
+use p384::{
+    NonZeroScalar, PublicKey as Point, ecdh::diffie_hellman, elliptic_curve::sec1::ToSec1Point as _,
+};
 use subtle::{Choice, ConstantTimeEq};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
-type U1216 = Sum<U1024, Prod<U64, U3>>;
-type U1120 = Sum<Sum<U1024, U64>, U32>;
+pub const MLKEM_PUBLIC_KEY_BYTES: usize = 1568;
+pub const MLKEM_CIPHERTEXT_BYTES: usize = 1568;
+/// An uncompressed P-384 point: `0x04`, then both coordinates.
+pub const POINT_BYTES: usize = 97;
+/// The ML-KEM-1024 key, then the P-384 point.
+pub const PUBLIC_KEY_BYTES: usize = MLKEM_PUBLIC_KEY_BYTES + POINT_BYTES;
+/// The ML-KEM-1024 ciphertext, then the ephemeral P-384 point.
+pub const ENCAPSULATION_BYTES: usize = MLKEM_CIPHERTEXT_BYTES + POINT_BYTES;
+const LABEL: &[u8] = b"MLKEM1024-P384";
 
-#[derive(Clone)]
+type U1665 = Sum<Sum<Sum<U1024, U512>, U64>, Sum<U64, U1>>;
+
+/// Parse an uncompressed point on the curve. SEC 1 also has a compressed form and an
+/// encoding of the point at infinity, which the hybrid does not accept.
+pub fn point(bytes: &[u8]) -> Option<Point> {
+    (bytes.len() == POINT_BYTES && bytes[0] == 4)
+        .then(|| Point::from_sec1_bytes(bytes).ok())
+        .flatten()
+}
+
+/// A private scalar from 48 uniform bytes, as the group's `RandomScalar` reads them. A
+/// value that is zero or not below the order has a chance below 2^-190.
+pub fn scalar(bytes: &[u8]) -> Option<NonZeroScalar> {
+    let mut repr = p384::FieldBytes::default();
+    (bytes.len() == repr.len()).then(|| repr.copy_from_slice(bytes))?;
+    let scalar = NonZeroScalar::from_repr(repr).into_option();
+    repr.zeroize();
+    scalar
+}
+
+pub fn encode_point(scalar: &NonZeroScalar) -> [u8; POINT_BYTES] {
+    let mut output = [0; POINT_BYTES];
+    output.copy_from_slice(
+        Point::from_secret_scalar(scalar)
+            .to_sec1_point(false)
+            .as_bytes(),
+    );
+    output
+}
+
+struct MlKemPrivateKey(mlkem::MlKem1024PrivateKey);
+
+impl Drop for MlKemPrivateKey {
+    fn drop(&mut self) {
+        self.0[0..mlkem::MlKem1024PrivateKey::len()].zeroize();
+    }
+}
+
 pub struct PrivateKey {
     seed: Zeroizing<[u8; 32]>,
-    expanded: Zeroizing<[u8; 2432]>,
+    mlkem: MlKemPrivateKey,
+    scalar: NonZeroScalar,
     public: PublicKey,
+}
+
+impl Clone for PrivateKey {
+    fn clone(&self) -> Self {
+        Self::from_seed(self.seed.clone())
+    }
 }
 
 impl PrivateKey {
     pub(crate) fn from_seed(seed: Zeroizing<[u8; 32]>) -> Self {
-        let mut expanded = Zeroizing::new([0; 2432]);
-        let mut public = PublicKey([0; 1216]);
-        // Every 32-byte seed is valid; fixed array sizes rule out input errors.
-        Backend::keygen(&mut public.0, &mut expanded, &seed)
-            .expect("X-Wing key generation from a fixed-size seed");
+        // expandDecapsKeyG: SHAKE-256 gives ML-KEM's 64-byte seed, then the scalar's 48.
+        let expanded = Zeroizing::new(libcrux_sha3::shake256::<112>(seed.as_ref()));
+        let mut mlkem_seed = Zeroizing::new([0; 64]);
+        mlkem_seed.copy_from_slice(&expanded[..64]);
+        let (private, mlkem_public) = mlkem::generate_key_pair(*mlkem_seed).into_parts();
+        let scalar = scalar(&expanded[64..]).expect("a uniform P-384 scalar is in range");
+        let mut public = PublicKey([0; PUBLIC_KEY_BYTES]);
+        public.0[..MLKEM_PUBLIC_KEY_BYTES].copy_from_slice(mlkem_public.as_slice());
+        public.0[MLKEM_PUBLIC_KEY_BYTES..].copy_from_slice(&encode_point(&scalar));
         Self {
             seed,
-            expanded,
+            mlkem: MlKemPrivateKey(private),
+            scalar,
             public,
         }
     }
@@ -55,10 +114,10 @@ impl ConstantTimeEq for PrivateKey {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PublicKey([u8; 1216]);
+pub struct PublicKey([u8; PUBLIC_KEY_BYTES]);
 
 impl Serializable for PublicKey {
-    type OutputSize = U1216;
+    type OutputSize = U1665;
     fn write_exact(&self, output: &mut [u8]) {
         output.copy_from_slice(&self.0);
     }
@@ -67,9 +126,10 @@ impl Serializable for PublicKey {
 impl Deserializable for PublicKey {
     fn from_bytes(input: &[u8]) -> Result<Self, HpkeError> {
         let key = Self(input.try_into().map_err(|_| HpkeError::ValidationError)?);
-        let mlkem = libcrux_ml_kem::mlkem768::MlKem768PublicKey::try_from(&key.0[..1184])
+        let mlkem = mlkem::MlKem1024PublicKey::try_from(&key.0[..MLKEM_PUBLIC_KEY_BYTES])
             .map_err(|_| HpkeError::ValidationError)?;
-        if !libcrux_ml_kem::mlkem768::validate_public_key(&mlkem) {
+        if !mlkem::validate_public_key(&mlkem) || point(&key.0[MLKEM_PUBLIC_KEY_BYTES..]).is_none()
+        {
             return Err(HpkeError::ValidationError);
         }
         Ok(key)
@@ -77,10 +137,10 @@ impl Deserializable for PublicKey {
 }
 
 #[derive(Clone)]
-pub struct EncappedKey([u8; 1120]);
+pub struct EncappedKey([u8; ENCAPSULATION_BYTES]);
 
 impl Serializable for EncappedKey {
-    type OutputSize = U1120;
+    type OutputSize = U1665;
     fn write_exact(&self, output: &mut [u8]) {
         output.copy_from_slice(&self.0);
     }
@@ -95,10 +155,33 @@ impl Deserializable for EncappedKey {
     }
 }
 
-pub struct XWing;
+/// C2PRICombiner: SHA3-256 over both secrets, the ephemeral point, the recipient's point
+/// and the label.
+fn combine(
+    mlkem_secret: &[u8; 32],
+    ecdh_secret: &[u8],
+    ephemeral: &[u8],
+    recipient: &[u8],
+) -> SharedSecret<MlKem1024P384> {
+    let mut input = Zeroizing::new(Vec::with_capacity(32 + 48 + 2 * POINT_BYTES + LABEL.len()));
+    for part in [
+        mlkem_secret.as_slice(),
+        ecdh_secret,
+        ephemeral,
+        recipient,
+        LABEL,
+    ] {
+        input.extend_from_slice(part);
+    }
+    let mut shared = SharedSecret::<MlKem1024P384>::default();
+    shared.0.copy_from_slice(&libcrux_sha3::sha256(&input));
+    shared
+}
 
-impl Kem for XWing {
-    const KEM_ID: u16 = 0x647a;
+pub struct MlKem1024P384;
+
+impl Kem for MlKem1024P384 {
+    const KEM_ID: u16 = 0x0051;
     type NSecret = U32;
     type PrivateKey = PrivateKey;
     type PublicKey = PublicKey;
@@ -110,7 +193,7 @@ impl Kem for XWing {
 
     fn derive_keypair(ikm: &[u8]) -> (PrivateKey, PublicKey) {
         // HPKE PQ LabeledDerive(ikm, "DeriveKeyPair", "", 32).
-        const SUFFIX: &[u8] = b"HPKE-v1KEM\x64\x7a\x00\x0dDeriveKeyPair\x00\x20";
+        const SUFFIX: &[u8] = b"HPKE-v1KEM\x00\x51\x00\x0dDeriveKeyPair\x00\x20";
         let mut labeled = Zeroizing::new(Vec::with_capacity(ikm.len() + SUFFIX.len()));
         labeled.extend_from_slice(ikm);
         labeled.extend_from_slice(SUFFIX);
@@ -127,10 +210,18 @@ impl Kem for XWing {
         if sender.is_some() {
             return Err(HpkeError::DecapError);
         }
-        let mut shared = SharedSecret::<Self>::default();
-        Backend::decaps(shared.0.as_mut(), &ciphertext.0, &private.expanded)
+        let (mlkem_ciphertext, ephemeral) = ciphertext.0.split_at(MLKEM_CIPHERTEXT_BYTES);
+        let peer = point(ephemeral).ok_or(HpkeError::DecapError)?;
+        let mlkem_ciphertext = mlkem::MlKem1024Ciphertext::try_from(mlkem_ciphertext)
             .map_err(|_| HpkeError::DecapError)?;
-        Ok(shared)
+        let mlkem_secret = Zeroizing::new(mlkem::decapsulate(&private.mlkem.0, &mlkem_ciphertext));
+        let ecdh_secret = diffie_hellman(&private.scalar, peer.as_affine());
+        Ok(combine(
+            &mlkem_secret,
+            ecdh_secret.raw_secret_bytes(),
+            ephemeral,
+            &private.public.0[MLKEM_PUBLIC_KEY_BYTES..],
+        ))
     }
 
     fn encap_with_rng(
@@ -141,13 +232,32 @@ impl Kem for XWing {
         if sender.is_some() {
             return Err(HpkeError::EncapError);
         }
-        let mut coins = Zeroizing::new([0; 64]);
+        // prepareEncapsG draws ML-KEM's 32 bytes, then the ephemeral scalar's 48.
+        let mut coins = Zeroizing::new([0; 80]);
         rng.fill_bytes(coins.as_mut());
-        let mut ciphertext = EncappedKey([0; 1120]);
-        let mut shared = SharedSecret::<Self>::default();
-        Backend::encaps(&mut ciphertext.0, shared.0.as_mut(), &public.0, &coins)
-            .map_err(|_| HpkeError::EncapError)?;
-        Ok((shared, ciphertext))
+        let (mlkem_public, recipient) = public.0.split_at(MLKEM_PUBLIC_KEY_BYTES);
+        let mlkem_public =
+            mlkem::MlKem1024PublicKey::try_from(mlkem_public).map_err(|_| HpkeError::EncapError)?;
+        let mut mlkem_coins = Zeroizing::new([0; 32]);
+        mlkem_coins.copy_from_slice(&coins[..32]);
+        let (mlkem_ciphertext, mlkem_secret) = mlkem::encapsulate(&mlkem_public, *mlkem_coins);
+        let mlkem_secret = Zeroizing::new(mlkem_secret);
+        let ephemeral = scalar(&coins[32..]).ok_or(HpkeError::EncapError)?;
+        let ephemeral_point = encode_point(&ephemeral);
+        let peer = point(recipient).ok_or(HpkeError::EncapError)?;
+        let ecdh_secret = diffie_hellman(&ephemeral, peer.as_affine());
+        let mut ciphertext = EncappedKey([0; ENCAPSULATION_BYTES]);
+        ciphertext.0[..MLKEM_CIPHERTEXT_BYTES].copy_from_slice(mlkem_ciphertext.as_slice());
+        ciphertext.0[MLKEM_CIPHERTEXT_BYTES..].copy_from_slice(&ephemeral_point);
+        Ok((
+            combine(
+                &mlkem_secret,
+                ecdh_secret.raw_secret_bytes(),
+                &ephemeral_point,
+                recipient,
+            ),
+            ciphertext,
+        ))
     }
 }
 
@@ -182,34 +292,47 @@ mod tests {
 
     #[cfg_attr(not(target_arch = "wasm32"), test)]
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-    fn xwing_and_hpke_specification_vectors() {
+    fn hybrid_and_hpke_specification_vectors() {
         let vectors: Value =
-            serde_json::from_str(include_str!("../../../tests/fixtures/xwing.json")).unwrap();
-        for vector in vectors["xwing"].as_array().unwrap() {
-            let private = PrivateKey::from_bytes(&bytes(vector, "sk")).unwrap();
-            let public = XWing::sk_to_pk(&private);
-            assert_eq!(public.to_bytes().as_slice(), bytes(vector, "pk"));
-            let coins = bytes(vector, "eseed");
-            let (shared, ciphertext) =
-                XWing::encap_with_rng(&public, None, &mut Coins(&coins)).unwrap();
-            assert_eq!(ciphertext.to_bytes().as_slice(), bytes(vector, "ct"));
-            assert_eq!(shared.0.as_slice(), bytes(vector, "ss"));
+            serde_json::from_str(include_str!("../../../tests/fixtures/mlkem1024-p384.json"))
+                .unwrap();
+        let kem = vectors["kem"].as_array().unwrap();
+        assert_eq!(kem.len(), 10);
+        for vector in kem {
+            let private = PrivateKey::from_bytes(&bytes(vector, "seed")).unwrap();
+            let public = MlKem1024P384::sk_to_pk(&private);
             assert_eq!(
-                XWing::decap(&private, None, &ciphertext).unwrap().0,
+                public.to_bytes().as_slice(),
+                bytes(vector, "encapsulation_key")
+            );
+            assert_eq!(
+                private.scalar.to_bytes().as_slice(),
+                bytes(vector, "decapsulation_key_t")
+            );
+            let coins = bytes(vector, "randomness");
+            let (shared, ciphertext) =
+                MlKem1024P384::encap_with_rng(&public, None, &mut Coins(&coins)).unwrap();
+            assert_eq!(
+                ciphertext.to_bytes().as_slice(),
+                bytes(vector, "ciphertext")
+            );
+            assert_eq!(shared.0.as_slice(), bytes(vector, "shared_secret"));
+            assert_eq!(
+                MlKem1024P384::decap(&private, None, &ciphertext).unwrap().0,
                 shared.0
             );
         }
         for vector in vectors["hpke"].as_array().unwrap() {
-            let (private, public) = XWing::derive_keypair(&bytes(vector, "ikmR"));
+            let (private, public) = MlKem1024P384::derive_keypair(&bytes(vector, "ikmR"));
             assert_eq!(private.to_bytes().as_slice(), bytes(vector, "skRm"));
             assert_eq!(public.to_bytes().as_slice(), bytes(vector, "pkRm"));
             let coins = bytes(vector, "ikmE");
             let (shared, ciphertext) =
-                XWing::encap_with_rng(&public, None, &mut Coins(&coins)).unwrap();
+                MlKem1024P384::encap_with_rng(&public, None, &mut Coins(&coins)).unwrap();
             assert_eq!(ciphertext.to_bytes().as_slice(), bytes(vector, "enc"));
             assert_eq!(shared.0.as_slice(), bytes(vector, "shared_secret"));
             assert_eq!(
-                XWing::decap(&private, None, &ciphertext).unwrap().0,
+                MlKem1024P384::decap(&private, None, &ciphertext).unwrap().0,
                 shared.0
             );
         }
@@ -217,35 +340,54 @@ mod tests {
 
     #[cfg_attr(not(target_arch = "wasm32"), test)]
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-    fn xwing_agrees_with_independent_backend_and_rejects_low_order_ciphertexts() {
-        use x_wing::{Decapsulate as _, Decapsulator as _};
-        for byte in 0..32_u8 {
+    fn agrees_with_an_independent_backend_and_rejects_points_off_the_curve() {
+        use hpke::kem::MlKem1024P384 as Reference;
+        type ReferenceKey = <Reference as Kem>::PrivateKey;
+        type ReferenceCiphertext = <Reference as Kem>::EncappedKey;
+        for byte in 0..8_u8 {
             let seed = [byte; 32];
             let private = PrivateKey::from_bytes(&seed).unwrap();
-            let reference = x_wing::DecapsulationKey::from(seed);
-            let coins = [byte.wrapping_add(127); 64];
+            let reference = ReferenceKey::from_bytes(&seed).unwrap();
+            assert_eq!(
+                private.public.to_bytes().as_slice(),
+                Reference::sk_to_pk(&reference).to_bytes().as_slice()
+            );
+            let coins = [byte.wrapping_add(127); 80];
             let (shared, ciphertext) =
-                XWing::encap_with_rng(&private.public, None, &mut Coins(&coins)).unwrap();
-            let (expected_ciphertext, expected_shared) = reference
-                .encapsulation_key()
-                .encapsulate_deterministic(&coins.into());
-            assert_eq!(ciphertext.0.as_slice(), expected_ciphertext.as_slice());
-            assert_eq!(shared.0, expected_shared);
-            for index in [0, 767, 1087, 1088, 1100, 1119] {
+                MlKem1024P384::encap_with_rng(&private.public, None, &mut Coins(&coins)).unwrap();
+            let decapsulate = |bytes: &[u8]| {
+                Reference::decap(
+                    &reference,
+                    None,
+                    &ReferenceCiphertext::from_bytes(bytes).unwrap(),
+                )
+                .unwrap()
+                .0
+            };
+            assert_eq!(shared.0, decapsulate(&ciphertext.0));
+            // ML-KEM rejects implicitly: a changed ciphertext gives another secret.
+            for index in [0, 767, 1567] {
                 let mut changed = ciphertext.clone();
                 changed.0[index] ^= 1;
-                let actual = XWing::decap(&private, None, &changed).unwrap();
-                let expected = reference.decapsulate(&changed.0.into());
-                assert_eq!(actual.0, expected);
+                let actual = MlKem1024P384::decap(&private, None, &changed).unwrap();
+                assert_eq!(actual.0, decapsulate(&changed.0));
+                assert_ne!(actual.0, shared.0);
             }
-            for low_order in [0, 1] {
-                let mut changed = ciphertext.clone();
-                changed.0[1088..].fill(0);
-                changed.0[1088] = low_order;
+            // A changed coordinate leaves the curve, and neither other SEC 1 form passes.
+            let mut off_curve = ciphertext.clone();
+            off_curve.0[ENCAPSULATION_BYTES - 1] ^= 1;
+            let mut compressed = ciphertext.clone();
+            compressed.0[MLKEM_CIPHERTEXT_BYTES] = 2;
+            let mut infinity = ciphertext.clone();
+            infinity.0[MLKEM_CIPHERTEXT_BYTES..].fill(0);
+            for changed in [off_curve, compressed, infinity] {
                 assert!(matches!(
-                    XWing::decap(&private, None, &changed),
+                    MlKem1024P384::decap(&private, None, &changed),
                     Err(HpkeError::DecapError)
                 ));
+                let mut key = private.public.to_bytes().to_vec();
+                key[MLKEM_PUBLIC_KEY_BYTES..].copy_from_slice(&changed.0[MLKEM_CIPHERTEXT_BYTES..]);
+                assert!(PublicKey::from_bytes(&key).is_err());
             }
         }
     }

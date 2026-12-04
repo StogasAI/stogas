@@ -2,7 +2,7 @@
 //! Parsing supplies untrusted bytes; hardware, boot and current evidence appraisal follow.
 
 use super::BatchProof;
-use crate::signing::SIGNATURE_BYTES;
+use crate::signing::signature_length;
 use thiserror::Error;
 
 pub const MAX_EVIDENCE_BYTES: usize = 56 * 1024;
@@ -39,7 +39,9 @@ impl<'a> SessionEvidence<'a> {
             return Err(Error::TooLarge);
         }
         let report = take(&mut payload, REPORT_BYTES)?;
-        let boot_signature = take(&mut payload, SIGNATURE_BYTES)?;
+        // A composite signature states its own length.
+        let length = signature_length(payload).ok_or(Error::Framing)?;
+        let boot_signature = take(&mut payload, length)?;
         let proof_len = take(&mut payload, 2)?;
         let proof_len = usize::from(u16::from_be_bytes([proof_len[0], proof_len[1]]));
         let proof = BatchProof::from_bytes(take(&mut payload, proof_len)?)?;
@@ -66,17 +68,21 @@ impl SessionEvidence<'_> {
     #[cfg(feature = "gateway")]
     pub fn encode(
         report: &[u8],
-        boot_signature: &[u8; SIGNATURE_BYTES],
+        boot_signature: &[u8],
         proof: &BatchProof,
         boot_document: &[u8],
         boot_inclusion: &[u8],
     ) -> Result<Vec<u8>, Error> {
         let proof = proof.to_bytes();
-        if report.len() != REPORT_BYTES || boot_document.is_empty() || boot_inclusion.is_empty() {
+        if report.len() != REPORT_BYTES
+            || signature_length(boot_signature) != Some(boot_signature.len())
+            || boot_document.is_empty()
+            || boot_inclusion.is_empty()
+        {
             return Err(Error::Framing);
         }
         let size = REPORT_BYTES
-            + SIGNATURE_BYTES
+            + boot_signature.len()
             + 2
             + proof.len()
             + 4

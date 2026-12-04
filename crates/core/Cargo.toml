@@ -24,24 +24,20 @@ aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "al
 base64.workspace = true
 const-oid = { version = "0.10.3", features = ["db"] }
 der = { version = "0.8.3", features = ["derive", "oid"] }
-ed25519-dalek = { workspace = true, features = ["digest"] }
 getrandom = { workspace = true, features = ["sys_rng"] }
 ghash = { version = "0.6.0", default-features = false, features = ["zeroize"] }
 hex.workspace = true
 hkdf = "0.13.0"
 # Enable erasure for HKDF's HMAC state through Cargo feature unification.
 hmac = { version = "0.13.0", features = ["zeroize"] }
-# hpke requires one built-in KEM feature; kem.rs supplies X-Wing and setup uses libcrux X25519.
-hpke = { version = "0.14.1", default-features = false, features = ["alloc", "getrandom", "aes", "x25519"] }
+# hpke requires one built-in KEM feature; kem.rs supplies MLKEM1024-P384 over libcrux's ML-KEM.
+hpke = { version = "0.14.1", default-features = false, features = ["alloc", "getrandom", "aes", "nistp"] }
 frodo-kem = { version = "0.1.0", default-features = false, features = ["frodo1344aes"] }
 hybrid-array = { version = "0.4.15", features = ["extra-sizes"] }
-libcrux-curve25519 = "0.0.9"
-libcrux-kem = { version = "0.0.10", default-features = false }
 libcrux-ml-dsa = { version = "0.0.11", default-features = false, features = ["mldsa87"] }
-libcrux-ml-kem = { version = "0.0.11", default-features = false, features = ["mlkem768"] }
+libcrux-ml-kem = { version = "0.0.11", default-features = false, features = ["mlkem1024"] }
 libcrux-sha3 = { version = "0.0.11", default-features = false }
-libcrux-traits = { version = "0.0.9", default-features = false }
-p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
+p384 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa", "precomputed-tables", "std"] }
 pkcs8 = { version = "0.11.0", features = ["alloc"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
@@ -56,9 +52,12 @@ x509-cert = { version = "0.3.0", default-features = false }
 zeroize.workspace = true
 
 [dev-dependencies]
+# hpke's own MLKEM1024-P384, on RustCrypto's ML-KEM, checks kem.rs.
+hpke = { version = "0.14.1", default-features = false, features = ["mlkem"] }
 ml-kem = { version = "=0.3.2", default-features = false, features = ["zeroize"] }
+# Signs as the Rekor submitter in tests; the Sigstore crate verifies that key.
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
 stogas-alloc-probe = { path = "../alloc-probe" }
-x-wing = { version = "=0.1.1", default-features = false, features = ["zeroize"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 getrandom = { workspace = true, features = ["wasm_js"] }

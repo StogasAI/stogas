@@ -1,16 +1,18 @@
 use super::*;
-use ml_kem::{Decapsulate as _, KeyExport as _, MlKem768};
+use ml_kem::{Decapsulate as _, KeyExport as _, MlKem1024};
 
 fn cases(name: &str) -> Vec<serde_json::Value> {
     let source = match name {
         "keygen" => include_str!(
-            "../../../../../../tests/fixtures/wycheproof/mlkem_768_keygen_seed_test.json"
+            "../../../../../../tests/fixtures/wycheproof/mlkem_1024_keygen_seed_test.json"
         ),
         "encap" => {
-            include_str!("../../../../../../tests/fixtures/wycheproof/mlkem_768_encaps_test.json")
+            include_str!("../../../../../../tests/fixtures/wycheproof/mlkem_1024_encaps_test.json")
         }
-        "decap" => include_str!("../../../../../../tests/fixtures/wycheproof/mlkem_768_test.json"),
-        "x25519" => include_str!("../../../../../../tests/fixtures/wycheproof/x25519_test.json"),
+        "decap" => include_str!("../../../../../../tests/fixtures/wycheproof/mlkem_1024_test.json"),
+        "ecdh" => include_str!(
+            "../../../../../../tests/fixtures/wycheproof/ecdh_secp384r1_ecpoint_test.json"
+        ),
         _ => unreachable!(),
     };
     let value: serde_json::Value = serde_json::from_str(source).unwrap();
@@ -32,11 +34,11 @@ fn full_mlkem_matches_independent_rustcrypto_and_every_ciphertext_mutation() {
         let seed = Zeroizing::new([counter; 32]);
         let coins = [counter.wrapping_add(1); 32];
         let key = KeyPair::from_seed(&seed);
-        let material = expand::<96>(None, seed.as_ref(), b":KeyGeneration");
-        let kem_seed: [u8; 64] = material[32..].try_into().unwrap();
-        let reference = ml_kem::DecapsulationKey::<MlKem768>::from_seed(kem_seed.into());
+        let material = expand::<112>(None, seed.as_ref(), b":KeyGeneration");
+        let kem_seed: [u8; 64] = material[48..].try_into().unwrap();
+        let reference = ml_kem::DecapsulationKey::<MlKem1024>::from_seed(kem_seed.into());
         assert_eq!(
-            &key.public.0[32..],
+            &key.public.0[POINT_BYTES..],
             reference.encapsulation_key().to_bytes().as_slice()
         );
         let (ciphertext, secret) = key.public.encapsulate(coins).unwrap();
@@ -71,12 +73,12 @@ fn wycheproof_full_mlkem_seed_encapsulation_decapsulation_and_implicit_rejection
     }
     for case in cases("encap") {
         let ek = bytes(&case, "ek");
-        if ek.len() != 1184 {
+        if ek.len() != 1568 {
             assert_eq!(case["result"], "invalid");
             continue;
         }
         let mut public = valid_dh.clone();
-        public.0[32..].copy_from_slice(&ek);
+        public.0[POINT_BYTES..].copy_from_slice(&ek);
         if case["result"] == "invalid" {
             assert!(public.validate().is_err(), "{}", case["tcId"]);
             continue;
@@ -93,7 +95,7 @@ fn wycheproof_full_mlkem_seed_encapsulation_decapsulation_and_implicit_rejection
             assert_eq!(case["result"], "invalid");
             continue;
         };
-        let Ok(ct) = <[u8; 1088]>::try_from(bytes(&case, "c")) else {
+        let Ok(ct) = <[u8; CIPHERTEXT_BYTES]>::try_from(bytes(&case, "c")) else {
             assert_eq!(case["result"], "invalid");
             continue;
         };
@@ -111,26 +113,46 @@ fn wycheproof_full_mlkem_seed_encapsulation_decapsulation_and_implicit_rejection
 
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-fn wycheproof_x25519_including_twists_noncanonical_and_low_order_points() {
+fn wycheproof_p384_agreement_and_refused_points() {
     let mut key = KeyPair::from_seed(&Zeroizing::new([3; 32]));
-    for case in cases("x25519") {
-        let mut private: [u8; 32] = bytes(&case, "private").try_into().unwrap();
-        libcrux_curve25519::clamp(&mut private);
-        key.dh = Zeroizing::new(private);
+    let (mut agreed, mut refused) = (0, 0);
+    for case in cases("ecdh") {
+        // Wycheproof writes the private key as an integer, at times with a sign byte or
+        // without leading zeros.
+        let private = bytes(&case, "private");
+        let private = &private[private.len().saturating_sub(48)..];
+        let mut scalar = [0; 48];
+        scalar[48 - private.len()..].copy_from_slice(private);
+        key.dh = crate::kem::scalar(&scalar).unwrap();
+        let encoded = bytes(&case, "public");
         let mut remote = key.public.clone();
-        remote.0[..32].copy_from_slice(&bytes(&case, "public"));
-        let expected = bytes(&case, "shared");
+        if encoded.len() != POINT_BYTES {
+            // The compressed form, the point at infinity and truncated encodings.
+            assert!(point(&encoded).is_none(), "{}", case["tcId"]);
+            refused += 1;
+            continue;
+        }
+        remote.0[..POINT_BYTES].copy_from_slice(&encoded);
         let result = key.agree(&remote);
-        // RFC 7748 accepts twists and noncanonical encodings; a turn also
-        // requires contributory agreement, so every all-zero result fails.
-        if expected == [0; 32] {
+        if case["result"] == "invalid" {
+            assert!(remote.validate().is_err(), "{}", case["tcId"]);
             assert!(
                 matches!(result, Err(Error::Authentication)),
                 "{}",
                 case["tcId"]
             );
+            refused += 1;
         } else {
-            assert_eq!(result.unwrap().as_slice(), expected, "{}", case["tcId"]);
+            remote.validate().unwrap();
+            assert_eq!(
+                result.unwrap().as_slice(),
+                bytes(&case, "shared"),
+                "{}",
+                case["tcId"]
+            );
+            agreed += 1;
         }
     }
+    assert_eq!(agreed + refused, 790);
+    assert!(agreed > 700 && refused >= 18);
 }

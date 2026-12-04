@@ -146,7 +146,7 @@ async fn connect(config: &Value, chacha: bool) -> (Sender, JoinHandle<()>, Arc<A
 async fn session(sender: &mut Sender) -> ClientSession {
     let mut pending = PendingSetup::new(
         Environment::Production,
-        stogas_core::channel::setup::KeyExchange::XWing,
+        stogas_core::channel::setup::KeyExchange::MlKem1024P384,
     )
     .unwrap();
     let request = Request::post("https://localhost/setup")

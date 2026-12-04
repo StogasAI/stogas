@@ -105,11 +105,15 @@ type SessionEvidence struct {
 // ParseSessionEvidence decodes report, boot signature, proof and the two length-prefixed
 // boot fields.
 func ParseSessionEvidence(payload []byte) (SessionEvidence, error) {
-	if len(payload) < ReportBytes+SignatureBytes+2 {
+	if len(payload) < ReportBytes {
 		return SessionEvidence{}, errors.New("truncated evidence")
 	}
-	evidence := SessionEvidence{Report: payload[:ReportBytes], BootSignature: payload[ReportBytes : ReportBytes+SignatureBytes]}
-	payload = payload[ReportBytes+SignatureBytes:]
+	signature, err := SignatureLength(payload[ReportBytes:])
+	if err != nil || len(payload) < ReportBytes+signature+2 {
+		return SessionEvidence{}, errors.New("truncated evidence")
+	}
+	evidence := SessionEvidence{Report: payload[:ReportBytes], BootSignature: payload[ReportBytes : ReportBytes+signature]}
+	payload = payload[ReportBytes+signature:]
 	length := int(binary.BigEndian.Uint16(payload))
 	if len(payload) < 2+length {
 		return SessionEvidence{}, errors.New("truncated proof")

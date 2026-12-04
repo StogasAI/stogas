@@ -172,7 +172,7 @@ export function createTransportClass({
 			if (Object.keys(keys).length)
 				this.#encryptionKeys = `"encryption_keys":${JSON.stringify(keys)}`;
 			if (options.keyExchange !== undefined && typeof options.keyExchange !== 'string')
-				throw new TypeError('keyExchange must be x-wing or x-wing-frodokem-1344');
+				throw new TypeError('keyExchange must be mlkem1024-p384 or mlkem1024-p384-frodokem-1344');
 			const keyExchange =
 				options.keyExchange === undefined
 					? undefined

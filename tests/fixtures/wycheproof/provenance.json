@@ -3,13 +3,13 @@
   "revision": "3fa63dd0344abb611f1fb1d77e119938603ea230",
   "license": "Apache-2.0",
   "files": {
-    "ed25519_test.json": "752d2ea7d7c6cf4736381b6cbacb61f8182b126ab7cd9b058f00c50084975536",
+    "ecdh_secp384r1_ecpoint_test.json": "ffa7835fe1de359dff762c8f1272b98acebd5578e2f855d969051ff956c6dca3",
+    "ecdsa_secp384r1_sha384_test.json": "8a5b3ae1760975143414811f13588c24d951d9d8c904195087ba327591dfe9cc",
     "mldsa_87_sign_seed_test.json": "e83c292318134faa6af777e86c619c4643e2705dba91dfa5adcd1fddfd4f40ce",
     "mldsa_87_verify_test.json": "e9e04216d4217265a5affba2568476d35742dbd8ffc9d4c23b3441334a08a224",
-    "mlkem_768_encaps_test.json": "9d4381f94c40853bba430245b94968b7390d9175aacd9f1ae4e250a71c78b713",
-    "mlkem_768_keygen_seed_test.json": "fde5abe284396f4cb3c4610b90d680f0b57782e94c3365c97aee59e24881ebe4",
-    "mlkem_768_test.json": "c59c067ae794c343df575dd90f6f7458f51881b11a22d6e9d8677c8d9ee21e90",
-    "x25519_test.json": "35c3f5231cf25cc640b524d403461deee9e49441d5d915a3a25b2c8ff5adbe7d"
+    "mlkem_1024_encaps_test.json": "da41e8daf57e40a6b334a722e3f56067817352f5583fdb2434da1a2cd611358e",
+    "mlkem_1024_keygen_seed_test.json": "cd9241bf5d65a78e005866ea2c660615c17f50caa9afc2b96fd1573cc65617b5",
+    "mlkem_1024_test.json": "17c5b764d78c05522f1980fcb41d82add573f11de5d13004ae0b83bf46d9c43a"
   },
-  "scope": "Complete ML-KEM-768 seed generation, encapsulation and decapsulation suites. Expanded private-key import is not exposed by this protocol. Raw X25519 vectors exercise setup's recipient policy and ratchet agreement, including low-order points and their alternate encodings. Complete ML-DSA-87 verification suite, and its seeded signing suite for every case with a message: the signature and FIPS 204's external message representative, which a remote signer takes. Complete Ed25519 suite against the strict verification of the composite signature's classical part."
+  "scope": "Complete ML-KEM-1024 seed generation, encapsulation and decapsulation suites. Expanded private-key import is not exposed by this protocol. Raw P-384 ECDH vectors exercise ratchet agreement and the point checks of setup, including points off the curve and the compressed and infinity encodings. Complete ML-DSA-87 verification suite, and its seeded signing suite for every case with a message: the signature and FIPS 204's external message representative, which a remote signer takes. Complete ECDSA P-384 with SHA-384 suite in DER against the verification of the composite signature's classical part, which also refuses the higher of the two s values."
 }

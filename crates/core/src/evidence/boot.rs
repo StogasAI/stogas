@@ -1,6 +1,6 @@
 //! Immutable boot identity. Registration freshness and public log inclusion are separate checks.
 
-use crate::kem::XWing;
+use crate::kem::MlKem1024P384;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hpke::Deserializable as _;
 use serde::{Deserialize, Serialize};
@@ -51,7 +51,12 @@ pub fn verify_boot_request(
     {
         return Err(invalid("boot request identity or time differs"));
     }
-    let signature = decode(&request.signature, crate::signing::SIGNATURE_BYTES)?;
+    let signature = URL_SAFE_NO_PAD
+        .decode(&request.signature)
+        .map_err(invalid)?;
+    if URL_SAFE_NO_PAD.encode(&signature) != request.signature {
+        return Err(invalid("noncanonical boot request signature"));
+    }
     let message = request_message(purpose, &request.node_id, request.issued_at_ms);
     crate::signing::verify(public_key, &message, &signature).map_err(invalid)
 }
@@ -259,8 +264,8 @@ impl BootReportData {
         lower_hex::<32>(&self.tls_spki_sha256)?;
         lower_hex::<32>(&self.registration_challenge)?;
         decode(&self.signing_public_key, crate::signing::PUBLIC_KEY_BYTES)?;
-        let recipient = decode(&self.hpke_public_key, 1216)?;
-        <XWing as hpke::Kem>::PublicKey::from_bytes(&recipient).map_err(invalid)?;
+        let recipient = decode(&self.hpke_public_key, crate::kem::PUBLIC_KEY_BYTES)?;
+        <MlKem1024P384 as hpke::Kem>::PublicKey::from_bytes(&recipient).map_err(invalid)?;
         let canonical = crate::canonical_json(&serde_json::to_value(self).map_err(invalid)?)
             .map_err(invalid)?;
         Ok(Sha512::digest(

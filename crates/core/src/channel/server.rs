@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 const REPLAY_WINDOW: u64 = MAX_SKIPPED_KEYS as u64;
 // Cryptographic lifetime, not an abuse/rate policy. Includes failed starts that
 // reconstruct the same key. The bound calculation is tested below.
-const MAX_SESSION_STARTS: u32 = 1 << 30;
+const MAX_SESSION_STARTS: u32 = 1 << 29;
 
 /// Server-side request admission. The caller serializes access to this owner;
 /// accepted requests have independent upload and response cipher owners.
@@ -240,8 +240,8 @@ mod tests {
         // Iwata/Ohashi/Minematsu, CRYPTO 2012, Theorems 1/2 with 96-bit nonces:
         // https://www.iacr.org/archive/crypto2012/74170032/74170032.pdf
         // Unique request numbers give each header key unique nonces. A header
-        // has 145 ciphertext and 4 AAD blocks: 146 block-cipher calls to seal,
-        // and a 150-block tag polynomial. Honest allocation bounds sends by
+        // has 204 ciphertext and 4 AAD blocks: 205 block-cipher calls to seal,
+        // and a 209-block tag polynomial. Honest allocation bounds sends by
         // admitted starts + 256, and each key's sends by its chain cap. Every
         // start tries each of the 258 possible keys at most once. Squared terms
         // are summed over keys through max(x) * sum(x). This is the ideal-cipher
@@ -253,16 +253,16 @@ mod tests {
             let sends = starts + retained;
             let trials = (retained + 2.0) * starts;
             let denominator = 2_f64.powi(128);
-            let privacy = (146.0 * sends.min(chain) + 1.0) * (147.0 * sends) / (2.0 * denominator);
-            let largest = 146.0 * sends.min(chain) + starts + 1.0;
-            let integrity = largest * (147.0 * sends + trials) / (2.0 * denominator)
-                + trials * 150.0 / denominator;
+            let privacy = (205.0 * sends.min(chain) + 1.0) * (206.0 * sends) / (2.0 * denominator);
+            let largest = 205.0 * sends.min(chain) + starts + 1.0;
+            let integrity = largest * (206.0 * sends + trials) / (2.0 * denominator)
+                + trials * 209.0 / denominator;
             2.0 * (privacy + integrity)
         };
         // The next power of two exceeds the 2^-57 TLS/QUIC integrity benchmark.
         assert!(bound(MAX_SESSION_STARTS) < 2_f64.powi(-57));
         assert!(bound(MAX_SESSION_STARTS * 2) > 2_f64.powi(-57));
-        assert_eq!(super::super::ratchet::HEADER_BYTES - 16, 145 * 16);
+        assert_eq!((super::super::ratchet::HEADER_BYTES - 16).div_ceil(16), 204);
         assert_eq!(super::super::ratchet::PROTOCOL.len().div_ceil(16), 4);
     }
 

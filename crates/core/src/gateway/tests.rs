@@ -5,10 +5,11 @@ use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
 fn node_keys() -> NodeKeys {
-    let mut seeds = [[0; 32]; 3];
-    getrandom::fill(seeds.as_flattened_mut()).unwrap();
-    let [mldsa, ed25519, provisioning] = seeds;
-    NodeKeys::from_seeds(&[mldsa, ed25519], &provisioning)
+    let (mut mldsa, mut ecdsa, mut provisioning) = ([0; 32], [0; 48], [0; 32]);
+    for secret in [mldsa.as_mut_slice(), &mut ecdsa, &mut provisioning] {
+        getrandom::fill(secret).unwrap();
+    }
+    NodeKeys::from_secrets(&mldsa, &ecdsa, &provisioning).unwrap()
 }
 
 #[derive(Deserialize)]
@@ -69,7 +70,7 @@ fn session_evidence_reproduces_the_independent_certificate_extension() {
     let extension = bytes("extension");
     let parsed = SessionEvidence::from_extension(&extension).unwrap();
     let proof = parsed.proof.to_bytes();
-    let signature: &[u8; SIGNATURE_BYTES] = parsed.boot_signature.try_into().unwrap();
+    let signature = parsed.boot_signature;
     let encode = |certificate| {
         session_evidence(
             parsed.report,
@@ -268,7 +269,7 @@ fn provisioning_opens_the_committed_control_vector_and_rejects_malformed_envelop
     };
     let sealed = &vector["sealed"];
     let (seed, boot) = (digest(&vector["seed_hex"]), digest(&sealed["boot_sha256"]));
-    let keys = NodeKeys::from_seeds(&[[42; 32]; 2], &seed);
+    let keys = NodeKeys::from_secrets(&[42; 32], &[42; 48], &seed).unwrap();
     let ciphertext = sealed["ciphertext"].as_str().unwrap();
     let encapsulated = sealed["encapsulated_key"].as_str().unwrap();
     let mut flipped = URL_SAFE_NO_PAD.decode(ciphertext).unwrap();
@@ -310,7 +311,7 @@ fn write_content_receipt_sample() {
     let boot: [u8; 32] =
         Sha256::digest(crate::canonical_json(&registration["boot"]).unwrap()).into();
     // The diagnostic boot that produced the hardware samples derived its key from these seeds.
-    let keys = NodeKeys::from_seeds(&[[42; 32]; 2], &[0; 32]);
+    let keys = NodeKeys::from_secrets(&[42; 32], &[42; 48], &[0; 32]).unwrap();
     assert_eq!(
         URL_SAFE_NO_PAD.encode(keys.signing.public_key()),
         registration["boot"]["report_data"]["signing_public_key"]

@@ -44,17 +44,31 @@ fn boot() -> Boot {
     let mut document = StogasBuffer::EMPTY;
     // SAFETY: every pointer addresses live storage of the documented size.
     unsafe {
-        let mut seeds = [[7; 32], [8; 32], [9; 32]];
-        let (signing, provisioning) = seeds.split_at_mut(2);
+        // The ML-DSA seed, then the ECDSA secret.
+        let mut signing = [7; 80];
+        signing[32..].fill(8);
+        let mut provisioning = [9; 32];
         assert_eq!(
             stogas_node_keys_new(
-                signing.as_flattened_mut().as_mut_ptr(),
-                provisioning.as_flattened_mut().as_mut_ptr(),
+                signing.as_mut_ptr(),
+                provisioning.as_mut_ptr(),
                 &raw mut keys
             ),
             0
         );
-        assert_eq!(seeds, [[0; 32]; 3]);
+        assert_eq!((signing, provisioning), ([0; 80], [0; 32]));
+        // An ECDSA secret outside the curve's order makes no keys, and is erased too.
+        let mut invalid = [0xff; 80];
+        let mut refused = ptr::null_mut();
+        assert_ne!(
+            stogas_node_keys_new(
+                invalid.as_mut_ptr(),
+                provisioning.as_mut_ptr(),
+                &raw mut refused
+            ),
+            0
+        );
+        assert!(refused.is_null() && invalid == [0; 80]);
         let data = report[0x50..].as_mut_ptr();
         assert_eq!(
             stogas_node_report_data(keys, 3, spki.as_ptr(), challenge.as_ptr(), data),
@@ -91,21 +105,15 @@ fn boot_requests_and_receipts_sign_under_the_logged_boot_key() {
     let boot = boot();
     let node = b"amber-anchor-00";
     let metadata = br#"{"node_id":"amber-anchor-00"}"#;
-    let mut signature = [0; SIGNATURE_BYTES];
+    let mut signature = StogasBuffer::EMPTY;
     let mut receipt = StogasBuffer::EMPTY;
     // SAFETY: inputs address their declared lengths; outputs are writable.
     unsafe {
-        let request = |purpose, output: &mut [u8; SIGNATURE_BYTES]| {
-            stogas_node_sign_boot_request(
-                boot.keys,
-                purpose,
-                node.as_ptr(),
-                node.len(),
-                1,
-                output.as_mut_ptr(),
-            )
+        let request = |purpose, output: &mut StogasBuffer| {
+            stogas_node_sign_boot_request(boot.keys, purpose, node.as_ptr(), node.len(), 1, output)
         };
         assert_eq!(request(3, &mut signature), 1);
+        assert!(signature.data.is_null());
         assert_eq!(request(2, &mut signature), 0);
         let status = stogas_node_sign_receipt(
             boot.keys,
@@ -126,7 +134,7 @@ fn boot_requests_and_receipts_sign_under_the_logged_boot_key() {
     ]
     .concat();
     let public = boot.public("signing_public_key");
-    assert!(signing::verify(&public, &message, &signature).is_ok());
+    assert!(signing::verify(&public, &message, &take(signature)).is_ok());
     let signed: serde_json::Value = serde_json::from_slice(&take(receipt)).unwrap();
     assert_eq!(signed["receipt"]["boot_sha256"], hex::encode(boot.sha256));
     for side in ["request", "response"] {
@@ -283,11 +291,11 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
     let framed = take(proofs);
     let report_data: [u8; 64] = report[0x50..0x90].try_into().unwrap();
     let boot = boot();
-    let mut signature = [0; SIGNATURE_BYTES];
-    // SAFETY: the keys are live, report data addresses 64 bytes and the output a signature.
+    let mut signature = StogasBuffer::EMPTY;
+    // SAFETY: the keys are live, report data addresses 64 bytes and the output is writable.
     unsafe {
         assert_eq!(
-            stogas_node_sign_quote_batch(boot.keys, report_data.as_ptr(), signature.as_mut_ptr()),
+            stogas_node_sign_quote_batch(boot.keys, report_data.as_ptr(), &raw mut signature),
             0
         );
         assert_eq!(
@@ -295,6 +303,7 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
             1
         );
     }
+    let signature = take(signature);
     let evidence = |proof: &[u8], document_len| {
         let mut output = StogasBuffer::EMPTY;
         // SAFETY: inputs address their declared lengths or fail before any read.
@@ -303,6 +312,7 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
                 report.as_ptr(),
                 report.len(),
                 signature.as_ptr(),
+                signature.len(),
                 proof.as_ptr(),
                 proof.len(),
                 b"{}".as_ptr(),

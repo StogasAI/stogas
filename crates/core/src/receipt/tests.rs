@@ -297,7 +297,7 @@ mod hardware {
             &metadata_digest(&metadata).unwrap(),
         );
         // The public deterministic key of the diagnostic boot that produced the hardware sample.
-        let key = SigningKey::from_seeds(&[[42; 32]; 2]);
+        let key = SigningKey::from_secrets(&[42; 32], &[42; 48]).unwrap();
         assert_eq!(
             URL_SAFE_NO_PAD.encode(key.public_key()),
             boot.record().report_data.signing_public_key

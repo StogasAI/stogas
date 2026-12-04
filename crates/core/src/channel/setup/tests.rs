@@ -3,9 +3,9 @@ use crate::channel::{Kind, ServerSession};
 use serde::Deserialize;
 use std::cell::Cell;
 
-const CLIENT_SETUP_BYTES: usize = KeyExchange::XWing.client_setup_bytes();
-const SERVER_PREFIX_BYTES: usize = KeyExchange::XWing.server_prefix_bytes();
-const MAX_SERVER_SETUP_BYTES: usize = KeyExchange::XWing.max_server_setup_bytes();
+const CLIENT_SETUP_BYTES: usize = KeyExchange::MlKem1024P384.client_setup_bytes();
+const SERVER_PREFIX_BYTES: usize = KeyExchange::MlKem1024P384.server_prefix_bytes();
+const MAX_SERVER_SETUP_BYTES: usize = KeyExchange::MlKem1024P384.max_server_setup_bytes();
 
 #[derive(Deserialize)]
 struct Fixture {
@@ -34,47 +34,53 @@ fn fixture() -> Fixture {
 fn pending(vector: &Fixture) -> PendingSetup {
     PendingSetup {
         private_key: Some(
-            <XWing as hpke::Kem>::PrivateKey::from_bytes(&hex::decode(&vector.seed).unwrap())
-                .unwrap(),
+            <MlKem1024P384 as hpke::Kem>::PrivateKey::from_bytes(
+                &hex::decode(&vector.seed).unwrap(),
+            )
+            .unwrap(),
         ),
         frodo: None,
         hello: hex::decode(&vector.hello).unwrap(),
         environment: Environment::Production,
-        exchange: KeyExchange::XWing,
+        exchange: KeyExchange::MlKem1024P384,
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-fn setup_recipient_policy_matches_wycheproof_x25519_points() {
+fn setup_recipient_policy_matches_wycheproof_p384_points() {
     let cases: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/wycheproof/x25519_test.json"
+        "../../../../../tests/fixtures/wycheproof/ecdh_secp384r1_ecpoint_test.json"
     ))
     .unwrap();
     let mut hello = hex::decode(fixture().hello).unwrap();
+    let (mut accepted, mut refused) = (0, 0);
     for group in cases["testGroups"].as_array().unwrap() {
         for case in group["tests"].as_array().unwrap() {
             let public = hex::decode(case["public"].as_str().unwrap()).unwrap();
-            let shared = hex::decode(case["shared"].as_str().unwrap()).unwrap();
-            hello[CLIENT_SETUP_BYTES - 32..].copy_from_slice(&public);
+            // A hello has room for the uncompressed form only.
+            if public.len() != kem::POINT_BYTES {
+                continue;
+            }
+            hello[CLIENT_SETUP_BYTES - kem::POINT_BYTES..].copy_from_slice(&public);
             let result = prepare_server_setup(Environment::Production, &hello, 600, &[0; 32]);
-            // RFC 7748 accepts twists and alternate encodings. This protocol
-            // additionally requires contributory agreement; reject every low-order
-            // point even though X-Wing itself permits accepting that component.
-            if shared == [0; 32] {
+            if case["result"] == "invalid" {
                 assert!(matches!(result, Err(Error::Record)), "{}", case["tcId"]);
+                refused += 1;
             } else {
                 assert!(result.is_ok(), "{}", case["tcId"]);
+                accepted += 1;
             }
         }
     }
+    assert!(accepted > 700 && refused > 0, "{accepted} {refused}");
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn setup_recipient_policy_matches_wycheproof_mlkem_encapsulation_keys() {
     let cases: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/wycheproof/mlkem_768_encaps_test.json"
+        "../../../../../tests/fixtures/wycheproof/mlkem_1024_encaps_test.json"
     ))
     .unwrap();
     let original = hex::decode(fixture().hello).unwrap();
@@ -84,7 +90,7 @@ fn setup_recipient_policy_matches_wycheproof_mlkem_encapsulation_keys() {
             let hello = [
                 &original[..HEADER_BYTES + 1 + 32],
                 &public,
-                &original[CLIENT_SETUP_BYTES - 32..],
+                &original[CLIENT_SETUP_BYTES - kem::POINT_BYTES..],
             ]
             .concat();
             // Exercise setup's parsing/encapsulation boundary separately from
@@ -119,13 +125,13 @@ fn incompatible_setup_is_rejected_even_with_genuine_hardware_evidence() {
     // The immutable v1 capture has genuine hardware evidence, but cannot
     // authorize the current key schedule. Native certificate verification is unchanged.
     let mut pending = PendingSetup {
-        private_key: Some(<XWing as hpke::Kem>::PrivateKey::from_bytes(&[7; 32]).unwrap()),
+        private_key: Some(<MlKem1024P384 as hpke::Kem>::PrivateKey::from_bytes(&[7; 32]).unwrap()),
         hello: URL_SAFE_NO_PAD
             .decode(fixture["e2ee"]["hello"].as_str().unwrap())
             .unwrap(),
         environment: Environment::Staging,
         frodo: None,
-        exchange: KeyExchange::XWing,
+        exchange: KeyExchange::MlKem1024P384,
     };
     let response = URL_SAFE_NO_PAD
         .decode(fixture["e2ee"]["response"].as_str().unwrap())
@@ -238,12 +244,13 @@ fn setup_checks_binding_possession_and_policy_before_session_release() {
     assert!(
         matches!(rejected, Err(SetupError::Verification(crate::Error::Node(message))) if message == "fixture policy rejection")
     );
-    let fresh = PendingSetup::new(Environment::Production, KeyExchange::XWing).unwrap();
+    let fresh = PendingSetup::new(Environment::Production, KeyExchange::MlKem1024P384).unwrap();
     assert_eq!(fresh.hello().len(), CLIENT_SETUP_BYTES);
     assert_ne!(fresh.hello(), pending(&vector).hello());
     assert!(fresh.inspect(&response).is_err());
     let mut wrong_key = pending(&vector);
-    wrong_key.private_key = Some(<XWing as hpke::Kem>::PrivateKey::from_bytes(&[99; 32]).unwrap());
+    wrong_key.private_key =
+        Some(<MlKem1024P384 as hpke::Kem>::PrivateKey::from_bytes(&[99; 32]).unwrap());
     assert!(wrong_key.complete(&response, |_| Ok(())).is_err());
 }
 
@@ -351,9 +358,9 @@ fn the_frodokem_secret_decides_the_session_keys() {
         ),
         (FRODO_PUBLIC_KEY_BYTES, FRODO_CIPHERTEXT_BYTES, 32)
     );
-    // Another private key decapsulates another secret under the same transcript, and X-Wing
+    // Another private key decapsulates another secret under the same transcript, and MLKEM1024-P384
     // alone no longer confirms the exchange.
-    let (mut pending, _, response) = exchanged(KeyExchange::XWingFrodoKem1344);
+    let (mut pending, _, response) = exchanged(KeyExchange::MlKem1024P384FrodoKem1344);
     pending.frodo = Some(Zeroizing::new(
         FRODO.generate_keypair(&mut UnwrapErr(SysRng)).1,
     ));
@@ -365,8 +372,8 @@ fn the_frodokem_secret_decides_the_session_keys() {
 
 #[test]
 fn a_message_of_one_key_exchange_is_refused_as_another() {
-    let (first, _, first_response) = exchanged(KeyExchange::XWing);
-    let (second, _, second_response) = exchanged(KeyExchange::XWingFrodoKem1344);
+    let (first, _, first_response) = exchanged(KeyExchange::MlKem1024P384);
+    let (second, _, second_response) = exchanged(KeyExchange::MlKem1024P384FrodoKem1344);
     assert!(first.inspect(&second_response).is_err());
     assert!(second.inspect(&first_response).is_err());
     for (hello, other) in [(first.hello(), 2), (second.hello(), 1)] {
@@ -378,7 +385,7 @@ fn a_message_of_one_key_exchange_is_refused_as_another() {
         ));
     }
     // Without its FrodoKEM public key, the second hello is the first one under another number.
-    let mut stripped = second.hello()[..KeyExchange::XWing.client_setup_bytes()].to_vec();
+    let mut stripped = second.hello()[..KeyExchange::MlKem1024P384.client_setup_bytes()].to_vec();
     stripped[4] = 1;
     let prepared = prepare_server_setup(Environment::Production, &stripped, 600, &[0; 32]).unwrap();
     let mut response = prepared.response_prefix.clone();
@@ -386,8 +393,8 @@ fn a_message_of_one_key_exchange_is_refused_as_another() {
     assert!(second.inspect(&response).is_err());
 }
 
-// The FrodoKEM team's own vector fixes the FrodoKEM part, and the fixture's root was derived a
-// second time from RFC 9180's pre-shared key mode with Go's standard library, so this test holds
+// The FrodoKEM team's own vector fixes the FrodoKEM part, and Go's standard library derived the
+// fixture's root from RFC 9180's pre-shared key mode, so this test holds
 // the whole key exchange to results that this code did not produce.
 #[test]
 fn frodokem_setup_matches_the_official_vector_and_an_independent_root() {
@@ -395,7 +402,7 @@ fn frodokem_setup_matches_the_official_vector_and_an_independent_root() {
         "../../../../../tests/fixtures/channel-setup-frodokem.json"
     ))
     .unwrap();
-    let exchange = KeyExchange::XWingFrodoKem1344;
+    let exchange = KeyExchange::MlKem1024P384FrodoKem1344;
     let response = hex::decode(&vector.response).unwrap();
     let frodo = || {
         FRODO
@@ -414,8 +421,10 @@ fn frodokem_setup_matches_the_official_vector_and_an_independent_root() {
     assert_eq!(hex::encode(secret.value()), vector.frodo_secret);
     let pending = || PendingSetup {
         private_key: Some(
-            <XWing as hpke::Kem>::PrivateKey::from_bytes(&hex::decode(&vector.seed).unwrap())
-                .unwrap(),
+            <MlKem1024P384 as hpke::Kem>::PrivateKey::from_bytes(
+                &hex::decode(&vector.seed).unwrap(),
+            )
+            .unwrap(),
         ),
         frodo: Some(Zeroizing::new(frodo())),
         hello: hex::decode(&vector.hello).unwrap(),

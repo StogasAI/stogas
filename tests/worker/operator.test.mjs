@@ -20,7 +20,7 @@ test('operator Worker verifies remote signatures, Rekor submissions, key manifes
 	);
 	const fixtures = {
 		signing,
-		remote: await json('tests/fixtures/mldsa87-ed25519-remote-v1.json'),
+		remote: await json('tests/fixtures/mldsa87-ecdsa-p384-remote-v1.json'),
 		root: session.root,
 		manifest: session.evidence.document.keys,
 		sigstore: session.evidence.document.sigstore,

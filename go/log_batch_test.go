@@ -47,7 +47,7 @@ func TestLogBatchesSealTheSharedVectors(t *testing.T) {
 	}
 
 	keys, err := GenerateNodeKeys(bytes.NewReader(bytes.Join([][]byte{
-		bytes.Repeat([]byte{7}, 32), bytes.Repeat([]byte{8}, 32), bytes.Repeat([]byte{9}, 32),
+		bytes.Repeat([]byte{7}, 32), bytes.Repeat([]byte{8}, 48), bytes.Repeat([]byte{9}, 32),
 	}, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -67,8 +67,8 @@ func TestLogBatchesSealTheSharedVectors(t *testing.T) {
 	if err := json.Unmarshal(signed, &batch); err != nil {
 		t.Fatal(err)
 	}
-	// Signatures are randomized, so only their length is fixed.
-	if signature, _ := batch["signature"].(string); len(signature) != 6255 {
+	// Signatures are randomized, and the ECDSA part's length varies by a few bytes.
+	if signature, _ := batch["signature"].(string); len(signature) < 6180 || len(signature) > 6308 {
 		t.Fatalf("signature has %d characters", len(signature))
 	}
 	batch["signature"] = vectors.Batch["signature"]

@@ -16,7 +16,7 @@ mod evidence;
 pub fn session() -> (ClientSession, ServerSession) {
     let mut pending = PendingSetup::new(
         Environment::Production,
-        stogas_core::channel::setup::KeyExchange::XWing,
+        stogas_core::channel::setup::KeyExchange::MlKem1024P384,
     )
     .unwrap();
     let boot = br#"{"synthetic":"HTTP transport test"}"#;

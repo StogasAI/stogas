@@ -4,9 +4,16 @@ package main
 import (
 	"bytes"
 	"crypto"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/hkdf"
 	"crypto/hpke"
 	"crypto/mldsa"
+	"crypto/mlkem"
+	"crypto/mlkem/mlkemtest"
 	"crypto/sha256"
+	"crypto/sha3"
 	"crypto/sha512"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -79,7 +86,7 @@ func main() {
 			}
 		}
 	}
-	write(*out, "channel-ratchet.json", map[string]any{"description": "Independent Go standard-library X25519 + full ML-KEM-768 PQ2HE transcript; Stogas KDF and header encoding.", "root_hex": hx(root), "initial_seed_hex": hx(filled(3)), "initial_public_hex": hx(initial.Public[:]), "messages": messages})
+	write(*out, "channel-ratchet.json", map[string]any{"description": "Independent Go standard-library P-384 + full ML-KEM-1024 PQ2HE transcript; Stogas KDF and header encoding.", "root_hex": hx(root), "initial_seed_hex": hx(filled(3)), "initial_public_hex": hx(initial.Public[:]), "messages": messages})
 	request := []map[string]any{
 		record(first.Secret, id, 0, 1, 0, first.Header, 1, []byte("credentials")),
 		record(first.Secret, id, 0, 1, 1, nil, 2, []byte("request body")),
@@ -95,6 +102,8 @@ func main() {
 	write(*out, "channel-exchange.json", map[string]any{"description": "Independent Go request and response records. Server runtime responses use fresh entropy and are independently decrypted by the Go binding test.", "root_hex": hx(root), "session_id_hex": hx(id), "initial_private_hex": hx(filled(3)), "alice_seed_hex": hx(seed[:]), "after_request_root_hex": hx(rootAfterRequest), "request_number": 0, "request": request, "response": response})
 	codec(*out, first.Header)
 	setup(*out, initial)
+	frodoSetup(*out)
+	boot(*out)
 	certificate(*out)
 }
 
@@ -106,7 +115,7 @@ func (key deterministic) Sign(_ io.Reader, message []byte, opts crypto.SignerOpt
 }
 
 // A native TLS certificate as the gateway issues it, under the public test key of
-// mldsa87-v1.json, with a synthetic SNP report, boot and inclusion and an empty boot signature.
+// mldsa87-v1.json, with a synthetic SNP report, boot and inclusion and a placeholder boot signature.
 func certificate(out string) {
 	var signer struct {
 		Seed string `json:"seed"`
@@ -136,7 +145,7 @@ func certificate(out string) {
 	batch.Write(leaf[:])
 	payload := make([]byte, ref.ReportBytes)
 	copy(payload[0x50:0x90], batch.Sum(nil))
-	payload = append(payload, make([]byte, ref.SignatureBytes)...)
+	payload = append(payload, ref.PlaceholderSignature...)
 	payload = append(payload, 0, 4, 0, 1, 0, 0)
 	for _, field := range []string{boot, inclusion} {
 		payload = binary.BigEndian.AppendUint32(payload, uint32(len(field)))
@@ -198,14 +207,14 @@ func setup(out string, initial *ref.Keys) {
 		seed[i] = byte(i)
 		challenge[i] = byte(i + 64)
 	}
-	private, err := hpke.MLKEM768X25519().NewPrivateKey(seed)
+	private, err := hpke.MLKEM1024P384().NewPrivateKey(seed)
 	if err != nil {
 		panic(err)
 	}
 	hello := append([]byte("STGS\x01\x01\x01"), challenge...)
 	hello = append(hello, private.PublicKey().Bytes()...)
 	hh := sha256.Sum256(hello)
-	enc, sender, err := hpke.NewSender(private.PublicKey(), hpke.HKDFSHA256(), hpke.ExportOnly(), append([]byte("stogas.e2ee.setup.v1\x00"), hh[:]...))
+	enc, sender, err := hpke.NewSender(private.PublicKey(), hpke.HKDFSHA384(), hpke.ExportOnly(), append([]byte("stogas.e2ee.setup.v1\x00"), hh[:]...))
 	if err != nil {
 		panic(err)
 	}
@@ -230,28 +239,249 @@ func setup(out string, initial *ref.Keys) {
 	if err != nil {
 		panic(err)
 	}
-	leaf := sha512.New()
-	leaf.Write([]byte{0})
-	leaf.Write([]byte("stogas.e2ee-session.v1\x00"))
-	leaf.Write([]byte{1})
-	leaf.Write(bh[:])
-	leaf.Write(th)
+	evidence := sessionEvidence(boot, inclusion, bh, [32]byte(th))
+	response := append(prefix, confirmation...)
+	response = append(response, evidence...)
+	write(out, "channel-setup.json", map[string]any{"description": "Go HPKE MLKEM1024-P384 setup with a synthetic, unsigned SNP report and a placeholder boot signature for transcript framing tests only.", "seed_hex": hx(seed), "hello_hex": hx(hello), "response_hex": hx(response), "root_hex": hx(root), "initial_private_hex": hx(filled(3)), "initial_public_hex": hx(initial.Public[:])})
+}
+
+// Length-prefixed session evidence with a synthetic, unsigned SNP report and a placeholder boot
+// signature.
+func sessionEvidence(boot, inclusion []byte, bootHash, transcript [32]byte) []byte {
+	leaf := ref.E2EELeaf(1, bootHash, transcript)
 	batch := sha512.New()
 	batch.Write([]byte("stogas.quote-batch.v1\x00"))
 	batch.Write([]byte{0, 1})
-	batch.Write(leaf.Sum(nil))
-	evidence := make([]byte, 1184)
+	batch.Write(leaf[:])
+	evidence := make([]byte, ref.ReportBytes)
 	binary.LittleEndian.PutUint32(evidence, 3)
 	binary.LittleEndian.PutUint32(evidence[0x34:], 1)
 	copy(evidence[0x50:0x90], batch.Sum(nil))
-	evidence = append(evidence, make([]byte, ref.SignatureBytes)...)
+	evidence = append(evidence, ref.PlaceholderSignature...)
 	evidence = append(evidence, 0, 4, 0, 1, 0, 0)
-	evidence = binary.BigEndian.AppendUint32(evidence, uint32(len(boot)))
-	evidence = append(evidence, boot...)
-	evidence = binary.BigEndian.AppendUint32(evidence, uint32(len(inclusion)))
-	evidence = append(evidence, inclusion...)
-	response := append(prefix, confirmation...)
-	response = binary.BigEndian.AppendUint32(response, uint32(len(evidence)))
-	response = append(response, evidence...)
-	write(out, "channel-setup.json", map[string]any{"description": "Go HPKE X-Wing setup with a synthetic, unsigned SNP report and an empty boot signature for transcript framing tests only.", "seed_hex": hx(seed), "hello_hex": hx(hello), "response_hex": hx(response), "root_hex": hx(root), "initial_private_hex": hx(filled(3)), "initial_public_hex": hx(initial.Public[:])})
+	for _, field := range [][]byte{boot, inclusion} {
+		evidence = binary.BigEndian.AppendUint32(evidence, uint32(len(field)))
+		evidence = append(evidence, field...)
+	}
+	return append(binary.BigEndian.AppendUint32(nil, uint32(len(evidence))), evidence...)
+}
+
+// An HPKE context with HKDF-SHA384 and no AEAD, by RFC 9180's key schedule. Go's HPKE has
+// the base mode only, so the FrodoKEM setup derives its pre-shared key mode here.
+type exporter []byte
+
+const hpkeSuite = "HPKE\x00\x51\x00\x02\xff\xff"
+
+func labeledExtract(salt []byte, label string, input []byte) []byte {
+	prk, err := hkdf.Extract(sha512.New384, append([]byte("HPKE-v1"+hpkeSuite+label), input...), salt)
+	if err != nil {
+		panic(err)
+	}
+	return prk
+}
+func labeledExpand(prk []byte, label string, info []byte, length int) []byte {
+	out, err := hkdf.Expand(sha512.New384, prk, string(binary.BigEndian.AppendUint16(nil, uint16(length)))+"HPKE-v1"+hpkeSuite+label+string(info), length)
+	if err != nil {
+		panic(err)
+	}
+	return out
+}
+func schedule(mode byte, shared, info, psk, pskID []byte) exporter {
+	context := append([]byte{mode}, labeledExtract(nil, "psk_id_hash", pskID)...)
+	context = append(context, labeledExtract(nil, "info_hash", info)...)
+	return labeledExpand(labeledExtract(shared, "secret", psk), "exp", context, 48)
+}
+func (e exporter) export(context string) []byte {
+	return labeledExpand(e, "sec", []byte(context), 32)
+}
+
+// Setup of key exchange 2. The fixture's own FrodoKEM values stay: they are the FrodoKEM team's
+// vector, and Go has no FrodoKEM.
+func frodoSetup(out string) {
+	path := filepath.Join(out, "channel-setup-frodokem.json")
+	var fixture map[string]string
+	encoded, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(encoded, &fixture) != nil {
+		panic("channel-setup-frodokem.json")
+	}
+	field := func(name string) []byte {
+		value, err := hex.DecodeString(fixture[name])
+		if err != nil || len(value) == 0 {
+			panic(name)
+		}
+		return value
+	}
+	seed, old, ciphertext, secret := field("seed_hex"), field("hello_hex"), field("frodokem_ciphertext_hex"), field("frodokem_shared_secret_hex")
+	private, err := hpke.MLKEM1024P384().NewPrivateKey(seed)
+	if err != nil {
+		panic(err)
+	}
+	public := private.PublicKey().Bytes()
+	// The challenge of the earlier hello, and the FrodoKEM public key that ends it.
+	hello := append([]byte("STGS\x02\x01\x01"), old[7:39]...)
+	hello = append(hello, public...)
+	hello = append(hello, old[len(old)-21520:]...)
+	// MLKEM1024-P384 by hand (draft-ietf-hpke-pq): ML-KEM-1024, then an ephemeral P-384 exchange.
+	lattice, err := mlkem.NewEncapsulationKey1024(public[:1568])
+	if err != nil {
+		panic(err)
+	}
+	latticeSecret, enc, err := mlkemtest.Encapsulate1024(lattice, filled(7))
+	if err != nil {
+		panic(err)
+	}
+	ephemeral, err := ecdh.P384().NewPrivateKey(bytes.Repeat([]byte{9}, 48))
+	if err != nil {
+		panic(err)
+	}
+	recipient, err := ecdh.P384().NewPublicKey(public[1568:])
+	if err != nil {
+		panic(err)
+	}
+	curveSecret, err := ephemeral.ECDH(recipient)
+	if err != nil {
+		panic(err)
+	}
+	enc = append(enc, ephemeral.PublicKey().Bytes()...)
+	combined := sha3.New256()
+	for _, part := range [][]byte{latticeSecret, curveSecret, ephemeral.PublicKey().Bytes(), public[1568:], []byte("MLKEM1024-P384")} {
+		combined.Write(part)
+	}
+	shared := combined.Sum(nil)
+	hh := sha256.Sum256(hello)
+	info := append([]byte("stogas.e2ee.setup.v1\x00"), hh[:]...)
+	// Go's own HPKE confirms the hand-made key exchange and key schedule in the base mode.
+	base, err := hpke.NewRecipient(enc, private, hpke.HKDFSHA384(), hpke.ExportOnly(), info)
+	if err != nil {
+		panic(err)
+	}
+	if expected, err := base.Export("check", 32); err != nil || !bytes.Equal(expected, schedule(0, shared, info, nil, nil).export("check")) {
+		panic("the hand-made HPKE differs from Go's")
+	}
+	pskID := sha256.Sum256(append([]byte("stogas.e2ee.psk.v1\x00"), ciphertext...))
+	context := schedule(1, shared, info, secret, pskID[:])
+	initial := ref.KeyPair(field("initial_private_hex"))
+	prefix := append([]byte("STGS\x02\x02"), filled(2)...)
+	prefix = binary.BigEndian.AppendUint32(prefix, 600)
+	prefix = append(prefix, enc...)
+	prefix = append(prefix, initial.Public[:]...)
+	prefix = append(prefix, ciphertext...)
+	boot, inclusion := []byte(`{"fixture":"synthetic boot record"}`), []byte(`{"fixture":"synthetic inclusion"}`)
+	bh := sha256.Sum256(boot)
+	transcript := sha256.New()
+	transcript.Write([]byte("stogas.e2ee.transcript.v1\x00"))
+	transcript.Write(hello)
+	transcript.Write(prefix)
+	transcript.Write(bh[:])
+	th := [32]byte(transcript.Sum(nil))
+	response := append(prefix, context.export("stogas.e2ee.confirmation.v1\x00"+string(th[:]))...)
+	response = append(response, sessionEvidence(boot, inclusion, bh, th)...)
+	fixture["description"] = "Setup of key exchange 2 (MLKEM1024-P384 with FrodoKEM-1344-AES) with a synthetic, unsigned SNP report. The FrodoKEM key pair, ciphertext and shared secret are vector 0 of the FrodoKEM team's PQCkemKAT_43088.rsp (github.com/microsoft/PQCrypto-LWEKE, commit 6f92cb7bb5e1a060c8b40913a003ed0aa63bd080): the hello ends with its public key and the server prefix with its ciphertext. Go's standard library derives the root and the confirmation from RFC 9180's pre-shared key mode."
+	fixture["hello_hex"], fixture["response_hex"] = hx(hello), hx(response)
+	fixture["root_hex"] = hx(context.export("stogas.e2ee.root.v1\x00" + string(th[:])))
+	write(out, "channel-setup-frodokem.json", fixture)
+}
+
+// sign makes an id-MLDSA87-ECDSA-P384-SHA512 signature (RFC 10073) with Go's standard library.
+// Both parts are deterministic, and the ECDSA part has the lower s.
+func sign(lattice *mldsa.PrivateKey, curve *ecdsa.PrivateKey, message []byte) []byte {
+	const label = "COMPSIG-MLDSA87-ECDSA-P384-SHA512"
+	digest := sha512.Sum512(message)
+	representative := append([]byte("CompositeAlgorithmSignatures2025"+label+"\x00"), digest[:]...)
+	signature, err := lattice.SignDeterministic(representative, &mldsa.Options{Context: label})
+	if err != nil {
+		panic(err)
+	}
+	hashed := sha512.Sum384(representative)
+	der, err := curve.Sign(nil, hashed[:], crypto.SHA384)
+	if err != nil {
+		panic(err)
+	}
+	var parts struct{ R, S *big.Int }
+	if _, err := asn1.Unmarshal(der, &parts); err != nil {
+		panic(err)
+	}
+	order := elliptic.P384().Params().N
+	if parts.S.Cmp(new(big.Int).Rsh(order, 1)) > 0 {
+		parts.S.Sub(order, parts.S)
+	}
+	if der, err = asn1.Marshal(parts); err != nil {
+		panic(err)
+	}
+	return append(signature, der...)
+}
+
+// canonical is RFC 8785 for the fixtures' objects, whose strings are ASCII with no escapes.
+func canonical(value any) []byte {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		panic(err)
+	}
+	return encoded
+}
+
+// A boot record and a certificate renewal that a node with public test keys signs, and a
+// provisioning envelope sealed to that node. Rust reads both and Go alone makes them.
+func boot(out string) {
+	b64 := base64.RawURLEncoding.EncodeToString
+	lattice, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), filled(42))
+	if err != nil {
+		panic(err)
+	}
+	curve, err := ecdsa.ParseRawPrivateKey(elliptic.P384(), bytes.Repeat([]byte{42}, 48))
+	if err != nil {
+		panic(err)
+	}
+	point, err := curve.PublicKey.Bytes()
+	if err != nil {
+		panic(err)
+	}
+	seed := make([]byte, 32)
+	for i := range seed {
+		seed[i] = byte(i)
+	}
+	recipient, err := hpke.MLKEM1024P384().NewPrivateKey(seed)
+	if err != nil {
+		panic(err)
+	}
+	data := map[string]any{
+		"environment": "prod", "schema": "stogas.node-report.v1",
+		"hpke_public_key":        b64(recipient.PublicKey().Bytes()),
+		"signing_public_key":     b64(append(lattice.PublicKey().Bytes(), point...)),
+		"registration_challenge": hx(filled(0x44)), "tls_spki_sha256": hx(filled(0x33)),
+	}
+	commitment := sha512.Sum512(canonical(data))
+	report := make([]byte, ref.ReportBytes)
+	copy(report[0x50:0x90], commitment[:])
+	record := map[string]any{"schema": "stogas.node-boot.v1", "gateway_release_id": hx(filled(0x11)), "report": b64(report), "report_data": data}
+	document := sha256.Sum256(append(canonical(record), '\n'))
+	const node, issued = "amber-beacon-0100000000000000000000000000000000000000000000000000000000000000", int64(1789980000000)
+	message := append([]byte("stogas.certificate-renewal.v1\x00"+node+"\x00"), binary.BigEndian.AppendUint64(nil, uint64(issued))...)
+	write(out, "node-boot-v1.json", map[string]any{
+		"description":         "Synthetic unsigned SNP framing, SHA-512 boot commitment and composite ML-DSA-87 and ECDSA P-384 renewal vector, made with Go's standard library; the ML-DSA seed is 32 bytes of 42, the ECDSA secret 48 bytes of 42 and the provisioning seed bytes 0 through 31. This is not hardware appraisal evidence.",
+		"record":              record,
+		"report_data_sha512":  hx(commitment[:]),
+		"document_sha256":     hx(document[:]),
+		"certificate_renewal": map[string]any{"node_id": node, "issued_at_ms": issued, "signature": b64(sign(lattice, curve, message))},
+	})
+
+	plaintext := map[string]any{
+		"certificate_pem": "public test certificate", "region": "US-VA",
+		"secrets": []map[string]string{{"key_id": "fixture-key", "name": "DATABASE_URL", "plaintext": "postgres://test:fixture-only@localhost/test", "version": "1"}},
+	}
+	bootHash := hx(filled(0x42))
+	aad := `{"boot_sha256":"` + bootHash + `","schema":"stogas.boot-provisioning.v1"}` + "\n"
+	enc, sender, err := hpke.NewSender(recipient.PublicKey(), hpke.HKDFSHA384(), hpke.AES256GCM(), []byte("stogas.secret-release.v1"))
+	if err != nil {
+		panic(err)
+	}
+	ciphertext, err := sender.Seal([]byte(aad), canonical(plaintext))
+	if err != nil {
+		panic(err)
+	}
+	write(out, "boot-provisioning-v1.json", map[string]any{
+		"description": "Boot provisioning that Go's HPKE sealed with MLKEM1024-P384, HKDF-SHA384 and AES-256-GCM; public deterministic recipient seed, never service credentials.",
+		"seed_hex":    hx(seed), "plaintext": plaintext,
+		"sealed": map[string]string{"schema": "stogas.boot-provisioning.v1", "boot_sha256": bootHash, "encapsulated_key": b64(enc), "ciphertext": b64(ciphertext)},
+	})
 }

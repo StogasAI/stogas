@@ -251,7 +251,7 @@ fn write_vectors() {
     vectors.paths = (0..leaves.len())
         .map(|index| path(&leaves, index).iter().map(hex::encode).collect())
         .collect();
-    let keys = crate::gateway::NodeKeys::from_seeds(&[[7; 32], [8; 32]], &[9; 32]);
+    let keys = crate::gateway::NodeKeys::from_secrets(&[7; 32], &[8; 48], &[9; 32]).unwrap();
     let boot: [u8; 32] = hex::decode(&vectors.batch.boot_sha256)
         .unwrap()
         .try_into()
@@ -267,8 +267,11 @@ fn write_vectors() {
             &leaves,
         )
         .unwrap();
-    vectors.public_key = URL_SAFE_NO_PAD
-        .encode(crate::signing::SigningKey::from_seeds(&[[7; 32], [8; 32]]).public_key());
+    vectors.public_key = URL_SAFE_NO_PAD.encode(
+        crate::signing::SigningKey::from_secrets(&[7; 32], &[8; 48])
+            .unwrap()
+            .public_key(),
+    );
     vectors.message = hex::encode(vectors.batch.message().unwrap());
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -396,7 +399,8 @@ fn with_sample_boot<T>(check: impl FnOnce(&VerifiedBoot) -> T) -> T {
 #[cfg(feature = "staging")]
 fn sign_sample(batch: &Batch) -> String {
     URL_SAFE_NO_PAD.encode(
-        crate::signing::SigningKey::from_seeds(&[[42; 32]; 2])
+        crate::signing::SigningKey::from_secrets(&[42; 32], &[42; 48])
+            .unwrap()
             .sign(&batch.message().unwrap())
             .unwrap(),
     )
@@ -473,7 +477,7 @@ fn a_proof_verifies_under_the_boot_that_signed_its_batch() {
         later.sealed_at = "2026-11-03T08:36:00.005Z".into();
         assert!(matches!(proof(&later).verify(boot), Err(Error::Signature)));
         let mut unsigned = batch;
-        unsigned.signature = URL_SAFE_NO_PAD.encode([0; crate::signing::SIGNATURE_BYTES]);
+        unsigned.signature = URL_SAFE_NO_PAD.encode([0; crate::signing::MAX_SIGNATURE_BYTES]);
         assert!(matches!(
             proof(&unsigned).verify(boot),
             Err(Error::Signature)

@@ -753,7 +753,7 @@ async fn warm_rejection_preserves_cause_and_old_requests_without_reusing_stale_e
 #[tokio::test]
 async fn encrypted_setup_bounds_delivery_and_never_recovers_invalid_protocol_data() {
     use crate::encrypted_setup::{self, CONTENT_TYPE, Error};
-    use stogas_core::channel::setup::KeyExchange::XWing;
+    use stogas_core::channel::setup::KeyExchange::MlKem1024P384;
 
     let (root, document) = fixture();
     let origins = Server::new([
@@ -774,10 +774,10 @@ async fn encrypted_setup_bounds_delivery_and_never_recovers_invalid_protocol_dat
                 assert!(!request.headers().contains_key("authorization"));
                 assert!(!request.headers().contains_key("stogas-node-id"));
                 assert_eq!(request.headers()["content-type"], CONTENT_TYPE);
-                let hello = to_bytes(request.into_body(), XWing.client_setup_bytes())
+                let hello = to_bytes(request.into_body(), MlKem1024P384.client_setup_bytes())
                     .await
                     .unwrap();
-                assert_eq!(hello.len(), XWing.client_setup_bytes());
+                assert_eq!(hello.len(), MlKem1024P384.client_setup_bytes());
                 assert_eq!(&hello[..6], b"STGS\x01\x01");
                 let mut response = Response::builder().header("content-type", CONTENT_TYPE);
                 let body = match case.as_str() {
@@ -789,11 +789,12 @@ async fn encrypted_setup_bounds_delivery_and_never_recovers_invalid_protocol_dat
                         response = Response::builder().header("content-type", "text/html");
                         Body::from("an edge error")
                     }
-                    "length" => Body::from(vec![0; XWing.max_server_setup_bytes() + 1]),
+                    "length" => Body::from(vec![0; MlKem1024P384.max_server_setup_bytes() + 1]),
                     "chunked" => Body::from_stream(stream::iter([
                         Ok::<_, std::io::Error>(Bytes::from(vec![
                             0;
-                            XWing.max_server_setup_bytes()
+                            MlKem1024P384
+                                .max_server_setup_bytes()
                         ])),
                         Ok(Bytes::from_static(b"x")),
                     ])),
@@ -813,7 +814,14 @@ async fn encrypted_setup_bounds_delivery_and_never_recovers_invalid_protocol_dat
     let http = evidence.client.clone();
     let connect = |case: &str, deadline| {
         let url = Url::parse(&format!("http://{address}/{case}")).unwrap();
-        encrypted_setup::connect(&evidence, &http, url, Environment::Staging, XWing, deadline)
+        encrypted_setup::connect(
+            &evidence,
+            &http,
+            url,
+            Environment::Staging,
+            MlKem1024P384,
+            deadline,
+        )
     };
     for case in ["status", "type", "length", "chunked", "malformed", "stall"] {
         let limit = if case == "stall" {

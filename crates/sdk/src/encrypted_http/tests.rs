@@ -561,7 +561,7 @@ async fn client_fixture_request(
 ) -> Result<channel::ClientRequest, Response<Body>> {
     let mut pending = PendingSetup::new(
         Environment::Production,
-        stogas_core::channel::setup::KeyExchange::XWing,
+        stogas_core::channel::setup::KeyExchange::MlKem1024P384,
     )
     .unwrap();
     let response = caller()
@@ -584,7 +584,8 @@ async fn client_fixture_request(
     }
     let response = response.bytes().await.unwrap();
     assert!(
-        response.len() <= stogas_core::channel::setup::KeyExchange::XWing.max_server_setup_bytes()
+        response.len()
+            <= stogas_core::channel::setup::KeyExchange::MlKem1024P384.max_server_setup_bytes()
     );
     let mut session = pending
         .complete(&response, |evidence| {

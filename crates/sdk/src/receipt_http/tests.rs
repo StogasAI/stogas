@@ -45,7 +45,7 @@ const SALTS: [canonical::Salt; 2] = [[0x11; 32], [0x22; 32]];
 
 /// The bag that the hardware sample's boot key signs for this content, with no other metadata.
 fn metadata(peer: &VerifiedSession, request: &ContentDigest, response: &ContentDigest) -> Vec<u8> {
-    let key = SigningKey::from_seeds(&[[42; 32]; 2]);
+    let key = SigningKey::from_secrets(&[42; 32], &[42; 48]).unwrap();
     let commitments = [
         canonical::commitment(Side::Request, &SALTS[0], request),
         canonical::commitment(Side::Response, &SALTS[1], response),

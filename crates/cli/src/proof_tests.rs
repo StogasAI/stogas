@@ -118,7 +118,7 @@ impl Files {
                 "boot_sha256": self.boot_hash,
                 "request_commitment": hex::encode(commitments[0]),
                 "response_commitment": hex::encode(commitments[1]),
-                "signature": URL_SAFE_NO_PAD.encode(SigningKey::from_seeds(&[[42; 32]; 2]).sign(&message).unwrap()),
+                "signature": URL_SAFE_NO_PAD.encode(SigningKey::from_secrets(&[42; 32], &[42; 48]).unwrap().sign(&message).unwrap()),
             },
             "salts": {"request": hex::encode(SALTS[0]), "response": hex::encode(SALTS[1])},
         })
@@ -449,7 +449,8 @@ async fn a_log_rows_proof_verifies_under_its_boot_and_stands_alone() {
     };
     // The public deterministic key of the diagnostic boot that produced the hardware sample.
     batch.signature = URL_SAFE_NO_PAD.encode(
-        SigningKey::from_seeds(&[[42; 32]; 2])
+        SigningKey::from_secrets(&[42; 32], &[42; 48])
+            .unwrap()
             .sign(&batch.message().unwrap())
             .unwrap(),
     );

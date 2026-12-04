@@ -6,7 +6,7 @@ use const_oid::{
     db::{rfc4519, rfc5280, rfc5912},
 };
 use der::{Decode as _, Encode as _, Tag, Tagged as _, asn1::ObjectIdentifier};
-use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier as _};
+use p384::ecdsa::{Signature, VerifyingKey, signature::Verifier as _};
 use sha2::{Digest as _, Sha256};
 use x509_cert::{
     ext::pkix::{SubjectAltName, name::GeneralName},
@@ -33,8 +33,8 @@ pub fn verify(der: &[u8], tls_spki_sha256: &str, hostname: &str) -> Result<(), E
 }
 
 fn verify_possession(csr: &CertReq, tls_spki_sha256: &str) -> Result<(), Error> {
-    if csr.algorithm.oid != rfc5912::ECDSA_WITH_SHA_256 || csr.algorithm.parameters.is_some() {
-        return Err(invalid("must use ECDSA with SHA-256"));
+    if csr.algorithm.oid != rfc5912::ECDSA_WITH_SHA_384 || csr.algorithm.parameters.is_some() {
+        return Err(invalid("must use ECDSA with SHA-384"));
     }
     let key = &csr.info.public_key;
     let curve = key
@@ -42,14 +42,14 @@ fn verify_possession(csr: &CertReq, tls_spki_sha256: &str) -> Result<(), Error> 
         .parameters
         .as_ref()
         .and_then(|parameters| parameters.decode_as::<ObjectIdentifier>().ok());
-    if key.algorithm.oid != rfc5912::ID_EC_PUBLIC_KEY || curve != Some(rfc5912::SECP_256_R_1) {
-        return Err(invalid("must contain a P-256 public key"));
+    if key.algorithm.oid != rfc5912::ID_EC_PUBLIC_KEY || curve != Some(rfc5912::SECP_384_R_1) {
+        return Err(invalid("must contain a P-384 public key"));
     }
     let verifying_key = key
         .subject_public_key
         .as_bytes()
         .and_then(|bytes| VerifyingKey::from_sec1_bytes(bytes).ok())
-        .ok_or_else(|| invalid("P-256 public key is invalid"))?;
+        .ok_or_else(|| invalid("P-384 public key is invalid"))?;
     let signature = csr
         .signature
         .as_bytes()

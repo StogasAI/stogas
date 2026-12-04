@@ -29,7 +29,7 @@ fn base64(value: &Value) -> Vec<u8> {
 }
 
 fn key(seed: u8) -> SigningKey {
-    SigningKey::from_seeds(&[[seed; SEED_BYTES]; 2])
+    SigningKey::from_secrets(&[seed; SEED_BYTES], &[seed; ECDSA_SECRET_BYTES]).unwrap()
 }
 
 fn wycheproof(name: &str) -> Value {
@@ -102,24 +102,39 @@ fn mldsa_signing_and_external_mu_match_every_wycheproof_case() {
 }
 
 #[test]
-fn strict_ed25519_matches_every_wycheproof_case() {
-    let suite = wycheproof("ed25519_test.json");
-    let mut cases = 0;
+fn ecdsa_matches_every_wycheproof_case_and_refuses_the_higher_s() {
+    use p384::elliptic_curve::scalar::IsHigh as _;
+    let suite = wycheproof("ecdsa_secp384r1_sha384_test.json");
+    let (mut cases, mut accepted, mut high) = (0, 0, 0);
     for group in suite["testGroups"].as_array().unwrap() {
-        let public = bytes(group["publicKey"]["pk"].as_str().unwrap());
+        let public = bytes(group["publicKey"]["uncompressed"].as_str().unwrap());
         for case in group["tests"].as_array().unwrap() {
-            let verified = verify_ed25519(&public, &field(case, "msg"), &field(case, "sig"));
-            assert_eq!(verified.is_ok(), case["result"] == "valid", "{case}");
+            let digest = Sha384::digest(field(case, "msg"));
+            let signature = field(case, "sig");
+            let verified = verify_ecdsa(&public, &digest, &signature).is_ok();
             cases += 1;
+            if case["result"] != "valid" {
+                assert!(!verified, "{case}");
+                continue;
+            }
+            // A valid signature has a twin with the other s. Only the lower one passes, so a
+            // signature that verifies cannot be rewritten into another that does.
+            let parsed = p384::ecdsa::Signature::from_der(&signature).unwrap();
+            let lower = parsed.normalize_s().to_der();
+            assert_eq!(verified, !bool::from(parsed.s().is_high()), "{case}");
+            verify_ecdsa(&public, &digest, lower.as_bytes()).unwrap();
+            accepted += usize::from(verified);
+            high += usize::from(!verified);
         }
     }
-    assert_eq!(cases, 151);
+    assert_eq!((cases, accepted + high), (504, 194));
+    assert!(accepted > 0 && high > 0);
 }
 
 #[test]
 fn remote_signing_input_matches_separate_openbao_transit_keys() {
     let fixture: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/mldsa87-ed25519-remote-v1.json"
+        "../../../../tests/fixtures/mldsa87-ecdsa-p384-remote-v1.json"
     ))
     .unwrap();
     let spki = base64(&fixture["public_key"]);
@@ -129,10 +144,25 @@ fn remote_signing_input_matches_separate_openbao_transit_keys() {
         let input = remote_signing_input(key, &message).unwrap();
         assert_eq!(input.mldsa_mu.as_slice(), base64(&vector["mldsa_mu"]));
         assert_eq!(
-            input.ed25519_message.as_slice(),
-            base64(&vector["ed25519_message"])
+            input.ecdsa_digest.as_slice(),
+            base64(&vector["ecdsa_digest"])
         );
-        verify(key, &message, &base64(&vector["signature"])).unwrap();
+        // Transit returns either s, and the joined signature holds the lower one.
+        let (mldsa, ecdsa) = (
+            base64(&vector["mldsa_signature"]),
+            base64(&vector["ecdsa_signature"]),
+        );
+        let signature = join_remote_signature(key, &message, &mldsa, &ecdsa).unwrap();
+        assert_eq!(signature, base64(&vector["signature"]));
+        verify(key, &message, &signature).unwrap();
+        assert!(matches!(
+            join_remote_signature(key, b"another message", &mldsa, &ecdsa),
+            Err(Error::Verification)
+        ));
+        assert!(matches!(
+            join_remote_signature(key, &message, &mldsa[1..], &ecdsa),
+            Err(Error::Length)
+        ));
     }
     assert!(matches!(
         remote_signing_input(&key[1..], b""),
@@ -150,18 +180,26 @@ fn both_components_must_verify_under_their_own_keys() {
     let public = key.public_key();
     let message = b"document";
     let signature = key.sign(message).unwrap();
+    assert_eq!(signature_length(&signature), Some(signature.len()));
     verify(public, message, &signature).unwrap();
     assert!(verify(public, b"another document", &signature).is_err());
     let foreign = other.sign(message).unwrap();
-    let (mut mldsa_swapped, mut ed25519_swapped) = (signature, signature);
-    mldsa_swapped[..mldsa::SIGNATURE_BYTES].copy_from_slice(&foreign[..mldsa::SIGNATURE_BYTES]);
-    ed25519_swapped[mldsa::SIGNATURE_BYTES..].copy_from_slice(&foreign[mldsa::SIGNATURE_BYTES..]);
+    let mldsa_swapped = [
+        &foreign[..mldsa::SIGNATURE_BYTES],
+        &signature[mldsa::SIGNATURE_BYTES..],
+    ]
+    .concat();
+    let ecdsa_swapped = [
+        &signature[..mldsa::SIGNATURE_BYTES],
+        &foreign[mldsa::SIGNATURE_BYTES..],
+    ]
+    .concat();
     let mut mixed_key = *public;
     mixed_key[mldsa::PUBLIC_KEY_BYTES..]
         .copy_from_slice(&other.public_key()[mldsa::PUBLIC_KEY_BYTES..]);
     for (public, signature) in [
         (public, &mldsa_swapped),
-        (public, &ed25519_swapped),
+        (public, &ecdsa_swapped),
         (&mixed_key, &signature),
     ] {
         assert!(matches!(
@@ -174,9 +212,10 @@ fn both_components_must_verify_under_their_own_keys() {
         1000,
         mldsa::SIGNATURE_BYTES - 1,
         mldsa::SIGNATURE_BYTES,
-        SIGNATURE_BYTES - 1,
+        mldsa::SIGNATURE_BYTES + 1,
+        signature.len() - 1,
     ] {
-        let mut changed = signature;
+        let mut changed = signature.clone();
         changed[offset] ^= 1;
         assert!(verify(public, message, &changed).is_err());
     }
@@ -191,8 +230,8 @@ fn both_components_must_verify_under_their_own_keys() {
     for (public, signature) in [
         (&public[1..], &signature[..]),
         (&[public.as_slice(), &[0]].concat()[..], &signature[..]),
-        (&public[..], &signature[1..]),
-        (&public[..], &[signature.as_slice(), &[0]].concat()[..]),
+        (&public[..], &signature[..mldsa::SIGNATURE_BYTES]),
+        (&public[..], &vec![0; MAX_SIGNATURE_BYTES + 1][..]),
     ] {
         assert!(matches!(
             verify(public, message, signature),
@@ -202,37 +241,66 @@ fn both_components_must_verify_under_their_own_keys() {
 }
 
 #[test]
-fn strict_ed25519_rejects_a_small_order_key_that_lax_verification_accepts() {
-    use ed25519_dalek::Verifier as _;
+fn the_ecdsa_part_has_one_accepted_encoding() {
+    use p384::elliptic_curve::scalar::IsHigh as _;
     let key = key(9);
     let message = b"document";
     let signature = key.sign(message).unwrap();
-    // The identity point with R = identity and S = 0 satisfies the cofactorless
-    // equation for every message.
-    let identity = [[1].as_slice(), &[0; 31]].concat();
-    let forged = [identity.as_slice(), &[0; 32]].concat();
-    let weak = VerifyingKey::try_from(identity.as_slice()).unwrap();
-    assert!(
-        weak.verify(message, &Signature::from_slice(&forged).unwrap())
-            .is_ok()
-    );
-    let public = [&key.public_key()[..mldsa::PUBLIC_KEY_BYTES], &identity].concat();
-    let signature = [&signature[..mldsa::SIGNATURE_BYTES], &forged].concat();
+    let (mldsa_part, ecdsa_part) = signature.split_at(mldsa::SIGNATURE_BYTES);
+    let parsed = p384::ecdsa::Signature::from_der(ecdsa_part).unwrap();
+    assert!(!bool::from(parsed.s().is_high()));
+    // The other s verifies as plain ECDSA, and the composite refuses it.
+    let (r, s) = parsed.split_scalars();
+    let higher = p384::ecdsa::Signature::from_scalars(r, -*s).unwrap();
+    assert!(bool::from(higher.s().is_high()));
+    let twin = [mldsa_part, higher.to_der().as_bytes()].concat();
     assert!(matches!(
-        verify(&public, message, &signature),
+        verify(key.public_key(), message, &twin),
         Err(Error::Verification)
+    ));
+    assert_eq!(
+        join_remote_signature(
+            key.public_key(),
+            message,
+            mldsa_part,
+            higher.to_der().as_bytes()
+        )
+        .unwrap(),
+        signature
+    );
+    // A byte after the signature, and the two integers without their sequence.
+    let trailing = [signature.as_slice(), &[0]].concat();
+    assert!(verify(key.public_key(), message, &trailing).is_err());
+    let raw = [mldsa_part, parsed.to_bytes().as_slice()].concat();
+    assert!(verify(key.public_key(), message, &raw).is_err());
+    assert_eq!(signature_length(&trailing), Some(signature.len()));
+    assert_eq!(signature_length(&signature[..signature.len() - 1]), None);
+    assert_eq!(signature_length(&raw), None);
+    // The compressed form of the same point is not this algorithm's key.
+    let point =
+        p384::PublicKey::from_sec1_bytes(&key.public_key()[mldsa::PUBLIC_KEY_BYTES..]).unwrap();
+    let compressed = p384::elliptic_curve::sec1::ToSec1Point::to_sec1_point(&point, true);
+    let digest = Sha384::digest(representative(message));
+    assert!(verify_ecdsa(compressed.as_bytes(), &digest, ecdsa_part).is_err());
+    assert!(matches!(
+        SigningKey::from_secrets(&[1; 32], &[0; 48]),
+        Err(Error::Secret)
+    ));
+    assert!(matches!(
+        SigningKey::from_secrets(&[1; 32], &[0xff; 48]),
+        Err(Error::Secret)
     ));
 }
 
 #[test]
-fn hedged_signatures_differ_only_in_the_ml_dsa_component() {
+fn hedged_signatures_differ_in_both_components() {
     let key = key(7);
     let (first, second) = (key.sign(b"").unwrap(), key.sign(b"").unwrap());
     assert_ne!(
         first[..mldsa::SIGNATURE_BYTES],
         second[..mldsa::SIGNATURE_BYTES]
     );
-    assert_eq!(
+    assert_ne!(
         first[mldsa::SIGNATURE_BYTES..],
         second[mldsa::SIGNATURE_BYTES..]
     );
@@ -241,29 +309,58 @@ fn hedged_signatures_differ_only_in_the_ml_dsa_component() {
 }
 
 #[test]
-fn accepts_only_the_one_spki_encoding_of_a_composite_key() {
+fn verifies_the_rfc_10073_example_key_and_signature() {
+    // https://www.rfc-editor.org/rfc/rfc10073.html#appendix-E, id-MLDSA87-ECDSA-P384-SHA512.
+    let vector: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/rfc10073-mldsa87-ecdsa-p384.json"
+    ))
+    .unwrap();
+    let (public, message, signature) = (
+        base64(&vector["pk"]),
+        base64(&vector["m"]),
+        base64(&vector["s"]),
+    );
+    assert_eq!(public.len(), PUBLIC_KEY_BYTES);
+    // The RFC's signer wrote the s that it computed. This verifier takes the lower one, which
+    // every RFC 10073 verifier also accepts.
+    let (mldsa_part, ecdsa_part) = signature.split_at(mldsa::SIGNATURE_BYTES);
+    let lower = p384::ecdsa::Signature::from_der(ecdsa_part)
+        .unwrap()
+        .normalize_s();
+    verify(
+        &public,
+        &message,
+        &[mldsa_part, lower.to_der().as_bytes()].concat(),
+    )
+    .unwrap();
+    // The signature with the RFC's other context does not verify with the empty one.
+    assert!(verify(&public, &message, &base64(&vector["sWithContext"])).is_err());
+    // The certificate holds the key in the same SubjectPublicKeyInfo that this module writes.
+    let certificate = base64(&vector["x5c"]);
+    let spki = [SPKI_PREFIX.as_slice(), &public].concat();
+    assert!(certificate.windows(spki.len()).any(|window| window == spki));
+    assert_eq!(public_key_from_spki(&spki).unwrap().as_slice(), public);
+    // The private key is the ML-DSA seed, then RFC 5915's ECPrivateKey, whose scalar is the
+    // 48 bytes after its 7-byte header.
+    let private = base64(&vector["sk"]);
+    let key = SigningKey::from_secrets(
+        private[..32].try_into().unwrap(),
+        private[32 + 7..32 + 7 + 48].try_into().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(key.public_key().as_slice(), public);
+}
+
+#[test]
+fn accepts_only_the_spki_encoding_of_this_composite_key() {
     let key = key(7);
     let encoded = key.public_key_spki();
     assert_eq!(public_key_from_spki(&encoded).unwrap(), key.public_key());
-    // The outer sequence, the algorithm sequence, the object identifier and the bit string
-    // each state the length of what follows them.
-    assert_eq!(encoded.len(), 33 + PUBLIC_KEY_BYTES);
-    assert_eq!(
-        usize::from(u16::from_be_bytes([encoded[2], encoded[3]])),
-        encoded.len() - 4
-    );
-    assert_eq!((encoded[5], encoded[7]), (22, 20));
-    assert_eq!(
-        usize::from(u16::from_be_bytes([encoded[30], encoded[31]])),
-        1 + PUBLIC_KEY_BYTES
-    );
-    // The same key under the IETF composite of ML-DSA-65 with Ed25519, and under pure ML-DSA-87.
-    let ietf = [
-        hex::decode("30820a51300a06082b060105050706300382 0a4100".replace(' ', "")).unwrap(),
-        key.public_key().to_vec(),
-    ]
-    .concat();
-    assert!(matches!(public_key_from_spki(&ietf), Err(Error::PublicKey)));
+    assert_eq!(encoded.len(), SPKI_PREFIX.len() + PUBLIC_KEY_BYTES);
+    // The same key under RFC 10073's P-521 pair, and under pure ML-DSA-87.
+    let mut p521 = encoded.clone();
+    p521[15] = 54;
+    assert!(matches!(public_key_from_spki(&p521), Err(Error::PublicKey)));
     let pure = bytes(&vector().spki);
     assert!(public_key_from_spki(&pure).is_err());
     assert!(mldsa::public_key_from_spki(&encoded).is_err());
@@ -274,10 +371,7 @@ fn accepts_only_the_one_spki_encoding_of_a_composite_key() {
     }
     let mut trailing = encoded.clone();
     trailing.push(0);
-    assert!(matches!(
-        public_key_from_spki(&trailing),
-        Err(Error::Length)
-    ));
+    assert!(public_key_from_spki(&trailing).is_err());
     assert!(public_key_from_spki(&encoded[..encoded.len() - 1]).is_err());
 }
 

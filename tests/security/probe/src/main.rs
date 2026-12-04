@@ -11,7 +11,7 @@ use aes_gcm::{
 use frodo_kem::Algorithm::FrodoKem1344Aes as FRODO;
 use getrandom::SysRng;
 use hpke::rand_core::UnwrapErr;
-use libcrux_ml_kem::mlkem768 as kem;
+use libcrux_ml_kem::mlkem1024 as kem;
 use std::hint::black_box;
 
 extern crate sha2 as sha2_v11;
@@ -33,6 +33,11 @@ fn public(bytes: &mut [u8]) {
     // SAFETY: this live output is deliberately declassified at the test boundary.
     unsafe { stogas_public(bytes.as_mut_ptr(), bytes.len()) }
 }
+/// The bytes of a value that holds no pointers, to mark the whole value.
+fn bytes_of<T>(value: &mut T) -> &mut [u8] {
+    // SAFETY: the value is live, initialized and exclusively borrowed for the slice's lifetime.
+    unsafe { std::slice::from_raw_parts_mut(std::ptr::from_mut(value).cast(), size_of::<T>()) }
+}
 fn main() {
     assert_ne!(
         unsafe { stogas_under_valgrind() },
@@ -41,13 +46,13 @@ fn main() {
     );
     let case = std::env::args()
         .nth(1)
-        .expect("aes|hkdf|records|mlkem|frodokem|xwing|x25519|control");
+        .expect("aes|hkdf|records|mlkem|frodokem|hybrid|p384|control");
     match case.as_str() {
         "aes" => {
             let mut key = [42; 32];
             secret(&mut key);
             let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
-            for size in [0, 1, 15, 16, 17, 2320, 65515] {
+            for size in [0, 1, 15, 16, 17, 3249, 65515] {
                 let mut body = vec![0; size];
                 let mut tag = cipher
                     .encrypt_inout_detached(
@@ -68,7 +73,7 @@ fn main() {
             let mut output = [0; 96];
             hkdf::Hkdf::<sha2::Sha512>::new(Some(&key), &[3; 64])
                 .expand(
-                    b"stogas.e2ee.pqdr.v1_X25519_MLKEM768_HKDFSHA512_AES256GCM:Root",
+                    b"stogas.e2ee.pqdr.v1_P384_MLKEM1024_HKDFSHA512_AES256GCM:Root",
                     &mut output,
                 )
                 .unwrap();
@@ -82,22 +87,22 @@ fn main() {
             let (mut key, _) = pair.into_parts();
             // Only the secret polynomial vector and implicit-rejection secret
             // are tainted. The embedded public key and its hash are public.
-            secret(&mut key[..1152]);
-            secret(&mut key[2368..2400]);
+            secret(&mut key[..1536]);
+            secret(&mut key[3136..3168]);
             let mut actual = kem::decapsulate(&key, &ciphertext);
             public(&mut actual);
             assert_eq!(actual, expected);
-            for index in [0, 31, 767, 1087] {
+            for index in [0, 31, 767, 1567] {
                 let mut changed = *ciphertext.as_slice();
                 changed[index] ^= 1;
                 let mut output = kem::decapsulate(&key, &changed.into());
                 public(&mut output);
                 black_box(output);
             }
-            public(&mut key[..2400]);
+            public(&mut key[..3168]);
         }
         "frodokem" => {
-            // The client of `x-wing-frodokem-1344` decapsulates. The key is the rejection
+            // The client of `mlkem1024-p384-frodokem-1344` decapsulates. The key is the rejection
             // secret, the public key, the secret matrix and the public key's hash; only the
             // two secret parts are tainted.
             let (public_key, private_key) = FRODO.generate_keypair(&mut UnwrapErr(SysRng));
@@ -139,18 +144,49 @@ fn main() {
             public(&mut key);
         }
         "records" => records::audit(),
-        "xwing" => setup::audit(),
-        "x25519" => {
-            // Setup and every ratchet turn use this HACL ladder. Only whether
-            // the shared result is zero becomes public, as a failed agreement.
-            for byte in [0, 1, 42, 127, 255] {
-                let mut scalar = [byte; 32];
-                secret(&mut scalar);
-                let mut shared = [0; 32];
-                libcrux_curve25519::hacl::scalarmult(&mut shared, &scalar, &[9; 32]);
+        "hybrid" => setup::audit(),
+        "p384" => {
+            use p384::{
+                ProjectivePoint, Scalar,
+                ecdh::diffie_hellman,
+                elliptic_curve::{
+                    Group as _,
+                    ops::{Invert, Reduce},
+                    point::AffineCoordinates as _,
+                },
+            };
+            let peer = setup::point(&setup::encode_point(&setup::scalar(&[9; 48]).unwrap())).unwrap();
+            for byte in [1, 42, 127, 254] {
+                // Setup and every ratchet turn multiply the peer's point by a secret scalar.
+                let mut scalar = setup::scalar(&[byte; 48]).unwrap();
+                secret(bytes_of(&mut scalar));
+                let mut shared = *diffie_hellman(&scalar, peer.as_affine()).raw_secret_bytes();
                 public(&mut shared);
-                public(&mut scalar);
-                black_box(shared);
+                // A key pair's public point comes from the generator's precomputed table.
+                let mut own = ProjectivePoint::mul_by_generator(&*scalar).to_affine();
+                public(bytes_of(&mut own));
+                // ECDSA with this scalar as the key, in the steps of the signer: the nonce's
+                // point, its inverse, and the signature's second value. The signer draws its
+                // nonce again when one is outside the order, and refuses a zero value, which
+                // are public facts about a signature and stay out of this probe.
+                let mut nonce = setup::scalar(&[byte ^ 0x5a; 48]).unwrap();
+                secret(bytes_of(&mut nonce));
+                let x = ProjectivePoint::mul_by_generator(&*nonce).to_affine().x();
+                let r = <Scalar as Reduce<p384::FieldBytes>>::reduce(&x);
+                let digest = <Scalar as Reduce<p384::FieldBytes>>::reduce(&[7; 48].into());
+                // The signer unwraps the inverse of its nonzero nonce, a check that never
+                // fails, so only that check becomes public here and the inverse stays secret.
+                let mut inverse = Invert::invert(&*nonce);
+                public(bytes_of(&mut inverse));
+                let mut inverse = inverse.unwrap();
+                secret(bytes_of(&mut inverse));
+                let mut s = inverse * (digest + r * *scalar);
+                let mut r = r;
+                public(bytes_of(&mut r));
+                public(bytes_of(&mut s));
+                public(bytes_of(&mut scalar));
+                public(bytes_of(&mut nonce));
+                black_box((shared, own, r, s));
             }
         }
         _ => panic!("unknown probe"),

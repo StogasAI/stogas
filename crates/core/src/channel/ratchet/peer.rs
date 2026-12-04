@@ -2,7 +2,7 @@ use super::{
     Error, HeapSecret, MAX_CHAIN_MESSAGES, MAX_SKIPPED_KEYS, Retention, Secret, expand,
     header::{HEADER_BYTES, Header, HeaderCipher},
     heap_secret,
-    keys::{KeyPair, PUBLIC_KEY_BYTES, PublicKeys},
+    keys::{Agreement, KeyPair, PUBLIC_KEY_BYTES, PublicKeys},
     secret,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -119,10 +119,10 @@ impl Active {
         Ok(count)
     }
 
-    fn advance(&mut self, dh: &Secret, kem: &Secret) -> (Chain, Arc<HeaderCipher>) {
-        let mut input = Zeroizing::new([0; 64]);
-        input[..32].copy_from_slice(dh.as_ref());
-        input[32..].copy_from_slice(kem.as_ref());
+    fn advance(&mut self, dh: &Agreement, kem: &Secret) -> (Chain, Arc<HeaderCipher>) {
+        let mut input = Zeroizing::new([0; 80]);
+        input[..48].copy_from_slice(dh.as_ref());
+        input[48..].copy_from_slice(kem.as_ref());
         let material = expand::<96>(Some(self.root.as_ref()), input.as_ref(), b":Root");
         self.root.copy_from_slice(&material[..32]);
         let chain = Chain {
@@ -391,7 +391,7 @@ impl Peer {
             }
             Opened::Next(header) => (header, true),
         };
-        // Validate both gaps before allocating keys or doing X25519/ML-KEM work.
+        // Validate both gaps before allocating keys or doing P-384/ML-KEM work.
         self.active.skipped_count(&header, next)?;
         let mut active = self.active.clone();
         let mut pending = Vec::new();

@@ -4,6 +4,7 @@ import {
 	EvidenceVerifier,
 	verify_composite_signature,
 	composite_signing_input,
+	join_composite_signature,
 	prepare_rekor_submission
 } from '../../target/operator/stogas.js';
 import { verify_build_attestation } from '../../packages/sigstore/bindings/worker/worker.js';
@@ -35,9 +36,17 @@ export default {
 			const [message, signature] = [vector.message, vector.signature].map(base64);
 			verify_composite_signature(remoteKey, message, signature);
 			const input = composite_signing_input(remoteKey, message);
+			// Transit's two signatures join into the vector's signature, with the lower s.
+			const joined = join_composite_signature(
+				remoteKey,
+				message,
+				base64(vector.mldsa_signature),
+				base64(vector.ecdsa_signature)
+			);
 			return (
 				hex(input.mldsa_mu) === hex(base64(vector.mldsa_mu)) &&
-				hex(input.ed25519_message) === hex(base64(vector.ed25519_message))
+				hex(input.ecdsa_digest) === hex(base64(vector.ecdsa_digest)) &&
+				hex(joined) === hex(signature)
 			);
 		});
 		// A Rekor key's signature over the document's SHA-256 becomes its exact submission.
