@@ -2,7 +2,10 @@
 
 package stogas
 
-import "errors"
+import (
+	"encoding/json"
+	"errors"
+)
 
 // ErrNativeLibraryUnavailable explains why the verifier requires a supported cgo build.
 var ErrNativeLibraryUnavailable = errors.New("stogas verifier requires cgo and a packaged native library")
@@ -23,6 +26,7 @@ type TransportOptions struct {
 	Proxy          string
 	Onion          bool
 	EncryptionKeys map[string]string
+	Requirements   json.RawMessage
 }
 
 // Transport is unavailable without cgo.

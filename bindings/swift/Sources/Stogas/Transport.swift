@@ -15,10 +15,14 @@ public struct TransportOptions: Encodable, Sendable {
     public var onion: Bool
     /// Organization keys by registered label, sent with each request that sends no `encryption_keys`.
     public var encryptionKeys: [String: String]
+    /// A JSON object of requirements of your own that every gateway's hardware report must meet,
+    /// on top of what signed evidence requires.
+    public var requirements: Data?
 
     public init(
         environment: String = "prod", security: String = "tls", keyExchange: String? = nil,
-        maxConnections: UInt32 = 4, baseURL: String? = nil, proxy: String? = nil, onion: Bool = false, encryptionKeys: [String: String] = [:]
+        maxConnections: UInt32 = 4, baseURL: String? = nil, proxy: String? = nil, onion: Bool = false, encryptionKeys: [String: String] = [:],
+        requirements: Data? = nil
     ) {
         self.environment = environment
         self.security = security
@@ -28,6 +32,7 @@ public struct TransportOptions: Encodable, Sendable {
         self.proxy = proxy
         self.onion = onion
         self.encryptionKeys = encryptionKeys
+        self.requirements = requirements
     }
 
     enum CodingKeys: String, CodingKey {
@@ -56,7 +61,13 @@ public final class Transport: @unchecked Sendable {
 
     public init(options: TransportOptions = .init()) throws {
         guard stogas_abi_version() == 1 else { throw VerificationError.unsupportedABI }
-        let bytes = try JSONEncoder().encode(options)
+        var bytes = try JSONEncoder().encode(options)
+        if let requirements = options.requirements {
+            // JSONEncoder cannot place JSON that the caller already holds.
+            var configuration = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] ?? [:]
+            configuration["requirements"] = try JSONSerialization.jsonObject(with: requirements)
+            bytes = try JSONSerialization.data(withJSONObject: configuration)
+        }
         var pointer: OpaquePointer?
         let response = bytes.withUnsafeBytes { buffer in
             stogas_transport_start(buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count, &pointer)

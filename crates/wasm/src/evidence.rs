@@ -34,6 +34,65 @@ export interface RootKey {
     /** Where the root's documents count in Rekor v2. */
     rekor_v2: { first_indexes: Record<string, number>; opened_from: string };
 }
+
+/** An AMD TCB. `fmc` is set for Turin alone. */
+export interface TcbVersion {
+    fmc?: number;
+    bootloader: number;
+    tee: number;
+    snp: number;
+    microcode: number;
+}
+
+/**
+ * Processors that may run a gateway, and what each must report. A rule without a product, CPUID
+ * or chip ID names every processor.
+ */
+export interface PlatformRequirement {
+    product?: 'Milan' | 'Genoa' | 'Turin';
+    cpuid_family?: number;
+    cpuid_model?: number;
+    cpuid_stepping?: number;
+    chip_ids?: string[];
+    /** Needs `product` or the CPUID family and model. */
+    minimum_tcb?: TcbVersion;
+    minimum_launch_tcb?: TcbVersion;
+    /** As `major.minor.build`. */
+    minimum_firmware_version?: string;
+    permit_provisional_firmware?: boolean;
+    required_platform_info_mask?: string;
+    forbidden_platform_info_mask?: string;
+    required_launch_mitigation_mask?: string;
+    required_current_mitigation_mask?: string;
+}
+
+/**
+ * Requirements of your own for every gateway's hardware report. An empty list or an absent
+ * value requires nothing. Bytes are lowercase hexadecimal, and a mask is `0x` followed by 16
+ * lowercase hexadecimal digits.
+ */
+export interface Requirements {
+    measurements?: string[];
+    host_data?: string;
+    family_id?: string;
+    image_id?: string;
+    id_key_digests?: string[];
+    author_key_digests?: string[];
+    report_id?: string;
+    report_id_ma?: string;
+    vmpl?: number;
+    minimum_guest_svn?: number;
+    guest_policy?: {
+        exact?: string;
+        minimum_abi?: [number, number];
+        require?: string;
+        forbid?: string;
+    };
+    /** A report must meet one of these rules. */
+    platforms?: PlatformRequirement[];
+    signers?: ('vcek' | 'vlek')[];
+    csp_ids?: string[];
+}
 "#;
 
 /// Stateful offline verifier. The trust seed comes from local configuration, never the evidence.
@@ -108,6 +167,29 @@ impl EvidenceVerifier {
         let core = evidence::Verifier::new(environment, root)
             .map_err(|error| verification_error(&error))?;
         Ok(Self { core })
+    }
+
+    /// Add requirements of your own that every gateway's hardware report must meet, on top of
+    /// what signed evidence requires. The next refresh applies them.
+    ///
+    /// # Errors
+    /// Rejects requirements that are malformed or that set what each connection already fixes.
+    pub fn require(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "Requirements")] requirements: &JsValue,
+    ) -> Result<(), JsValue> {
+        // Parsed as JSON text, so an unknown field fails as in every other binding.
+        let requirements = js_sys::JSON::stringify(requirements)
+            .ok()
+            .and_then(|text| text.as_string())
+            .ok_or_else(|| js_sys::Error::new("invalid requirements"))
+            .and_then(|text| {
+                serde_json::from_str(&text)
+                    .map_err(|error| js_sys::Error::new(&format!("invalid requirements: {error}")))
+            })?;
+        self.core
+            .require(requirements)
+            .map_err(|error| verification_error(&error))
     }
 
     /// # Errors

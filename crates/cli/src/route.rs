@@ -76,6 +76,7 @@ impl Route {
             onion: self.onion,
             no_proxy: self.no_proxy.clone(),
             encryption_keys: stogas::EncryptionKeys::default(),
+            requirements: None,
         }
     }
 }

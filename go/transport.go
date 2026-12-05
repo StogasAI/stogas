@@ -29,7 +29,9 @@ var ErrTransportClosed = errors.New("stogas transport is closed")
 // that its verified evidence names, through Proxy, and leaves through the proxy's exit while
 // the evidence names none. KeyExchange names a key exchange of the security mode, when not
 // its default. EncryptionKeys holds organization keys by registered label, which
-// go as encryption_keys with each request that sends none.
+// go as encryption_keys with each request that sends none. Requirements is a JSON object of
+// requirements of your own that every gateway's hardware report must meet, on top of what
+// signed evidence requires.
 type TransportOptions struct {
 	Environment    string            `json:"environment,omitempty"`
 	Security       string            `json:"security,omitempty"`
@@ -39,6 +41,7 @@ type TransportOptions struct {
 	Proxy          string            `json:"proxy,omitempty"`
 	Onion          bool              `json:"onion,omitempty"`
 	EncryptionKeys map[string]string `json:"encryption_keys,omitempty"`
+	Requirements   json.RawMessage   `json:"requirements,omitempty"`
 }
 
 // Transport owns evidence recovery, attested TLS, E2EE, and streaming in the native Rust core.

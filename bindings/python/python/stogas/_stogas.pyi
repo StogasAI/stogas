@@ -34,7 +34,10 @@ class Transport:
         proxy: str | None = None,
         onion: bool = False,
         encryption_keys: dict[str, str] | None = None,
-    ) -> Transport: ...
+        requirements: dict[str, Any] | None = None,
+    ) -> Transport:
+        """`requirements` are requirements of your own that every gateway's hardware report must
+        meet, on top of what signed evidence requires."""
     @property
     def base_url(self) -> str: ...
     def refresh_evidence(self) -> bool:
@@ -46,10 +49,15 @@ class Transport:
 @final
 class EvidenceVerifier:
     def __new__(
-        cls, *, environment: str = "prod", root: dict[str, Any] | None = None
+        cls,
+        *,
+        environment: str = "prod",
+        root: dict[str, Any] | None = None,
+        requirements: dict[str, Any] | None = None,
     ) -> EvidenceVerifier:
         """Without `root`, trusts the compiled Stogas root. A `root` is a root document, as an
-        environment's root file gives it."""
+        environment's root file gives it. `requirements` are requirements of your own that every
+        gateway's hardware report must meet, on top of what signed evidence requires."""
     def refresh(self, evidence: bytes) -> EvidenceSnapshot: ...
     def verify_evidence_archive(self, evidence: bytes) -> bytes:
         """Authenticate archived evidence without installing it as current permission. Returns

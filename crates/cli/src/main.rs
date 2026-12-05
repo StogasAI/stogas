@@ -73,6 +73,11 @@ struct Cli {
     /// proxy, or through the proxy's exit where it names none. --tor turns this on.
     #[arg(long, global = true, env = "STOGAS_ONION", value_parser = BoolishValueParser::new())]
     onion: bool,
+    /// A JSON file of requirements of your own that every gateway's hardware report must meet,
+    /// on top of what signed evidence requires: such as launch measurements, processors or a
+    /// firmware minimum.
+    #[arg(long, global = true, env = "STOGAS_REQUIREMENTS", value_name = "FILE")]
+    requirements: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -377,7 +382,7 @@ struct ServeArgs {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    match run().await {
+    match Box::pin(run()).await {
         // A reader that stopped reading, such as `head`, already has all that it wanted.
         Err(error)
             if error.chain().any(|cause| {
@@ -425,9 +430,18 @@ async fn run() -> Result<()> {
         tor,
         proxy,
         onion,
+        requirements,
         command,
     } = Cli::parse();
+    let requirements = match requirements {
+        Some(file) => Some(read_requirements(&file).await?),
+        None => None,
+    };
     let route = choose_route(&command, tor.as_ref(), proxy.as_deref(), onion).await?;
+    let gateway = || stogas::TransportOptions {
+        requirements: requirements.clone(),
+        ..route.gateway()
+    };
     let network = |environment| route.network(environment);
     // The dashboard serves production accounts.
     let dashboard = || network(Environment::Production);
@@ -441,11 +455,11 @@ async fn run() -> Result<()> {
         Command::Api(args) => api::run(args, &dashboard()?).await?,
         Command::Topup(args) => topup::run(args, &dashboard()?, route.onion).await?,
         Command::Policy { command } => {
-            policy::run(command, &dashboard()?, route.gateway()).await?;
+            policy::run(command, &dashboard()?, gateway()).await?;
         }
         Command::Byok {
             command: ByokCommand::Check(args),
-        } => byok::run(args, &dashboard()?, route.gateway()).await?,
+        } => byok::run(args, &dashboard()?, gateway()).await?,
         Command::VerifyRelease {
             directory,
             evidence,
@@ -471,12 +485,13 @@ async fn run() -> Result<()> {
                 key_exchange,
                 timeout_ms,
                 &route,
+                requirements,
             )
             .await?;
         }
         Command::EncryptionKey { command } => encryption_key::run(command).await?,
         Command::Encrypt(args) => {
-            encryption_key::encrypt(args, &dashboard()?, route.gateway()).await?;
+            encryption_key::encrypt(args, &dashboard()?, gateway()).await?;
         }
         Command::Verify(args) => run_verify(args).await?,
         Command::DownloadEvidence {
@@ -504,7 +519,7 @@ async fn run() -> Result<()> {
             let network = network(args.environment)?;
             run_proof(&args, fetched, network).await?;
         }
-        Command::Serve(args) => run_serve(args, route).await?,
+        Command::Serve(args) => run_serve(args, route, requirements).await?,
     }
     Ok(())
 }
@@ -516,6 +531,7 @@ async fn run_probe(
     key_exchange: Option<stogas::KeyExchange>,
     timeout_ms: Option<u32>,
     route: &Route,
+    requirements: Option<stogas::Requirements>,
 ) -> Result<()> {
     let timeout = match timeout_ms {
         Some(milliseconds) => Duration::from_millis(u64::from(milliseconds)),
@@ -532,6 +548,7 @@ async fn run_probe(
             onion: route.onion,
             no_proxy: route.no_proxy.clone(),
             encryption_keys: stogas::EncryptionKeys::default(),
+            requirements,
         },
         timeout,
     )
@@ -541,6 +558,14 @@ async fn run_probe(
         std::process::exit(1);
     }
     Ok(())
+}
+
+async fn read_requirements(file: &Path) -> Result<stogas::Requirements> {
+    let bytes = tokio::fs::read(file)
+        .await
+        .with_context(|| format!("could not read {}", file.display()))?;
+    serde_json::from_slice(&bytes)
+        .with_context(|| format!("{} is not a requirements file", file.display()))
 }
 
 async fn run_proof(args: &ProofArgs, fetched: Option<Vec<u8>>, network: Network) -> Result<()> {
@@ -572,7 +597,11 @@ async fn run_verify(input: VerifyArgs) -> Result<()> {
     print_output(&output, input.json, now)
 }
 
-async fn run_serve(input: ServeArgs, route: Route) -> Result<()> {
+async fn run_serve(
+    input: ServeArgs,
+    route: Route,
+    requirements: Option<stogas::Requirements>,
+) -> Result<()> {
     let mut keys = std::collections::BTreeMap::new();
     if let Some(organization) = &input.organization {
         for label in input.encryption_key {
@@ -623,6 +652,7 @@ async fn run_serve(input: ServeArgs, route: Route) -> Result<()> {
                     .into_iter()
                     .map(|(label, key)| (label, key.encoded.as_str().to_owned()))
                     .collect(),
+                requirements,
             },
             listen: input.listen,
             browser_origin: input.browser_origin,

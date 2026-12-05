@@ -33,16 +33,33 @@ struct StreamContent {
     core: Option<receipt::StreamContent>,
 }
 
+/// Reads requirements as JSON text, so an unknown field fails as in every other binding.
+pub fn requirements(value: &Bound<'_, PyAny>) -> PyResult<evidence::Requirements> {
+    let text: String = value
+        .py()
+        .import("json")?
+        .call_method1("dumps", (value,))?
+        .extract()?;
+    serde_json::from_str(&text)
+        .map_err(|error| PyValueError::new_err(format!("invalid requirements: {error}")))
+}
+
 #[pymethods]
 impl EvidenceVerifier {
     /// Without `root`, trusts the compiled Stogas root. A `root` is a root document, as an
     /// environment's root file gives it.
     #[new]
-    #[pyo3(signature = (*, environment = "prod", root = None))]
-    fn new(py: Python<'_>, environment: &str, root: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
+    #[pyo3(signature = (*, environment = "prod", root = None, requirements = None))]
+    fn new(
+        py: Python<'_>,
+        environment: &str,
+        root: Option<&Bound<'_, PyAny>>,
+        requirements: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
         let environment: Environment = serde_json::from_value(serde_json::json!(environment))
             .map_err(|_| PyValueError::new_err("environment is unsupported by this build"))?;
-        let core = match root {
+        let requirements = requirements.map(self::requirements).transpose()?;
+        let mut core = match root {
             None => evidence::Verifier::stogas(environment),
             Some(root) => {
                 let text: String = py
@@ -55,6 +72,10 @@ impl EvidenceVerifier {
             }
         }
         .map_err(|error| evidence_error(py, &error))?;
+        if let Some(requirements) = requirements {
+            core.require(requirements)
+                .map_err(|error| evidence_error(py, &error))?;
+        }
         Ok(Self { core })
     }
 

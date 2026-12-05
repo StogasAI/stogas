@@ -240,6 +240,8 @@ impl Verifier {
             current: None,
             revocations: Arc::default(),
             delivery: None,
+            // An archive is appraised as it was, without requirements that a caller has now.
+            requirements: None,
         })
     }
 

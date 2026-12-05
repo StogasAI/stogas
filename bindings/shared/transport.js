@@ -27,7 +27,8 @@ const OPTIONS = new Set([
 	'fetch',
 	'onMetadata',
 	'proxied',
-	'encryptionKeys'
+	'encryptionKeys',
+	'requirements'
 ]);
 // Through a proxy, such as Tor, each request crosses several relays and may wait for a new circuit,
 // so every time limit is four times as long, as the Rust SDK's are through a proxy.
@@ -182,6 +183,7 @@ export function createTransportClass({
 			this.#baseURL = baseURL(options.baseURL ?? `${config.e2ee_origin}/v1`);
 			this.#origins = config.evidence_origins;
 			const core = EvidenceVerifier.for_stogas(config.environment);
+			if (options.requirements !== undefined) core.require(options.requirements);
 			this.#evidence = new EvidenceClient(
 				core,
 				this.#origins,

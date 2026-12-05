@@ -14,7 +14,7 @@ use http::{
 use stogas_core::{
     MAX_INPUT_BYTES,
     authority::{Environment, RootKey},
-    evidence::{self, Snapshot, VerifiedSession},
+    evidence::{self, Requirements, Snapshot, VerifiedSession},
 };
 use tokio::{
     sync::{Mutex as AsyncMutex, Semaphore},
@@ -93,15 +93,29 @@ impl EvidenceClient {
     /// The root is a locally pinned trust seed. Evidence cannot replace it.
     ///
     /// # Errors
-    /// Rejects a malformed root or unavailable maintained HTTPS configuration.
-    pub fn new(environment: Environment, root: RootKey, network: Network) -> Result<Self, Error> {
+    /// Rejects a malformed root, invalid requirements or unavailable maintained HTTPS
+    /// configuration.
+    pub fn new(
+        environment: Environment,
+        root: RootKey,
+        network: Network,
+        requirements: Option<Requirements>,
+    ) -> Result<Self, Error> {
         let origins = environment.evidence_origins();
         let client = HttpsClient::public(network)?;
         let origins = [
             Url::parse(origins[0]).map_err(|_| Error::State)?,
             Url::parse(origins[1]).map_err(|_| Error::State)?,
         ];
-        Self::from_parts(client, origins, environment, root)
+        let client = Self::from_parts(client, origins, environment, root)?;
+        if let Some(requirements) = requirements {
+            client
+                .verifier
+                .lock()
+                .map_err(|_| Error::State)?
+                .require(requirements)?;
+        }
+        Ok(client)
     }
 
     pub(crate) fn from_parts(

@@ -91,6 +91,13 @@ impl Snapshot {
             &facts,
         )
         .map_err(rejected)?;
+        if let Some(requirements) = &self.requirements {
+            requirements.check(&verified).map_err(|error| {
+                attestation_error(format!(
+                    "{node_id} does not meet your requirements: {error}"
+                ))
+            })?;
+        }
         // Consult shared CRL state after crypto work. An old retained snapshot cannot hide
         // a revocation learned while another evidence candidate was being installed.
         let validity = self.collateral_validity(&chip_id, &reported_tcb, now_unix_ms)?;

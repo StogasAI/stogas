@@ -15,7 +15,13 @@ export {
 	response_digest,
 	stream_response
 } from '../../pkg/browser/stogas.js';
-export type { RootKey, SavedStream } from '../../pkg/browser/stogas.js';
+export type {
+	PlatformRequirement,
+	Requirements,
+	RootKey,
+	SavedStream,
+	TcbVersion
+} from '../../pkg/browser/stogas.js';
 
 export {
 	EncryptedSetup,

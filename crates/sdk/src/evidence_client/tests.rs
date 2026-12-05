@@ -98,7 +98,7 @@ impl Server {
 
     fn client(&self, root: RootKey) -> EvidenceClient {
         let mut client =
-            EvidenceClient::new(Environment::Staging, root, Network::direct()).unwrap();
+            EvidenceClient::new(Environment::Staging, root, Network::direct(), None).unwrap();
         client.origins.clone_from(&self.origins);
         client
     }

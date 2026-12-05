@@ -28,6 +28,7 @@ struct AbiTransportOptions {
     proxy: Option<String>,
     onion: bool,
     encryption_keys: BTreeMap<String, String>,
+    requirements: Option<stogas_sdk::Requirements>,
 }
 
 impl Default for AbiTransportOptions {
@@ -41,6 +42,7 @@ impl Default for AbiTransportOptions {
             proxy: None,
             onion: false,
             encryption_keys: BTreeMap::new(),
+            requirements: None,
         }
     }
 }
@@ -73,7 +75,7 @@ pub unsafe extern "C" fn stogas_transport_start(
         unsafe { transport_out.write(std::ptr::null_mut()) };
         // SAFETY: pointer and bound are validated by `input_slice`.
         let configuration =
-            unsafe { input_slice(configuration, configuration_len, 16 * 1024, "configuration")? };
+            unsafe { input_slice(configuration, configuration_len, 64 * 1024, "configuration")? };
         let configuration: AbiTransportOptions = if configuration.is_empty() {
             AbiTransportOptions::default()
         } else {
@@ -98,6 +100,7 @@ pub unsafe extern "C" fn stogas_transport_start(
             onion: configuration.onion,
             no_proxy: None,
             encryption_keys: configuration.encryption_keys.into_iter().collect(),
+            requirements: configuration.requirements,
         };
         let transport = ManagedTransport::start(&options)?;
         let base_url = transport.base_url().to_owned();

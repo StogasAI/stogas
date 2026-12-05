@@ -31,6 +31,8 @@ struct Configuration {
     environment: Environment,
     /// A caller-owned offline trust seed; never read from downloaded evidence.
     root: Option<RootKey>,
+    /// The caller's own requirements, which every gateway's hardware report must also meet.
+    requirements: Option<evidence::Requirements>,
 }
 
 /// Construct an offline evidence verifier. Omitting `root` selects the compiled Stogas root.
@@ -52,13 +54,16 @@ pub unsafe extern "C" fn stogas_evidence_new(
         unsafe { output.write(std::ptr::null_mut()) };
         // SAFETY: the caller owns these readable bytes for the call.
         let bytes =
-            unsafe { input_slice(configuration, configuration_len, 4096, "configuration")? };
+            unsafe { input_slice(configuration, configuration_len, 64 * 1024, "configuration")? };
         let config: Configuration = serde_json::from_slice(bytes)
             .map_err(|_| "invalid evidence configuration".to_owned())?;
-        let core = match config.root {
+        let mut core = match config.root {
             Some(root) => evidence::Verifier::new(config.environment, root)?,
             None => evidence::Verifier::stogas(config.environment)?,
         };
+        if let Some(requirements) = config.requirements {
+            core.require(requirements)?;
+        }
         // SAFETY: output was checked above. Ownership passes only after successful construction.
         unsafe {
             output.write(Box::into_raw(Box::new(StogasEvidence {

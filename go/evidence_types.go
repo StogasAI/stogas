@@ -1,6 +1,9 @@
 package stogas
 
-import "errors"
+import (
+	"encoding/json"
+	"errors"
+)
 
 // VerificationError preserves the core's fixed reason without parsing human-readable messages.
 type VerificationError struct {
@@ -31,9 +34,12 @@ type RekorV2Scope struct {
 }
 
 // EvidenceOptions selects the environment. A nil Root selects the compiled Stogas authority.
+// Requirements is a JSON object of requirements of your own that every gateway's hardware
+// report must meet, on top of what signed evidence requires.
 type EvidenceOptions struct {
-	Environment string     `json:"environment"`
-	Root        *TrustRoot `json:"root,omitempty"`
+	Environment  string          `json:"environment"`
+	Root         *TrustRoot      `json:"root,omitempty"`
+	Requirements json.RawMessage `json:"requirements,omitempty"`
 }
 
 // BootIdentity contains fields returned only after hardware and binding verification.

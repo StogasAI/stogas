@@ -130,6 +130,7 @@ impl ProxyState {
             environment,
             environment.stogas_root()?,
             config.options.network()?,
+            config.options.requirements.clone(),
         )?);
         evidence
             .refresh(Instant::now() + evidence.network().patient(SETUP_BUDGET))

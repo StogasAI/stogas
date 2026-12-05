@@ -1,4 +1,5 @@
 export { default } from '../../pkg/browser/stogas.js';
+import type { Requirements } from '../../pkg/browser/stogas.js';
 
 export interface StogasTransportOptions {
 	baseURL?: string;
@@ -25,6 +26,11 @@ export interface StogasTransportOptions {
 	 * none.
 	 */
 	encryptionKeys?: Record<string, string>;
+	/**
+	 * Requirements of your own that every gateway's hardware report must meet, on top of what
+	 * signed evidence requires: such as launch measurements, processors or a firmware minimum.
+	 */
+	requirements?: Requirements;
 }
 
 /** Frozen, with everything in it, and shared by every listener. */
@@ -104,7 +110,13 @@ export {
 	response_digest,
 	stream_response
 } from '../../pkg/browser/stogas.js';
-export type { RootKey, SavedStream } from '../../pkg/browser/stogas.js';
+export type {
+	PlatformRequirement,
+	Requirements,
+	RootKey,
+	SavedStream,
+	TcbVersion
+} from '../../pkg/browser/stogas.js';
 
 export {
 	EncryptedSetup,

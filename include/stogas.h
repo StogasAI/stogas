@@ -12,9 +12,11 @@ typedef struct StogasTransport StogasTransport;
 typedef struct StogasEvidence StogasEvidence;
 typedef struct StogasEvidenceSnapshot StogasEvidenceSnapshot;
 
-/* Offline evidence. Configuration: {"environment":"staging"|"prod", "root"?: {...}}, where
- * root is a root document as an environment's root file gives it: key_id, public_key,
- * rekor_public_key and rekor_v2. Omit root for the compiled Stogas authority.
+/* Offline evidence. Configuration: {"environment":"staging"|"prod", "root"?: {...},
+ * "requirements"?: {...}}, where root is a root document as an environment's root file gives
+ * it: key_id, public_key, rekor_public_key and rekor_v2. Omit root for the compiled Stogas
+ * authority. Optional requirements is an object of requirements of your own that every
+ * gateway's hardware report must meet, on top of what signed evidence requires.
  * An explicit root is local caller configuration, never downloaded evidence input.
  * Calls return the same owned JSON envelope, with a fixed `code` on errors.
  * Snapshots own their verified state and may outlive refresh or the verifier.
@@ -73,6 +75,8 @@ uint32_t stogas_abi_version(void);
  * Optional onion, true or false, reaches the environment at its onion address through proxy.
  * Optional encryption_keys is an object of organization keys by registered label, which go as
  * encryption_keys with each request that sends none.
+ * Optional requirements is an object of requirements of your own that every gateway's hardware
+ * report must meet, on top of what signed evidence requires.
  * Connections/sessions open lazily. There is no evidence polling or inference replay.
  * On success, *transport_out owns a live
  * handle and the returned envelope contains {"base_url":"http://127.0.0.1:<port>/<capability>/v1"}.

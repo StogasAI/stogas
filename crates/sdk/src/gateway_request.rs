@@ -67,6 +67,7 @@ async fn run(
         environment,
         environment.stogas_root()?,
         options.network()?,
+        options.requirements.clone(),
     )?);
     evidence.refresh(deadline).await?;
     let client = Upstream::new(options, origin, evidence)?;

@@ -252,6 +252,7 @@ async fn checks_an_encrypted_credential(dashboard: &Dashboard) {
             onion: false,
             no_proxy: None,
             encryption_keys: stogas::EncryptionKeys::default(),
+            requirements: None,
         });
         let refused = byok::check(&api, &gateway, &Keys::new(KeySource::File(key.clone())))
             .await
@@ -301,6 +302,7 @@ async fn checks_plugin_settings_before_encrypting_them(dashboard: &Dashboard) {
             onion: false,
             no_proxy: None,
             encryption_keys: stogas::EncryptionKeys::default(),
+            requirements: None,
         });
         let policy = |redaction| serde_json::json!({ "plugins": { "redaction": redaction } });
         let valid = policy(serde_json::json!({
@@ -346,6 +348,7 @@ async fn edits_a_policy_with_an_organization_key(dashboard: &Dashboard) {
         onion: false,
         no_proxy: None,
         encryption_keys: stogas::EncryptionKeys::default(),
+        requirements: None,
     });
     let remote = policy::Remote::new(dashboard, &organization, "organization", &organization);
     let old = customer_encryption::parse_key(&key.encoded).unwrap();

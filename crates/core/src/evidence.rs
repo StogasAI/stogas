@@ -25,6 +25,8 @@ pub use collateral::Validity;
 pub use history::MAX_ARCHIVE_BYTES;
 pub use session::VerifiedSession;
 pub use snp::VerifiedSnpReport;
+/// What a caller requires of every gateway's hardware report, on top of signed evidence.
+pub use stogas_sev_snp::Policy as Requirements;
 
 /// Completed local work. Individual checks never imply that the candidate was accepted.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -72,6 +74,8 @@ pub enum Error {
     CrlOrder,
     #[error("invalid hardware attestation: {0}")]
     Attestation(String),
+    #[error("invalid requirements: {0}")]
+    Requirements(String),
 }
 
 impl From<FormatError> for Error {
@@ -98,6 +102,7 @@ impl Error {
             Self::Authority(authority::Error::Authority) => "wrong_authority",
             Self::Authority(authority::Error::Expired) => "expired_key_authorization",
             Self::Attestation(_) => "invalid_attestation",
+            Self::Requirements(_) => "invalid_requirements",
             Self::Invalid(_)
             | Self::Collateral(_)
             | Self::Authority(
@@ -129,6 +134,8 @@ pub struct Snapshot {
     catalogs: BTreeMap<String, Cached<VerifiedCatalogRelease>>,
     /// The signed hardware policy's groups, as rules that reports must meet.
     platforms: Vec<stogas_sev_snp::PlatformRule>,
+    /// The caller's own requirements, which every report must also meet.
+    requirements: Option<Arc<Requirements>>,
     collateral: collateral::Store,
 }
 
@@ -245,6 +252,7 @@ pub struct Verifier {
     current: Option<Arc<Snapshot>>,
     revocations: Arc<collateral::Revocations>,
     delivery: Option<Delivery>,
+    requirements: Option<Arc<Requirements>>,
 }
 
 /// The delivery that produced the current snapshot. Its signatures, proofs and release checks
@@ -290,7 +298,33 @@ impl Verifier {
             current: None,
             revocations: Arc::default(),
             delivery: None,
+            requirements: None,
         })
+    }
+
+    /// Add requirements of the caller's own to what signed evidence requires: every gateway's
+    /// hardware report must meet both. A caller names what it trusts, such as the launch
+    /// measurements it audited, the processors it accepts or a higher firmware minimum, and
+    /// the next snapshot applies it to each new and each open session.
+    ///
+    /// # Errors
+    /// Rejects an incoherent policy, and one that sets the report data or the CRL requirement,
+    /// which each connection's protocol and collateral already fix.
+    pub fn require(&mut self, requirements: Requirements) -> Result<(), Error> {
+        requirements
+            .validate()
+            .map_err(|error| Error::Requirements(error.to_string()))?;
+        if requirements.report_data.is_some() || requirements.require_crl {
+            return Err(Error::Requirements(
+                "report_data and require_crl are fixed, because every connection checks both"
+                    .into(),
+            ));
+        }
+        self.requirements = Some(Arc::new(requirements));
+        // A snapshot keeps the requirements that it was made with.
+        self.current = None;
+        self.delivery = None;
+        Ok(())
     }
 
     #[must_use]
@@ -497,6 +531,7 @@ impl Verifier {
             gateways,
             catalogs,
             platforms,
+            requirements: self.requirements.clone(),
             collateral,
         })
     }

@@ -17,6 +17,8 @@ public sealed record TransportOptions
     [JsonPropertyName("onion")] public bool Onion { get; init; }
     /// <summary>Organization keys by registered label, sent with each request that sends no encryption_keys.</summary>
     [JsonPropertyName("encryption_keys")] public IReadOnlyDictionary<string, string> EncryptionKeys { get; init; } = new Dictionary<string, string>();
+    /// <summary>Requirements of your own that every gateway's hardware report must meet, on top of what signed evidence requires.</summary>
+    [JsonPropertyName("requirements")] public JsonElement? Requirements { get; init; }
 }
 
 public sealed class VerificationException(string message, string code) : Exception(message)

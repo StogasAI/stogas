@@ -12,7 +12,7 @@ use std::{
 use tokio::{runtime::Handle, sync::oneshot};
 use zeroize::Zeroizing;
 
-pub use stogas_core::evidence::{Error, Snapshot, Verifier};
+pub use stogas_core::evidence::{Error, Requirements, Snapshot, Verifier};
 
 mod encrypted_client;
 mod encrypted_http;
@@ -226,6 +226,9 @@ pub struct TransportOptions {
     pub no_proxy: Option<String>,
     /// Keys to send with each request that sends none.
     pub encryption_keys: EncryptionKeys,
+    /// Requirements of your own that every gateway's hardware report must meet, on top of what
+    /// signed evidence requires: such as launch measurements, processors or a firmware minimum.
+    pub requirements: Option<Requirements>,
 }
 
 #[derive(Clone, Debug)]
@@ -252,6 +255,7 @@ impl Default for TransportOptions {
             onion: false,
             no_proxy: None,
             encryption_keys: EncryptionKeys::default(),
+            requirements: None,
         }
     }
 }

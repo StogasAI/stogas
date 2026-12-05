@@ -695,4 +695,56 @@ mod staging {
             Err(Error::Authority(authority::Error::NotApproved("gateway")))
         ));
     }
+
+    #[test]
+    fn a_report_must_also_meet_the_requirements_that_the_caller_adds() {
+        let (mut verifier, evidence, now) = fixture();
+        let report = registered_report();
+        let expected: [u8; 64] = report[0x50..0x90].try_into().unwrap();
+        let release_id = gateway_id(&evidence);
+        let measurement = hex::encode(&report[0x90..0xc0]);
+        let chip = hex::encode(&report[0x1a0..0x1e0]);
+        let mut appraise = |requirements: Value| {
+            verifier
+                .require(serde_json::from_value(requirements).unwrap())
+                .unwrap();
+            // Requirements apply from the next snapshot, so the earlier one is gone.
+            assert!(verifier.current().is_none());
+            verifier
+                .refresh(&encode(&evidence), now)
+                .unwrap()
+                .verify_snp_report(&report, &expected, &release_id, now)
+                .map(drop)
+        };
+        appraise(json!({
+            "measurements": [measurement],
+            "platforms": [{ "chip_ids": [chip], "permit_provisional_firmware": true }],
+        }))
+        .unwrap();
+        for unmet in [
+            json!({ "measurements": ["00".repeat(48)] }),
+            json!({ "minimum_guest_svn": u32::MAX }),
+            json!({ "platforms": [{ "chip_ids": ["00".repeat(64)] }] }),
+            json!({ "signers": ["vlek"] }),
+        ] {
+            let error = appraise(unmet.clone()).unwrap_err();
+            assert!(
+                matches!(&error, Error::Attestation(reason)
+                    if reason.contains("does not meet your requirements")),
+                "{unmet}: {error}"
+            );
+        }
+        // Each connection's protocol and collateral fix the first two, and no report meets the
+        // third.
+        for fixed in [
+            json!({ "report_data": "00".repeat(64) }),
+            json!({ "require_crl": true }),
+            json!({ "signers": ["none"] }),
+        ] {
+            let error = verifier
+                .require(serde_json::from_value(fixed).unwrap())
+                .unwrap_err();
+            assert_eq!(error.code(), "invalid_requirements");
+        }
+    }
 }

@@ -24,7 +24,7 @@ impl PythonTransport {
         clippy::too_many_arguments,
         reason = "one parameter for each Python keyword"
     )]
-    #[pyo3(signature = (*, environment = "prod", security = "tls", key_exchange = None, max_connections = 4, base_url = None, proxy = None, onion = false, encryption_keys = None))]
+    #[pyo3(signature = (*, environment = "prod", security = "tls", key_exchange = None, max_connections = 4, base_url = None, proxy = None, onion = false, encryption_keys = None, requirements = None))]
     fn new(
         py: Python<'_>,
         environment: &str,
@@ -35,6 +35,7 @@ impl PythonTransport {
         proxy: Option<String>,
         onion: bool,
         encryption_keys: Option<std::collections::BTreeMap<String, String>>,
+        requirements: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let options = TransportOptions {
             environment: serde_json::from_value(serde_json::Value::String(environment.to_owned()))
@@ -54,6 +55,7 @@ impl PythonTransport {
             onion,
             no_proxy: None,
             encryption_keys: encryption_keys.unwrap_or_default().into_iter().collect(),
+            requirements: requirements.map(evidence::requirements).transpose()?,
         };
         let inner = py
             .detach(move || ManagedTransport::start(&options))
