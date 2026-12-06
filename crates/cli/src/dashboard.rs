@@ -78,7 +78,7 @@ impl fmt::Display for ApiError {
         if self.status == StatusCode::UNAUTHORIZED
             && matches!(
                 self.code.as_deref(),
-                Some("AUTH_REQUIRED" | "TOKEN_EXPIRED" | "TOKEN_EXPOSED")
+                Some("AUTH_REQUIRED" | "TOKEN_EXPIRED" | "TOKEN_EXPOSED" | "TOKEN_REPLACED")
             )
         {
             formatter.write_str("\nSign in again with `stogas login`, or set STOGAS_TOKEN.")?;
