@@ -1,0 +1,54 @@
+(* ProVerif 2.05. Symbolic abstraction of receipts (receipt.rs), not a proof
+   of the commitments' encoding, the signature scheme or computational bounds.
+   The gateway signs, with its boot key, a commitment to the request, a
+   commitment to the response and the record's metadata, which holds the hash
+   of the policy list that applied. Each commitment hashes its content with a
+   fresh salt. The caller gets the salts inside the session; anyone else who
+   is given the receipt gets the signed statement only.
+   One caller sends a request that the network can guess, such as a short
+   prompt, and keeps its salts. The gateway also serves requests that the
+   network chooses and gives it their salts. A verifier checks any receipt
+   that the network hands it with a request, a response and salts.
+   The queries are, in order: that nobody who holds the first caller's receipt
+   without its salts can test a guess of the request, and that a receipt
+   which the verifier accepts names a request, response and policy list that
+   the gateway signed.
+   run-models.py also removes the salt, which lets the network test a guess,
+   and breaks the boot key, which lets it forge a receipt. *)
+free net: channel.
+type sk.
+type pk.
+fun public(sk): pk.
+fun signature(bitstring,sk): bitstring.
+reduc forall t:bitstring,s:sk; check(signature(t,s),public(s)) = t.
+fun commit(bitstring,bitstring): bitstring.
+fun statement(bitstring,bitstring,bitstring): bitstring [data].
+free request: bitstring [private].
+weaksecret request.
+event signed(bitstring,bitstring,bitstring).
+event verified(bitstring,bitstring,bitstring).
+query q:bitstring,r:bitstring,p:bitstring; event(verified(q,r,p)) ==> event(signed(q,r,p)).
+
+let private_caller(bootkey:sk) =
+  in(net,policies:bitstring);
+  new response:bitstring; new salt1:bitstring; new salt2:bitstring;
+  event signed(request,response,policies);
+  out(net,signature(statement(commit(request,salt1),commit(response,salt2),policies),bootkey)).
+
+let gateway(bootkey:sk) =
+  in(net,(q:bitstring,policies:bitstring));
+  new response:bitstring; new salt1:bitstring; new salt2:bitstring;
+  event signed(q,response,policies);
+  out(net,(response,salt1,salt2,
+           signature(statement(commit(q,salt1),commit(response,salt2),policies),bootkey))).
+
+let verifier(bootkey:pk) =
+  in(net,(q:bitstring,response:bitstring,policies:bitstring,salt1:bitstring,salt2:bitstring,
+          receipt:bitstring));
+  if check(receipt,bootkey) = statement(commit(q,salt1),commit(response,salt2),policies) then
+  event verified(q,response,policies).
+
+process new bootkey:sk;
+  out(net,public(bootkey));
+  (* BREAK_BOOT_KEY *)
+  (private_caller(bootkey) | (!gateway(bootkey)) | (!verifier(public(bootkey))))

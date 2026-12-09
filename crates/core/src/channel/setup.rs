@@ -20,6 +20,7 @@ use sha2::{Digest as _, Sha256};
 use std::str::FromStr;
 use subtle::ConstantTimeEq as _;
 use thiserror::Error as ThisError;
+use x448::{PublicKey as X448PublicKey, StaticSecret as X448Secret};
 use zeroize::Zeroizing;
 
 const HEADER_BYTES: usize = 6;
@@ -27,13 +28,16 @@ const CLIENT_MESSAGE: u8 = 1;
 const SERVER_MESSAGE: u8 = 2;
 // Every hello starts with the header, environment, challenge and hybrid public key. Every server
 // prefix starts with the header, session ID, idle seconds, hybrid encapsulation and ratchet key.
-// A key exchange that adds a second exchange appends its public key and ciphertext to them.
+// Key exchange 2 appends the public keys of its second exchange to the hello, and that exchange's
+// FrodoKEM ciphertext and X448 public key to the server prefix.
 const HELLO_BYTES: usize = HEADER_BYTES + 1 + 32 + kem::PUBLIC_KEY_BYTES;
 const PREFIX_BYTES: usize = HEADER_BYTES + 32 + 4 + kem::ENCAPSULATION_BYTES + PUBLIC_KEY_BYTES;
 const FRODO: Algorithm = Algorithm::FrodoKem1344Aes;
 const FRODO_PUBLIC_KEY_BYTES: usize = 21_520;
 const FRODO_CIPHERTEXT_BYTES: usize = 21_696;
-const PSK_ID_DOMAIN: &[u8] = b"stogas.e2ee.psk.v1\0";
+const X448_BYTES: usize = 56;
+const PSK_DOMAIN: &[u8] = b"stogas.e2ee.psk.v2\0";
+const PSK_ID_DOMAIN: &[u8] = b"stogas.e2ee.psk-id.v2\0";
 const INFO_DOMAIN: &[u8] = b"stogas.e2ee.setup.v1\0";
 const TRANSCRIPT_DOMAIN: &[u8] = b"stogas.e2ee.transcript.v1\0";
 const ROOT_DOMAIN: &[u8] = b"stogas.e2ee.root.v1\0";
@@ -50,31 +54,33 @@ pub enum KeyExchange {
     /// MLKEM1024-P384 (ML-KEM-1024 with ECDH on P-384) in HPKE's base mode.
     #[default]
     MlKem1024P384,
-    /// MLKEM1024-P384 in HPKE's pre-shared key mode (RFC 9180, section 5.1.2), keyed with the
-    /// secret of a FrodoKEM-1344-AES exchange in the same two messages. A recorded session stays
-    /// private while ML-KEM or `FrodoKEM` holds.
-    MlKem1024P384FrodoKem1344,
+    /// MLKEM1024-P384 in HPKE's pre-shared key mode (RFC 9180, section 5.1.2), keyed by a second
+    /// exchange in the same two messages: FrodoKEM-1344-AES with X448. Neither algorithm of the
+    /// second exchange is a NIST design. A recorded session stays private while one of the four
+    /// parts holds, which without a quantum computer includes the two curves.
+    MlKem1024P384FrodoKem1344X448,
 }
 
 impl KeyExchange {
-    pub const ALL: [Self; 2] = [Self::MlKem1024P384, Self::MlKem1024P384FrodoKem1344];
+    pub const ALL: [Self; 2] = [Self::MlKem1024P384, Self::MlKem1024P384FrodoKem1344X448];
 
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::MlKem1024P384 => "mlkem1024-p384",
-            Self::MlKem1024P384FrodoKem1344 => "mlkem1024-p384-frodokem-1344",
+            Self::MlKem1024P384FrodoKem1344X448 => "mlkem1024-p384-frodokem-1344-x448",
         }
     }
 
-    const fn frodo(self) -> bool {
-        matches!(self, Self::MlKem1024P384FrodoKem1344)
+    /// Whether the setup runs the second exchange, FrodoKEM-1344 with X448.
+    const fn second(self) -> bool {
+        matches!(self, Self::MlKem1024P384FrodoKem1344X448)
     }
 
     const fn header(self, message: u8) -> [u8; HEADER_BYTES] {
         let version = match self {
             Self::MlKem1024P384 => 1,
-            Self::MlKem1024P384FrodoKem1344 => 2,
+            Self::MlKem1024P384FrodoKem1344X448 => 2,
         };
         [b'S', b'T', b'G', b'S', version, message]
     }
@@ -82,8 +88,8 @@ impl KeyExchange {
     #[must_use]
     pub const fn client_setup_bytes(self) -> usize {
         HELLO_BYTES
-            + if self.frodo() {
-                FRODO_PUBLIC_KEY_BYTES
+            + if self.second() {
+                FRODO_PUBLIC_KEY_BYTES + X448_BYTES
             } else {
                 0
             }
@@ -91,8 +97,8 @@ impl KeyExchange {
 
     const fn server_prefix_bytes(self) -> usize {
         PREFIX_BYTES
-            + if self.frodo() {
-                FRODO_CIPHERTEXT_BYTES
+            + if self.second() {
+                FRODO_CIPHERTEXT_BYTES + X448_BYTES
             } else {
                 0
             }
@@ -124,13 +130,44 @@ impl FromStr for KeyExchange {
     }
 }
 
-/// Names the pre-shared key by the ciphertext that carries it, so HPKE's key schedule holds the
-/// whole `FrodoKEM` exchange: the hello in `info` holds its public key.
-fn psk_id(ciphertext: &[u8]) -> [u8; 32] {
+/// Names the pre-shared key by what the server sent for the second exchange, its `FrodoKEM`
+/// ciphertext and X448 public key, so HPKE's key schedule holds that whole exchange: the hello in
+/// `info` holds the client's two public keys.
+fn psk_id(sent: &[u8]) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(PSK_ID_DOMAIN);
-    hash.update(ciphertext);
+    hash.update(sent);
     hash.finalize().into()
+}
+
+/// The pre-shared key of key exchange 2: SHA3-256 over both secrets of the second exchange, the
+/// client's X448 public key and what the server sent. Every part has a fixed length. It stays
+/// secret while `FrodoKEM` or X448 holds, as the combiner of MLKEM1024-P384 does for its two parts.
+fn psk(frodo: &[u8], x448: &[u8], client: &[u8], sent: &[u8]) -> Zeroizing<[u8; 32]> {
+    let mut input = Zeroizing::new(Vec::with_capacity(
+        PSK_DOMAIN.len() + 32 + 2 * X448_BYTES + sent.len(),
+    ));
+    for part in [PSK_DOMAIN, frodo, x448, client, sent] {
+        input.extend_from_slice(part);
+    }
+    Zeroizing::new(libcrux_sha3::sha256(&input))
+}
+
+/// X448 with a peer's public key. An all-zero result means a point of low order, which would
+/// let the peer fix this part of the pre-shared key.
+fn x448(secret: &X448Secret, public: &[u8]) -> Result<Zeroizing<[u8; X448_BYTES]>, Error> {
+    let public = X448PublicKey::from_bytes(public).ok_or(Error::Record)?;
+    let shared = Zeroizing::new(*secret.diffie_hellman(&public).as_bytes());
+    if bool::from(shared.ct_eq(&[0; X448_BYTES])) {
+        return Err(Error::Authentication);
+    }
+    Ok(shared)
+}
+
+fn x448_secret() -> Result<X448Secret, Error> {
+    let mut bytes = Zeroizing::new([0; X448_BYTES]);
+    getrandom::fill(bytes.as_mut()).map_err(|_| Error::Crypto)?;
+    Ok(X448Secret::from(*bytes))
 }
 
 /// A locally prepared exchange with one opaque secret owner.
@@ -168,25 +205,34 @@ pub fn prepare_server_setup(
         &hello[HEADER_BYTES + 1 + 32..HELLO_BYTES],
     )
     .map_err(|_| Error::Record)?;
-    // FrodoKEM runs first, because its secret keys HPKE's schedule.
-    let frodo = if exchange.frodo() {
+    // The second exchange runs first, because its secrets key HPKE's schedule.
+    let second = if exchange.second() {
+        let (frodo, client) = hello[HELLO_BYTES..].split_at(FRODO_PUBLIC_KEY_BYTES);
         let key = FRODO
-            .encryption_key_from_bytes(&hello[HELLO_BYTES..])
+            .encryption_key_from_bytes(frodo)
             .map_err(|_| Error::Record)?;
         let (ciphertext, secret) = FRODO
             .encapsulate_with_rng(&key, &mut UnwrapErr(SysRng))
             .map_err(|_| Error::Crypto)?;
         // frodo-kem 0.1.0 marks its secrets as erased on drop but never erases them.
-        Some((ciphertext, Zeroizing::new(secret)))
+        let secret = Zeroizing::new(secret);
+        let ephemeral = x448_secret()?;
+        let mut sent = ciphertext.value().to_vec();
+        sent.extend_from_slice(X448PublicKey::from(&ephemeral).as_bytes());
+        let key = psk(
+            secret.value(),
+            x448(&ephemeral, client)?.as_slice(),
+            client,
+            &sent,
+        );
+        Some((sent, key))
     } else {
         None
     };
-    let psk_id = frodo
-        .as_ref()
-        .map(|(ciphertext, _)| psk_id(ciphertext.value()));
-    let mode = match (&frodo, &psk_id) {
-        (Some((_, secret)), Some(id)) => {
-            OpModeS::Psk(PskBundle::new(secret.value(), id).map_err(|_| Error::Crypto)?)
+    let psk_id = second.as_ref().map(|(sent, _)| psk_id(sent));
+    let mode = match (&second, &psk_id) {
+        (Some((_, key)), Some(id)) => {
+            OpModeS::Psk(PskBundle::new(key.as_ref(), id).map_err(|_| Error::Crypto)?)
         }
         _ => OpModeS::Base,
     };
@@ -205,8 +251,8 @@ pub fn prepare_server_setup(
     response_prefix.extend_from_slice(&idle_seconds.to_be_bytes());
     response_prefix.extend_from_slice(&enc.to_bytes());
     response_prefix.extend_from_slice(initial.public_key());
-    if let Some((ciphertext, _)) = &frodo {
-        response_prefix.extend_from_slice(ciphertext.value());
+    if let Some((sent, _)) = &second {
+        response_prefix.extend_from_slice(sent);
     }
     let transcript = transcript_hash(hello, &response_prefix, boot_hash);
     let mut root = Zeroizing::new([0; 32]);
@@ -256,7 +302,7 @@ pub enum SetupError {
 /// private key; failed evidence appraisal may recover without sending another hello.
 pub struct PendingSetup {
     private_key: Option<<MlKem1024P384 as hpke::Kem>::PrivateKey>,
-    frodo: Option<Zeroizing<frodo_kem::DecryptionKey>>,
+    second: Option<(Zeroizing<frodo_kem::DecryptionKey>, X448Secret)>,
     hello: Vec<u8>,
     environment: Environment,
     exchange: KeyExchange,
@@ -278,14 +324,18 @@ impl PendingSetup {
         hello.push(crate::attestation::environment_byte(environment));
         hello.extend_from_slice(&challenge);
         hello.extend_from_slice(&public_key.to_bytes());
-        let frodo = exchange.frodo().then(|| {
+        let second = if exchange.second() {
             let (public, private) = FRODO.generate_keypair(&mut UnwrapErr(SysRng));
             hello.extend_from_slice(public.value());
-            Zeroizing::new(private)
-        });
+            let secret = x448_secret()?;
+            hello.extend_from_slice(X448PublicKey::from(&secret).as_bytes());
+            Some((Zeroizing::new(private), secret))
+        } else {
+            None
+        };
         Ok(Self {
             private_key: Some(private_key),
-            frodo,
+            second,
             hello,
             environment,
             exchange,
@@ -390,24 +440,33 @@ impl PendingSetup {
         let enc = <MlKem1024P384 as hpke::Kem>::EncappedKey::from_bytes(parsed.enc)
             .map_err(|_| Error::Crypto)?;
         let private_key = self.private_key.take().ok_or(Error::Closed)?;
-        // A changed ciphertext yields another secret, which the confirmation below refuses.
-        let frodo = match (self.frodo.take(), parsed.frodo) {
-            (Some(key), Some(ciphertext)) => {
+        // A changed ciphertext or X448 key yields another secret, which the confirmation below
+        // refuses.
+        let key = match (self.second.take(), parsed.second) {
+            (Some((frodo, secret)), Some(sent)) => {
+                let (ciphertext, server) = sent.split_at(FRODO_CIPHERTEXT_BYTES);
                 let ciphertext = FRODO
                     .ciphertext_from_bytes(ciphertext)
                     .map_err(|_| Error::Record)?;
-                let (secret, message) = FRODO
-                    .decapsulate(&key, &ciphertext)
+                let (frodo, message) = FRODO
+                    .decapsulate(&frodo, &ciphertext)
                     .map_err(|_| Error::Crypto)?;
                 drop(Zeroizing::new(message));
-                Some(Zeroizing::new(secret))
+                let frodo = Zeroizing::new(frodo);
+                let client = &self.hello[self.hello.len() - X448_BYTES..];
+                Some(psk(
+                    frodo.value(),
+                    x448(&secret, server)?.as_slice(),
+                    client,
+                    sent,
+                ))
             }
             _ => None,
         };
-        let psk_id = parsed.frodo.map(psk_id);
-        let mode = match (&frodo, &psk_id) {
-            (Some(secret), Some(id)) => {
-                OpModeR::Psk(PskBundle::new(secret.value(), id).map_err(|_| Error::Crypto)?)
+        let psk_id = parsed.second.map(psk_id);
+        let mode = match (&key, &psk_id) {
+            (Some(key), Some(id)) => {
+                OpModeR::Psk(PskBundle::new(key.as_ref(), id).map_err(|_| Error::Crypto)?)
             }
             _ => OpModeR::Base,
         };
@@ -454,7 +513,7 @@ impl PendingSetup {
 pub struct SetupEvidence<'a> {
     prefix: &'a [u8],
     enc: &'a [u8],
-    frodo: Option<&'a [u8]>,
+    second: Option<&'a [u8]>,
     confirmation: &'a [u8],
     ratchet_key: &'a [u8; PUBLIC_KEY_BYTES],
     pub session_id: [u8; 32],
@@ -495,7 +554,7 @@ impl<'a> SetupEvidence<'a> {
         Ok(Self {
             prefix: &response[..prefix],
             enc: &response[start + 36..PREFIX_BYTES - PUBLIC_KEY_BYTES],
-            frodo: exchange.frodo().then(|| &response[PREFIX_BYTES..prefix]),
+            second: exchange.second().then(|| &response[PREFIX_BYTES..prefix]),
             ratchet_key: response[PREFIX_BYTES - PUBLIC_KEY_BYTES..PREFIX_BYTES]
                 .try_into()
                 .map_err(|_| Error::Record)?,

@@ -39,6 +39,9 @@ libcrux-ml-kem = { version = "0.0.11", default-features = false, features = ["ml
 libcrux-sha3 = { version = "0.0.11", default-features = false }
 p384 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa", "precomputed-tables", "std"] }
 pkcs8 = { version = "0.11.0", features = ["alloc"] }
+# RustCrypto has released no stable X448. A flaw here leaves key exchange 2 as strong as its other
+# parts, because its secret enters only the pre-shared key.
+x448 = { version = "=0.14.0-pre.12", default-features = false, features = ["static_secrets"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 serde_json_canonicalizer.workspace = true

@@ -22,6 +22,10 @@ struct Fixture {
     frodo_private_key: String,
     #[serde(default, rename = "frodokem_shared_secret_hex")]
     frodo_secret: String,
+    #[serde(default, rename = "x448_client_private_key_hex")]
+    x448_private_key: String,
+    #[serde(default, rename = "x448_shared_secret_hex")]
+    x448_secret: String,
 }
 
 fn fixture() -> Fixture {
@@ -39,7 +43,7 @@ fn pending(vector: &Fixture) -> PendingSetup {
             )
             .unwrap(),
         ),
-        frodo: None,
+        second: None,
         hello: hex::decode(&vector.hello).unwrap(),
         environment: Environment::Production,
         exchange: KeyExchange::MlKem1024P384,
@@ -348,7 +352,7 @@ fn every_key_exchange_establishes_a_session_that_carries_a_request() {
 }
 
 #[test]
-fn the_frodokem_secret_decides_the_session_keys() {
+fn each_secret_of_the_second_exchange_decides_the_session_keys() {
     let sizes = FRODO.params();
     assert_eq!(
         (
@@ -358,22 +362,59 @@ fn the_frodokem_secret_decides_the_session_keys() {
         ),
         (FRODO_PUBLIC_KEY_BYTES, FRODO_CIPHERTEXT_BYTES, 32)
     );
-    // Another private key decapsulates another secret under the same transcript, and MLKEM1024-P384
-    // alone no longer confirms the exchange.
-    let (mut pending, _, response) = exchanged(KeyExchange::MlKem1024P384FrodoKem1344);
-    pending.frodo = Some(Zeroizing::new(
-        FRODO.generate_keypair(&mut UnwrapErr(SysRng)).1,
-    ));
-    assert!(matches!(
-        pending.complete(&response, |_| Ok(())),
-        Err(SetupError::Protocol(Error::Authentication))
-    ));
+    // Another FrodoKEM or X448 private key gives another secret under the same transcript, and
+    // MLKEM1024-P384 alone no longer confirms the exchange.
+    for replace_frodo in [true, false] {
+        let (mut pending, _, response) = exchanged(KeyExchange::MlKem1024P384FrodoKem1344X448);
+        let (frodo, x448) = pending.second.take().unwrap();
+        pending.second = Some(if replace_frodo {
+            (
+                Zeroizing::new(FRODO.generate_keypair(&mut UnwrapErr(SysRng)).1),
+                x448,
+            )
+        } else {
+            (frodo, x448_secret().unwrap())
+        });
+        assert!(matches!(
+            pending.complete(&response, |_| Ok(())),
+            Err(SetupError::Protocol(Error::Authentication))
+        ));
+    }
+}
+
+// A point of low order would give the all-zero secret whatever the other side's key is. The
+// library refuses such a key when it parses it, and the check of the result stays behind that.
+#[test]
+fn an_x448_key_of_low_order_is_refused_by_both_sides() {
+    let exchange = KeyExchange::MlKem1024P384FrodoKem1344X448;
+    for point in [[0_u8; X448_BYTES], {
+        let mut one = [0; X448_BYTES];
+        one[0] = 1;
+        one
+    }] {
+        let (mut pending, _, mut response) = exchanged(exchange);
+        let mut hello = pending.hello().to_vec();
+        let end = hello.len();
+        hello[end - X448_BYTES..].copy_from_slice(&point);
+        assert!(matches!(
+            prepare_server_setup(Environment::Production, &hello, 600, &[0; 32]),
+            Err(Error::Record | Error::Authentication)
+        ));
+        let prefix = exchange.server_prefix_bytes();
+        response[prefix - X448_BYTES..prefix].copy_from_slice(&point);
+        // The quoted transcript refuses the changed prefix first, so finish runs directly.
+        let parsed = SetupEvidence::parse(&response, exchange).unwrap();
+        assert!(matches!(
+            pending.finish(&parsed),
+            Err(SetupError::Protocol(Error::Record | Error::Authentication))
+        ));
+    }
 }
 
 #[test]
 fn a_message_of_one_key_exchange_is_refused_as_another() {
     let (first, _, first_response) = exchanged(KeyExchange::MlKem1024P384);
-    let (second, _, second_response) = exchanged(KeyExchange::MlKem1024P384FrodoKem1344);
+    let (second, _, second_response) = exchanged(KeyExchange::MlKem1024P384FrodoKem1344X448);
     assert!(first.inspect(&second_response).is_err());
     assert!(second.inspect(&first_response).is_err());
     for (hello, other) in [(first.hello(), 2), (second.hello(), 1)] {
@@ -384,7 +425,8 @@ fn a_message_of_one_key_exchange_is_refused_as_another() {
             Err(Error::Record)
         ));
     }
-    // Without its FrodoKEM public key, the second hello is the first one under another number.
+    // Without the keys of its second exchange, the second hello is the first one under another
+    // number.
     let mut stripped = second.hello()[..KeyExchange::MlKem1024P384.client_setup_bytes()].to_vec();
     stripped[4] = 1;
     let prepared = prepare_server_setup(Environment::Production, &stripped, 600, &[0; 32]).unwrap();
@@ -393,23 +435,39 @@ fn a_message_of_one_key_exchange_is_refused_as_another() {
     assert!(second.inspect(&response).is_err());
 }
 
-// The FrodoKEM team's own vector fixes the FrodoKEM part, and Go's standard library derived the
-// fixture's root from RFC 9180's pre-shared key mode, so this test holds
-// the whole key exchange to results that this code did not produce.
+// The FrodoKEM team's own vector fixes the FrodoKEM part and RFC 7748's the X448 part, and Go's
+// standard library derived the fixture's pre-shared key and root from RFC 9180's pre-shared key
+// mode, so this test holds the whole key exchange to results that this code did not produce.
 #[test]
-fn frodokem_setup_matches_the_official_vector_and_an_independent_root() {
+fn second_exchange_setup_matches_the_official_vectors_and_an_independent_root() {
     let vector: Fixture = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/channel-setup-frodokem.json"
+        "../../../../../tests/fixtures/channel-setup-frodokem-x448.json"
     ))
     .unwrap();
-    let exchange = KeyExchange::MlKem1024P384FrodoKem1344;
+    let exchange = KeyExchange::MlKem1024P384FrodoKem1344X448;
     let response = hex::decode(&vector.response).unwrap();
     let frodo = || {
         FRODO
             .decryption_key_from_bytes(hex::decode(&vector.frodo_private_key).unwrap())
             .unwrap()
     };
-    let ciphertext = PREFIX_BYTES..exchange.server_prefix_bytes();
+    let ciphertext = PREFIX_BYTES..PREFIX_BYTES + FRODO_CIPHERTEXT_BYTES;
+    let x448_private = || {
+        X448Secret::from(
+            <[u8; X448_BYTES]>::try_from(hex::decode(&vector.x448_private_key).unwrap()).unwrap(),
+        )
+    };
+    assert_eq!(
+        hex::encode(
+            x448(
+                &x448_private(),
+                &response[ciphertext.end..exchange.server_prefix_bytes()]
+            )
+            .unwrap()
+            .as_slice()
+        ),
+        vector.x448_secret
+    );
     let (secret, _) = FRODO
         .decapsulate(
             &frodo(),
@@ -426,7 +484,7 @@ fn frodokem_setup_matches_the_official_vector_and_an_independent_root() {
             )
             .unwrap(),
         ),
-        frodo: Some(Zeroizing::new(frodo())),
+        second: Some((Zeroizing::new(frodo()), x448_private())),
         hello: hex::decode(&vector.hello).unwrap(),
         environment: Environment::Production,
         exchange,
@@ -446,8 +504,11 @@ fn frodokem_setup_matches_the_official_vector_and_an_independent_root() {
         .accept_start(request.number(), &mut start, 0)
         .unwrap();
     assert_eq!(metadata, b"credentials");
-    // The quoted transcript holds the ciphertext, so the network cannot replace it.
-    let mut changed = response;
-    changed[ciphertext.start] ^= 1;
-    assert!(pending().complete(&changed, |_| Ok(())).is_err());
+    // The quoted transcript holds the ciphertext and the X448 key, so the network cannot replace
+    // either.
+    for index in [ciphertext.start, ciphertext.end] {
+        let mut changed = response.clone();
+        changed[index] ^= 1;
+        assert!(pending().complete(&changed, |_| Ok(())).is_err());
+    }
 }

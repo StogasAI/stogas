@@ -1,0 +1,65 @@
+(* ProVerif 2.05. Symbolic abstraction of how a client comes to trust a boot
+   key (evidence/boot.rs and Control's registration), not a proof of SNP
+   appraisal, Merkle inclusion, byte encoding or computational bounds.
+   A guest makes a boot key and gets a hardware report that binds the key to
+   its measurement. Control registers the boot only for a measurement that
+   signed evidence approves, and signs the boot record into the boot log. A
+   client accepts a boot key only from a log entry that the evidence key
+   signed, and it checks the same hardware report again itself.
+   A second guest runs a measurement that no evidence approves and hands its
+   boot key to the network.
+   The queries are, in order: the secrecy of a genuine boot key, and that a
+   boot key which a client accepts came from a guest with the approved
+   measurement.
+   run-models.py also breaks the evidence key, which opens nothing because the
+   client checks the hardware report itself, breaks the hardware signature,
+   which is the one classical signature that registration rests on, and
+   removes the measurement check. *)
+free net: channel.
+type sk.
+type pk.
+fun public(sk): pk.
+fun signature(bitstring,sk): bitstring.
+reduc forall t:bitstring,s:sk; check(signature(t,s),public(s)) = t.
+fun report(bitstring,pk): bitstring.
+fun record(bitstring,pk,bitstring): bitstring.
+free approved, other: bitstring.
+event booted(pk).
+event trusted(pk).
+free genuine: sk [private].
+query attacker(genuine).
+query k:pk; event(trusted(k)) ==> event(booted(k)).
+
+let guest(hardware:sk) =
+  new bootkey:sk;
+  event booted(public(bootkey));
+  out(net,(approved,public(bootkey),signature(report(approved,public(bootkey)),hardware))).
+
+let genuine_guest(hardware:sk) =
+  event booted(public(genuine));
+  out(net,(approved,public(genuine),signature(report(approved,public(genuine)),hardware))).
+
+let rogue_guest(hardware:sk) =
+  new bootkey:sk;
+  out(net,(other,public(bootkey),signature(report(other,public(bootkey)),hardware)));
+  out(net,bootkey).
+
+let control(hardware:pk, evidence:sk) =
+  in(net,(measurement:bitstring,bootkey:pk,quote:bitstring));
+  if check(quote,hardware) = report(measurement,bootkey) then
+  if measurement = approved then
+  out(net,signature(record(measurement,bootkey,quote),evidence)).
+
+let client(hardware:pk, evidence:pk) =
+  in(net,(measurement:bitstring,bootkey:pk,quote:bitstring,logged:bitstring));
+  if check(logged,evidence) = record(measurement,bootkey,quote) then
+  if check(quote,hardware) = report(measurement,bootkey) then
+  if measurement = approved then
+  event trusted(bootkey).
+
+process new hardware:sk; new evidence:sk;
+  out(net,(public(hardware),public(evidence)));
+  (* BREAK_HARDWARE *)
+  (* BREAK_EVIDENCE_KEY *)
+  ((!guest(hardware)) | genuine_guest(hardware) | (!rogue_guest(hardware))
+   | (!control(public(hardware),evidence)) | (!client(public(hardware),public(evidence))))

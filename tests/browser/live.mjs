@@ -1,7 +1,7 @@
 // Shared by every JavaScript runtime. Sends an invalid API key through the environment's
 // encrypted gateway with each key exchange, reads its model list, then checks refresh and close.
 export async function checkLiveGateway(StogasTransport, environment) {
-	for (const keyExchange of ['mlkem1024-p384', 'mlkem1024-p384-frodokem-1344'])
+	for (const keyExchange of ['mlkem1024-p384', 'mlkem1024-p384-frodokem-1344-x448'])
 		await checkKeyExchange(StogasTransport, environment, keyExchange);
 }
 

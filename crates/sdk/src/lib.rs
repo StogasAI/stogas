@@ -148,16 +148,16 @@ pub enum KeyExchange {
     SecP384r1MlKem1024,
     /// E2EE, the default: MLKEM1024-P384, which is P-384 with ML-KEM-1024.
     MlKem1024P384,
-    /// E2EE: MLKEM1024-P384 with FrodoKEM-1344, a post-quantum scheme of another family. Each session
-    /// setup carries 43 KB more.
-    MlKem1024P384FrodoKem1344,
+    /// E2EE: MLKEM1024-P384 with a second exchange that uses no NIST design, FrodoKEM-1344 (a
+    /// post-quantum scheme of another family) with X448. Each session setup carries 43 KB more.
+    MlKem1024P384FrodoKem1344X448,
 }
 
 impl KeyExchange {
     pub const ALL: [Self; 3] = [
         Self::SecP384r1MlKem1024,
         Self::MlKem1024P384,
-        Self::MlKem1024P384FrodoKem1344,
+        Self::MlKem1024P384FrodoKem1344X448,
     ];
 
     #[must_use]
@@ -165,7 +165,9 @@ impl KeyExchange {
         match self {
             Self::SecP384r1MlKem1024 => "secp384r1mlkem1024",
             Self::MlKem1024P384 => SessionKeyExchange::MlKem1024P384.name(),
-            Self::MlKem1024P384FrodoKem1344 => SessionKeyExchange::MlKem1024P384FrodoKem1344.name(),
+            Self::MlKem1024P384FrodoKem1344X448 => {
+                SessionKeyExchange::MlKem1024P384FrodoKem1344X448.name()
+            }
         }
     }
 
@@ -174,7 +176,7 @@ impl KeyExchange {
     pub const fn security(self) -> SecurityMode {
         match self {
             Self::SecP384r1MlKem1024 => SecurityMode::Tls,
-            Self::MlKem1024P384 | Self::MlKem1024P384FrodoKem1344 => SecurityMode::E2ee,
+            Self::MlKem1024P384 | Self::MlKem1024P384FrodoKem1344X448 => SecurityMode::E2ee,
         }
     }
 
@@ -182,14 +184,18 @@ impl KeyExchange {
         match self {
             Self::SecP384r1MlKem1024 => None,
             Self::MlKem1024P384 => Some(SessionKeyExchange::MlKem1024P384),
-            Self::MlKem1024P384FrodoKem1344 => Some(SessionKeyExchange::MlKem1024P384FrodoKem1344),
+            Self::MlKem1024P384FrodoKem1344X448 => {
+                Some(SessionKeyExchange::MlKem1024P384FrodoKem1344X448)
+            }
         }
     }
 }
 
 /// A name that no key exchange has.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-#[error("key exchange must be secp384r1mlkem1024, mlkem1024-p384 or mlkem1024-p384-frodokem-1344")]
+#[error(
+    "key exchange must be secp384r1mlkem1024, mlkem1024-p384 or mlkem1024-p384-frodokem-1344-x448"
+)]
 pub struct UnknownKeyExchange;
 
 impl std::str::FromStr for KeyExchange {

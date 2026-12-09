@@ -6,14 +6,19 @@
    outside this model. The network is hostile; clients and servers have
    unbounded concurrent instances.
    Hybrid KEM is abstracted as two independent encapsulations and a combiner.
-   Key exchange two adds a third encapsulation, whose secret keys the same
-   combiner as HPKE's pre-shared key (RFC 9180, section 5.1.2); its public key
-   is in the hello and its ciphertext in the server prefix, as in the bytes.
+   Key exchange two adds a second exchange, FrodoKEM with X448, whose secret
+   keys the same combiner as HPKE's pre-shared key (RFC 9180, section 5.1.2);
+   its public keys are in the hello and what the server sends for it in the
+   server prefix, as in the bytes. That exchange is one encapsulation to a
+   key with two private parts, and opening it takes both parts: the hash that
+   makes the pre-shared key from both secrets is assumed to hide it while one
+   of them is secret, as the hybrid KEM's combiner is.
    Classical recipient secrets are disclosed: the PQ components must suffice.
    The queries are, in order: the secrecy of a session of key exchange one, the
    secrecy of a session of key exchange two, and agreement on the transcript
    and key, which holds the key exchange that the client chose.
-   run-models.py also breaks ML-KEM, FrodoKEM or both, breaks hardware
+   run-models.py also breaks ML-KEM, FrodoKEM or both, keeps one curve or
+   both undisclosed while both lattice schemes are broken, breaks hardware
    attestation, the boot key or both, aliases exporters, and removes transcript
    fields to check that secrecy and agreement queries are live. A session holds
    while either signature is unforgeable, so a forged hardware signature alone
@@ -27,6 +32,8 @@ fun public(sk): pk.
 fun encaps(pk, coins): bitstring.
 fun shared(pk, coins): bitstring.
 reduc forall s:sk, r:coins; decaps(encaps(public(s),r),s) = shared(public(s),r).
+fun public2(sk,sk): pk.
+reduc forall a:sk, b:sk, r:coins; decaps2(encaps(public2(a,b),r),a,b) = shared(public2(a,b),r).
 fun combine(bitstring,bitstring,bitstring,bitstring): bitstring.
 fun root(bitstring,bitstring): bitstring.
 fun confirm(bitstring,bitstring): bitstring.
@@ -65,10 +72,11 @@ let client1(attestation:pk, bootkey:pk) =
   out(net,seal(payload1,key)).
 
 let client2(attestation:pk, bootkey:pk) =
-  new classical:sk; new pq:sk; new frodo:sk; new challenge:bitstring;
-  let h = hello(two,environment,challenge,public(classical),public(pq),public(frodo)) in
-  out(net,(two,environment,challenge,public(classical),public(pq),public(frodo)));
+  new classical:sk; new pq:sk; new frodo:sk; new dh:sk; new challenge:bitstring;
+  let h = hello(two,environment,challenge,public(classical),public(pq),public2(frodo,dh)) in
+  out(net,(two,environment,challenge,public(classical),public(pq),public2(frodo,dh)));
   out(net,classical);
+  out(net,dh);
   (* BREAK_MLKEM *)
   (* BREAK_FRODOKEM *)
   in(net,(sid:bitstring,expiry:bitstring,ec:bitstring,ep:bitstring,ef:bitstring,
@@ -77,7 +85,7 @@ let client2(attestation:pk, bootkey:pk) =
   let t = transcript(h,p,boot) in
   if check(quote,attestation) = t then
   if check(signed,bootkey) = t then
-  let exporter = combine(decaps(ec,classical),decaps(ep,pq),decaps(ef,frodo),h) in
+  let exporter = combine(decaps(ec,classical),decaps(ep,pq),decaps2(ef,frodo,dh),h) in
   if confirmation = confirm(exporter,t) then
   let key = root(exporter,t) in
   event accepted((h,p,boot),key);

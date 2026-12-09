@@ -1,0 +1,82 @@
+(* ProVerif 2.05. Symbolic abstraction of attested TLS (native_tls and
+   attestation/certificate.rs), not a proof of TLS 1.3, SNP appraisal, byte
+   encoding, timing or computational bounds. TLS 1.3 itself has published
+   proofs; this model covers what attestation adds to it.
+   The client sends a fresh challenge and its hybrid key share. The server
+   makes a fresh signer for the connection and binds the environment, the
+   logged boot, the challenge and the signer's public key in one statement,
+   which the hardware signs and the boot key signs. The certificate carries
+   both signatures, and the signer signs the handshake transcript
+   (CertificateVerify). The logged boot names the boot key; registration.pv
+   covers how a boot key gets there.
+   The classical key share is disclosed: ML-KEM must suffice for secrecy.
+   Before any client starts, the server also runs connections whose signers
+   the network learns afterwards, as theft of older signers would give it.
+   The queries are, in order: the secrecy of what the client sends, and
+   agreement on the transcript and key.
+   run-models.py also breaks ML-KEM, the hardware signature, the boot key or
+   both, removes the challenge from the binding, which lets an older stolen
+   signer serve a new client, and hands the network a signer while a client's
+   handshake is open, which that one connection does not survive: only the
+   client's handshake deadline, which no symbolic model holds, bounds the time
+   to steal or forge a fresh signer. *)
+free net: channel.
+type sk.
+type pk.
+type coins.
+fun public(sk): pk.
+fun encaps(pk, coins): bitstring.
+fun shared(pk, coins): bitstring.
+reduc forall s:sk, r:coins; decaps(encaps(public(s),r),s) = shared(public(s),r).
+fun signature(bitstring,sk): bitstring.
+reduc forall t:bitstring,s:sk; check(signature(t,s),public(s)) = t.
+fun seal(bitstring,bitstring): bitstring.
+reduc forall m:bitstring,k:bitstring; open(seal(m,k),k) = m.
+fun binding(bitstring,bitstring,bitstring,pk): bitstring.
+fun transcript(bitstring,pk,pk,bitstring,bitstring,pk,bitstring,bitstring): bitstring.
+fun schedule(bitstring,bitstring,bitstring): bitstring.
+fun finished(bitstring,bitstring): bitstring.
+free environment, boot: bitstring.
+free payload: bitstring [private].
+event issued(bitstring,bitstring).
+event accepted(bitstring,bitstring).
+query attacker(payload).
+query t:bitstring,k:bitstring; inj-event(accepted(t,k)) ==> inj-event(issued(t,k)).
+
+let client(attestation:pk, bootkey:pk) =
+  new classical:sk; new pq:sk; new challenge:bitstring;
+  out(net,(challenge,public(classical),public(pq)));
+  out(net,classical);
+  (* BREAK_MLKEM *)
+  in(net,(ec:bitstring,ep:bitstring,signer:pk,quote:bitstring,signed:bitstring,
+          verify:bitstring,confirmation:bitstring));
+  let b = binding(environment,boot,challenge,signer) in
+  if check(quote,attestation) = b then
+  if check(signed,bootkey) = b then
+  let t = transcript(challenge,public(classical),public(pq),ec,ep,signer,quote,signed) in
+  if check(verify,signer) = t then
+  let key = schedule(decaps(ec,classical),decaps(ep,pq),t) in
+  if confirmation = finished(key,t) then
+  event accepted(t,key);
+  out(net,seal(payload,key)).
+
+let server(attestation:sk, bootkey:sk, older:bool) =
+  in(net,(challenge:bitstring,pc:pk,pp:pk));
+  new rc:coins; new rp:coins; new signer:sk;
+  let ec = encaps(pc,rc) in let ep = encaps(pp,rp) in
+  let b = binding(environment,boot,challenge,public(signer)) in
+  let quote = signature(b,attestation) in
+  let signed = signature(b,bootkey) in
+  let t = transcript(challenge,pc,pp,ec,ep,public(signer),quote,signed) in
+  let key = schedule(shared(pc,rc),shared(pp,rp),t) in
+  (* BREAK_OPEN_SIGNER *)
+  event issued(t,key);
+  out(net,(ec,ep,public(signer),quote,signed,signature(t,signer),finished(key,t)));
+  if older = true then out(net,signer).
+
+process new attestation:sk; new bootkey:sk;
+  out(net,(public(attestation),public(bootkey)));
+  (* BREAK_HARDWARE *)
+  (* BREAK_BOOT_KEY *)
+  ((!server(attestation,bootkey,true))
+   | (phase 1; ((!client(public(attestation),public(bootkey))) | (!server(attestation,bootkey,false)))))

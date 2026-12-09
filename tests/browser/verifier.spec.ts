@@ -224,7 +224,7 @@ test('encrypted setup cannot release a browser session without its own verified 
 					rejected++;
 				}
 			}
-			const frodo = new api.EncryptedSetup('staging', 'mlkem1024-p384-frodokem-1344');
+			const frodo = new api.EncryptedSetup('staging', 'mlkem1024-p384-frodokem-1344-x448');
 			const frodoHelloLength = frodo.hello.length;
 			const maxResponseBytes = [pending.maxResponseBytes, frodo.maxResponseBytes];
 			frodo.free();

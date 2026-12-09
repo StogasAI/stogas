@@ -341,7 +341,7 @@ async fn edits_a_policy_with_an_organization_key(dashboard: &Dashboard) {
     let gateway = Verified(TransportOptions {
         environment: Environment::Staging,
         security: SecurityMode::E2ee,
-        key_exchange: Some(stogas::KeyExchange::MlKem1024P384FrodoKem1344),
+        key_exchange: Some(stogas::KeyExchange::MlKem1024P384FrodoKem1344X448),
         base_url: None,
         max_connections: 1,
         proxy: None,

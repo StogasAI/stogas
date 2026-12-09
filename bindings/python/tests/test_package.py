@@ -164,7 +164,7 @@ class PackageTests(unittest.TestCase):
         for security, key_exchange in (
             ("tls", None),
             ("e2ee", None),
-            ("e2ee", "mlkem1024-p384-frodokem-1344"),
+            ("e2ee", "mlkem1024-p384-frodokem-1344-x448"),
         ):
             with self.subTest(security=security, key_exchange=key_exchange):
                 transport = Transport(

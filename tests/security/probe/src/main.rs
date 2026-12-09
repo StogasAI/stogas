@@ -46,7 +46,7 @@ fn main() {
     );
     let case = std::env::args()
         .nth(1)
-        .expect("aes|hkdf|records|mlkem|frodokem|hybrid|p384|control");
+        .expect("aes|hkdf|records|mlkem|frodokem|x448|hybrid|p384|control");
     match case.as_str() {
         "aes" => {
             let mut key = [42; 32];
@@ -102,7 +102,7 @@ fn main() {
             public(&mut key[..3168]);
         }
         "frodokem" => {
-            // The client of `mlkem1024-p384-frodokem-1344` decapsulates. The key is the rejection
+            // The client of `mlkem1024-p384-frodokem-1344-x448` decapsulates. The key is the rejection
             // secret, the public key, the secret matrix and the public key's hash; only the
             // two secret parts are tainted.
             let (public_key, private_key) = FRODO.generate_keypair(&mut UnwrapErr(SysRng));
@@ -132,6 +132,20 @@ fn main() {
             }
             public(&mut bytes);
         }
+        "x448" => {
+            // Both sides of `mlkem1024-p384-frodokem-1344-x448` make a public key from a fresh
+            // secret and multiply the peer's key by it.
+            let mut bytes = [42; 56];
+            secret(&mut bytes);
+            let key = x448::StaticSecret::from(bytes);
+            let mut own = *x448::PublicKey::from(&key).as_bytes();
+            public(&mut own);
+            black_box(own);
+            let peer = x448::PublicKey::from(&x448::StaticSecret::from([7; 56]));
+            let mut shared = *key.diffie_hellman(&peer).as_bytes();
+            public(&mut shared);
+            black_box(shared);
+        }
         "control" => {
             let mut key = [1; 32];
             secret(&mut key);
@@ -155,7 +169,8 @@ fn main() {
                     point::AffineCoordinates as _,
                 },
             };
-            let peer = setup::point(&setup::encode_point(&setup::scalar(&[9; 48]).unwrap())).unwrap();
+            let peer =
+                setup::point(&setup::encode_point(&setup::scalar(&[9; 48]).unwrap())).unwrap();
             for byte in [1, 42, 127, 254] {
                 // Setup and every ratchet turn multiply the peer's point by a secret scalar.
                 let mut scalar = setup::scalar(&[byte; 48]).unwrap();

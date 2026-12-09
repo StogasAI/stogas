@@ -123,7 +123,7 @@ fn setup_abi_rejects_bad_inputs_without_publishing_owners() {
 )]
 fn binary_abi_authentication_ownership_and_fail_closed_boundaries() {
     // The other test's sessions use MLKEM1024-P384 alone, so both key exchanges cross this boundary.
-    let (mut client, session) = established(KeyExchange::MlKem1024P384FrodoKem1344);
+    let (mut client, session) = established(KeyExchange::MlKem1024P384FrodoKem1344X448);
     let mut request = client.request().unwrap();
     let start = request.seal(Kind::Metadata, b"credentials").unwrap();
     // SAFETY: every pointer below refers to live owned storage, outputs are

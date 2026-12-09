@@ -26,7 +26,7 @@ class Transport:
         environment: str = "prod",
         security: Literal["tls", "e2ee"] = "tls",
         key_exchange: Literal[
-            "secp384r1mlkem1024", "mlkem1024-p384", "mlkem1024-p384-frodokem-1344"
+            "secp384r1mlkem1024", "mlkem1024-p384", "mlkem1024-p384-frodokem-1344-x448"
         ]
         | None = None,
         max_connections: int = 4,

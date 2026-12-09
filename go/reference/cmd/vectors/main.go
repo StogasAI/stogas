@@ -295,14 +295,14 @@ func (e exporter) export(context string) []byte {
 	return labeledExpand(e, "sec", []byte(context), 32)
 }
 
-// Setup of key exchange 2. The fixture's own FrodoKEM values stay: they are the FrodoKEM team's
-// vector, and Go has no FrodoKEM.
+// Setup of key exchange 2. The fixture's own FrodoKEM and X448 values stay: they are the FrodoKEM
+// team's vector and RFC 7748's, and Go has neither algorithm.
 func frodoSetup(out string) {
-	path := filepath.Join(out, "channel-setup-frodokem.json")
+	path := filepath.Join(out, "channel-setup-frodokem-x448.json")
 	var fixture map[string]string
 	encoded, err := os.ReadFile(path)
 	if err != nil || json.Unmarshal(encoded, &fixture) != nil {
-		panic("channel-setup-frodokem.json")
+		panic("channel-setup-frodokem-x448.json")
 	}
 	field := func(name string) []byte {
 		value, err := hex.DecodeString(fixture[name])
@@ -317,10 +317,12 @@ func frodoSetup(out string) {
 		panic(err)
 	}
 	public := private.PublicKey().Bytes()
-	// The challenge of the earlier hello, and the FrodoKEM public key that ends it.
+	clientDH, serverDH, dhSecret := field("x448_client_public_hex"), field("x448_server_public_hex"), field("x448_shared_secret_hex")
+	// The challenge of the earlier hello, its FrodoKEM public key and the client's X448 public key.
 	hello := append([]byte("STGS\x02\x01\x01"), old[7:39]...)
 	hello = append(hello, public...)
-	hello = append(hello, old[len(old)-21520:]...)
+	hello = append(hello, old[7+32+len(public):][:21520]...)
+	hello = append(hello, clientDH...)
 	// MLKEM1024-P384 by hand (draft-ietf-hpke-pq): ML-KEM-1024, then an ephemeral P-384 exchange.
 	lattice, err := mlkem.NewEncapsulationKey1024(public[:1568])
 	if err != nil {
@@ -358,14 +360,21 @@ func frodoSetup(out string) {
 	if expected, err := base.Export("check", 32); err != nil || !bytes.Equal(expected, schedule(0, shared, info, nil, nil).export("check")) {
 		panic("the hand-made HPKE differs from Go's")
 	}
-	pskID := sha256.Sum256(append([]byte("stogas.e2ee.psk.v1\x00"), ciphertext...))
-	context := schedule(1, shared, info, secret, pskID[:])
+	// What the server sends for the second exchange names the pre-shared key, and SHA3-256 over
+	// both of that exchange's secrets, the client's X448 key and what the server sent is the key.
+	sent := append(bytes.Clone(ciphertext), serverDH...)
+	pskID := sha256.Sum256(append([]byte("stogas.e2ee.psk-id.v2\x00"), sent...))
+	psk := sha3.New256()
+	for _, part := range [][]byte{[]byte("stogas.e2ee.psk.v2\x00"), secret, dhSecret, clientDH, sent} {
+		psk.Write(part)
+	}
+	context := schedule(1, shared, info, psk.Sum(nil), pskID[:])
 	initial := ref.KeyPair(field("initial_private_hex"))
 	prefix := append([]byte("STGS\x02\x02"), filled(2)...)
 	prefix = binary.BigEndian.AppendUint32(prefix, 600)
 	prefix = append(prefix, enc...)
 	prefix = append(prefix, initial.Public[:]...)
-	prefix = append(prefix, ciphertext...)
+	prefix = append(prefix, sent...)
 	boot, inclusion := []byte(`{"fixture":"synthetic boot record"}`), []byte(`{"fixture":"synthetic inclusion"}`)
 	bh := sha256.Sum256(boot)
 	transcript := sha256.New()
@@ -376,10 +385,10 @@ func frodoSetup(out string) {
 	th := [32]byte(transcript.Sum(nil))
 	response := append(prefix, context.export("stogas.e2ee.confirmation.v1\x00"+string(th[:]))...)
 	response = append(response, sessionEvidence(boot, inclusion, bh, th)...)
-	fixture["description"] = "Setup of key exchange 2 (MLKEM1024-P384 with FrodoKEM-1344-AES) with a synthetic, unsigned SNP report. The FrodoKEM key pair, ciphertext and shared secret are vector 0 of the FrodoKEM team's PQCkemKAT_43088.rsp (github.com/microsoft/PQCrypto-LWEKE, commit 6f92cb7bb5e1a060c8b40913a003ed0aa63bd080): the hello ends with its public key and the server prefix with its ciphertext. Go's standard library derives the root and the confirmation from RFC 9180's pre-shared key mode."
+	fixture["description"] = "Setup of key exchange 2 (MLKEM1024-P384 with FrodoKEM-1344-AES and X448) with a synthetic, unsigned SNP report. The FrodoKEM key pair, ciphertext and shared secret are vector 0 of the FrodoKEM team's PQCkemKAT_43088.rsp (github.com/microsoft/PQCrypto-LWEKE, commit 6f92cb7bb5e1a060c8b40913a003ed0aa63bd080), and the X448 keys and shared secret are those of RFC 7748, section 6.2, with Alice as the client: the hello ends with the FrodoKEM public key and the client's X448 key, and the server prefix with the FrodoKEM ciphertext and the server's X448 key. Go's standard library derives the pre-shared key, the root and the confirmation from RFC 9180's pre-shared key mode."
 	fixture["hello_hex"], fixture["response_hex"] = hx(hello), hx(response)
 	fixture["root_hex"] = hx(context.export("stogas.e2ee.root.v1\x00" + string(th[:])))
-	write(out, "channel-setup-frodokem.json", fixture)
+	write(out, "channel-setup-frodokem-x448.json", fixture)
 }
 
 // sign makes an id-MLDSA87-ECDSA-P384-SHA512 signature (RFC 10073) with Go's standard library.

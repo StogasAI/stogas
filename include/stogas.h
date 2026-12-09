@@ -69,7 +69,7 @@ uint32_t stogas_abi_version(void);
  *
  * These are the defaults. security accepts tls or e2ee; staging requires a staging build.
  * Optional key_exchange names a key exchange of the security mode, when not its default:
- * secp384r1mlkem1024 for tls, and mlkem1024-p384 or mlkem1024-p384-frodokem-1344 for e2ee.
+ * secp384r1mlkem1024 for tls, and mlkem1024-p384 or mlkem1024-p384-frodokem-1344-x448 for e2ee.
  * Optional base_url overrides the HTTPS origin, never the compiled evidence authorities.
  * Optional proxy is a "socks5h://host:port" proxy, such as Tor's, for every connection.
  * Optional onion, true or false, reaches the environment at its onion address through proxy.
