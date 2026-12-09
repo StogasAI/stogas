@@ -10,7 +10,7 @@ use const_oid::{ObjectIdentifier, db::rfc5912::ID_KP_CODE_SIGNING};
 use rustls_pki_types::{CertificateDer, UnixTime};
 use serde::Deserialize;
 use sha2::Digest as _;
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 use webpki::{EndEntityCert, KeyUsage, anchor_from_trusted_cert};
 use x509_cert::{
     Certificate,
@@ -143,6 +143,19 @@ impl CertificateInfo {
             .map(|text| text.to_string())
             .map_err(|error| format!("malformed Fulcio {oid} extension: {error}"))
     }
+
+    /// The text extensions from 1.3.6.1.4.1.57264.1.8 onward, by OID.
+    fn claims(&self) -> BTreeMap<String, String> {
+        self.extensions
+            .iter()
+            .filter_map(|(oid, value)| {
+                let name = oid.to_string();
+                let arc: u32 = name.strip_prefix("1.3.6.1.4.1.57264.1.")?.parse().ok()?;
+                let text = der::asn1::Utf8StringRef::from_der(value).ok()?;
+                (arc >= 8).then(|| (name, text.to_string()))
+            })
+            .collect()
+    }
 }
 
 /// What a Fulcio certificate must say about its signer.
@@ -155,12 +168,21 @@ pub struct CertificatePolicy<'a> {
     pub extensions: &'a [(ObjectIdentifier, &'a str)],
 }
 
-/// Returns the authenticated signing time and, for a Rekor v2 entry, where the log holds it.
+/// A bundle that passed [`verify`].
+pub struct Verified {
+    /// The authenticated signing time, in Unix seconds.
+    pub time: i64,
+    /// Where the log holds a Rekor v2 entry.
+    pub rekor_v2: Option<crate::LogPosition>,
+    /// The certificate's text extensions from 1.3.6.1.4.1.57264.1.8 onward, by OID.
+    pub claims: BTreeMap<String, String>,
+}
+
 pub fn verify(
     root: &TrustedRoot,
     value: &serde_json::Value,
     policy: &CertificatePolicy<'_>,
-) -> Result<(i64, Option<crate::LogPosition>), String> {
+) -> Result<Verified, String> {
     let bundle = Bundle::deserialize(value)
         .map_err(|error| format!("invalid Sigstore v0.3 bundle: {error}"))?;
     if bundle.media_type != "application/vnd.dev.sigstore.bundle.v0.3+json"
@@ -229,7 +251,7 @@ pub fn verify(
 
     let issuer_spki = verify_certificate_chain(&certificate.der, validation_time, root)?;
     sct::verify(&certificate.der, &issuer_spki, validation_time, root)?;
-    let logged = if rekor_v2 {
+    let (time, rekor_v2) = if rekor_v2 {
         let body = dsse_v2_body(&bundle.dsse_envelope, &signature, &certificate.der)?;
         let position = tlog::verify_v2(entry, &body, validation_time, root)?;
         (validation_time, Some(position))
@@ -245,7 +267,11 @@ pub fn verify(
         (time, None)
     };
     verify_dsse_signature(&bundle.dsse_envelope, &certificate.spki)?;
-    Ok(logged)
+    Ok(Verified {
+        time,
+        rekor_v2,
+        claims: certificate.claims(),
+    })
 }
 
 /// The canonical Rekor v2 body for this envelope: a hashedrekord of the SHA-256 of its
@@ -319,6 +345,14 @@ fn parse_certificate(der: Vec<u8>) -> Result<CertificateInfo, String> {
         .flatten()
         .map(|extension| (extension.extn_id, extension.extn_value.as_bytes().to_vec()))
         .collect::<Vec<_>>();
+    // RFC 5280 allows each extension once. A second one could differ from the one a check read.
+    if (1..extensions.len()).any(|at| {
+        extensions[..at]
+            .iter()
+            .any(|(oid, _)| *oid == extensions[at].0)
+    }) {
+        return Err("Fulcio certificate repeats an extension".into());
+    }
     let issuers = extensions
         .iter()
         .filter(|(oid, _)| *oid == FULCIO_ISSUER_OID)

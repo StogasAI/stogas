@@ -48,18 +48,8 @@ impl<'a> CertificateTable<'a> {
     /// entries, and a GUID that appears twice.
     pub fn parse(table: &'a [u8]) -> Result<Self, Error> {
         let mut certificates = Self::default();
-        if table.is_empty() {
-            return Ok(certificates);
-        }
-        let entries = table
-            .chunks_exact(ENTRY)
-            .position(|entry| entry[..16] == [0; 16])
-            .ok_or_else(|| malformed("the certificate table has no final entry"))?;
-        let end = (entries + 1) * ENTRY;
-        if table[end - 8..end] != [0; 8] {
-            return Err(malformed("the certificate table's final entry is not zero"));
-        }
-        for (index, entry) in table[..end - ENTRY].chunks_exact(ENTRY).enumerate() {
+        let (entries, end) = entries(table)?;
+        for (index, entry) in entries.enumerate() {
             let slot = match <[u8; 16]>::try_from(&entry[..16]).unwrap_or_default() {
                 VCEK => &mut certificates.vcek,
                 VLEK => &mut certificates.vlek,
@@ -68,26 +58,29 @@ impl<'a> CertificateTable<'a> {
                 CRL => &mut certificates.crl,
                 _ => continue,
             };
-            let offset = u32::from_le_bytes([entry[16], entry[17], entry[18], entry[19]]);
-            let length = u32::from_le_bytes([entry[20], entry[21], entry[22], entry[23]]);
-            let certificate = usize::try_from(offset)
-                .ok()
-                .filter(|offset| *offset >= end)
-                .zip(usize::try_from(length).ok())
-                .and_then(|(offset, length)| table.get(offset..offset.checked_add(length)?))
-                .filter(|certificate| !certificate.is_empty())
-                .ok_or_else(|| {
-                    malformed(format!(
-                        "certificate table entry {index} is empty or lies outside the certificates"
-                    ))
-                })?;
-            if slot.replace(certificate).is_some() {
-                return Err(malformed(format!(
-                    "certificate table entry {index} repeats a certificate"
-                )));
+            if slot.replace(content(table, end, entry, index)?).is_some() {
+                return Err(repeated(index));
             }
         }
         Ok(certificates)
+    }
+
+    /// The content of the entry with `guid`, in RFC 4122 byte order, or `None` when the table
+    /// has none. A host or a cloud provider may add entries of its own beside the
+    /// specification's, such as its own endorsement of the instance. The content is as
+    /// untrusted as the table, so check it with the key that its owner publishes.
+    ///
+    /// # Errors
+    /// Rejects what [`Self::parse`] rejects of the table and of this entry.
+    pub fn entry(table: &'a [u8], guid: [u8; 16]) -> Result<Option<&'a [u8]>, Error> {
+        let mut found = None;
+        let (entries, end) = entries(table)?;
+        for (index, entry) in entries.enumerate() {
+            if entry[..16] == guid && found.replace(content(table, end, entry, index)?).is_some() {
+                return Err(repeated(index));
+            }
+        }
+        Ok(found)
     }
 
     /// The endorsements of a report signed with `signing_key`. A VCEK's chain uses the table's
@@ -117,4 +110,43 @@ impl<'a> CertificateTable<'a> {
             crl: None,
         })
     }
+}
+
+/// The entries before the all-zero one that ends them, and where the entries end.
+fn entries(table: &[u8]) -> Result<(core::slice::ChunksExact<'_, u8>, usize), Error> {
+    if table.is_empty() {
+        return Ok((table.chunks_exact(ENTRY), 0));
+    }
+    let count = table
+        .chunks_exact(ENTRY)
+        .position(|entry| entry[..16] == [0; 16])
+        .ok_or_else(|| malformed("the certificate table has no final entry"))?;
+    let end = (count + 1) * ENTRY;
+    if table[end - 8..end] != [0; 8] {
+        return Err(malformed("the certificate table's final entry is not zero"));
+    }
+    Ok((table[..end - ENTRY].chunks_exact(ENTRY), end))
+}
+
+/// What an entry points at: bytes after the entries, which end at `end`, and inside the table.
+fn content<'a>(table: &'a [u8], end: usize, entry: &[u8], index: usize) -> Result<&'a [u8], Error> {
+    let offset = u32::from_le_bytes([entry[16], entry[17], entry[18], entry[19]]);
+    let length = u32::from_le_bytes([entry[20], entry[21], entry[22], entry[23]]);
+    usize::try_from(offset)
+        .ok()
+        .filter(|offset| *offset >= end)
+        .zip(usize::try_from(length).ok())
+        .and_then(|(offset, length)| table.get(offset..offset.checked_add(length)?))
+        .filter(|content| !content.is_empty())
+        .ok_or_else(|| {
+            malformed(format!(
+                "certificate table entry {index} is empty or lies outside the certificates"
+            ))
+        })
+}
+
+fn repeated(index: usize) -> Error {
+    malformed(format!(
+        "certificate table entry {index} repeats a certificate"
+    ))
 }

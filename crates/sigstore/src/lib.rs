@@ -19,7 +19,7 @@ use const_oid::ObjectIdentifier;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sigstore::CertificatePolicy;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use thiserror::Error;
 
 /// Maximum accepted serialized Sigstore bundle size.
@@ -109,6 +109,11 @@ pub struct VerifiedAttestation {
     /// entry of a Rekor v2 log, while Rekor v1 is too large to read and offers only a search index
     /// that its operator could leave an entry out of.
     pub rekor_v2: Option<LogPosition>,
+    /// What the certificate says about its signer beyond the identity: Fulcio's text extensions
+    /// from `1.3.6.1.4.1.57264.1.8` onward, by OID, for the caller's own policy. A CI provider
+    /// fills them from the job's OIDC token, such as the source repository in `.12`, its commit
+    /// in `.13` and its ref in `.14`.
+    pub certificate_claims: BTreeMap<String, String>,
 }
 
 /// A verified Rekor entry that logged a document.
@@ -391,10 +396,9 @@ fn verify_statement(
             "in-toto statement or predicate type differs".into(),
         ));
     }
-    let (integrated_time, rekor_v2) =
-        sigstore::verify(trust, value, certificate).map_err(Error::Cryptographic)?;
+    let verified = sigstore::verify(trust, value, certificate).map_err(Error::Cryptographic)?;
     Ok(VerifiedAttestation {
-        integrated_time,
+        integrated_time: verified.time,
         predicate_type: statement.predicate_type,
         subjects: statement
             .subject
@@ -402,7 +406,8 @@ fn verify_statement(
             .map(|subject| (subject.name, subject.digest.sha256))
             .collect(),
         predicate: statement.predicate,
-        rekor_v2,
+        rekor_v2: verified.rekor_v2,
+        certificate_claims: verified.claims,
     })
 }
 

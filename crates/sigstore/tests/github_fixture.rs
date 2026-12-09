@@ -1,6 +1,8 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use stogas_sigstore::{BuildPolicy, Subject, verify_build_attestation};
+use stogas_sigstore::{
+    BuildPolicy, IdentityPolicy, Subject, verify_build_attestation, verify_dsse_attestation,
+};
 
 const IGVM_DIGEST: &str = "1b75d0ea7f94bc5f5a21080dd30e21370e14278a5b90eb19858c90dcc83a1bc6";
 const POLICY_DIGEST: &str = "8cc8926592b179283c8cab267a27dfb3df4d1086dff2504e51df5fa12b8ff008";
@@ -69,6 +71,28 @@ fn verifies_real_gateway_release_attestation() {
         result.predicate["buildDefinition"]["buildType"],
         "https://actions.github.io/buildtypes/workflow/v1"
     );
+}
+
+#[test]
+fn a_signer_pinned_by_identity_returns_what_its_certificate_claims() {
+    let bundle = include_bytes!("../../../tests/fixtures/gateway-v0.0.1-attestation.jsonl");
+    let build = policy();
+    let identity = IdentityPolicy {
+        certificate_identity: build.workflow_identity,
+        certificate_oidc_issuer: "https://token.actions.githubusercontent.com".into(),
+        predicate_type: build.predicate_type,
+    };
+    let claims = verify_dsse_attestation(production(), bundle, &subjects(), &identity)
+        .unwrap()
+        .certificate_claims;
+    let claim = |arc: &str| claims[&format!("1.3.6.1.4.1.57264.1.{arc}")].as_str();
+    assert_eq!(claim("8"), identity.certificate_oidc_issuer);
+    assert_eq!(claim("11"), "github-hosted");
+    assert_eq!(claim("12"), build.repository);
+    assert_eq!(claim("13"), build.source_commit);
+    assert_eq!(claim("14"), build.source_ref);
+    // The deprecated extensions before .8 hold raw strings and are left out.
+    assert!(!claims.contains_key("1.3.6.1.4.1.57264.1.1"));
 }
 
 #[test]

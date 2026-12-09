@@ -406,6 +406,48 @@ fn a_certificate_table_may_carry_amds_crl() {
 }
 
 #[test]
+fn a_certificate_table_gives_the_entries_that_a_host_adds() {
+    const OWN_GUID: &str = "11111111111111111111111111111111";
+    const OWN: [u8; 16] = [0x11; 16];
+    let vcek = gcp_vcek();
+    let bytes = table(&[(VCEK_GUID, &vcek), (OWN_GUID, b"endorsement")]);
+    assert_eq!(
+        CertificateTable::entry(&bytes, OWN).unwrap(),
+        Some(&b"endorsement"[..])
+    );
+    assert_eq!(
+        CertificateTable::entry(&bytes, unhex(VCEK_GUID).try_into().unwrap()).unwrap(),
+        Some(&vcek[..])
+    );
+    assert_eq!(CertificateTable::entry(&bytes, [0x22; 16]).unwrap(), None);
+    assert_eq!(CertificateTable::entry(&[], OWN).unwrap(), None);
+    // The parser reads only the specification's entries and passes over the others.
+    assert!(CertificateTable::parse(&bytes).unwrap().vcek.is_some());
+    let twice = table(&[(OWN_GUID, b"first"), (OWN_GUID, b"second")]);
+    assert_eq!(
+        CertificateTable::parse(&twice).unwrap(),
+        CertificateTable::default()
+    );
+    assert_eq!(
+        CertificateTable::entry(&twice, OWN).unwrap_err().kind(),
+        ErrorKind::Certificate
+    );
+    // An entry of the host's must lie after the entries too.
+    let mut inside = table(&[(OWN_GUID, b"endorsement")]);
+    inside[16..20].copy_from_slice(&0u32.to_le_bytes());
+    assert_eq!(
+        CertificateTable::entry(&inside, OWN).unwrap_err().kind(),
+        ErrorKind::Certificate
+    );
+    assert_eq!(
+        CertificateTable::entry(&bytes[..47], OWN)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::Certificate
+    );
+}
+
+#[test]
 fn a_certificate_table_ends_with_an_empty_entry() {
     let vcek = gcp_vcek();
     let valid = table(&[(VCEK_GUID, &vcek)]);

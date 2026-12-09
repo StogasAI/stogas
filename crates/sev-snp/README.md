@@ -32,6 +32,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 When a host returns no certificate table, `kds` gives the paths of the VCEK and the CRL on AMD's Key Distribution Service.
 
+`CertificateTable::entry` returns an entry that a host or a cloud provider added to the table under its own GUID.
+
 The `serde` feature reads and writes policies and reports as JSON.
 
 On `x86_64-unknown-none`, give debug builds `[profile.dev.package.sha2] opt-level = 1`, because LLVM cannot compile `sha2` there without optimization.

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
 	certificate_table_endorsements,
+	certificate_table_entry,
 	crl_url,
 	parse_report,
 	vcek_url,
@@ -19,6 +20,23 @@ const REPORT_DATA = Array.from({ length: 64 }, (_, index) =>
 ).join('');
 
 const rejects = (code) => (error) => error.name === 'SevSnpError' && error.code === code;
+
+test('a certificate table gives an entry by its GUID', () => {
+	const table = read('gcp-milan/certificates.bin');
+	const report = read('gcp-milan/report-vmpl0.bin');
+	// The GHCB specification's GUID of the VCEK.
+	const vcek = certificate_table_entry(table, '63da758d-e664-4564-adc5-f4b93be8accd');
+	assert.deepEqual(vcek, certificate_table_endorsements(table, report).leaf);
+	assert.equal(certificate_table_entry(table, 'ecae0c0f-9502-43b1-afa2-0ae2e0d565b6'), undefined);
+	assert.throws(
+		() => certificate_table_entry(table, '63da758de6644564adc5f4b93be8accd'),
+		TypeError
+	);
+	assert.throws(
+		() => certificate_table_entry(table.subarray(0, 40), 'ecae0c0f-9502-43b1-afa2-0ae2e0d565b6'),
+		rejects('certificate')
+	);
+});
 
 test('a Google Cloud report verifies with its certificate table and AMD CRL', () => {
 	const report = read('gcp-milan/report-vmpl0.bin');

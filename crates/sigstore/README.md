@@ -22,7 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`gh attestation download app.tar.gz --repo OWNER/REPO` saves a file's bundles as JSON Lines. A GitLab.com project takes the identity `https://gitlab.com/GROUP/PROJECT//.gitlab-ci.yml@refs/tags/v1.2.3`. `verify_dsse_attestation` verifies any other signer by its certificate identity and OIDC issuer.
+`gh attestation download app.tar.gz --repo OWNER/REPO` saves a file's bundles as JSON Lines. A GitLab.com project takes the identity `https://gitlab.com/GROUP/PROJECT//.gitlab-ci.yml@refs/tags/v1.2.3`. `verify_dsse_attestation` verifies any other signer by its certificate identity and OIDC issuer. The result's `certificate_claims` holds what the certificate says about the signer, such as the commit that a CI job built, for your own policy.
 
 You vouch for `trusted_root.json`. `verify_trust_update` authenticates one from Sigstore's TUF repository at <https://tuf-repo-cdn.sigstore.dev>.
 

@@ -336,6 +336,30 @@ pub fn certificate_table_endorsements(table: &[u8], report: &[u8]) -> Result<JsV
     Ok(object.into())
 }
 
+/// The content of a certificate table's entry with `guid`, or `undefined` without one.
+///
+/// A host or a cloud provider may add entries of its own, such as
+/// `ecae0c0f-9502-43b1-afa2-0ae2e0d565b6`. The content is as untrusted as the table.
+///
+/// # Errors
+/// Throws a `SevSnpError` for a malformed table or entry and a `TypeError` for a malformed GUID.
+#[wasm_bindgen]
+pub fn certificate_table_entry(table: &[u8], guid: &str) -> Result<Option<Uint8Array>, JsValue> {
+    let mut bytes = [0; 16];
+    let digits = guid.replace('-', "");
+    if guid.len() != 36
+        || [8, 13, 18, 23]
+            .iter()
+            .any(|at| guid.as_bytes()[*at] != b'-')
+        || hex::decode_to_slice(digits, &mut bytes).is_err()
+    {
+        return Err(type_error("guid is not a GUID"));
+    }
+    Ok(CertificateTable::entry(table, bytes)
+        .map_err(rejected)?
+        .map(Uint8Array::from))
+}
+
 /// Verify one of AMD's CRLs with the built-in root of its product. Keep the highest `number`
 /// for each product and refuse a lower one, which would replay an older CRL.
 ///

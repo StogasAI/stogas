@@ -44,6 +44,12 @@ export interface VerifiedAttestation {
 	 * trusted root starts the log key's validity, in seconds. `null` for an entry in Rekor v1.
 	 */
 	rekor_v2: { origin: string; index: number; log_start: number | null } | null;
+	/**
+	 * What the certificate says about its signer beyond the identity: Fulcio's text extensions from
+	 * `1.3.6.1.4.1.57264.1.8` onward, by OID, such as the source repository in `.12`, its commit in
+	 * `.13` and its ref in `.14`.
+	 */
+	certificate_claims: Record<string, string>;
 }
 "#;
 
