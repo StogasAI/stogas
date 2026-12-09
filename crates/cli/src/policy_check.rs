@@ -4,11 +4,12 @@
 //! with a grant from the dashboard that lets the gateway check policy text for you.
 
 use crate::dashboard::{Dashboard, gateway_refusal};
+use crate::route::VerifiedGateway;
 use anyhow::{Context as _, Result, bail};
 use http::{Method, StatusCode};
 use serde::Deserialize;
 use std::{future::Future, time::Duration};
-use stogas::{TransportOptions, gateway_request::GatewayResponse};
+use stogas::gateway_request::GatewayResponse;
 use zeroize::Zeroizing;
 
 pub const CHECK_PATH: &str = "/v1/policies/validate";
@@ -49,13 +50,14 @@ impl GrantApi for Dashboard {
     }
 }
 
-/// A new verified connection to the gateway for the check.
-pub struct Verified(pub TransportOptions);
+/// The verified gateway that the command's checks share.
+pub struct Verified(pub VerifiedGateway);
 
 impl CheckGateway for Verified {
     async fn check(&self, grant: &str, body: Vec<u8>) -> Result<GatewayResponse> {
-        let timeout = self.0.network()?.patient(CHECK_BUDGET);
-        Ok(stogas::gateway_request::post_json(&self.0, CHECK_PATH, grant, body, timeout).await?)
+        self.0
+            .post_json(CHECK_PATH, grant, body, CHECK_BUDGET)
+            .await
     }
 }
 

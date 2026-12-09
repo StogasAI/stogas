@@ -264,7 +264,9 @@ fn the_onion_address_serves_every_host_of_its_environment_once_evidence_names_it
         "Network::Proxy { proxy: socks5h://127.0.0.1:9050, onion: Some(Unknown) }"
     );
     // Clones share the route, so the evidence client teaches every connection.
+    assert!(network.awaits_onion_address());
     network.clone().learn(Some(&services("first")));
+    assert!(!network.awaits_onion_address());
     assert_eq!(
         format!("{network:?}"),
         "Network::Proxy { proxy: socks5h://127.0.0.1:9050, onion: Some(Named(\"first.onion\")) }"
@@ -276,6 +278,7 @@ fn the_onion_address_serves_every_host_of_its_environment_once_evidence_names_it
     );
     // Without onion there is nothing to learn.
     let plain = Network::new(Environment::Staging, Some(PROXY), false).unwrap();
+    assert!(!plain.awaits_onion_address() && !Network::direct().awaits_onion_address());
     plain.learn(Some(&services("first")));
     assert_eq!(
         format!("{plain:?}"),

@@ -101,6 +101,13 @@ pub enum Command {
     Hash(HashArgs),
 }
 
+impl Command {
+    /// Whether the command saves a policy, whose encrypted plugins a gateway checks first.
+    pub const fn checks(&self) -> bool {
+        matches!(self, Self::Edit(_) | Self::Set(_))
+    }
+}
+
 #[derive(clap::Args)]
 pub struct HashArgs {
     /// The file with the policy. Without it, the CLI reads what is piped in.
@@ -162,10 +169,10 @@ pub async fn run(command: Command, network: &Network, gateway: TransportOptions)
     }
     let several_keys = keys.len() > 1;
     let remote = Remote::new(&dashboard, &organization, scope, &id);
-    let gateway = policy_check::Verified(gateway);
+    let gateway = policy_check::Verified(crate::route::VerifiedGateway::new(gateway));
     let opening = (!keys.is_empty())
         .then(|| Opening::new(&remote, keys, &organization, &dashboard, &gateway));
-    match (&command, &opening) {
+    let result = match (&command, &opening) {
         (Command::Edit(_), Some(api)) => edit_in_editor(api, scope, &id, several_keys).await,
         (Command::Edit(_), None) => edit_in_editor(&remote, scope, &id, false).await,
         (Command::Get(_), Some(api)) => get(api, scope).await,
@@ -173,7 +180,9 @@ pub async fn run(command: Command, network: &Network, gateway: TransportOptions)
         (Command::Set(args), Some(api)) => report_set(api, scope, args, input).await,
         (Command::Set(args), None) => report_set(&remote, scope, args, input).await,
         (Command::Hash(_), _) => unreachable!("a hash needs no account"),
-    }
+    };
+    gateway.0.close().await;
+    result
 }
 
 /// The SHA-512 of a policy's RFC 8785 form, which is how a request record and the gateway name
@@ -265,12 +274,13 @@ pub async fn set(
     if let Some(pointers) = api.encrypts(&edited)? {
         eprintln!("{}", encryption_preview(&pointers));
     }
+    let document = linked(&edited, &saved.config);
     if dry_run {
+        // It refuses what the save would refuse, so a script can check a policy before it saves.
+        api.check(&document).await?;
         return Ok(SetOutcome::DryRun(saved.revision));
     }
-    let record = api
-        .save(&linked(&edited, &saved.config), saved.revision)
-        .await?;
+    let record = api.save(&document, saved.revision).await?;
     Ok(SetOutcome::Saved(record.revision))
 }
 
@@ -363,6 +373,8 @@ pub struct Saved {
 pub trait PolicyApi: Sync {
     fn read(&self) -> impl Future<Output = Result<Saved>> + Send;
     fn save(&self, config: &Value, revision: u64) -> impl Future<Output = Result<Saved>> + Send;
+    /// Refuses `config` where its save would, and saves nothing.
+    fn check(&self, config: &Value) -> impl Future<Output = Result<()>> + Send;
     /// The schema link of the file that shows what `read` returns.
     fn schema(&self) -> &'static str {
         SCHEMA
@@ -385,6 +397,7 @@ pub trait PolicyApi: Sync {
 pub struct Remote<'a> {
     dashboard: &'a Dashboard,
     path: String,
+    check: String,
 }
 
 impl<'a> Remote<'a> {
@@ -392,6 +405,7 @@ impl<'a> Remote<'a> {
         Self {
             dashboard,
             path: format!("/api/{organization}/policies/{scope}/{id}"),
+            check: format!("/api/{organization}/policies/check"),
         }
     }
 }
@@ -408,6 +422,15 @@ impl PolicyApi for Remote<'_> {
                 &json!({ "config": config, "revision": revision }),
             )
             .await
+    }
+
+    async fn check(&self, config: &Value) -> Result<()> {
+        // The answer lists names that match nothing in the catalog, which a save accepts too.
+        let _: Value = self
+            .dashboard
+            .post(&self.check, &json!({ "config": config }))
+            .await?;
+        Ok(())
     }
 }
 
@@ -455,6 +478,24 @@ fn unencryptable(error: &anyhow::Error) -> anyhow::Error {
     .into()
 }
 
+impl<A: PolicyApi, G: GrantApi, C: CheckGateway> Opening<'_, A, G, C> {
+    /// The policy as it is stored: the gateway checks the plugins that hold marked values, and
+    /// the first key then encrypts those values.
+    async fn sealed(&self, config: &Value) -> Result<Value> {
+        let (plain, parts) =
+            customer_encryption::marked_parts(config.clone()).map_err(|e| unencryptable(&e))?;
+        if !parts.is_empty() {
+            let source = customer_encryption::policy_check_source(&plain, &parts);
+            policy_check::check(self.grants, self.gateway, self.organization, &source)
+                .await
+                .map_err(|e| unencryptable(&e))?;
+        }
+        let opened = self.opened.lock().expect("no panic holds the lock");
+        customer_encryption::seal_policy(&self.keys[0], self.organization, plain, &parts, &opened)
+            .map_err(|e| unencryptable(&e))
+    }
+}
+
 impl<A: PolicyApi, G: GrantApi, C: CheckGateway> PolicyApi for Opening<'_, A, G, C> {
     async fn read(&self) -> Result<Saved> {
         let saved = self.api.read().await?;
@@ -468,30 +509,15 @@ impl<A: PolicyApi, G: GrantApi, C: CheckGateway> PolicyApi for Opening<'_, A, G,
     }
 
     async fn save(&self, config: &Value, revision: u64) -> Result<Saved> {
-        let (plain, parts) =
-            customer_encryption::marked_parts(config.clone()).map_err(|e| unencryptable(&e))?;
-        if !parts.is_empty() {
-            let source = customer_encryption::policy_check_source(&plain, &parts);
-            policy_check::check(self.grants, self.gateway, self.organization, &source)
-                .await
-                .map_err(|e| unencryptable(&e))?;
-        }
-        let sealed = {
-            let opened = self.opened.lock().expect("no panic holds the lock");
-            customer_encryption::seal_policy(
-                &self.keys[0],
-                self.organization,
-                plain,
-                &parts,
-                &opened,
-            )
-            .map_err(|e| unencryptable(&e))?
-        };
-        let saved = self.api.save(&sealed, revision).await?;
+        let saved = self.api.save(&self.sealed(config).await?, revision).await?;
         Ok(Saved {
             config: config.clone(),
             revision: saved.revision,
         })
+    }
+
+    async fn check(&self, config: &Value) -> Result<()> {
+        self.api.check(&self.sealed(config).await?).await
     }
 
     fn schema(&self) -> &'static str {
@@ -1129,11 +1155,12 @@ pub mod tests {
         assert!(rebased.conflicts.is_empty() && rebased.newer.is_empty());
     }
 
-    /// Answers reads and saves from a script, and records each save.
+    /// Answers reads and saves from a script, and records each save and each check.
     struct Script {
         reads: Mutex<VecDeque<Saved>>,
         saves: Mutex<VecDeque<Result<Saved, ApiError>>>,
         sent: Mutex<Vec<(Value, u64)>>,
+        checked: Mutex<Vec<Value>>,
     }
 
     impl Script {
@@ -1142,6 +1169,7 @@ pub mod tests {
                 reads: Mutex::new(reads.into()),
                 saves: Mutex::new(saves.into()),
                 sent: Mutex::default(),
+                checked: Mutex::default(),
             }
         }
 
@@ -1169,6 +1197,23 @@ pub mod tests {
                 .pop_front()
                 .expect("an unscripted save");
             Ok(answer?)
+        }
+
+        /// Refuses a fractional rate limit, as Control does.
+        async fn check(&self, config: &Value) -> Result<()> {
+            self.checked.lock().unwrap().push(config.clone());
+            if config
+                .pointer("/limits/rpm")
+                .is_some_and(|rpm| !rpm.is_u64())
+            {
+                return Err(refused(
+                    StatusCode::BAD_REQUEST,
+                    "VALIDATION_ERROR",
+                    "limits.rpm must be a whole number",
+                )
+                .into());
+            }
+            Ok(())
         }
     }
 
@@ -1287,6 +1332,16 @@ pub mod tests {
             SetOutcome::DryRun(7)
         );
         assert!(api.sent().is_empty());
+        // A dry run refuses what the save would refuse.
+        let api = Script::new(vec![saved(json!({}), 7)], vec![]);
+        assert!(
+            set(&api, &json!({ "limits": { "rpm": 1.5 } }), None, true)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("limits.rpm must be a whole number")
+        );
+        assert!(api.sent().is_empty());
         // A change saves the settings with the revision that was read, and a refusal is the
         // command's error.
         let api = Script::new(
@@ -1336,7 +1391,8 @@ pub mod tests {
                 { "url": { "encrypt": "https://audit.example.com/b?token=t" }, "content": false }
             ] } }
         });
-        // A dry run names what saving would encrypt and asks the gateway nothing.
+        // A dry run names what saving would encrypt, has the gateway check the plugin and
+        // Control check the encrypted policy, and saves nothing.
         assert_eq!(
             opening.encrypts(&settings(&document)).unwrap(),
             Some(vec!["/plugins/export/destinations/0/url".to_owned()])
@@ -1345,7 +1401,29 @@ pub mod tests {
             set(&opening, &document, None, true).await.unwrap(),
             SetOutcome::DryRun(1)
         );
-        assert!(valid.sent.lock().unwrap().is_empty() && api.sent().is_empty());
+        assert_eq!(valid.sent.lock().unwrap().len(), 1);
+        let checked = api.checked.lock().unwrap().clone();
+        let [checked] = &checked[..] else {
+            panic!("the dry run checks the encrypted policy once")
+        };
+        assert!(!checked.to_string().contains("audit.example.com"));
+        assert!(api.sent().is_empty());
+        // The gateway's refusal of a plugin is the dry run's error.
+        let invalid = gateway(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": { "message": "the export destination is not HTTPS" } }),
+        );
+        let dry = Script::new(vec![saved(Value::Null, 1)], vec![]);
+        let key = vec![customer_encryption::generate().unwrap()];
+        let refusing = Opening::new(&dry, key, ORGANIZATION, &grants, &invalid);
+        assert!(
+            set(&refusing, &document, None, true)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("the export destination is not HTTPS")
+        );
+        assert!(dry.checked.lock().unwrap().is_empty() && dry.sent().is_empty());
         assert_eq!(
             set(&opening, &document, Some(1), false).await.unwrap(),
             SetOutcome::Saved(2)

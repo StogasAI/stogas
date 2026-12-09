@@ -3,7 +3,11 @@
 
 use anyhow::{Context as _, Result, bail};
 use std::time::Duration;
-use stogas::{Environment, SecurityMode, TransportOptions, network::Network};
+use stogas::{
+    Environment, SecurityMode, TransportOptions,
+    gateway_request::{Gateway, GatewayResponse},
+    network::Network,
+};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::TcpStream,
@@ -65,11 +69,15 @@ impl Route {
     }
 
     /// One verified connection to a production gateway, for a command that sends it something.
-    pub fn gateway(&self) -> TransportOptions {
+    pub fn gateway(
+        &self,
+        security: SecurityMode,
+        key_exchange: Option<stogas::KeyExchange>,
+    ) -> TransportOptions {
         TransportOptions {
             environment: Environment::Production,
-            security: SecurityMode::Tls,
-            key_exchange: None,
+            security,
+            key_exchange,
             base_url: None,
             max_connections: 1,
             proxy: self.proxy.clone(),
@@ -80,6 +88,47 @@ impl Route {
         }
     }
 }
+
+/// A verified gateway that a command connects to at its first request and then reuses.
+pub struct VerifiedGateway {
+    options: TransportOptions,
+    connection: tokio::sync::OnceCell<Gateway>,
+}
+
+impl VerifiedGateway {
+    pub fn new(options: TransportOptions) -> Self {
+        Self {
+            options,
+            connection: tokio::sync::OnceCell::new(),
+        }
+    }
+
+    /// Sends `body` as JSON to `path`, with `credential` as its bearer token. `budget` is the
+    /// time that a direct connection gets, and a proxy gets more.
+    pub async fn post_json(
+        &self,
+        path: &str,
+        credential: &str,
+        body: Vec<u8>,
+        budget: Duration,
+    ) -> Result<GatewayResponse> {
+        let timeout = self.options.network()?.patient(budget);
+        let gateway = self
+            .connection
+            .get_or_try_init(|| Gateway::connect(&self.options, timeout))
+            .await?;
+        Ok(gateway.post_json(path, credential, body, timeout).await?)
+    }
+
+    /// Ends the session of a command that is done with its gateway.
+    pub async fn close(&self) {
+        if let Some(gateway) = self.connection.get() {
+            gateway.close(CLOSE_BUDGET).await;
+        }
+    }
+}
+
+const CLOSE_BUDGET: Duration = Duration::from_secs(2);
 
 /// Chooses the route: `--tor` first, then `--proxy` or `STOGAS_PROXY`, then the variables that
 /// curl reads, and otherwise a direct connection. `var` reads an environment variable.

@@ -4,6 +4,7 @@
 //! that lets it check this one credential for you. Checking an Azure credential also discovers
 //! the deployments of the account that it connects, which become its targets.
 
+use crate::route::VerifiedGateway;
 use crate::{
     account, credentials, customer_encryption,
     dashboard::{self, Dashboard, gateway_refusal, printable},
@@ -259,13 +260,14 @@ impl CheckApi for Remote<'_> {
     }
 }
 
-/// A new verified connection to the gateway for each check.
-pub struct Verified(pub TransportOptions);
+/// The verified gateway that the command's checks share.
+pub struct Verified(pub VerifiedGateway);
 
 impl CheckGateway for Verified {
     async fn check(&self, grant: &str, body: Vec<u8>) -> Result<GatewayResponse> {
-        let timeout = self.0.network()?.patient(CHECK_BUDGET);
-        Ok(stogas::gateway_request::post_json(&self.0, CHECK_PATH, grant, body, timeout).await?)
+        self.0
+            .post_json(CHECK_PATH, grant, body, CHECK_BUDGET)
+            .await
     }
 }
 
@@ -280,7 +282,7 @@ pub async fn run(args: CheckArgs, network: &Network, gateway: TransportOptions) 
         args.key_file
             .map_or_else(|| KeySource::Saved(organization.clone()), KeySource::File),
     );
-    let gateway = Verified(gateway);
+    let gateway = Verified(VerifiedGateway::new(gateway));
     let total = args.credentials.len();
     let mut failed = 0;
     for id in &args.credentials {
@@ -300,6 +302,7 @@ pub async fn run(args: CheckArgs, network: &Network, gateway: TransportOptions) 
         failed += 1;
         eprintln!("{id}: {error:#}");
     }
+    gateway.0.close().await;
     if failed > 0 {
         bail!("{failed} of {total} checks failed");
     }

@@ -121,6 +121,10 @@ impl PolicyApi for Overtaken<'_> {
         }
         self.remote.save(config, revision).await
     }
+
+    async fn check(&self, config: &Value) -> anyhow::Result<()> {
+        self.remote.check(config).await
+    }
 }
 
 /// `stogas policy edit organization` on the first organization: a save, a save that someone
@@ -242,7 +246,7 @@ async fn checks_an_encrypted_credential(dashboard: &Dashboard) {
     let credential = created["id"].as_str().unwrap().to_owned();
     let api = byok::Remote::new(dashboard, &organization, &credential);
     for security in [SecurityMode::Tls, SecurityMode::E2ee] {
-        let gateway = Verified(TransportOptions {
+        let gateway = Verified(crate::route::VerifiedGateway::new(TransportOptions {
             environment: Environment::Staging,
             security,
             key_exchange: None,
@@ -253,7 +257,7 @@ async fn checks_an_encrypted_credential(dashboard: &Dashboard) {
             no_proxy: None,
             encryption_keys: stogas::EncryptionKeys::default(),
             requirements: None,
-        });
+        }));
         let refused = byok::check(&api, &gateway, &Keys::new(KeySource::File(key.clone())))
             .await
             .unwrap_err();
@@ -292,7 +296,7 @@ async fn checks_plugin_settings_before_encrypting_them(dashboard: &Dashboard) {
 
     let organization = account::default_organization(dashboard).await.unwrap();
     for security in [SecurityMode::Tls, SecurityMode::E2ee] {
-        let gateway = Verified(TransportOptions {
+        let gateway = Verified(crate::route::VerifiedGateway::new(TransportOptions {
             environment: Environment::Staging,
             security,
             key_exchange: None,
@@ -303,7 +307,7 @@ async fn checks_plugin_settings_before_encrypting_them(dashboard: &Dashboard) {
             no_proxy: None,
             encryption_keys: stogas::EncryptionKeys::default(),
             requirements: None,
-        });
+        }));
         let policy = |redaction| serde_json::json!({ "plugins": { "redaction": redaction } });
         let valid = policy(serde_json::json!({
             "presets": ["email_address"],
@@ -338,7 +342,7 @@ async fn edits_a_policy_with_an_organization_key(dashboard: &Dashboard) {
         .put(&registration, &json!({ "label": "live-edit" }))
         .await
         .unwrap();
-    let gateway = Verified(TransportOptions {
+    let gateway = Verified(crate::route::VerifiedGateway::new(TransportOptions {
         environment: Environment::Staging,
         security: SecurityMode::E2ee,
         key_exchange: Some(stogas::KeyExchange::MlKem1024P384FrodoKem1344X448),
@@ -349,7 +353,7 @@ async fn edits_a_policy_with_an_organization_key(dashboard: &Dashboard) {
         no_proxy: None,
         encryption_keys: stogas::EncryptionKeys::default(),
         requirements: None,
-    });
+    }));
     let remote = policy::Remote::new(dashboard, &organization, "organization", &organization);
     let old = customer_encryption::parse_key(&key.encoded).unwrap();
     let opening = Opening::new(&remote, vec![key], &organization, dashboard, &gateway);

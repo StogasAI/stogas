@@ -49,6 +49,13 @@ pub async fn download(
         "boot_sha256 must be 64 lowercase hexadecimal characters"
     );
     let deadline = network.patient(ORIGIN_DEADLINE);
+    // With --onion, current evidence names the onion address before the archive's requests,
+    // which number up to a thousand, so they do not leave through the proxy's exit.
+    if network.awaits_onion_address() {
+        stogas::current_evidence(environment, network.clone(), deadline)
+            .await
+            .context("current evidence, which names the onion address, is unavailable")?;
+    }
     let client = HttpsClient::public(network)?;
     let mut failures = Vec::new();
     for origin in environment.evidence_origins() {

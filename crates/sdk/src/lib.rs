@@ -33,6 +33,24 @@ mod upstream;
 pub use stogas_core::authority::Environment;
 use stogas_core::channel::setup::KeyExchange as SessionKeyExchange;
 
+/// The environment's current evidence, fetched from its evidence origins over `network` and
+/// verified from the compiled root as every transport verifies it.
+///
+/// # Errors
+/// Evidence that no origin delivers before `timeout` ends, or that does not verify.
+pub async fn current_evidence(
+    environment: Environment,
+    network: network::Network,
+    timeout: std::time::Duration,
+) -> Result<Arc<Snapshot>, TransportError> {
+    let root = environment
+        .stogas_root()
+        .map_err(|error| TransportError::Local(error.into()))?;
+    Ok(EvidenceClient::new(environment, root, network, None)?
+        .refresh(tokio::time::Instant::now() + timeout)
+        .await?)
+}
+
 /// Why a transport could not start, refresh its evidence or serve.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]

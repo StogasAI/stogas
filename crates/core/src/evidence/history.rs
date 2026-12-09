@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::{
-    Error, Verifier,
+    Error, Snapshot, Verifier,
     boot::{BOOT_PUBLICATION_SCHEMA, BOOT_SCHEMA, VerifiedBoot},
 };
 use crate::format;
@@ -87,13 +87,16 @@ mod tests {
         assert!(Arc::ptr_eq(verifier.current().unwrap(), &current));
         assert!(current.require_current_keys().is_err());
         assert!(verifier.refresh(&bytes(&evidence), later).is_err());
+        // A clock may run behind Rekor's by what live checks allow, and no further.
+        let behind = boot.logged_at_unix_ms() - crate::MAX_CLOCK_SKEW_MS;
         assert!(
             verifier
-                .verify_boot_archive(
-                    &bytes(&archive),
-                    &bytes(&evidence),
-                    boot.logged_at_unix_ms() - 1
-                )
+                .verify_boot_archive(&bytes(&archive), &bytes(&evidence), behind)
+                .is_ok()
+        );
+        assert!(
+            verifier
+                .verify_boot_archive(&bytes(&archive), &bytes(&evidence), behind - 1)
                 .is_err()
         );
     }
@@ -127,7 +130,7 @@ mod tests {
         );
         assert!(
             verifier
-                .verify_evidence_archive(&bytes(&evidence), logged - 1)
+                .verify_evidence_archive(&bytes(&evidence), logged - crate::MAX_CLOCK_SKEW_MS - 1)
                 .is_err()
         );
         assert!(verifier.current().is_none());
@@ -219,6 +222,26 @@ impl Verifier {
         evidence: &[u8],
         now_unix_ms: i64,
     ) -> Result<Value, Error> {
+        Ok(self.archived(evidence, now_unix_ms)?.summary())
+    }
+
+    /// The Sigstore keys that archived evidence carried, for a proof that was made while that
+    /// evidence was current, such as an SDK release's. The evidence is appraised as
+    /// [`Self::verify_evidence_archive`] appraises it.
+    ///
+    /// # Errors
+    /// Rejects what [`Self::verify_evidence_archive`] rejects.
+    pub fn archived_sigstore(
+        &self,
+        evidence: &[u8],
+        now_unix_ms: i64,
+    ) -> Result<Arc<crate::authority::VerifiedSigstore>, Error> {
+        Ok(Arc::clone(
+            self.archived(evidence, now_unix_ms)?.evidence().sigstore(),
+        ))
+    }
+
+    fn archived(&self, evidence: &[u8], now_unix_ms: i64) -> Result<Arc<Snapshot>, Error> {
         let value = super::parse_json(evidence)?;
         crate::authority::check_formats(&value["document"])?;
         let at = logged_time(&value["inclusion"], now_unix_ms)?;
@@ -231,7 +254,7 @@ impl Verifier {
         {
             return Err(super::invalid("evidence archive log time differs"));
         }
-        Ok(snapshot.summary())
+        Ok(snapshot)
     }
 
     fn historical_verifier(&self) -> Result<Self, Error> {
@@ -297,6 +320,9 @@ fn logged_time(inclusion: &Value, now_unix_ms: i64) -> Result<i64, Error> {
     stogas_sigstore::claimed_document_log_time(inclusion)
         .ok()
         .and_then(|value| value.checked_mul(1000))
-        .filter(|value| *value > 0 && *value <= now_unix_ms)
+        // Rekor's clock may run ahead of this machine's by what live checks allow.
+        .filter(|value| {
+            *value > 0 && *value <= now_unix_ms.saturating_add(crate::MAX_CLOCK_SKEW_MS)
+        })
         .ok_or_else(|| super::invalid("invalid archive log time"))
 }

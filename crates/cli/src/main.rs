@@ -73,6 +73,20 @@ struct Cli {
     /// proxy, or through the proxy's exit where it names none. --tor turns this on.
     #[arg(long, global = true, env = "STOGAS_ONION", value_parser = BoolishValueParser::new())]
     onion: bool,
+    /// How a command reaches a gateway: `tls` ends TLS inside the attested gateway, and `e2ee`
+    /// encrypts each request to it over HTTPS, which passes a proxy that inspects TLS.
+    #[arg(
+        long,
+        global = true,
+        env = "STOGAS_SECURITY",
+        value_parser = security_parser(),
+        default_value = "tls"
+    )]
+    security: SecurityMode,
+    /// A key exchange of the security mode, when not its default. `mlkem1024-p384-frodokem-1344-x448`
+    /// adds FrodoKEM-1344 and X448 to each `e2ee` session setup.
+    #[arg(long, global = true, env = "STOGAS_KEY_EXCHANGE", value_parser = key_exchange_parser())]
+    key_exchange: Option<stogas::KeyExchange>,
     /// A JSON file of requirements of your own that every gateway's hardware report must meet,
     /// on top of what signed evidence requires: such as launch measurements, processors or a
     /// firmware minimum.
@@ -80,6 +94,35 @@ struct Cli {
     requirements: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
+}
+
+/// The options that say how a command reaches a gateway and what it requires of one.
+const GATEWAY_OPTIONS: [(&str, &str); 3] = [
+    ("security", "--security"),
+    ("key_exchange", "--key-exchange"),
+    ("requirements", "--requirements"),
+];
+
+/// A command that verifies no gateway would accept these options and check nothing with them.
+fn refuse_unused_gateway_options(matches: &clap::ArgMatches, command: &Command) -> Result<()> {
+    if !command.verifies_gateway()
+        && let Some((_, option)) = GATEWAY_OPTIONS.iter().find(|(id, _)| typed(matches, id))
+    {
+        bail!(
+            "{option} applies to the commands that verify a gateway: probe, serve, byok check, \
+             policy edit, policy set and encrypt --policy"
+        );
+    }
+    Ok(())
+}
+
+/// Whether the command line gives the option, before or after a subcommand. An environment
+/// variable sets an option for every command, so only a typed one can be out of place.
+fn typed(matches: &clap::ArgMatches, id: &str) -> bool {
+    matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine)
+        || matches
+            .subcommand()
+            .is_some_and(|(_, command)| typed(command, id))
 }
 
 /// A release build knows production alone and has no `--environment`.
@@ -171,14 +214,6 @@ enum Command {
         /// Optional HTTPS API origin; the environment's evidence roots remain fixed.
         #[arg(long)]
         upstream: Option<String>,
-        /// `tls` ends TLS inside the attested gateway; `e2ee` encrypts each request to it over
-        /// HTTPS.
-        #[arg(long, value_parser = security_parser(), default_value = "tls")]
-        security: SecurityMode,
-        /// A key exchange of the security mode, when not its default. `mlkem1024-p384-frodokem-1344-x448`
-        /// adds FrodoKEM-1344 and X448 to each `e2ee` session setup.
-        #[arg(long, value_parser = key_exchange_parser())]
-        key_exchange: Option<stogas::KeyExchange>,
         /// Total evidence, session setup and response deadline in milliseconds. By default 8000,
         /// or four times that through a proxy.
         #[arg(long)]
@@ -350,13 +385,6 @@ struct ServeArgs {
     /// Maximum reusable channels, opened lazily.
     #[arg(long, default_value_t = 4)]
     max_connections: usize,
-    /// `tls` ends TLS inside the attested gateway; `e2ee` encrypts each request to it over HTTPS.
-    #[arg(long, value_parser = security_parser(), default_value = "tls")]
-    security: SecurityMode,
-    /// A key exchange of the security mode, when not its default. `mlkem1024-p384-frodokem-1344-x448`
-    /// adds FrodoKEM-1344 and X448 to each `e2ee` session setup.
-    #[arg(long, value_parser = key_exchange_parser())]
-    key_exchange: Option<stogas::KeyExchange>,
     /// Let only this web origin call the endpoint. By default, any page with the printed URL can.
     #[arg(long)]
     browser_origin: Option<String>,
@@ -398,6 +426,17 @@ async fn main() -> Result<()> {
 }
 
 impl Command {
+    /// Whether the command verifies a gateway and sends it something, so the options that say
+    /// how to reach a gateway and what to require of it apply.
+    const fn verifies_gateway(&self) -> bool {
+        match self {
+            Self::Probe { .. } | Self::Serve(_) | Self::Byok { .. } => true,
+            Self::Policy { command } => command.checks(),
+            Self::Encrypt(args) => args.checks(),
+            _ => false,
+        }
+    }
+
     /// Whether the command connects anywhere.
     const fn connects(&self) -> bool {
         match self {
@@ -426,13 +465,18 @@ async fn choose_route(
 }
 
 async fn run() -> Result<()> {
+    let matches = <Cli as clap::CommandFactory>::command().get_matches();
     let Cli {
         tor,
         proxy,
         onion,
+        security,
+        key_exchange,
         requirements,
         command,
-    } = Cli::parse();
+    } = <Cli as clap::FromArgMatches>::from_arg_matches(&matches)
+        .unwrap_or_else(|error| error.exit());
+    refuse_unused_gateway_options(&matches, &command)?;
     let requirements = match requirements {
         Some(file) => Some(read_requirements(&file).await?),
         None => None,
@@ -440,7 +484,7 @@ async fn run() -> Result<()> {
     let route = choose_route(&command, tor.as_ref(), proxy.as_deref(), onion).await?;
     let gateway = || stogas::TransportOptions {
         requirements: requirements.clone(),
-        ..route.gateway()
+        ..route.gateway(security, key_exchange)
     };
     let network = |environment| route.network(environment);
     // The dashboard serves production accounts.
@@ -474,8 +518,6 @@ async fn run() -> Result<()> {
         Command::Probe {
             environment,
             upstream,
-            security,
-            key_exchange,
             timeout_ms,
         } => {
             run_probe(
@@ -498,19 +540,7 @@ async fn run() -> Result<()> {
             boot,
             environment,
             output,
-        } => {
-            let archive =
-                evidence_archive::download(environment, network(environment)?, &boot).await?;
-            for (name, bytes) in [
-                ("boot.json", archive.boot),
-                ("evidence.json", archive.evidence),
-            ] {
-                let path = output.join(name);
-                tokio::fs::write(&path, bytes)
-                    .await
-                    .with_context(|| format!("could not write {}", path.display()))?;
-            }
-        }
+        } => download_evidence(environment, network(environment)?, &boot, &output).await?,
         Command::Proof(args) => {
             let fetched = match &args.request_id {
                 Some(id) => Some(fetch_log_proof(&args, id, &dashboard()?).await?),
@@ -519,7 +549,28 @@ async fn run() -> Result<()> {
             let network = network(args.environment)?;
             run_proof(&args, fetched, network).await?;
         }
-        Command::Serve(args) => run_serve(args, route, requirements).await?,
+        Command::Serve(args) => {
+            run_serve(args, security, key_exchange, route, requirements).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn download_evidence(
+    environment: Environment,
+    network: Network,
+    boot: &str,
+    output: &Path,
+) -> Result<()> {
+    let archive = evidence_archive::download(environment, network, boot).await?;
+    for (name, bytes) in [
+        ("boot.json", archive.boot),
+        ("evidence.json", archive.evidence),
+    ] {
+        let path = output.join(name);
+        tokio::fs::write(&path, bytes)
+            .await
+            .with_context(|| format!("could not write {}", path.display()))?;
     }
     Ok(())
 }
@@ -592,13 +643,18 @@ async fn run_proof(args: &ProofArgs, fetched: Option<Vec<u8>>, network: Network)
 async fn run_verify(input: VerifyArgs) -> Result<()> {
     let bytes = read_bounded_input(&input.evidence, MAX_INPUT_BYTES, "evidence").await?;
     let mut verifier = stogas_core::evidence::Verifier::stogas(input.environment)?;
-    let now = input.now_unix_ms.unwrap_or_else(wall_clock_ms);
+    let now = match input.now_unix_ms {
+        Some(now) => now,
+        None => wall_clock_ms()?,
+    };
     let output = verifier.refresh(&bytes, now)?;
     print_output(&output, input.json, now)
 }
 
 async fn run_serve(
     input: ServeArgs,
+    security: SecurityMode,
+    key_exchange: Option<stogas::KeyExchange>,
     route: Route,
     requirements: Option<stogas::Requirements>,
 ) -> Result<()> {
@@ -641,8 +697,8 @@ async fn run_serve(
         stogas::ServeOptions {
             transport: stogas::TransportOptions {
                 environment: input.environment,
-                security: input.security,
-                key_exchange: input.key_exchange,
+                security,
+                key_exchange,
                 max_connections: input.max_connections,
                 base_url: input.upstream,
                 proxy: route.proxy,
@@ -778,7 +834,10 @@ async fn verified_boot(
         let archive = evidence_archive::download(input.environment, network, boot).await?;
         (archive.boot, archive.evidence)
     };
-    let now = input.now_unix_ms.unwrap_or_else(wall_clock_ms);
+    let now = match input.now_unix_ms {
+        Some(now) => now,
+        None => wall_clock_ms()?,
+    };
     Ok(verifier.verify_boot_archive(&archive, &evidence, now)?)
 }
 
@@ -1219,14 +1278,13 @@ fn print_output(output: &stogas_core::evidence::Snapshot, json: bool, now: i64) 
     Ok(())
 }
 
-fn wall_clock_ms() -> i64 {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis(),
-    )
-    .unwrap_or(i64::MAX)
+/// A clock that reads before 1970 gives no time to check a signature's validity against.
+fn wall_clock_ms() -> Result<i64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| i64::try_from(duration.as_millis()).ok())
+        .context("this computer's clock is set before 1970; set it and run the command again")
 }
 
 #[cfg(test)]
@@ -1428,12 +1486,97 @@ mod tests {
         }
     }
 
+    /// The options that say how to reach a gateway work on every command that verifies one,
+    /// before or after its name, and a command that verifies none refuses them when typed.
+    #[test]
+    fn gateway_options_apply_only_where_a_gateway_is_verified() {
+        let id = "11111111-1111-4111-8111-111111111111";
+        let parse = |arguments: &[&str]| {
+            let matches = <Cli as clap::CommandFactory>::command()
+                .try_get_matches_from(arguments)
+                .unwrap();
+            let cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap();
+            let refused = refuse_unused_gateway_options(&matches, &cli.command).is_err();
+            (cli, refused)
+        };
+        for arguments in [
+            &["stogas", "serve", "--security", "e2ee"][..],
+            &["stogas", "--security", "e2ee", "probe"],
+            &["stogas", "byok", "check", id, "--security", "e2ee"],
+            &[
+                "stogas",
+                "policy",
+                "set",
+                "organization",
+                "--security",
+                "e2ee",
+            ],
+            &[
+                "stogas",
+                "encrypt",
+                "--organization",
+                id,
+                "--key",
+                "main",
+                "--policy",
+                "policy.json",
+                "--security",
+                "e2ee",
+            ],
+        ] {
+            let (cli, refused) = parse(arguments);
+            assert!(!refused, "{arguments:?}");
+            assert_eq!(cli.security, SecurityMode::E2ee, "{arguments:?}");
+        }
+        let (cli, refused) = parse(&[
+            "stogas",
+            "byok",
+            "check",
+            id,
+            "--security",
+            "e2ee",
+            "--key-exchange",
+            "mlkem1024-p384-frodokem-1344-x448",
+        ]);
+        assert!(!refused && cli.key_exchange.is_some());
+        for arguments in [
+            &[
+                "stogas",
+                "verify",
+                "latest.json",
+                "--requirements",
+                "mine.json",
+            ][..],
+            &[
+                "stogas",
+                "--requirements",
+                "mine.json",
+                "proof",
+                "--response",
+                "r.json",
+            ],
+            &["stogas", "login", "--security", "e2ee"],
+            &[
+                "stogas",
+                "policy",
+                "get",
+                "organization",
+                "--security",
+                "tls",
+            ],
+            &["stogas", "logout", "--key-exchange", "secp384r1mlkem1024"],
+        ] {
+            assert!(parse(arguments).1, "{arguments:?}");
+        }
+        assert!(!parse(&["stogas", "verify", "latest.json"]).1);
+    }
+
     #[test]
     fn serve_uses_explicit_environment_and_transport_profile() {
         let cli = Cli::try_parse_from(["stogas", "serve"]).unwrap();
+        assert_eq!(cli.security, SecurityMode::Tls);
         let Command::Serve(ServeArgs {
             environment,
-            security,
             max_connections,
             upstream,
             ..
@@ -1442,7 +1585,6 @@ mod tests {
             panic!("wrong command")
         };
         assert_eq!(environment, stogas::Environment::Production);
-        assert_eq!(security, SecurityMode::Tls);
         assert_eq!(max_connections, 4);
         assert!(upstream.is_none());
         assert!(Cli::try_parse_from(["stogas", "serve", "--security", "both"]).is_err());

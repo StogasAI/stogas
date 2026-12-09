@@ -223,6 +223,18 @@ impl Network {
         }
     }
 
+    /// Whether this route reaches the environment at an onion address that no verified evidence
+    /// has named yet, so requests to its evidence hosts still leave through the proxy's exit.
+    #[must_use]
+    pub fn awaits_onion_address(&self) -> bool {
+        match &*self.0 {
+            Route::Proxied {
+                onion: Some(onion), ..
+            } => *onion.address.read().unwrap_or_else(PoisonError::into_inner) == Address::Unknown,
+            _ => false,
+        }
+    }
+
     /// The time a setup step may take: longer through a proxy, where every round trip crosses
     /// several Tor relays.
     #[must_use]

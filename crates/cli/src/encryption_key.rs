@@ -162,13 +162,16 @@ pub async fn encrypt(
     };
     let policy = customer_encryption::read_policy(path)?;
     let parts = customer_encryption::policy_parts(&policy, &args.path)?;
-    policy_check::check(
+    let gateway = policy_check::Verified(crate::route::VerifiedGateway::new(gateway));
+    let checked = policy_check::check(
         &account::signed_in(network).await?,
-        &policy_check::Verified(gateway),
+        &gateway,
         &args.organization,
         &customer_encryption::policy_check_source(&policy, &parts),
     )
-    .await?;
+    .await;
+    gateway.0.close().await;
+    checked?;
     let sealed = customer_encryption::seal_policy(&key, &args.organization, policy, &parts, &[])?;
     customer_encryption::write_policy(args.output.as_deref(), &sealed)
 }
