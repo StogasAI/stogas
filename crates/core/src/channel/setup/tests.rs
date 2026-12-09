@@ -134,7 +134,7 @@ fn incompatible_setup_is_rejected_even_with_genuine_hardware_evidence() {
             .decode(fixture["e2ee"]["hello"].as_str().unwrap())
             .unwrap(),
         environment: Environment::Staging,
-        frodo: None,
+        second: None,
         exchange: KeyExchange::MlKem1024P384,
     };
     let response = URL_SAFE_NO_PAD
