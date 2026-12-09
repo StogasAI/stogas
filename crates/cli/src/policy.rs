@@ -11,7 +11,7 @@ use crate::{
     policy_check::{self, CheckGateway, GrantApi},
     topup::{parse_organization, uuid},
 };
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -95,6 +95,17 @@ pub enum Command {
     Get(Target),
     /// Save a policy from a file or from what is piped in, without an editor or a question.
     Set(SetArgs),
+    /// Print the SHA-512 that names a policy's content, from a file or from what is piped in.
+    /// Request records name each policy by this value, and `Stogas-Accept-Policies` takes it.
+    /// The command needs no account and sends nothing.
+    Hash(HashArgs),
+}
+
+#[derive(clap::Args)]
+pub struct HashArgs {
+    /// The file with the policy. Without it, the CLI reads what is piped in.
+    #[arg(long)]
+    file: Option<PathBuf>,
 }
 
 fn parse_id(value: &str) -> Result<String, String> {
@@ -105,6 +116,10 @@ pub async fn run(command: Command, network: &Network, gateway: TransportOptions)
     let (target, set) = match &command {
         Command::Edit(target) | Command::Get(target) => (target, None),
         Command::Set(args) => (&args.target, Some(args)),
+        Command::Hash(args) => {
+            out!("{}", content_sha512(&read_input(args.file.as_deref())?)?)?;
+            return Ok(());
+        }
     };
     let Target {
         scope,
@@ -157,7 +172,31 @@ pub async fn run(command: Command, network: &Network, gateway: TransportOptions)
         (Command::Get(_), None) => get(&remote, scope).await,
         (Command::Set(args), Some(api)) => report_set(api, scope, args, input).await,
         (Command::Set(args), None) => report_set(&remote, scope, args, input).await,
+        (Command::Hash(_), _) => unreachable!("a hash needs no account"),
     }
+}
+
+/// The SHA-512 of a policy's RFC 8785 form, which is how a request record and the gateway name
+/// its content. The schema link is no setting, and a document without settings is the empty
+/// policy.
+fn content_sha512(document: &Value) -> Result<String> {
+    use sha2::{Digest as _, Sha512};
+    let policy = match settings(document) {
+        Value::Null => json!({}),
+        policy => policy,
+    };
+    ensure!(
+        policy.is_object(),
+        "a policy is a JSON object, or null for no policy"
+    );
+    let (_, marked) = customer_encryption::marked_parts(policy.clone())?;
+    ensure!(
+        marked.is_empty(),
+        "this policy marks values to encrypt, and each save encrypts them differently; hash what `stogas policy get` prints without a key"
+    );
+    let canonical =
+        serde_json_canonicalizer::to_string(&policy).context("the policy has no canonical form")?;
+    Ok(hex::encode(Sha512::digest(canonical.as_bytes())))
 }
 
 /// The policy to save, from its file or from what is piped in.
@@ -968,6 +1007,35 @@ pub mod tests {
     use super::*;
     use crate::policy_check::tests::{Api, ORGANIZATION, gateway};
     use std::{collections::VecDeque, sync::Mutex};
+
+    // Records, the gateway and the dashboard name a policy by this value, so the file's
+    // formatting, key order and schema link must not change it.
+    #[test]
+    fn a_policy_hash_names_its_settings_alone() {
+        const EMPTY: &str = "27c74670adb75075fad058d5ceaf7b20c4e7786c83bae8a32f626f9782af34c9a33c2046ef60fd2a7878d378e29fec851806bbd9a67878f3a9f1cda4830763fd";
+        for empty in [json!({}), json!({ "$schema": SCHEMA }), Value::Null] {
+            assert_eq!(content_sha512(&empty).unwrap(), EMPTY);
+        }
+        let policy =
+            json!({ "limits": { "rpm": 5 }, "access": { "countries": { "allow": ["US"] } } });
+        let reordered: Value = serde_json::from_str(
+            &format!("{{\n \"$schema\": \"{SCHEMA}\", \"access\": {{\"countries\": {{\"allow\": [\"US\"]}}}},\n \"limits\": {{\"rpm\": 5}}}}"),
+        )
+        .unwrap();
+        let expected = {
+            use sha2::{Digest as _, Sha512};
+            hex::encode(Sha512::digest(
+                br#"{"access":{"countries":{"allow":["US"]}},"limits":{"rpm":5}}"#,
+            ))
+        };
+        assert_eq!(content_sha512(&policy).unwrap(), expected);
+        assert_eq!(content_sha512(&reordered).unwrap(), expected);
+        assert_ne!(
+            content_sha512(&json!({ "limits": { "rpm": 6 } })).unwrap(),
+            content_sha512(&json!({ "limits": { "rpm": 5 } })).unwrap()
+        );
+        assert!(content_sha512(&json!([1])).is_err());
+    }
 
     #[test]
     fn shows_the_schema_link_and_saves_only_the_settings() {
