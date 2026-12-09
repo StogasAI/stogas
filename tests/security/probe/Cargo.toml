@@ -13,8 +13,8 @@ stogas-core = { path = "../../../crates/core", default-features = false }
 aes-gcm = "0.11.1"
 hkdf = "0.13.0"
 sha2 = "0.11.0"
-libcrux-ml-kem = { version = "0.0.11", default-features = false, features = ["mlkem1024"] }
-libcrux-sha3 = { version = "0.0.11", default-features = false }
+libcrux-ml-kem = { version = "0.0.13", default-features = false, features = ["mlkem1024"] }
+libcrux-sha3 = { version = "0.0.13", default-features = false }
 hpke = { version = "0.14.1", default-features = false, features = ["alloc", "getrandom", "aes", "nistp"] }
 hybrid-array = { version = "0.4.15", features = ["extra-sizes"] }
 subtle = { version = "2.6.1", default-features = false }
@@ -26,6 +26,10 @@ getrandom = { version = "0.4.3", features = ["sys_rng"] }
 
 [build-dependencies]
 cc = "1"
+
+# The core source files that the probe includes use these.
+[package.metadata.cargo-machete]
+ignored = ["hybrid-array", "libcrux-sha3", "subtle", "zeroize"]
 
 [profile.release]
 lto = "thin"

@@ -498,15 +498,16 @@ async fn tls_prefers_the_hybrid_key_exchange_and_accepts_classical_servers() {
             rustls::DEFAULT_VERSIONS,
             rustls::NamedGroup::X25519MLKEM768,
         ),
+        // A rustls server takes the first group of its own order that the client offers.
         (
             classical(),
             rustls::DEFAULT_VERSIONS,
-            rustls::NamedGroup::X25519,
+            rustls::NamedGroup::secp384r1,
         ),
         (
             default(),
             &[&rustls::version::TLS12][..],
-            rustls::NamedGroup::X25519,
+            rustls::NamedGroup::secp384r1,
         ),
     ] {
         let mut server = tls_server_with("localhost", &[b"h2"], provider, versions).await;

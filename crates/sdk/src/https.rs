@@ -75,9 +75,9 @@ pub enum Error {
     Decode(io::Error),
 }
 
-/// [`HttpsClient::public`]'s TLS, checking servers against `roots`. rustls's
-/// `prefer-post-quantum` feature puts X25519MLKEM768 first and also sends an X25519 share, so a
-/// classical server needs no extra round trip.
+/// [`HttpsClient::public`]'s TLS, checking servers against `roots`. rustls offers X25519MLKEM768
+/// first and also sends an X25519 share, so a classical server that takes X25519 needs no extra
+/// round trip.
 fn tls(roots: rustls::RootCertStore) -> Result<rustls::ClientConfig, rustls::Error> {
     let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
@@ -237,7 +237,7 @@ impl Response {
         };
         let mut decoder = match encoding.as_deref() {
             None | Some("identity") => Decoder::Identity(output),
-            Some("gzip") => Decoder::Gzip(flate2::write::GzDecoder::new(output)),
+            Some("gzip") => Decoder::Gzip(Box::new(flate2::write::GzDecoder::new(output))),
             Some("br") => Decoder::Brotli(Box::new(brotli_decompressor::DecompressorWriter::new(
                 output, 4096,
             ))),
@@ -272,7 +272,7 @@ impl io::Write for Limited {
 
 enum Decoder {
     Identity(Limited),
-    Gzip(flate2::write::GzDecoder<Limited>),
+    Gzip(Box<flate2::write::GzDecoder<Limited>>),
     Brotli(Box<brotli_decompressor::DecompressorWriter<Limited>>),
 }
 impl Decoder {
