@@ -325,6 +325,10 @@ struct ProofArgs {
     /// Leave this side out of the shared proof. Its commitment then reveals nothing about it.
     #[arg(long, value_enum, requires = "share")]
     hide: Vec<ProofSide>,
+    /// The proof of the request's record, as --request-id with --share saves it. The command
+    /// checks it after the receipt, and requires that it is the record of the receipt's request.
+    #[arg(long, value_name = "FILE", conflicts_with = "request_id")]
+    record: Option<PathBuf>,
     /// A policy file that the record must name among the policies that applied, once for each
     /// file. A record names a policy by a hash of its content, so the check fails unless a policy
     /// of the request had exactly the file's settings. `stogas policy get` prints a saved policy.
@@ -632,12 +636,47 @@ async fn run_proof(args: &ProofArgs, fetched: Option<Vec<u8>>, network: Network)
     if !args.policy.is_empty() {
         bail!("--policy checks a request record: give --request-id, or a record's proof");
     }
-    let proof = verify_proof_files(args, &verifier, network).await?;
+    let proof = verify_proof_files(args, &verifier, network.clone()).await?;
+    let record = match &args.record {
+        Some(path) => {
+            Some(verify_receipt_record(args, path, &proof.verified, &verifier, network).await?)
+        }
+        None => None,
+    };
     let shared = match &args.share {
         Some(directory) => Some(share_proof(&proof, args, directory).await?),
         None => None,
     };
-    print_proof_output(&proof.verified, shared.as_deref(), args.json)
+    print_proof_output(
+        &proof.verified,
+        record.as_ref(),
+        shared.as_deref(),
+        args.json,
+    )
+}
+
+/// Verifies the record's proof in `path`, and requires that it is the record of the receipt's
+/// request: one boot signed both, and the record holds the receipt's commitments, which are
+/// salted and so belong to one request.
+async fn verify_receipt_record(
+    input: &ProofArgs,
+    path: &Path,
+    receipt: &VerifiedReceipt,
+    verifier: &Verifier,
+    network: Network,
+) -> Result<log_batch::VerifiedRow> {
+    let bytes = read_bounded_file(path, log_batch::MAX_PROOF_BYTES, "record's proof").await?;
+    let proof = log_batch::Proof::parse(&bytes).context("the record's proof is malformed")?;
+    let row = verify_log_proof(input, &proof, verifier, network)
+        .await?
+        .row;
+    let holds_receipt = row.receipt_commitments.as_ref().is_some_and(|held| {
+        held.request == receipt.request_commitment && held.response == receipt.response_commitment
+    });
+    if row.boot_sha256 != receipt.boot_sha256 || !holds_receipt {
+        bail!("the record is of another request than the receipt");
+    }
+    Ok(row)
 }
 
 async fn run_verify(input: VerifyArgs) -> Result<()> {
@@ -905,8 +944,14 @@ async fn read_log_proof(input: &ProofArgs) -> Result<Option<log_batch::Proof>> {
     if !serde_json::from_slice(&bytes).is_ok_and(|value| log_batch::Proof::is_proof(&value)) {
         return Ok(None);
     }
-    if input.request.is_some() || input.response.is_some() || input.share.is_some() {
-        bail!("a record's proof stands alone: leave out --request, --response and --share");
+    if input.request.is_some()
+        || input.response.is_some()
+        || input.share.is_some()
+        || input.record.is_some()
+    {
+        bail!(
+            "a record's proof stands alone: leave out --request, --response, --share and --record"
+        );
     }
     Ok(Some(
         log_batch::Proof::parse(&bytes).context("the record's proof is malformed")?,
@@ -1190,9 +1235,30 @@ fn shell_word(path: &Path) -> String {
     }
 }
 
-fn print_proof_output(output: &VerifiedReceipt, shared: Option<&str>, json: bool) -> Result<()> {
+fn print_proof_output(
+    output: &VerifiedReceipt,
+    record: Option<&log_batch::VerifiedRow>,
+    shared: Option<&str>,
+    json: bool,
+) -> Result<()> {
+    /// The receipt's fields as without a record, then the record.
+    #[derive(serde::Serialize)]
+    struct WithRecord<'a> {
+        #[serde(flatten)]
+        receipt: &'a VerifiedReceipt,
+        record: &'a log_batch::VerifiedRow,
+    }
     if json {
-        out!("{}", serde_json::to_string(&output)?)?;
+        match record {
+            Some(record) => out!(
+                "{}",
+                serde_json::to_string(&WithRecord {
+                    receipt: output,
+                    record
+                })?
+            )?,
+            None => out!("{}", serde_json::to_string(&output)?)?,
+        }
         return Ok(());
     }
     let side = |verified: bool, name: &str| {
@@ -1206,6 +1272,14 @@ fn print_proof_output(output: &VerifiedReceipt, shared: Option<&str>, json: bool
     out!("{}", side(output.request_verified, "request"))?;
     out!("{}", side(output.response_verified, "response"))?;
     out!("  metadata: matches the receipt")?;
+    if let Some(row) = record {
+        out!(
+            "  record: holds this receipt, at leaf index {} in batch {} of {} records",
+            row.index,
+            row.sequence,
+            row.leaf_count
+        )?;
+    }
     if let Some(command) = shared {
         out!("Shared proof written. Anyone can check it with:")?;
         out!("  {command}")?;

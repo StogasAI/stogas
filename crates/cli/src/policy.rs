@@ -26,10 +26,9 @@ use std::{
 use stogas::{TransportOptions, network::Network};
 
 /// What can hold a policy, as the dashboard API names it.
-const SCOPES: [&str; 7] = [
+const SCOPES: [&str; 6] = [
     "organization",
     "folder",
-    "grant",
     "role",
     "member",
     "credential",

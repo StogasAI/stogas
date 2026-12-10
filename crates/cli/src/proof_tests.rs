@@ -73,6 +73,7 @@ impl Files {
             response: Some(directory.join("response")),
             share: None,
             hide: Vec::new(),
+            record: None,
             policy: Vec::new(),
             evidence: Some(directory.join("evidence")),
             boot: Some(directory.join("boot")),
@@ -405,9 +406,43 @@ async fn check_fetched(files: &Files, verifier: &Verifier, request_id: &str) {
     assert!(error.contains("does not match its signed batch"), "{error}");
 }
 
-#[tokio::test]
-async fn a_log_rows_proof_verifies_under_its_boot_and_stands_alone() {
-    let mut files = Files::new();
+/// Signs `rows` as batch 4 of the hardware sample's boot, and returns what makes the proof of a
+/// row at index 1.
+fn batch_proof(files: &Files, node: &str, rows: &[Value]) -> impl Fn(&Value) -> Value + use<> {
+    let leaves = rows
+        .iter()
+        .map(|row| log_batch::leaf(row).unwrap())
+        .collect::<Vec<_>>();
+    let mut batch = log_batch::Batch {
+        schema: log_batch::SCHEMA.into(),
+        node_id: node.into(),
+        boot_sha256: files.boot_hash.clone(),
+        sequence: 4,
+        opened_at: "2026-11-03T08:35:00.000Z".into(),
+        sealed_at: "2026-11-03T08:36:00.004Z".into(),
+        leaf_count: u32::try_from(rows.len()).unwrap(),
+        root: hex::encode(log_batch::root(&leaves)),
+        signature: String::new(),
+    };
+    // The public deterministic key of the diagnostic boot that produced the hardware sample.
+    batch.signature = URL_SAFE_NO_PAD.encode(
+        SigningKey::from_secrets(&[42; 32], &[42; 48])
+            .unwrap()
+            .sign(&batch.message().unwrap())
+            .unwrap(),
+    );
+    move |row| {
+        json!({
+            "schema": log_batch::PROOF_SCHEMA,
+            "row": row,
+            "batch": batch,
+            "path": log_batch::path(&leaves, 1).iter().map(hex::encode).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// The verifier of the hardware sample's root, and the node that its boot names.
+fn sample_boot(files: &Files) -> (Verifier, String) {
     let verifier = Verifier::new(
         stogas::Environment::Staging,
         serde_json::from_value(files.fixture["root"].clone()).unwrap(),
@@ -421,6 +456,81 @@ async fn a_log_rows_proof_verifies_under_its_boot_and_stands_alone() {
         )
         .unwrap();
     let node = boot.hardware().node_id().to_owned();
+    (verifier, node)
+}
+
+/// A saved response and the proof of its request's record check together: the record must hold
+/// the commitments of the receipt in the response.
+#[tokio::test]
+async fn a_receipt_and_its_record_check_together() {
+    let files = Files::new();
+    let (verifier, node) = sample_boot(&files);
+    let response = json!({"choices": []});
+    let bag = files.bag(&response);
+    let mut with_receipt = response.clone();
+    with_receipt["stogas"] = bag.clone();
+    files.write_response(with_receipt.to_string());
+    let receipt = files.verify().await.unwrap().verified;
+
+    let row = |index: usize, commitments: Value| {
+        json!({
+            "request_id": format!("01a1a1a1-0000-7000-8000-00000000000{index}"),
+            "node_id": node,
+            "log_batch": {"sequence": 4, "index": index},
+            "receipt_commitments": commitments,
+        })
+    };
+    let other = json!({"request": "aa".repeat(32), "response": "bb".repeat(32)});
+    let held = json!({
+        "request": bag["receipt"]["request_commitment"],
+        "response": bag["receipt"]["response_commitment"],
+    });
+    let check = async |rows: Vec<Value>| {
+        let path = files.path("record.json");
+        std::fs::write(
+            &path,
+            batch_proof(&files, &node, &rows)(&rows[1]).to_string(),
+        )
+        .unwrap();
+        verify_receipt_record(&files.input, &path, &receipt, &verifier, Network::direct()).await
+    };
+    let found = check(vec![
+        row(0, other.clone()),
+        row(1, held),
+        row(2, other.clone()),
+    ])
+    .await
+    .unwrap();
+    assert_eq!((found.sequence, found.index), (4, 1));
+
+    // A verified record of another request, or of a request without a receipt, is refused.
+    for commitments in [other.clone(), Value::Null] {
+        let error = check(vec![
+            row(0, other.clone()),
+            row(1, commitments),
+            row(2, other.clone()),
+        ])
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("another request"), "{error}");
+    }
+
+    // A record's proof that stands alone takes no --record.
+    let mut alone = Files::args(&files.directory, files.input.now_unix_ms);
+    (alone.proof, alone.record) = (
+        Some(files.path("record.json")),
+        Some(files.path("record.json")),
+    );
+    (alone.request, alone.response) = (None, None);
+    let error = read_log_proof(&alone).await.unwrap_err().to_string();
+    assert!(error.contains("stands alone"), "{error}");
+}
+
+#[tokio::test]
+async fn a_log_rows_proof_verifies_under_its_boot_and_stands_alone() {
+    let mut files = Files::new();
+    let (verifier, node) = sample_boot(&files);
     let rows: Vec<Value> = (0..3)
         .map(|index| {
             json!({
@@ -432,36 +542,7 @@ async fn a_log_rows_proof_verifies_under_its_boot_and_stands_alone() {
             })
         })
         .collect();
-    let leaves = rows
-        .iter()
-        .map(|row| log_batch::leaf(row).unwrap())
-        .collect::<Vec<_>>();
-    let mut batch = log_batch::Batch {
-        schema: log_batch::SCHEMA.into(),
-        node_id: node,
-        boot_sha256: files.boot_hash.clone(),
-        sequence: 4,
-        opened_at: "2026-11-03T08:35:00.000Z".into(),
-        sealed_at: "2026-11-03T08:36:00.004Z".into(),
-        leaf_count: 3,
-        root: hex::encode(log_batch::root(&leaves)),
-        signature: String::new(),
-    };
-    // The public deterministic key of the diagnostic boot that produced the hardware sample.
-    batch.signature = URL_SAFE_NO_PAD.encode(
-        SigningKey::from_secrets(&[42; 32], &[42; 48])
-            .unwrap()
-            .sign(&batch.message().unwrap())
-            .unwrap(),
-    );
-    let proof = |row: &Value| {
-        json!({
-            "schema": log_batch::PROOF_SCHEMA,
-            "row": row,
-            "batch": batch,
-            "path": log_batch::path(&leaves, 1).iter().map(hex::encode).collect::<Vec<_>>(),
-        })
-    };
+    let proof = batch_proof(&files, &node, &rows);
     // Whitespace and key order are not content.
     std::fs::write(
         files.path("log-proof.json"),
