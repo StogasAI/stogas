@@ -176,7 +176,7 @@ enum Command {
     },
     /// Sign this machine out and delete its access token.
     Logout,
-    /// Print an access token for a service key that trusts this workload's platform token.
+    /// Print an access token for an API key that trusts this workload's platform token.
     Token(workload::Args),
     /// Send a request to the dashboard API and print the response.
     Api(api::Args),
@@ -406,7 +406,7 @@ struct ServeArgs {
     /// Repeat it for more keys.
     #[arg(long, value_name = "LABEL=FILE", value_parser = encryption_key::parse_label_file)]
     encryption_key_file: Vec<(String, PathBuf)>,
-    /// With --service-key, send a workload's access token with every request in place of the
+    /// With --api-key-id, send a workload's access token with every request in place of the
     /// client's API key, and renew it before it expires.
     #[command(flatten)]
     workload: workload::Options,

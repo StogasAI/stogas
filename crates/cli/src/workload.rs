@@ -1,5 +1,5 @@
 //! Workload identity: a workload, such as a CI job or a Kubernetes pod, exchanges its platform's
-//! `OpenID` Connect token for an access token that uses a service key (RFC 8693), so it stores no
+//! `OpenID` Connect token for an access token that uses an API key (RFC 8693), so it stores no
 //! secret. `stogas token` prints the access token, and `stogas serve` sends it with every request
 //! and renews it.
 
@@ -41,20 +41,20 @@ const EARLY_RENEWAL: Duration = Duration::from_secs(10);
 
 #[derive(clap::Args, Clone, Debug)]
 pub struct Options {
-    /// The ID of the service key that trusts this workload.
-    #[arg(long, env = "STOGAS_SERVICE_KEY", value_name = "KEY_ID")]
-    pub service_key: Option<String>,
+    /// The ID of the API key that trusts this workload.
+    #[arg(long, env = "STOGAS_API_KEY_ID", value_name = "KEY_ID")]
+    pub api_key_id: Option<String>,
     /// A file with the platform's token, read again for every exchange because platforms replace
     /// it. In GitHub Actions the CLI requests the job's token itself without one.
     #[arg(
         long,
         env = "STOGAS_IDENTITY_TOKEN_FILE",
         value_name = "FILE",
-        requires = "service_key"
+        requires = "api_key_id"
     )]
     pub identity_token_file: Option<PathBuf>,
     /// The audience of the token that the CLI requests in GitHub Actions.
-    #[arg(long, default_value = "stogas", requires = "service_key")]
+    #[arg(long, default_value = "stogas", requires = "api_key_id")]
     pub audience: String,
 }
 
@@ -67,7 +67,7 @@ pub struct Args {
     json: bool,
 }
 
-/// A workload's way to get access tokens for one service key.
+/// A workload's way to get access tokens for one API key.
 pub struct Workload {
     key: String,
     file: Option<PathBuf>,
@@ -76,10 +76,10 @@ pub struct Workload {
 }
 
 impl Workload {
-    /// `None` when the options name no service key.
+    /// `None` when the options name no API key.
     pub fn new(options: Options, network: Network) -> Option<Self> {
         Some(Self {
-            key: options.service_key?,
+            key: options.api_key_id?,
             file: options.identity_token_file,
             audience: options.audience,
             network,
@@ -261,7 +261,7 @@ impl Renewing {
 /// as their API key.
 pub async fn run(args: Args, network: Network) -> Result<()> {
     let Some(workload) = Workload::new(args.options, network) else {
-        bail!("name the service key with --service-key or STOGAS_SERVICE_KEY");
+        bail!("name the API key with --api-key-id or STOGAS_API_KEY_ID");
     };
     let issued = workload.exchange().await?;
     if args.json {
@@ -306,7 +306,7 @@ mod tests {
     async fn keeps_a_token_until_two_minutes_before_it_expires() {
         let workload = Workload::new(
             Options {
-                service_key: Some("key".into()),
+                api_key_id: Some("key".into()),
                 // A file that does not exist, so that every exchange fails before the network.
                 identity_token_file: Some("/nonexistent/stogas-identity-token".into()),
                 audience: "stogas".into(),
