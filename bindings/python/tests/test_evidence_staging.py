@@ -56,7 +56,7 @@ class StagingEvidenceTests(unittest.TestCase):
             verified.verify_receipt(b"{}", bytes(64), bytes(64))
         vector = json.loads(
             (
-                Path(__file__).resolve().parents[3] / "tests/fixtures/content-receipt-v2.json"
+                Path(__file__).resolve().parents[3] / "tests/fixtures/content-receipt-v1.json"
             ).read_bytes()
         )
         metadata = {**vector["metadata"], "receipt": vector["receipt"], "salts": vector["salts"]}

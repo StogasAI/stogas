@@ -187,7 +187,7 @@ impl Dashboard {
         headers.insert("stogas-version", HeaderValue::from_static(API_VERSION));
         for name in extra.keys() {
             if PROTECTED_HEADERS.contains(name) {
-                bail!("the CLI sets the {name} header itself");
+                bail!("the {name} header cannot be changed");
             }
             headers.remove(name);
         }
@@ -354,7 +354,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 error.to_string(),
-                format!("the CLI sets the {name} header itself")
+                format!("the {name} header cannot be changed")
             );
         }
     }

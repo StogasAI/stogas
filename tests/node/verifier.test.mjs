@@ -46,7 +46,7 @@ assert.throws(() => new StogasTransport({ maxConnections: 0 }), /positive safe i
 
 // A saved request and response hash as their receipt signs them, whatever their formatting.
 const sample = JSON.parse(
-	readFileSync(new URL('../fixtures/content-receipt-v2.json', import.meta.url), 'utf8')
+	readFileSync(new URL('../fixtures/content-receipt-v1.json', import.meta.url), 'utf8')
 );
 const bytes = (text) => new TextEncoder().encode(text);
 const hex = (digest) => Buffer.from(digest).toString('hex');

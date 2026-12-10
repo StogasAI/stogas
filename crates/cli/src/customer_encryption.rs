@@ -687,7 +687,7 @@ pub fn read_credential(provider: &str, input: Option<&Path>) -> Result<Zeroizing
         "anthropic" => "Anthropic",
         "chutes" => "Chutes",
         "openai" => "OpenAI",
-        _ => bail!("name the file to encrypt with --input, or pipe it in"),
+        _ => bail!("pass the file to encrypt with --input, or pipe it in"),
     };
     let typed = Zeroizing::new(rpassword::prompt_password(format!(
         "The {name} API key (hidden): "

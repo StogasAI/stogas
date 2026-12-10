@@ -92,10 +92,10 @@ test('cancel and unread abort release the retained receipt context and underlyin
 	}
 });
 
-test('a Stogas-Metadata value other than v2 is refused before the request is sent', () => {
+test('a Stogas-Metadata value other than v1 is refused before the request is sent', () => {
 	assert.equal(wantsReceipt(new Headers()), false);
-	assert.equal(wantsReceipt(new Headers({ 'Stogas-Metadata': 'v2' })), true);
-	for (const value of ['v1', 'V2', 'v2, v2', ''])
+	assert.equal(wantsReceipt(new Headers({ 'Stogas-Metadata': 'v1' })), true);
+	for (const value of ['v2', 'V1', 'v1, v1', ''])
 		assert.throws(() => wantsReceipt(new Headers({ 'Stogas-Metadata': value })), {
 			submission: 'not_sent'
 		});

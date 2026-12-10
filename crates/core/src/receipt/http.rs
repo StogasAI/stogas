@@ -2,7 +2,6 @@
 use super::events::StreamContent;
 use crate::Error;
 const MAX_PROOF_BYTES: usize = super::MAX_METADATA_BYTES;
-const SSE_RECEIPT_PREFIX: &[u8] = b": stogas ";
 const SSE_CHAT_TERMINAL_PREFIX: &[u8] = b"data: [DONE]";
 const SSE_RESPONSES_TERMINAL_PREFIX: &[u8] = b"event: response.completed\n";
 const SSE_RESPONSES_INCOMPLETE_TERMINAL_PREFIX: &[u8] = b"event: response.incomplete\n";
@@ -12,9 +11,9 @@ const SSE_KEEPALIVE: &[u8] = b": STOGAS PROCESSING\n\n";
 /// SSE receipt filter used by managed transports.
 ///
 /// The filter forwards ordinary events immediately, reads each complete event into the response
-/// that the receipt signs, and withholds the terminal event delimiter until the signature has
-/// verified. It accepts only the terminal events of Chat Completions, Responses and Messages
-/// streams.
+/// that the receipt signs and takes the `stogas` bag from the event that carries it, and
+/// withholds the terminal event delimiter until the signature has verified. It accepts only
+/// the terminal events of Chat Completions, Responses and Messages streams.
 pub struct SseBody {
     /// The response the events carry, which a transport without receipts does not read.
     content: Option<StreamContent>,
@@ -27,11 +26,8 @@ pub struct SseBody {
     /// searched once rather than again with each piece.
     searched: usize,
     state: SseState,
-    proof_bytes: Option<Vec<u8>>,
-    receipt_frame: Option<Vec<u8>>,
     failed: bool,
     received: usize,
-    receipt_required: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -39,7 +35,6 @@ enum SseState {
     Boundary,
     Regular,
     Keepalive,
-    Receipt,
     ChatTerminal,
     /// A named terminal event, which ends a Responses or Messages stream.
     EventTerminal,
@@ -62,18 +57,14 @@ impl SseBody {
             taken: 0,
             searched: 0,
             state: SseState::Boundary,
-            proof_bytes: None,
-            receipt_frame: None,
             failed: false,
             received: 0,
-            receipt_required: true,
         }
     }
 
     pub fn transport() -> Self {
         Self {
             content: None,
-            receipt_required: false,
             ..Self::new()
         }
     }
@@ -82,7 +73,8 @@ impl SseBody {
     ///
     /// # Errors
     ///
-    /// Returns an error for a malformed, duplicated, misplaced, or post-terminal receipt frame.
+    /// Returns an error for malformed framing, a duplicated or misplaced receipt, a terminal
+    /// event without one, and bytes after the terminal event.
     pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
         if self.failed
             || chunk.len() > (64 * 1024 * 1024 + MAX_PROOF_BYTES + 64 * 1024) - self.received
@@ -120,10 +112,9 @@ impl SseBody {
         let mut output = Vec::new();
         loop {
             let action = match self.state {
-                SseState::Boundary => self.push_boundary(&mut output)?,
+                SseState::Boundary => self.push_boundary(),
                 SseState::Regular => self.push_regular(&mut output)?,
                 SseState::Keepalive => self.push_keepalive(&mut output),
-                SseState::Receipt => self.push_receipt()?,
                 SseState::ChatTerminal => self.push_chat_terminal(&mut output)?,
                 SseState::EventTerminal => self.push_event_terminal(&mut output)?,
                 SseState::AfterTerminal => self.push_after_terminal()?,
@@ -145,12 +136,15 @@ impl SseBody {
     /// releasing the final delimiter. Transport EOF is mandatory before calling this method.
     pub fn finish(self) -> Result<(Vec<u8>, serde_json::Value), Error> {
         self.require_complete()?;
-        let proof = self
-            .proof_bytes
-            .ok_or_else(|| stream_error("stream has no receipt"))?;
-        let response = self
+        let mut content = self
             .content
-            .ok_or_else(|| stream_error("stream has no receipt"))?
+            .ok_or_else(|| stream_error("stream has no receipt"))?;
+        let proof = content
+            .receipt()
+            .and_then(|receipt| serde_json::to_vec(&receipt).ok())
+            .filter(|proof| proof.len() <= MAX_PROOF_BYTES)
+            .ok_or_else(|| stream_error("stream has no receipt within its size limit"))?;
+        let response = content
             .finish()
             .map_err(|_| stream_error("stream events do not carry a response"))?;
         Ok((proof, response))
@@ -170,9 +164,9 @@ impl SseBody {
     /// `false` between events, where the gateway ends a stream after an error event.
     ///
     /// # Errors
-    /// The stream ended inside an event, or after a receipt without its terminal event.
+    /// The stream ended inside an event.
     pub fn ended(&self) -> Result<bool, Error> {
-        let between_events = self.state == SseState::Boundary && self.proof_bytes.is_none();
+        let between_events = self.state == SseState::Boundary;
         if self.failed || !self.pending().is_empty() || !(between_events || self.terminal()) {
             return Err(stream_error("stream ended inside an event"));
         }
@@ -183,48 +177,15 @@ impl SseBody {
         self.state == SseState::AfterTerminal
     }
 
-    fn begin_terminal(&mut self, output: &mut Vec<Vec<u8>>, state: SseState) -> Result<(), Error> {
-        if let Some(receipt) = self.receipt_frame.take() {
-            output.push(receipt);
-        } else if self.receipt_required {
-            return Err(stream_error("terminal event arrived before the receipt"));
-        }
-        self.state = state;
-        Ok(())
-    }
-
-    fn push_boundary(&mut self, output: &mut Vec<Vec<u8>>) -> Result<PushAction, Error> {
-        if self.pending().is_empty() {
-            return Ok(PushAction::Stop);
-        }
-        match classify_sse_boundary(self.pending()) {
-            BoundaryKind::NeedMore => return Ok(PushAction::Stop),
-            BoundaryKind::Receipt => {
-                if self.proof_bytes.is_some() {
-                    return Err(stream_error("stream contains more than one receipt"));
-                }
-                self.state = SseState::Receipt;
-            }
-            BoundaryKind::ChatTerminal => {
-                self.begin_terminal(output, SseState::ChatTerminal)?;
-            }
-            BoundaryKind::EventTerminal => {
-                self.begin_terminal(output, SseState::EventTerminal)?;
-            }
-            kind @ (BoundaryKind::Regular | BoundaryKind::Keepalive) => {
-                if self.proof_bytes.is_some() {
-                    return Err(stream_error(
-                        "the receipt is not immediately before the terminal event",
-                    ));
-                }
-                self.state = if kind == BoundaryKind::Keepalive {
-                    SseState::Keepalive
-                } else {
-                    SseState::Regular
-                };
-            }
-        }
-        Ok(PushAction::Continue)
+    fn push_boundary(&mut self) -> PushAction {
+        self.state = match classify_sse_boundary(self.pending()) {
+            BoundaryKind::NeedMore => return PushAction::Stop,
+            BoundaryKind::ChatTerminal => SseState::ChatTerminal,
+            BoundaryKind::EventTerminal => SseState::EventTerminal,
+            BoundaryKind::Keepalive => SseState::Keepalive,
+            BoundaryKind::Regular => SseState::Regular,
+        };
+        PushAction::Continue
     }
 
     fn push_regular(&mut self, output: &mut Vec<Vec<u8>>) -> Result<PushAction, Error> {
@@ -249,29 +210,6 @@ impl SseBody {
         output.push(self.take_buffer_prefix(SSE_KEEPALIVE.len()));
         self.state = SseState::Boundary;
         PushAction::Continue
-    }
-
-    fn push_receipt(&mut self) -> Result<PushAction, Error> {
-        let Some(end) = self.find_event_end() else {
-            if self.pending().len()
-                > SSE_RECEIPT_PREFIX.len() + MAX_PROOF_BYTES + SSE_EVENT_END.len()
-            {
-                return Err(stream_error("stream receipt exceeds its size limit"));
-            }
-            return Ok(PushAction::Stop);
-        };
-        let frame = self.take_buffer_prefix(end + SSE_EVENT_END.len());
-        let proof_end = frame.len() - SSE_EVENT_END.len();
-        let proof = &frame[SSE_RECEIPT_PREFIX.len()..proof_end];
-        if proof.is_empty() || proof.len() > MAX_PROOF_BYTES || proof.contains(&b'\n') {
-            return Err(stream_error(
-                "stream receipt has an invalid size or encoding",
-            ));
-        }
-        self.proof_bytes = Some(proof.to_vec());
-        self.receipt_frame = Some(frame);
-        self.state = SseState::Boundary;
-        Ok(PushAction::Continue)
     }
 
     fn push_chat_terminal(&mut self, output: &mut Vec<Vec<u8>>) -> Result<PushAction, Error> {
@@ -316,6 +254,13 @@ impl SseBody {
         if self.content.is_some() {
             self.frame.extend_from_slice(frame);
             self.finish_event()?;
+        }
+        if self
+            .content
+            .as_ref()
+            .is_some_and(|content| !content.has_receipt())
+        {
+            return Err(stream_error("stream ended without a receipt"));
         }
         output.push(frame[..frame.len() - SSE_EVENT_END.len()].to_vec());
         self.state = SseState::AfterTerminal;
@@ -380,7 +325,6 @@ impl SseBody {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum BoundaryKind {
     NeedMore,
-    Receipt,
     ChatTerminal,
     EventTerminal,
     Regular,
@@ -389,7 +333,6 @@ enum BoundaryKind {
 
 fn classify_sse_boundary(buffer: &[u8]) -> BoundaryKind {
     for (prefix, kind) in [
-        (SSE_RECEIPT_PREFIX, BoundaryKind::Receipt),
         (SSE_KEEPALIVE, BoundaryKind::Keepalive),
         (SSE_CHAT_TERMINAL_PREFIX, BoundaryKind::ChatTerminal),
         (SSE_RESPONSES_TERMINAL_PREFIX, BoundaryKind::EventTerminal),
@@ -404,7 +347,6 @@ fn classify_sse_boundary(buffer: &[u8]) -> BoundaryKind {
         }
     }
     if [
-        SSE_RECEIPT_PREFIX,
         SSE_KEEPALIVE,
         SSE_CHAT_TERMINAL_PREFIX,
         SSE_RESPONSES_TERMINAL_PREFIX,

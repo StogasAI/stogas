@@ -7,14 +7,15 @@
 //! prompt by hashing it, and a client can reveal one side's salt without the other's.
 
 use serde_json::Value;
-use sha2::{Digest as _, Sha256, Sha512};
+use sha2::{Digest as _, Sha512};
 
 /// SHA-512, because the client chooses what is hashed: a collision would let it claim either
 /// of two contents, and SHA-512 keeps collisions out of reach where SHA-256 offers half as much.
 pub const DIGEST_BYTES: usize = 64;
 pub const SALT_BYTES: usize = 32;
-pub const COMMITMENT_BYTES: usize = 32;
-const COMMITMENT_DOMAIN: &[u8] = b"stogas.receipt.v2.commitment";
+/// SHA-512 as well, so that a receipt and a request record rest on one hash function.
+pub const COMMITMENT_BYTES: usize = 64;
+const COMMITMENT_DOMAIN: &[u8] = b"stogas.receipt.v1.commitment";
 /// The largest integer that every JSON reader holds exactly (RFC 7493, section 2.2).
 const MAX_EXACT_INTEGER: &[u8] = b"9007199254740991";
 
@@ -95,7 +96,7 @@ pub fn digest(value: &Value) -> Result<ContentDigest, CanonicalError> {
 /// content, and the side keeps a request's commitment from passing as a response's.
 #[must_use]
 pub fn commitment(side: Side, salt: &Salt, digest: &ContentDigest) -> Commitment {
-    Sha256::new()
+    Sha512::new()
         .chain_update(COMMITMENT_DOMAIN)
         .chain_update([0])
         .chain_update(side.label())

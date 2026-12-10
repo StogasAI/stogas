@@ -107,7 +107,7 @@ async fn exchange(
         Upstream::E2ee(client) => client.send(request, deadline).await?,
     };
     if response.extensions().get::<Arc<RequestContext>>().is_none() {
-        bail!("the gateway's response came from no verified session");
+        bail!("the gateway's response did not come from a verified session");
     }
     let status = response.status();
     let body = timeout_at(deadline, to_bytes(response.into_body(), RESPONSE_LIMIT))

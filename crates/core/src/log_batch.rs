@@ -28,8 +28,9 @@ pub const PROOF_SCHEMA: &str = "stogas.log-proof.v1";
 /// The most rows that one batch holds. A gateway seals a fuller minute early, so a path holds at
 /// most 13 hashes and a batch's leaves stay well under a megabyte.
 pub const MAX_LEAVES: u32 = 8_192;
-/// A row is at most the 128 KiB that settlement stores, as JSON from any reader.
-pub const MAX_ROW_BYTES: usize = 6 * 128 * 1024;
+/// A gateway writes a row in at most 144 KiB, and a reader's JSON writes each of its bytes in at
+/// most six.
+pub const MAX_ROW_BYTES: usize = 6 * 144 * 1024;
 /// A proof holds one row, its batch and its path.
 pub const MAX_PROOF_BYTES: usize = MAX_ROW_BYTES + 16 * 1024;
 const MAX_PATH: usize = 13;
@@ -113,6 +114,25 @@ pub struct VerifiedRow {
     /// The commitments of the receipt that answered this request, which match the
     /// `request_commitment` and `response_commitment` in the response's Stogas metadata.
     pub receipt_commitments: Option<ReceiptCommitments>,
+}
+
+impl VerifiedRow {
+    /// Whether this is the record of the request that a verified receipt answered, whose
+    /// verified metadata names `request_id`: one boot signed both, both name one request, and
+    /// the record holds the receipt's commitments, which are salted and so belong to one request.
+    #[must_use]
+    pub fn is_record_of(
+        &self,
+        request_id: &str,
+        receipt: &crate::receipt::VerifiedReceipt,
+    ) -> bool {
+        self.boot_sha256 == receipt.boot_sha256
+            && self.request_id.as_deref() == Some(request_id)
+            && self.receipt_commitments.as_ref().is_some_and(|held| {
+                held.request == receipt.request_commitment
+                    && held.response == receipt.response_commitment
+            })
+    }
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]

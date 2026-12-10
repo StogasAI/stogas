@@ -37,7 +37,7 @@ pub enum Error {
     Deadline,
     #[error("encrypted transport close deadline expired")]
     CloseDeadline,
-    #[error("Stogas-Metadata must be v2; request was not sent")]
+    #[error("Stogas-Metadata must be v1; request was not sent")]
     Metadata,
     #[error("the request cannot carry a receipt: {0}; request was not sent")]
     Content(#[from] stogas_core::receipt::CanonicalError),

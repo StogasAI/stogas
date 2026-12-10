@@ -32,7 +32,7 @@ pub enum Error {
     },
     #[error("request size accounting overflow")]
     Size,
-    #[error("Stogas-Metadata must be v2")]
+    #[error("Stogas-Metadata must be v1")]
     Metadata,
     #[error("the request cannot carry a receipt: {0}")]
     Content(#[from] stogas_core::receipt::CanonicalError),

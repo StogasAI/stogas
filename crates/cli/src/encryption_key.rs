@@ -145,7 +145,7 @@ pub async fn encrypt(
     let key = match (args.key_file, args.key) {
         (Some(path), _) => customer_encryption::read_key(&path)?,
         (None, Some(label)) => saved(&args.organization, &label).await?,
-        (None, None) => bail!("name the key with --key or --key-file"),
+        (None, None) => bail!("pass the key with --key or --key-file"),
     };
     if let Some(provider) = &args.credential {
         let input = customer_encryption::read_credential(provider, args.input.as_deref())?;
@@ -158,7 +158,7 @@ pub async fn encrypt(
         );
     }
     let Some(path) = &args.policy else {
-        bail!("name what to encrypt with --policy or --credential");
+        bail!("pass --policy or --credential to say what to encrypt");
     };
     let policy = customer_encryption::read_policy(path)?;
     let parts = customer_encryption::policy_parts(&policy, &args.path)?;

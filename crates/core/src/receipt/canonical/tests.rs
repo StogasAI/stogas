@@ -210,11 +210,13 @@ fn commitments_bind_their_side_salt_and_digest() {
     let digest = [0xab; DIGEST_BYTES];
     assert_eq!(
         hex::encode(commitment(Side::Request, &salt, &digest)),
-        "b8145db5e7a2524254eb33074777f6a44430168c0dcb2a951d7f98608db18210"
+        "2a4b20136fde8a732bb15dce030e404d42db5737282e5b30c339de1b98dd8443\
+         5b3c9650e92759fcf630524be573817c094bef7f2265cd38da788551f173b880"
     );
     assert_eq!(
         hex::encode(commitment(Side::Response, &salt, &digest)),
-        "d108e61169e45c744aa8e3c550e05ed8621e41abbd154d417535609f0bf56ef2"
+        "ece853be46dcd7596c9dff0af86c8b57fd7a0d9a86e2dc6a026fc9a40d4427d6\
+         e0de63725fdb6c3dfed577b2126d61eca00770b09a39af243391713e84276ab3"
     );
     let mut other_salt = salt;
     other_salt[31] ^= 1;

@@ -11,7 +11,7 @@ import (
 )
 
 func TestContentDigestsMatchTheReceiptSample(t *testing.T) {
-	bytes, err := os.ReadFile("../tests/fixtures/content-receipt-v2.json")
+	bytes, err := os.ReadFile("../tests/fixtures/content-receipt-v1.json")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -53,7 +53,7 @@ test('browser boot history remains offline and separate from current evidence', 
 	};
 	// A receipt and a request log proof that the sample's boot key signed.
 	const receipt = JSON.parse(
-		await readFile(resolve(ROOT, 'tests/fixtures/content-receipt-v2.json'), 'utf8')
+		await readFile(resolve(ROOT, 'tests/fixtures/content-receipt-v1.json'), 'utf8')
 	);
 	const { proof } = JSON.parse(
 		await readFile(resolve(ROOT, 'tests/fixtures/log-proof-v1.json'), 'utf8')

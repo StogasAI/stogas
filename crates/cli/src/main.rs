@@ -164,8 +164,6 @@ fn method_parser() -> impl TypedValueParser<Value = Method> {
 #[derive(Subcommand)]
 enum Command {
     /// Create an account and sign this machine in.
-    // `signup` was its first name; old instructions keep working.
-    #[command(alias = "signup")]
     Register,
     /// Sign this machine in: approve it in your browser, or with a code on any device.
     Login {
@@ -634,13 +632,11 @@ async fn run_proof(args: &ProofArgs, fetched: Option<Vec<u8>>, network: Network)
         return print_log_row_output(&record, None, args.json);
     }
     if !args.policy.is_empty() {
-        bail!("--policy checks a request record: give --request-id, or a record's proof");
+        bail!("--policy needs a request record: pass --request-id or the record's proof");
     }
     let proof = verify_proof_files(args, &verifier, network.clone()).await?;
     let record = match &args.record {
-        Some(path) => {
-            Some(verify_receipt_record(args, path, &proof.verified, &verifier, network).await?)
-        }
+        Some(path) => Some(verify_receipt_record(args, path, &proof, &verifier, network).await?),
         None => None,
     };
     let shared = match &args.share {
@@ -656,12 +652,11 @@ async fn run_proof(args: &ProofArgs, fetched: Option<Vec<u8>>, network: Network)
 }
 
 /// Verifies the record's proof in `path`, and requires that it is the record of the receipt's
-/// request: one boot signed both, and the record holds the receipt's commitments, which are
-/// salted and so belong to one request.
+/// request.
 async fn verify_receipt_record(
     input: &ProofArgs,
     path: &Path,
-    receipt: &VerifiedReceipt,
+    receipt: &VerifiedProof,
     verifier: &Verifier,
     network: Network,
 ) -> Result<log_batch::VerifiedRow> {
@@ -670,11 +665,9 @@ async fn verify_receipt_record(
     let row = verify_log_proof(input, &proof, verifier, network)
         .await?
         .row;
-    let holds_receipt = row.receipt_commitments.as_ref().is_some_and(|held| {
-        held.request == receipt.request_commitment && held.response == receipt.response_commitment
-    });
-    if row.boot_sha256 != receipt.boot_sha256 || !holds_receipt {
-        bail!("the record is of another request than the receipt");
+    let request_id = receipt.metadata.get("request_id").and_then(|id| id.as_str());
+    if !request_id.is_some_and(|id| row.is_record_of(id, &receipt.verified)) {
+        bail!("the receipt does not match this request");
     }
     Ok(row)
 }
@@ -719,7 +712,7 @@ async fn run_serve(
         .as_deref()
         .is_some_and(|file| file.as_os_str() == "-")
     {
-        bail!("serve renews its access token, so --identity-token-file needs a file, not -");
+        bail!("--identity-token-file must name a file, not -, because serve reads it again to renew its access token");
     }
     let shutdown = shutdown_signal(input.exit_on_stdin_close)?;
     // The dashboard serves production accounts.
@@ -950,7 +943,7 @@ async fn read_log_proof(input: &ProofArgs) -> Result<Option<log_batch::Proof>> {
         || input.record.is_some()
     {
         bail!(
-            "a record's proof stands alone: leave out --request, --response, --share and --record"
+            "a record's proof cannot be combined with --request, --response, --share or --record"
         );
     }
     Ok(Some(
@@ -1485,16 +1478,6 @@ mod tests {
             let parsed = Cli::try_parse_from(["stogas", "encryption-key"].iter().chain(arguments));
             assert_eq!(parsed.is_ok(), valid, "{arguments:?}");
         }
-    }
-
-    #[test]
-    fn signup_still_registers_but_help_names_only_register() {
-        use clap::CommandFactory as _;
-        let cli = Cli::try_parse_from(["stogas", "signup"]).unwrap();
-        assert!(matches!(cli.command, Command::Register));
-        let help = Cli::command().render_help().to_string();
-        assert!(help.contains("register"), "{help}");
-        assert!(!help.contains("signup"), "{help}");
     }
 
     #[test]

@@ -5,6 +5,11 @@
 //! `response` of its terminal event, which holds every output item; the gateway refuses a
 //! stream whose terminal response differs from what it streamed. The gateway and every verifier
 //! read events here, so both sides sign and check one form.
+//!
+//! The stream's last events carry the `stogas` bag in a `stogas` field, where any client of
+//! these APIs reads it: a Chat Completions stream in one more chunk without choices before
+//! `[DONE]`, and a Responses or Messages stream on its terminal event. The bag is no part of
+//! the response that it signs.
 
 use super::{
     Error,
@@ -22,6 +27,7 @@ pub struct StreamContent {
     chat: ChatAssembler,
     messages: MessagesAssembler,
     response: Option<Value>,
+    receipt: Option<Value>,
     ended: bool,
 }
 
@@ -34,11 +40,11 @@ enum Kind {
 
 impl StreamContent {
     /// Read one complete event, with or without its closing blank line. As in any SSE client,
-    /// comment lines carry nothing, so a block of comments, such as a keepalive or the receipt,
-    /// changes nothing.
+    /// comment lines carry nothing, so a block of comments, such as a keepalive, changes nothing.
     ///
     /// # Errors
-    /// Rejects malformed events, events after the terminal one and a mix of APIs.
+    /// Rejects malformed events, events after the terminal one, a mix of APIs, a second
+    /// `stogas` bag and a Chat Completions chunk after the one that carries the bag.
     pub fn push(&mut self, frame: &[u8]) -> Result<(), Error> {
         let Some((event, data)) = fields(frame)? else {
             return Ok(());
@@ -53,9 +59,14 @@ impl StreamContent {
                     self.ended = true;
                     return Ok(());
                 }
-                self.chat
-                    .push(canonical::parse_object(&data)?)
-                    .map_err(|_| Error::Invalid)
+                if self.receipt.is_some() {
+                    return Err(Error::Invalid);
+                }
+                let mut chunk = canonical::parse_object(&data)?;
+                if self.take_receipt(&mut chunk)? {
+                    return receipt_chunk(&chunk);
+                }
+                self.chat.push(chunk).map_err(|_| Error::Invalid)
             }
             Some(name) => {
                 if let Some(name) = messages::EVENTS
@@ -63,11 +74,15 @@ impl StreamContent {
                     .find(|event| event.as_bytes() == name)
                 {
                     self.set_kind(Kind::Messages)?;
-                    self.messages
-                        .push(name, canonical::parse_object(&data)?)
-                        .map_err(|_| Error::Invalid)?;
+                    let mut event = canonical::parse_object(&data)?;
                     self.ended = *name == "message_stop";
-                    return Ok(());
+                    if self.ended {
+                        self.take_receipt(&mut event)?;
+                    }
+                    return self
+                        .messages
+                        .push(name, event)
+                        .map_err(|_| Error::Invalid);
                 }
                 self.set_kind(Kind::Responses)?;
                 let Some(terminal) = RESPONSES_TERMINALS
@@ -77,14 +92,14 @@ impl StreamContent {
                     // Its delta is part of the terminal response, which the gateway checked.
                     return Ok(());
                 };
-                let Value::Object(mut event) = canonical::parse_object(&data)? else {
-                    return Err(Error::Invalid);
-                };
+                let mut event = canonical::parse_object(&data)?;
                 if event.get("type").and_then(Value::as_str) != Some(terminal) {
                     return Err(Error::Invalid);
                 }
+                self.take_receipt(&mut event)?;
                 let response = event
-                    .remove("response")
+                    .as_object_mut()
+                    .and_then(|event| event.remove("response"))
                     .filter(Value::is_object)
                     .ok_or(Error::Invalid)?;
                 self.response = Some(response);
@@ -92,6 +107,31 @@ impl StreamContent {
                 Ok(())
             }
         }
+    }
+
+    /// Takes the `stogas` bag out of the event that carries it, and reports whether it did.
+    fn take_receipt(&mut self, event: &mut Value) -> Result<bool, Error> {
+        let Some(receipt) = event
+            .as_object_mut()
+            .and_then(|event| event.remove("stogas"))
+        else {
+            return Ok(false);
+        };
+        if self.receipt.is_some() || !receipt.is_object() {
+            return Err(Error::Invalid);
+        }
+        self.receipt = Some(receipt);
+        Ok(true)
+    }
+
+    /// The `stogas` bag that the stream carried, once.
+    pub fn receipt(&mut self) -> Option<Value> {
+        self.receipt.take()
+    }
+
+    #[must_use]
+    pub const fn has_receipt(&self) -> bool {
+        self.receipt.is_some()
     }
 
     fn set_kind(&mut self, kind: Kind) -> Result<(), Error> {
@@ -118,6 +158,26 @@ impl StreamContent {
     /// Rejects an incomplete stream and a response that RFC 8785 cannot write.
     pub fn digest(self) -> Result<ContentDigest, Error> {
         Ok(canonical::digest(&self.finish()?)?)
+    }
+}
+
+/// The chunk that carries a Chat Completions stream's `stogas` bag has no choices, so it adds
+/// nothing to the completion. Its other fields repeat the stream's and are not read.
+fn receipt_chunk(chunk: &Value) -> Result<(), Error> {
+    let fields = chunk.as_object().ok_or(Error::Invalid)?;
+    let empty = fields
+        .get("choices")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty);
+    let known = fields.iter().all(|(key, value)| match key.as_str() {
+        "object" => value == "chat.completion.chunk",
+        "id" | "created" | "model" | "choices" => true,
+        _ => false,
+    });
+    if empty && known {
+        Ok(())
+    } else {
+        Err(Error::Invalid)
     }
 }
 
@@ -237,8 +297,7 @@ data: {"type":"response.completed","sequence_number":3,"response":{"id":"resp_1"
                 text.as_bytes(),
                 block_stop.as_bytes(),
                 delta.as_bytes(),
-                b": stogas {\"receipt\":{}}\n\n",
-                stop.as_bytes(),
+                b"event: message_stop\ndata: {\"type\":\"message_stop\",\"stogas\":{\"receipt\":{}}}\n\n",
             ])
             .unwrap(),
             json!({"id": "msg_1", "content": [{"type": "text", "text": "Hi"}],
@@ -293,8 +352,8 @@ data: {"type":"response.completed","sequence_number":3,"response":{"id":"resp_1"
             content(&[
                 b": keepalive\n\n".as_slice(),
                 first.as_bytes(),
-                b": stogas {\"receipt\":{}}\n\n",
                 commented.as_bytes(),
+                b"data: {\"object\":\"chat.completion.chunk\",\"choices\":[],\"stogas\":{\"receipt\":{}}}\n\n",
                 b"data: [DONE]\n\n",
                 b": keepalive",
             ])

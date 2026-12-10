@@ -104,7 +104,7 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 	}
 	defer snapshot.Close()
 	boot, inclusion := fixtureBoot(t, fixture.Certificate)
-	vectorBytes, err := os.ReadFile("../tests/fixtures/content-receipt-v2.json")
+	vectorBytes, err := os.ReadFile("../tests/fixtures/content-receipt-v1.json")
 	if err != nil {
 		t.Fatal(err)
 	}

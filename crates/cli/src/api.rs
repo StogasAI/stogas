@@ -270,7 +270,7 @@ fn method_and_path(request: &[String]) -> Result<(Option<Method>, &str)> {
     match request {
         [path] => Ok((None, path)),
         [method, path] => Ok((Some(parse_method(method)?), path)),
-        _ => bail!("give a path, after its method if you like"),
+        _ => bail!("pass a path such as /api/account, with its method before it if you want one"),
     }
 }
 
@@ -295,7 +295,7 @@ fn api_path(text: &str) -> Result<(String, Vec<(String, String)>)> {
     let rest = path.strip_prefix('/').unwrap_or(path);
     let rest = rest.strip_prefix("api/").unwrap_or(rest);
     if rest.is_empty() || rest == "api" {
-        bail!("name a path under /api/, such as /api/account");
+        bail!("the path must start with /api/, such as /api/account");
     }
     let query = url::form_urlencoded::parse(query.as_bytes())
         .into_owned()

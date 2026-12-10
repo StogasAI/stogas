@@ -139,9 +139,9 @@ async fn terminal_delimiter_requires_eof_and_valid_receipt_without_repeating_the
     let receipt = metadata(&peer, &request, &canonical::digest(&completion).unwrap());
     let wire = [
         br#"data: {"object":"chat.completion.chunk","choices":[]}"#.as_slice(),
-        b"\n\n: stogas ",
+        b"\n\ndata: {\"object\":\"chat.completion.chunk\",\"choices\":[],\"stogas\":",
         receipt.as_slice(),
-        b"\n\ndata: [DONE]\n\n",
+        b"}\n\ndata: [DONE]\n\n",
     ]
     .concat();
     for (body, digest, valid) in [

@@ -1,6 +1,6 @@
 //! One signature over salted content commitments and the canonical Stogas metadata bag.
 //!
-//! The gateway signs `stogas.receipt.v2`, a zero byte, the request commitment, the response
+//! The gateway signs `stogas.receipt.v1`, a zero byte, the request commitment, the response
 //! commitment and the SHA-512 of the RFC 8785 metadata bag without `receipt` and `salts`. Each
 //! commitment hides its side's content digest under a salt that only the client receives (see
 //! [`canonical`]), so a receipt proves either side without revealing the other.
@@ -22,7 +22,7 @@ pub use canonical::{
 };
 pub use events::StreamContent;
 
-pub const SCHEMA: &str = "stogas.receipt.v2";
+pub const SCHEMA: &str = "stogas.receipt.v1";
 pub const MAX_BYTES: usize = 7 * 1024;
 // The largest `stogas` object that a gateway can write: the caller's part of the largest request
 // record, with its receipt and salts.
@@ -165,8 +165,8 @@ impl Receipt {
             return Err(Error::Identity);
         }
         let commitments = [
-            decode_hex::<32>(&self.request_commitment)?,
-            decode_hex::<32>(&self.response_commitment)?,
+            decode_hex::<{ canonical::COMMITMENT_BYTES }>(&self.request_commitment)?,
+            decode_hex::<{ canonical::COMMITMENT_BYTES }>(&self.response_commitment)?,
         ];
         for ((side, (digest, salt)), signed) in [Side::Request, Side::Response]
             .into_iter()
@@ -174,7 +174,7 @@ impl Receipt {
             .zip(&commitments)
         {
             if let Some(digest) = digest {
-                let salt = decode_hex::<32>(salt.as_deref().ok_or(Error::Salt(side))?)?;
+                let salt = decode_hex::<{ canonical::SALT_BYTES }>(salt.as_deref().ok_or(Error::Salt(side))?)?;
                 if canonical::commitment(side, &salt, digest) != *signed {
                     return Err(Error::Content(side));
                 }

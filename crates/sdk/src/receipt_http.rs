@@ -11,7 +11,7 @@ use tokio::time::{Instant, timeout_at};
 const MAX_RESPONSE_BYTES: usize = stogas_core::receipt::MAX_BUFFERED_BYTES;
 
 /// The `Stogas-Metadata` value that asks for this receipt format.
-pub const METADATA_VERSION: &str = "v2";
+pub const METADATA_VERSION: &str = "v1";
 
 /// Whether a request asks for metadata, or `None` for any other header value.
 pub fn requests_metadata(headers: &HeaderMap) -> Option<bool> {

@@ -341,7 +341,7 @@ fn a_proof_reads_strictly_and_names_itself() {
     });
     assert!(Proof::is_proof(&proof));
     assert!(!Proof::is_proof(
-        &json!({"receipt": {"schema": "stogas.receipt.v2"}})
+        &json!({"receipt": {"schema": "stogas.receipt.v1"}})
     ));
     let bytes = serde_json::to_vec(&proof).unwrap();
     Proof::parse(&bytes).unwrap().verify_inclusion().unwrap();

@@ -301,7 +301,7 @@ fn provisioning_opens_the_committed_control_vector_and_rejects_malformed_envelop
 /// written once rather than compared:
 /// `cargo test -p stogas-core --features gateway -- --ignored write_content_receipt_sample`.
 #[test]
-#[ignore = "writes tests/fixtures/content-receipt-v2.json"]
+#[ignore = "writes tests/fixtures/content-receipt-v1.json"]
 fn write_content_receipt_sample() {
     let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures");
     let registration: serde_json::Value = serde_json::from_slice(
@@ -349,7 +349,7 @@ fn write_content_receipt_sample() {
         )
         .unwrap();
     let sample = json!({
-        "description": "A buffered response and its stogas.receipt.v2 receipt, signed by the \
+        "description": "A buffered response and its stogas.receipt.v1 receipt, signed by the \
             boot key of the hardware session sample. The digests are SHA-512 of each side's RFC \
             8785 form; check them to test another implementation. Regenerate with \
             `cargo test -p stogas-core --features gateway -- --ignored \
@@ -365,7 +365,7 @@ fn write_content_receipt_sample() {
         "public_key": URL_SAFE_NO_PAD.encode(keys.signing.public_key()),
     });
     std::fs::write(
-        format!("{fixtures}/content-receipt-v2.json"),
+        format!("{fixtures}/content-receipt-v1.json"),
         serde_json::to_string_pretty(&sample).unwrap() + "\n",
     )
     .unwrap();

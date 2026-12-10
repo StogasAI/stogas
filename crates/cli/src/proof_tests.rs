@@ -232,9 +232,10 @@ async fn offline_files_verify_buffered_streamed_and_detached_content_by_meaning(
         )
     };
     let stream = format!(
-        ": STOGAS PROCESSING\n\n{}{}: stogas {bag}\n\ndata: [DONE]\n\n",
+        ": STOGAS PROCESSING\n\n{}{}data: {}\n\ndata: [DONE]\n\n",
         chunk("Hel"),
-        chunk("lo")
+        chunk("lo"),
+        json!({"object": "chat.completion.chunk", "choices": [], "stogas": bag})
     );
     files.write_response(&stream);
     let proof = files.verify().await.unwrap();

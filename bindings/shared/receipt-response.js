@@ -3,13 +3,13 @@ import { abortableReader, readBoundedBody, TransportError } from './http.js';
 // The largest response body, its Stogas metadata and the JSON that joins them.
 const MAX_BUFFERED_RESPONSE = 64 * 1024 * 1024 + 64 * 1024 + 16;
 
-// Whether a request asks for a receipt in its Stogas-Metadata header, whose only value is v2.
+// Whether a request asks for a receipt in its Stogas-Metadata header, whose only value is v1.
 // Any other value is refused before the request is sent, as in the other SDKs.
 export function wantsReceipt(headers) {
 	const value = headers.get('Stogas-Metadata');
-	if (value !== null && value !== 'v2')
-		throw new TransportError('Stogas-Metadata must be v2', 'not_sent');
-	return value === 'v2';
+	if (value !== null && value !== 'v1')
+		throw new TransportError('Stogas-Metadata must be v1', 'not_sent');
+	return value === 'v1';
 }
 const TERMINAL_DELIMITER = new Uint8Array([10, 10]);
 

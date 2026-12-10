@@ -72,7 +72,7 @@ struct Sample {
 
 fn sample() -> Sample {
     let vector: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/content-receipt-v2.json"
+        "../../../../tests/fixtures/content-receipt-v1.json"
     ))
     .unwrap();
     let receipt = Receipt::parse(&serde_json::to_vec(&vector["receipt"]).unwrap()).unwrap();
@@ -164,17 +164,11 @@ fn the_receipt_sample_proves_each_side_under_its_own_salt() {
 }
 
 #[test]
-fn a_receipt_in_another_version_of_its_format_is_newer_or_retired() {
-    let vector = sample().vector;
-    for (schema, code) in [
-        ("stogas.receipt.v1", "retired_format"),
-        ("stogas.receipt.v3", "newer_format"),
-    ] {
-        let mut receipt = vector["receipt"].clone();
-        receipt["schema"] = json!(schema);
-        let error = Receipt::parse(&serde_json::to_vec(&receipt).unwrap()).unwrap_err();
-        assert_eq!(error.code(), code);
-    }
+fn a_receipt_in_a_later_version_of_its_format_is_newer() {
+    let mut receipt = sample().vector["receipt"].clone();
+    receipt["schema"] = json!("stogas.receipt.v2");
+    let error = Receipt::parse(&serde_json::to_vec(&receipt).unwrap()).unwrap_err();
+    assert_eq!(error.code(), "newer_format");
 }
 
 #[test]
@@ -419,14 +413,36 @@ mod hardware {
     }
 
     fn wire(events: &[Vec<u8>], bag: &Value, terminal: &[u8]) -> Vec<u8> {
-        let comment = format!(": stogas {bag}\n\n").into_bytes();
         let keepalive = b": STOGAS PROCESSING\n\n".as_slice();
         let mut wire = keepalive.to_vec();
         for event in events {
             wire.extend_from_slice(event);
             wire.extend_from_slice(keepalive);
         }
-        [wire, comment, terminal.to_vec()].concat()
+        [wire, signed_end(bag, terminal)].concat()
+    }
+
+    /// The chunk that carries a Chat Completions stream's bag.
+    fn receipt_chunk(bag: &Value) -> Vec<u8> {
+        let chunk = json!({"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1,
+                           "model": "m", "choices": [], "stogas": bag});
+        format!("data: {chunk}\n\n").into_bytes()
+    }
+
+    /// The end of a stream as the gateway sends it: the bag in one more chunk before `[DONE]`,
+    /// or on the terminal event of a Responses or Messages stream.
+    fn signed_end(bag: &Value, terminal: &[u8]) -> Vec<u8> {
+        if terminal == b"data: [DONE]\n\n" {
+            return [receipt_chunk(bag), terminal.to_vec()].concat();
+        }
+        let (name, data) = std::str::from_utf8(terminal)
+            .unwrap()
+            .trim_end()
+            .split_once("\ndata: ")
+            .unwrap();
+        let mut event: Value = serde_json::from_str(data).unwrap();
+        event["stogas"] = bag.clone();
+        format!("{name}\ndata: {event}\n\n").into_bytes()
     }
 
     #[test]
@@ -559,14 +575,14 @@ mod hardware {
             stream.finish(peer.boot()),
             Err(Error::Content(Side::Response))
         ));
-        // The receipt stands right before message_stop.
-        let early = [
-            format!(": stogas {bag}\n\n").into_bytes(),
-            events(&["Hello there"]).concat(),
-            terminal.to_vec(),
-        ]
-        .concat();
-        assert!(Stream::new(request).push(&early).is_err());
+        // A stream that ends without its receipt is refused, and so is a second bag.
+        let unsigned = [events(&["Hello there"]).concat(), terminal.to_vec()].concat();
+        assert!(Stream::new(request).push(&unsigned).is_err());
+        let twice = format!(
+            "event: message_stop\ndata: {{\"type\":\"message_stop\",\"stogas\":{bag},\"stogas\":{bag}}}\n\n"
+        );
+        let repeated = [events(&["Hello there"]).concat(), twice.into_bytes()].concat();
+        assert!(Stream::new(request).push(&repeated).is_err());
     }
 
     #[test]
@@ -576,7 +592,7 @@ mod hardware {
         let bag = bag(peer.boot(), &request, &completion());
         let events = chat_events(&["Hello there"]);
         let terminal = b"data: [DONE]\n\n".as_slice();
-        let comment = format!(": stogas {bag}\n\n").into_bytes();
+        let comment = receipt_chunk(&bag);
         let sent = wire(&events, &bag, terminal);
         for injected in [
             b": STOGAS PROCESSING\ndata: injected\n\n".as_slice(),
@@ -598,6 +614,26 @@ mod hardware {
             [&sent[..], b"trailing"].concat(),
             [&events.concat()[..], &comment, &comment, terminal].concat(),
             [&events.concat()[..], &comment, &events[0], terminal].concat(),
+            [&events.concat()[..], terminal].concat(),
+            // The chunk that carries the bag carries nothing else.
+            [
+                &events.concat()[..],
+                &String::from_utf8(comment.clone())
+                    .unwrap()
+                    .replace(r#""choices":[]"#, r#""choices":[{"index":0,"delta":{"content":"!"}}]"#)
+                    .into_bytes(),
+                terminal,
+            ]
+            .concat(),
+            [
+                &events.concat()[..],
+                &String::from_utf8(comment.clone())
+                    .unwrap()
+                    .replace(r#""choices":[]"#, r#""choices":[],"usage":{"total_tokens":1}"#)
+                    .into_bytes(),
+                terminal,
+            ]
+            .concat(),
         ] {
             let mut stream = Stream::new(request);
             assert!(stream.push(&bad).is_err());
