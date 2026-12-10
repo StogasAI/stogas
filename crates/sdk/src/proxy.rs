@@ -426,6 +426,7 @@ fn route(config: &ServeConfig, request: &Request) -> Result<Route, Failure> {
             | "/v1/messages"
             | "/v1/policies/validate"
             | "/v1/policies/simulate"
+            | "/v1/policies/reach"
     ) {
         Method::POST
     } else {
@@ -535,8 +536,7 @@ async fn forward_request(
         )
     })?;
     let body = match &state.config.encryption_keys {
-        // Routing simulation takes labels and no keys.
-        Some(member) if path != "/v1/policies/simulate" => {
+        Some(member) if opens_encrypted_parts(&path) => {
             with_encryption_keys(&mut parts.headers, body, member)
         }
         _ => body,
@@ -598,6 +598,16 @@ async fn set_credential(headers: &mut HeaderMap, source: &CredentialSource) -> R
     headers.insert(header::AUTHORIZATION, value);
     Ok(())
 }
+
+/// Whether a request to the path opens encrypted parts with the transport's keys. Routing
+/// simulation takes labels, and a catalog read sends no body.
+fn opens_encrypted_parts(path: &str) -> bool {
+    matches!(
+        path,
+        "/v1/chat/completions" | "/v1/responses" | "/v1/messages" | "/v1/policies/validate"
+    )
+}
+
 /// Adds the transport's `encryption_keys` to a JSON object that has none, after decoding a body
 /// that the client compressed in a way that the gateway accepts. A body that gains them goes
 /// uncompressed. Any other goes as the client sent it, so the gateway answers for a body that it

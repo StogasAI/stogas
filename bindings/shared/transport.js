@@ -7,7 +7,15 @@ const PATHS = new Set([
 	'/v1/responses',
 	'/v1/messages',
 	'/v1/policies/validate',
-	'/v1/policies/simulate'
+	'/v1/policies/simulate',
+	'/v1/policies/reach'
+]);
+/** The paths whose requests open encrypted parts with the keys. Routing simulation takes labels. */
+const KEYED = new Set([
+	'/v1/chat/completions',
+	'/v1/responses',
+	'/v1/messages',
+	'/v1/policies/validate'
 ]);
 /** Whether a GET of the path reads the public catalog: the root, the model list or one part. */
 const isCatalogRead = (path) =>
@@ -298,11 +306,7 @@ export function createTransportClass({
 					'not_sent'
 				);
 			}
-			// A catalog read takes no keys, and routing simulation takes labels and no keys.
-			const keyed =
-				this.#encryptionKeys &&
-				request.method === 'POST' &&
-				url.pathname !== '/v1/policies/simulate';
+			const keyed = this.#encryptionKeys && KEYED.has(url.pathname);
 			const sent =
 				keyed || url.search
 					? await this.#rewritten(request, `${url.origin}${url.pathname}`, keyed)
