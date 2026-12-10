@@ -536,7 +536,7 @@ async fn forward_request(
         )
     })?;
     let body = match &state.config.encryption_keys {
-        Some(member) if opens_encrypted_parts(&path) => {
+        Some(member) if opens_encrypted_parts(path) => {
             with_encryption_keys(&mut parts.headers, body, member)
         }
         _ => body,
