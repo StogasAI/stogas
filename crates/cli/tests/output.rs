@@ -46,3 +46,21 @@ fn prints_the_identifier_of_a_key_file() {
     assert_eq!(created.stdout.len(), 65, "{created:?}");
     assert_eq!(printed.stdout, created.stdout);
 }
+
+/// A mistake in how a command is called exits with 2 and shows that command's usage, as the
+/// argument errors that clap finds do, so a script can tell it from a failed check or request,
+/// which exits with 1.
+#[test]
+fn a_usage_mistake_exits_with_2_and_shows_the_usage_of_its_command() {
+    let output = Command::new(env!("CARGO_BIN_EXE_stogas"))
+        .args(["api", "-X", "POST", "/api/account", "--paginate"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.starts_with("error: --paginate follows the pages of a GET request\n"),
+        "{error}"
+    );
+    assert!(error.contains("Usage: stogas api "), "{error}");
+}

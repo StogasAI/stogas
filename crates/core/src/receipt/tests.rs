@@ -620,7 +620,10 @@ mod hardware {
                 &events.concat()[..],
                 &String::from_utf8(comment.clone())
                     .unwrap()
-                    .replace(r#""choices":[]"#, r#""choices":[{"index":0,"delta":{"content":"!"}}]"#)
+                    .replace(
+                        r#""choices":[]"#,
+                        r#""choices":[{"index":0,"delta":{"content":"!"}}]"#,
+                    )
                     .into_bytes(),
                 terminal,
             ]
@@ -629,7 +632,10 @@ mod hardware {
                 &events.concat()[..],
                 &String::from_utf8(comment.clone())
                     .unwrap()
-                    .replace(r#""choices":[]"#, r#""choices":[],"usage":{"total_tokens":1}"#)
+                    .replace(
+                        r#""choices":[]"#,
+                        r#""choices":[],"usage":{"total_tokens":1}"#,
+                    )
                     .into_bytes(),
                 terminal,
             ]

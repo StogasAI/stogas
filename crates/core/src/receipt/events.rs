@@ -79,10 +79,7 @@ impl StreamContent {
                     if self.ended {
                         self.take_receipt(&mut event)?;
                     }
-                    return self
-                        .messages
-                        .push(name, event)
-                        .map_err(|_| Error::Invalid);
+                    return self.messages.push(name, event).map_err(|_| Error::Invalid);
                 }
                 self.set_kind(Kind::Responses)?;
                 let Some(terminal) = RESPONSES_TERMINALS
@@ -125,7 +122,7 @@ impl StreamContent {
     }
 
     /// The `stogas` bag that the stream carried, once.
-    pub fn receipt(&mut self) -> Option<Value> {
+    pub const fn receipt(&mut self) -> Option<Value> {
         self.receipt.take()
     }
 

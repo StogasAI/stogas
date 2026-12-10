@@ -187,7 +187,7 @@ impl Dashboard {
         headers.insert("stogas-version", HeaderValue::from_static(API_VERSION));
         for name in extra.keys() {
             if PROTECTED_HEADERS.contains(name) {
-                bail!("the {name} header cannot be changed");
+                usage!("the {name} header cannot be changed");
             }
             headers.remove(name);
         }

@@ -174,7 +174,9 @@ impl Receipt {
             .zip(&commitments)
         {
             if let Some(digest) = digest {
-                let salt = decode_hex::<{ canonical::SALT_BYTES }>(salt.as_deref().ok_or(Error::Salt(side))?)?;
+                let salt = decode_hex::<{ canonical::SALT_BYTES }>(
+                    salt.as_deref().ok_or(Error::Salt(side))?,
+                )?;
                 if canonical::commitment(side, &salt, digest) != *signed {
                     return Err(Error::Content(side));
                 }

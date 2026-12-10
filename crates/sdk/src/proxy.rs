@@ -73,6 +73,8 @@ pub struct ServeConfig {
     encryption_keys: Option<Zeroizing<String>>,
     /// The API key that every request is sent with, in place of the client's.
     credential: Option<CredentialSource>,
+    /// Whether the URLs print as one JSON object.
+    json: bool,
 }
 impl ServeConfig {
     pub fn new(
@@ -95,12 +97,19 @@ impl ServeConfig {
             browser_origin: browser_origin.map(secure_browser_origin).transpose()?,
             encryption_keys: options.encryption_keys.member(),
             credential: None,
+            json: false,
         })
     }
     /// Sends the source's API key with every request, in place of the one that the client sends.
     #[must_use]
     pub fn with_credential(mut self, source: Option<CredentialSource>) -> Self {
         self.credential = source;
+        self
+    }
+    /// Prints the URLs as one JSON object, for a program that starts the endpoint and reads them.
+    #[must_use]
+    pub const fn with_json(mut self, json: bool) -> Self {
+        self.json = json;
         self
     }
     fn base_url(&self) -> String {
@@ -219,13 +228,24 @@ async fn run(
     } else {
         // `println!` would panic when the reader of standard output has gone.
         use std::io::Write as _;
-        writeln!(
-            std::io::stdout(),
-            "OpenAI base URL: {}\nAnthropic base URL: {}\nEvidence refresh URL: {}",
+        let (openai, anthropic, refresh) = (
             state.config.base_url(),
             state.config.anthropic_base_url(),
-            state.config.refresh_url()
-        )?;
+            state.config.refresh_url(),
+        );
+        if state.config.json {
+            let urls = serde_json::json!({
+                "openai_base_url": openai,
+                "anthropic_base_url": anthropic,
+                "evidence_refresh_url": refresh,
+            });
+            writeln!(std::io::stdout(), "{urls}")?;
+        } else {
+            writeln!(
+                std::io::stdout(),
+                "OpenAI base URL: {openai}\nAnthropic base URL: {anthropic}\nEvidence refresh URL: {refresh}"
+            )?;
+        }
     }
     let app = Router::new()
         .fallback(any(proxy_request))

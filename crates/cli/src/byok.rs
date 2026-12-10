@@ -183,7 +183,7 @@ impl Keys {
 /// Asks for the key without echoing it. A script has no one to ask, so it names the key file.
 fn prompt_key(label: &str, terminal: bool) -> Result<customer_encryption::OrganizationKey> {
     if !terminal {
-        bail!(
+        usage!(
             "the credential is encrypted with your key labeled {label}; save it with `stogas \
              encryption-key import`, or pass its file with --key-file"
         );
@@ -333,7 +333,7 @@ pub async fn check(
     let name = printable(&credential.name);
     if credential.kind != "encrypted" {
         if matches!(keys.source, KeySource::File(_)) {
-            bail!("Stogas stores {name}, so its check needs no key; run it without --key-file");
+            usage!("Stogas stores {name}, so its check needs no key; run it without --key-file");
         }
         let checked = api.check_stored().await?;
         return outcome(

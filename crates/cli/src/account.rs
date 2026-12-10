@@ -107,7 +107,7 @@ pub async fn logout(network: &Network) -> Result<()> {
 /// A token in the environment would hide the saved one, so the account commands refuse it.
 fn refuse_environment_token() -> Result<()> {
     if env::var_os(VARIABLE).is_some_and(|token| !token.is_empty()) {
-        bail!("{VARIABLE} is set, and the CLI uses it instead of a saved token; unset it first");
+        usage!("{VARIABLE} is set, and the CLI uses it instead of a saved token; unset it first");
     }
     Ok(())
 }

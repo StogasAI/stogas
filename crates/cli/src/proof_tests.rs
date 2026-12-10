@@ -8,6 +8,8 @@ use stogas_core::receipt::canonical::{self, Side};
 use stogas_core::signing::SigningKey;
 
 const SALTS: [canonical::Salt; 2] = [[0x11; 32], [0x22; 32]];
+/// The request whose record the receipt tests link to: the second row of their batch.
+const RECORDED_REQUEST: &str = "01a1a1a1-0000-7000-8000-000000000001";
 /// A request as a client writes it, with a customer key that a proof must never reveal.
 const REQUEST: &[u8] =
     b"{\n  \"messages\": [],\n  \"encryption_keys\": {\"default\": \"secret-root\"}\n}\n";
@@ -92,7 +94,7 @@ impl Files {
     }
 
     /// The bag that the hardware sample's boot key signs for the request file and this
-    /// response, with no other metadata.
+    /// response, with the request ID of the record that a receipt's record proof names.
     fn bag(&self, response: &Value) -> Value {
         let request =
             receipt::request_digest(&std::fs::read(self.path("request")).unwrap()).unwrap();
@@ -104,7 +106,7 @@ impl Files {
                 &canonical::digest(response).unwrap(),
             ),
         ];
-        let digest = Sha512::digest(b"{}");
+        let digest = Sha512::digest(format!(r#"{{"request_id":"{RECORDED_REQUEST}"}}"#));
         let message = [
             receipt::SCHEMA.as_bytes(),
             b"\0",
@@ -122,6 +124,7 @@ impl Files {
                 "signature": URL_SAFE_NO_PAD.encode(SigningKey::from_secrets(&[42; 32], &[42; 48]).unwrap().sign(&message).unwrap()),
             },
             "salts": {"request": hex::encode(SALTS[0]), "response": hex::encode(SALTS[1])},
+            "request_id": RECORDED_REQUEST,
         })
     }
 
@@ -471,7 +474,7 @@ async fn a_receipt_and_its_record_check_together() {
     let mut with_receipt = response.clone();
     with_receipt["stogas"] = bag.clone();
     files.write_response(with_receipt.to_string());
-    let receipt = files.verify().await.unwrap().verified;
+    let receipt = files.verify().await.unwrap();
 
     let row = |index: usize, commitments: Value| {
         json!({
@@ -514,7 +517,7 @@ async fn a_receipt_and_its_record_check_together() {
         .await
         .unwrap_err()
         .to_string();
-        assert!(error.contains("another request"), "{error}");
+        assert!(error.contains("does not match this request"), "{error}");
     }
 
     // A record's proof that stands alone takes no --record.
@@ -525,7 +528,7 @@ async fn a_receipt_and_its_record_check_together() {
     );
     (alone.request, alone.response) = (None, None);
     let error = read_log_proof(&alone).await.unwrap_err().to_string();
-    assert!(error.contains("stands alone"), "{error}");
+    assert!(error.contains("cannot be combined"), "{error}");
 }
 
 #[tokio::test]
@@ -571,7 +574,7 @@ async fn a_log_rows_proof_verifies_under_its_boot_and_stands_alone() {
     let mut input = Files::args(&files.directory, files.input.now_unix_ms);
     input.proof.clone_from(&files.input.proof);
     let error = check(&input, &verifier).await.unwrap_err().to_string();
-    assert!(error.contains("stands alone"), "{error}");
+    assert!(error.contains("cannot be combined"), "{error}");
 
     // A changed row fails before any evidence is read.
     let mut changed = rows[1].clone();

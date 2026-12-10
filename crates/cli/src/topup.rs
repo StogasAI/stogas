@@ -140,8 +140,8 @@ pub async fn run(args: Args, network: &Network, onion: bool) -> Result<()> {
 /// A card and the coins with one network take no `--network`.
 fn one_network(currency: &str, network: Option<&str>) -> Result<()> {
     match (currency, network) {
-        ("CARD", Some(_)) => bail!("a card payment has no network; leave out --network"),
-        ("BTC" | "XMR", Some(_)) => bail!("{currency} has one network; leave out --network"),
+        ("CARD", Some(_)) => usage!("a card payment has no network; leave out --network"),
+        ("BTC" | "XMR", Some(_)) => usage!("{currency} has one network; leave out --network"),
         _ => Ok(()),
     }
 }
@@ -328,7 +328,7 @@ fn choose(assets: Vec<Asset>, currency: &str, network: Option<&str>) -> Result<A
             .collect();
         symbols.sort();
         symbols.dedup();
-        bail!(
+        usage!(
             "{currency} is not available; choose one of BTC, XMR, {}",
             symbols.join(", ")
         );
@@ -354,8 +354,8 @@ fn choose(assets: Vec<Asset>, currency: &str, network: Option<&str>) -> Result<A
     }
     match matching.len() {
         1 => Ok(matching.remove(0)),
-        0 => bail!("{currency} is not available on that network; choose one of {networks}"),
-        _ => bail!(
+        0 => usage!("{currency} is not available on that network; choose one of {networks}"),
+        _ => usage!(
             "{currency} is available on several networks; choose one with --network: {networks}"
         ),
     }

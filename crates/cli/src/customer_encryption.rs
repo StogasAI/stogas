@@ -444,7 +444,7 @@ fn pointer_tokens(pointer: &str) -> Result<Vec<String>> {
         return Ok(Vec::new());
     }
     let Some(rest) = pointer.strip_prefix('/') else {
-        bail!("Write the path as a JSON Pointer that starts with /, such as /plugins/export");
+        usage!("Write the path as a JSON Pointer that starts with /, such as /plugins/export");
     };
     Ok(rest
         .split('/')
@@ -687,7 +687,7 @@ pub fn read_credential(provider: &str, input: Option<&Path>) -> Result<Zeroizing
         "anthropic" => "Anthropic",
         "chutes" => "Chutes",
         "openai" => "OpenAI",
-        _ => bail!("pass the file to encrypt with --input, or pipe it in"),
+        _ => usage!("pass the file to encrypt with --input, or pipe it in"),
     };
     let typed = Zeroizing::new(rpassword::prompt_password(format!(
         "The {name} API key (hidden): "

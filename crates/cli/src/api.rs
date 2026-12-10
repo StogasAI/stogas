@@ -138,7 +138,7 @@ fn request_method(args: &Args) -> Result<Method> {
     let named = positional.is_some() || args.method.is_some();
     let method = match (positional, args.method.clone()) {
         (Some(positional), Some(flag)) if positional != flag => {
-            bail!("the path's method {positional} and -X {flag} differ")
+            usage!("the path's method {positional} and -X {flag} differ")
         }
         (Some(method), _) | (None, Some(method)) => method,
         (None, None)
@@ -150,12 +150,14 @@ fn request_method(args: &Args) -> Result<Method> {
     };
     if args.paginate && method != Method::GET {
         if !named && args.input.is_none() {
-            bail!("--paginate follows the pages of a GET request; add -X GET to query with fields");
+            usage!(
+                "--paginate follows the pages of a GET request; add -X GET to query with fields"
+            );
         }
-        bail!("--paginate follows the pages of a GET request");
+        usage!("--paginate follows the pages of a GET request");
     }
     if method == Method::GET && args.input.is_some() {
-        bail!("a GET request has no body; give fields for its query instead");
+        usage!("a GET request has no body; give fields for its query instead");
     }
     Ok(method)
 }
@@ -192,7 +194,7 @@ async fn prepare(args: &Args, method: &Method, dashboard: &Dashboard) -> Result<
         .filter(|path| path.as_os_str() == "-")
         .count();
     if stdin_readers > 1 {
-        bail!("only one field or the body can read standard input");
+        usage!("only one field or the body can read standard input");
     }
     let names_organization = path.contains(ORGANIZATION)
         || fields.iter().any(
@@ -228,7 +230,7 @@ async fn prepare(args: &Args, method: &Method, dashboard: &Dashboard) -> Result<
         };
         if in_query {
             let ([Part::Key(name)], Some(value)) = (field.parts.as_slice(), value) else {
-                bail!(
+                usage!(
                     "{}: only a plain key=value field can go in a query",
                     dashboard::printable(&field.key)
                 );
@@ -270,7 +272,7 @@ fn method_and_path(request: &[String]) -> Result<(Option<Method>, &str)> {
     match request {
         [path] => Ok((None, path)),
         [method, path] => Ok((Some(parse_method(method)?), path)),
-        _ => bail!("pass a path such as /api/account, with its method before it if you want one"),
+        _ => usage!("pass a path such as /api/account, with its method before it if you want one"),
     }
 }
 
@@ -281,7 +283,7 @@ fn parse_method(text: &str) -> Result<Method> {
         "PUT" => Method::PUT,
         "PATCH" => Method::PATCH,
         "DELETE" => Method::DELETE,
-        _ => bail!(
+        _ => usage!(
             "{} is not GET, POST, PUT, PATCH or DELETE",
             dashboard::printable(text)
         ),
@@ -295,7 +297,7 @@ fn api_path(text: &str) -> Result<(String, Vec<(String, String)>)> {
     let rest = path.strip_prefix('/').unwrap_or(path);
     let rest = rest.strip_prefix("api/").unwrap_or(rest);
     if rest.is_empty() || rest == "api" {
-        bail!("the path must start with /api/, such as /api/account");
+        usage!("the path must start with /api/, such as /api/account");
     }
     let query = url::form_urlencoded::parse(query.as_bytes())
         .into_owned()
@@ -339,13 +341,13 @@ fn parse_field(spec: &str, typed: bool) -> Result<Field> {
     let (key, value) = match spec.split_once('=') {
         Some((key, value)) => (key, Some(value)),
         None if spec.ends_with("[]") => (spec, None),
-        None => bail!("{}: a field is key=value", dashboard::printable(spec)),
+        None => usage!("{}: a field is key=value", dashboard::printable(spec)),
     };
     let parts = parse_key(key)?;
     let value = value.map(|value| match value.strip_prefix('@') {
         Some(path) if typed => {
             if path.is_empty() {
-                bail!("{}: name a file after @", dashboard::printable(key));
+                usage!("{}: name a file after @", dashboard::printable(key));
             }
             Ok(FieldValue::File(PathBuf::from(path)))
         }
@@ -361,7 +363,8 @@ fn parse_field(spec: &str, typed: bool) -> Result<Field> {
 
 /// `name`, then any number of `[key]` or `[]`.
 fn parse_key(key: &str) -> Result<Vec<Part>> {
-    let invalid = || anyhow::anyhow!("{} is not a field name", dashboard::printable(key));
+    let invalid =
+        || crate::Usage::error(format!("{} is not a field name", dashboard::printable(key)));
     let (name, mut rest) = key.find('[').map_or((key, ""), |at| key.split_at(at));
     if name.is_empty() || name.contains(']') {
         return Err(invalid());
@@ -421,7 +424,12 @@ fn insert(
     value: Option<Value>,
     key: &str,
 ) -> Result<()> {
-    let conflict = || anyhow::anyhow!("{} conflicts with another field", dashboard::printable(key));
+    let conflict = || {
+        crate::Usage::error(format!(
+            "{} conflicts with another field",
+            dashboard::printable(key)
+        ))
+    };
     // parse_key starts every field and every list item with a name.
     let Some((Part::Key(name), rest)) = parts.split_first() else {
         return Err(conflict());
@@ -432,7 +440,10 @@ fn insert(
                 return Err(conflict());
             }
             let value = value.ok_or_else(|| {
-                anyhow::anyhow!("{}: a field is key=value", dashboard::printable(key))
+                crate::Usage::error(format!(
+                    "{}: a field is key=value",
+                    dashboard::printable(key)
+                ))
             })?;
             object.insert(name.clone(), value);
             Ok(())
@@ -470,7 +481,7 @@ fn insert(
                     };
                     insert(last, after, value, key)
                 }
-                Some(Part::Append) => bail!(
+                Some(Part::Append) => usage!(
                     "{}: a list of lists needs --input",
                     dashboard::printable(key)
                 ),

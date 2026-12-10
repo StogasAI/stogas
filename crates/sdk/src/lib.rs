@@ -265,6 +265,9 @@ pub struct ServeOptions {
     /// The API key to send with every request in place of the client's, such as a workload's
     /// access token that the source renews.
     pub credential: Option<CredentialSource>,
+    /// Print the URLs as one JSON object when the endpoint is ready, in place of lines of text,
+    /// for a program that starts the endpoint and reads them.
+    pub json: bool,
 }
 
 impl Default for TransportOptions {
@@ -556,7 +559,8 @@ pub async fn serve(
         options.browser_origin.as_deref(),
     )
     .map_err(TransportError::options)?
-    .with_credential(options.credential);
+    .with_credential(options.credential)
+    .with_json(options.json);
     proxy::serve(config, shutdown)
         .await
         .map_err(TransportError::internal)

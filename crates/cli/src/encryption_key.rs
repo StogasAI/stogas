@@ -145,7 +145,7 @@ pub async fn encrypt(
     let key = match (args.key_file, args.key) {
         (Some(path), _) => customer_encryption::read_key(&path)?,
         (None, Some(label)) => saved(&args.organization, &label).await?,
-        (None, None) => bail!("pass the key with --key or --key-file"),
+        (None, None) => usage!("pass the key with --key or --key-file"),
     };
     if let Some(provider) = &args.credential {
         let input = customer_encryption::read_credential(provider, args.input.as_deref())?;
@@ -158,7 +158,7 @@ pub async fn encrypt(
         );
     }
     let Some(path) = &args.policy else {
-        bail!("pass --policy or --credential to say what to encrypt");
+        usage!("pass --policy or --credential to say what to encrypt");
     };
     let policy = customer_encryption::read_policy(path)?;
     let parts = customer_encryption::policy_parts(&policy, &args.path)?;
@@ -294,7 +294,7 @@ pub async fn run(command: Command) -> Result<()> {
                 (Some(path), _) => customer_encryption::read_key(&path)?,
                 (None, Some((organization, label))) => saved(&organization, &label).await?,
                 (None, None) => {
-                    bail!("name the key with --organization and --label, or --key-file")
+                    usage!("name the key with --organization and --label, or --key-file")
                 }
             };
             out!("{}", key.id)?;

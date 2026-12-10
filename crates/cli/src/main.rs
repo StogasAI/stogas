@@ -7,6 +7,15 @@ macro_rules! out {
     }};
 }
 
+/// Returns a mistake in how the command was called, such as options that conflict. The CLI exits
+/// with 2 for it, as for the argument errors that clap finds, so a script can tell it from a check
+/// or request that failed, which exits with 1.
+macro_rules! usage {
+    ($($arg:tt)*) => {
+        return Err(crate::Usage::error(format!($($arg)*)))
+    };
+}
+
 mod account;
 mod altcha;
 mod api;
@@ -29,6 +38,7 @@ use anyhow::{Context, Result, bail};
 use clap::{
     Args, Parser, Subcommand,
     builder::{BoolishValueParser, PossibleValuesParser, TypedValueParser},
+    error::ErrorKind,
 };
 use http::Method;
 use route::Route;
@@ -108,7 +118,7 @@ fn refuse_unused_gateway_options(matches: &clap::ArgMatches, command: &Command) 
     if !command.verifies_gateway()
         && let Some((_, option)) = GATEWAY_OPTIONS.iter().find(|(id, _)| typed(matches, id))
     {
-        bail!(
+        usage!(
             "{option} applies to the commands that verify a gateway: probe, serve, byok check, \
              policy edit, policy set and encrypt --policy"
         );
@@ -393,6 +403,9 @@ struct ServeArgs {
     /// Close when the parent closes stdin; intended for supervised child processes.
     #[arg(long)]
     exit_on_stdin_close: bool,
+    /// Print the URLs as one JSON object, for a program that starts the endpoint and reads them.
+    #[arg(long)]
+    json: bool,
     /// The organization whose saved keys --encryption-key names.
     #[arg(long, value_parser = topup::parse_organization, requires = "encryption_key")]
     organization: Option<String>,
@@ -423,7 +436,47 @@ async fn main() -> Result<()> {
         {
             Ok(())
         }
+        Err(error) => match error.downcast::<Usage>() {
+            Ok(Usage(message)) => {
+                let mut cli = <Cli as clap::CommandFactory>::command();
+                cli.build();
+                let mut command = used(&cli, &cli.clone().get_matches());
+                clap::Error::raw(ErrorKind::ArgumentConflict, message)
+                    .format(&mut command)
+                    .exit()
+            }
+            Err(error) => Err(error),
+        },
         result => result,
+    }
+}
+
+/// A mistake in how the command was called. See `usage!`.
+#[derive(Debug)]
+struct Usage(String);
+
+impl Usage {
+    fn error(message: String) -> anyhow::Error {
+        anyhow::Error::new(Self(message))
+    }
+}
+
+impl std::fmt::Display for Usage {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Usage {}
+
+/// The command that ran, so that a usage mistake shows its usage line.
+fn used(command: &clap::Command, matches: &clap::ArgMatches) -> clap::Command {
+    match matches
+        .subcommand()
+        .and_then(|(name, matches)| Some((command.find_subcommand(name)?, matches)))
+    {
+        Some((subcommand, matches)) => used(subcommand, matches),
+        None => command.clone(),
     }
 }
 
@@ -632,7 +685,7 @@ async fn run_proof(args: &ProofArgs, fetched: Option<Vec<u8>>, network: Network)
         return print_log_row_output(&record, None, args.json);
     }
     if !args.policy.is_empty() {
-        bail!("--policy needs a request record: pass --request-id or the record's proof");
+        usage!("--policy needs a request record: pass --request-id or the record's proof");
     }
     let proof = verify_proof_files(args, &verifier, network.clone()).await?;
     let record = match &args.record {
@@ -665,7 +718,10 @@ async fn verify_receipt_record(
     let row = verify_log_proof(input, &proof, verifier, network)
         .await?
         .row;
-    let request_id = receipt.metadata.get("request_id").and_then(|id| id.as_str());
+    let request_id = receipt
+        .metadata
+        .get("request_id")
+        .and_then(|id| id.as_str());
     if !request_id.is_some_and(|id| row.is_record_of(id, &receipt.verified)) {
         bail!("the receipt does not match this request");
     }
@@ -702,7 +758,7 @@ async fn run_serve(
             .insert(label.clone(), customer_encryption::read_key(&path)?)
             .is_some()
         {
-            bail!("--encryption-key and --encryption-key-file both name {label}");
+            usage!("--encryption-key and --encryption-key-file both name {label}");
         }
     }
     // Each renewal reads the platform's token again, and standard input holds it once.
@@ -712,7 +768,9 @@ async fn run_serve(
         .as_deref()
         .is_some_and(|file| file.as_os_str() == "-")
     {
-        bail!("--identity-token-file must name a file, not -, because serve reads it again to renew its access token");
+        usage!(
+            "--identity-token-file must name a file, not -, because serve reads it again to renew its access token"
+        );
     }
     let shutdown = shutdown_signal(input.exit_on_stdin_close)?;
     // The dashboard serves production accounts.
@@ -745,6 +803,7 @@ async fn run_serve(
             listen: input.listen,
             browser_origin: input.browser_origin,
             credential,
+            json: input.json,
         },
         shutdown,
     )
@@ -878,7 +937,7 @@ async fn verified_boot(
 async fn fetch_log_proof(input: &ProofArgs, id: &str, network: &Network) -> Result<Vec<u8>> {
     // The dashboard serves production accounts, whose records production gateways sign.
     if input.environment != stogas::Environment::Production {
-        bail!("--request-id reads production requests; leave out --environment");
+        usage!("--request-id reads production requests; leave out --environment");
     }
     let dashboard = account::signed_in(network).await?;
     let organization = match &input.organization {
@@ -942,7 +1001,7 @@ async fn read_log_proof(input: &ProofArgs) -> Result<Option<log_batch::Proof>> {
         || input.share.is_some()
         || input.record.is_some()
     {
-        bail!(
+        usage!(
             "a record's proof cannot be combined with --request, --response, --share or --record"
         );
     }

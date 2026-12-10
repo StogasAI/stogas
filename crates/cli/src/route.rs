@@ -140,7 +140,7 @@ pub async fn resolve(
 ) -> Result<Route> {
     if let Some(tor) = tor.filter(|tor| **tor != Tor::Off) {
         if proxy.is_some() {
-            bail!("--tor and --proxy each choose the route; give one of them");
+            usage!("--tor and --proxy each choose the route; give one of them");
         }
         let (host, port) = match tor {
             Tor::At(host, port) => (host.clone(), *port),
@@ -177,7 +177,7 @@ pub async fn resolve(
         },
     );
     if route.onion && route.proxy.is_none() {
-        bail!("--onion needs Tor: give --tor, or --proxy with Tor's address");
+        usage!("--onion needs Tor: give --tor, or --proxy with Tor's address");
     }
     Ok(route)
 }
