@@ -57,8 +57,9 @@ pub struct Args {
     /// Print no response body.
     #[arg(long)]
     silent: bool,
-    /// The organization that {org} names. Without it, the first organization you joined.
-    #[arg(long, env = "STOGAS_ORG", value_parser = topup::parse_organization)]
+    /// The organization that {org} names. Without it, the one that `STOGAS_ORG` names, or else
+    /// the first organization you joined.
+    #[arg(long, value_parser = topup::parse_organization)]
     organization: Option<String>,
 }
 

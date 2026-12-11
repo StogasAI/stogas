@@ -28,13 +28,16 @@ pub async fn signed_in(network: &Network) -> Result<Dashboard> {
     Dashboard::new(ORIGIN, Some(token), network.clone())
 }
 
-/// The first organization you joined that the access token covers, which commands use when you
-/// name none.
+/// The organization that commands use when --organization names none: the one that `STOGAS_ORG`
+/// names, or else the first organization you joined that the access token covers.
 pub async fn default_organization(dashboard: &Dashboard) -> Result<String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Selection {
         selected_organization_id: Option<String>,
+    }
+    if let Some(named) = named_organization(std::env::var("STOGAS_ORG").ok().as_deref())? {
+        return Ok(named);
     }
     let selection: Selection = dashboard.get("/api/organizations/selection").await?;
     selection
@@ -45,6 +48,16 @@ pub async fn default_organization(dashboard: &Dashboard) -> Result<String> {
             "you belong to no organization that your access token covers; create one in the \
              dashboard, or name one with --organization",
         )
+}
+
+/// The organization that `STOGAS_ORG` names; none when it is unset or empty.
+fn named_organization(value: Option<&str>) -> Result<Option<String>> {
+    match value {
+        None | Some("") => Ok(None),
+        Some(value) => crate::topup::parse_organization(value)
+            .map(Some)
+            .map_err(|problem| anyhow::anyhow!("STOGAS_ORG: {problem}")),
+    }
 }
 
 pub async fn register_account(network: &Network) -> Result<()> {
@@ -224,6 +237,17 @@ pub fn read_line(prompt: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_organization_that_the_environment_names() {
+        let id = "018f6f6e-0000-7000-8000-000000000001";
+        assert_eq!(named_organization(None).unwrap(), None);
+        assert_eq!(named_organization(Some("")).unwrap(), None);
+        assert_eq!(named_organization(Some(id)).unwrap().as_deref(), Some(id));
+        // A value that is no ID stops the command; it never falls back to another organization.
+        let error = named_organization(Some("acme")).unwrap_err().to_string();
+        assert!(error.starts_with("STOGAS_ORG: "), "{error}");
+    }
 
     #[test]
     fn says_how_long_a_token_works_as_the_dashboard_counts() {

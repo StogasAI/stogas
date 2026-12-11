@@ -38,9 +38,21 @@ pub struct Args {
     /// entering a card on Stripe's page.
     #[arg(long, value_name = "CARD")]
     saved: Option<String>,
-    /// The organization's ID; without it, the first organization you joined.
+    /// The organization's ID; without it, the one that `STOGAS_ORG` names, or else the first
+    /// organization you joined.
     #[arg(long, value_parser = parse_organization)]
     organization: Option<String>,
+    /// Print JSON lines for a program in place of text and the code: first `instructions`, the
+    /// dashboard API's answer with the address or the payment page, then a `payment` from the
+    /// payments list each time its state changes. It asks no questions, so a request that needs
+    /// the billing country, state and ZIP code fails until the billing details hold them. A saved
+    /// card needs a person to read its price and agreement, so a program adds credit with
+    /// automatic reload instead.
+    #[arg(long, conflicts_with = "saved")]
+    json: bool,
+    /// Exit after the address or the payment page instead of waiting for the payment.
+    #[arg(long)]
+    no_wait: bool,
 }
 
 /// How the payments list names the payment: by its ID for a card, and otherwise as a new payment
@@ -113,6 +125,9 @@ struct Payment {
     state: String,
     /// `pending` until the payment settles; a card in review is only authorized until then.
     status: String,
+    /// The payment as the payments list returned it, which --json prints.
+    #[serde(skip)]
+    listed: Value,
 }
 
 #[derive(Deserialize)]
@@ -136,17 +151,21 @@ pub async fn run(args: Args, network: &Network, onion: bool) -> Result<()> {
     };
     let base = format!("/api/{organization}/funding");
     // Payments listed now belong to earlier top-ups.
-    let earlier: HashSet<String> = payments(&dashboard, &base)
-        .await?
-        .into_iter()
-        .map(|payment| payment.id)
-        .collect();
+    let earlier: HashSet<String> = if args.no_wait {
+        HashSet::new()
+    } else {
+        payments(&dashboard, &base)
+            .await?
+            .into_iter()
+            .map(|payment| payment.id)
+            .collect()
+    };
     let expected = if let Some(saved) = &args.saved {
         cards::pay(&dashboard, &base, saved, &args.amount).await?
     } else if card {
-        self::card(&dashboard, &base, &args.amount, onion).await?
+        self::card(&dashboard, &base, &args.amount, onion, args.json).await?
     } else if wallet_coin {
-        wallet(&dashboard, &base, currency, &args.amount).await?
+        wallet(&dashboard, &base, currency, &args.amount, args.json).await?
     } else {
         ccpayment(
             &dashboard,
@@ -154,10 +173,39 @@ pub async fn run(args: Args, network: &Network, onion: bool) -> Result<()> {
             &currency,
             args.network.as_deref(),
             &args.amount,
+            args.json,
         )
         .await?
     };
-    wait(&dashboard, &base, &expected, &earlier).await
+    if args.no_wait {
+        return Ok(());
+    }
+    wait(&dashboard, &base, &expected, &earlier, args.json).await
+}
+
+/// The dashboard API's answer, as the type that the command reads and as it came, which --json
+/// prints once the command has checked it, so a program reads the fields that the API reference
+/// documents. With --json the command asks no questions, so a missing billing location fails.
+async fn instructions<T: serde::de::DeserializeOwned>(
+    dashboard: &Dashboard,
+    base: &str,
+    path: &str,
+    body: &Value,
+    json: bool,
+) -> Result<(T, Value)> {
+    let answer: Value = if json {
+        dashboard.post(path, body).await?
+    } else {
+        with_location(dashboard, base, async || dashboard.post(path, body).await).await?
+    };
+    let read = serde_json::from_value(answer.clone())
+        .context("the dashboard sent an unexpected answer")?;
+    Ok((read, answer))
+}
+
+/// The first line of --json: the answer with the address or the payment page.
+fn print_answer(answer: &Value) -> Result<()> {
+    Ok(out!("{}", json!({ "instructions": answer }))?)
 }
 
 /// A card and the coins with one network take no `--network`.
@@ -174,6 +222,7 @@ pub async fn wallet(
     base: &str,
     coin: String,
     amount: &str,
+    json: bool,
 ) -> Result<Expected> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -186,8 +235,18 @@ pub async fn wallet(
     }
     let path = format!("{base}/wallet/{coin}/address");
     let body = json!({ "desiredCreditUsd": amount });
-    let deposit: Deposit =
-        with_location(dashboard, base, async || dashboard.post(&path, &body).await).await?;
+    let (deposit, answer): (Deposit, _) = instructions(dashboard, base, &path, &body, json).await?;
+    let expected = Expected {
+        provider: "wallet",
+        currency: coin.clone(),
+        method: coin.clone(),
+        id: None,
+        until: None,
+    };
+    if json {
+        print_answer(&answer)?;
+        return Ok(expected);
+    }
     let (network, scheme, amount_key) = if coin == "BTC" {
         ("Bitcoin", "bitcoin", "amount")
     } else {
@@ -213,13 +272,7 @@ pub async fn wallet(
     if deposit.testnet {
         out!("Test network: send only test {coin}.")?;
     }
-    Ok(Expected {
-        provider: "wallet",
-        currency: coin.clone(),
-        method: coin,
-        id: None,
-        until: None,
-    })
+    Ok(expected)
 }
 
 /// Opens Stripe's payment page for the credit. The card number goes only into that page, so the
@@ -230,6 +283,7 @@ pub async fn card(
     base: &str,
     amount: &str,
     onion: bool,
+    json: bool,
 ) -> Result<Expected> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -240,14 +294,18 @@ pub async fn card(
     }
     let path = format!("{base}/card/checkout");
     let body = json!({ "creditUsd": amount });
-    let checkout: Checkout =
-        with_location(dashboard, base, async || dashboard.post(&path, &body).await).await?;
+    let (checkout, answer): (Checkout, _) =
+        instructions(dashboard, base, &path, &body, json).await?;
     if !stripe_page(&checkout.url) {
         bail!("the dashboard returned an unexpected payment page");
     }
     let closes = rfc3339::unix_time(&checkout.expires_at)
         .map(|time| SystemTime::UNIX_EPOCH + time)
         .context("the dashboard sent an unexpected expiry date")?;
+    if json {
+        print_answer(&answer)?;
+        return Ok(Expected::card(checkout.id, closes));
+    }
     if onion {
         out!("You pay by card in your browser, which does not use this command's Tor connection.")?;
     }
@@ -283,6 +341,7 @@ pub async fn ccpayment(
     currency: &str,
     network: Option<&str>,
     amount: &str,
+    json: bool,
 ) -> Result<Expected> {
     #[derive(Deserialize)]
     struct Assets {
@@ -300,9 +359,18 @@ pub async fn ccpayment(
     let asset = choose(assets.assets, currency, network)?;
     let path = format!("{base}/ccpayment/address");
     let body = json!({ "coinId": asset.coin_id, "chain": asset.chain, "desiredCreditUsd": amount });
-    let deposit: Deposit =
-        with_location(dashboard, base, async || dashboard.post(&path, &body).await).await?;
+    let (deposit, answer): (Deposit, _) = instructions(dashboard, base, &path, &body, json).await?;
     let asset = deposit.asset;
+    if json {
+        print_answer(&answer)?;
+        return Ok(Expected {
+            provider: "ccpayment",
+            currency: asset.symbol,
+            method: asset.chain,
+            id: None,
+            until: None,
+        });
+    }
     print_instructions(
         &asset.symbol,
         &asset.network,
@@ -552,10 +620,18 @@ fn print_qr(text: &str) -> Result<()> {
 async fn payments(dashboard: &Dashboard, base: &str) -> Result<Vec<Payment>> {
     #[derive(Deserialize)]
     struct Page {
-        items: Vec<Payment>,
+        items: Vec<Value>,
     }
     let page: Page = dashboard.get(&format!("{base}/payments?limit=50")).await?;
-    Ok(page.items)
+    page.items.into_iter().map(listed).collect()
+}
+
+/// A payment of the payments list, which keeps the record for --json.
+fn listed(record: Value) -> Result<Payment> {
+    let mut payment: Payment = serde_json::from_value(record.clone())
+        .context("the dashboard sent an unexpected payment")?;
+    payment.listed = record;
+    Ok(payment)
 }
 
 /// Reports each new payment to the address until one is credited or stops for another reason.
@@ -564,8 +640,11 @@ pub async fn wait(
     base: &str,
     expected: &Expected,
     earlier: &HashSet<String>,
+    json: bool,
 ) -> Result<()> {
-    out!("Waiting for the payment. Press Ctrl-C to stop waiting.")?;
+    if !json {
+        out!("Waiting for the payment. Press Ctrl-C to stop waiting.")?;
+    }
     let mut reported = HashMap::new();
     loop {
         tokio::time::sleep(CHECK_EVERY).await;
@@ -579,9 +658,13 @@ pub async fn wait(
             }
             Err(error) => return Err(error),
         };
-        let (lines, next) = follow(&payments, expected, earlier, &mut reported);
-        for line in lines {
-            out!("{line}")?;
+        let (changes, next) = follow(&payments, expected, earlier, &mut reported);
+        for change in changes {
+            if json {
+                out!("{}", json!({ "payment": change.payment.listed }))?;
+            } else {
+                out!("{}", change.status)?;
+            }
         }
         match next {
             Next::Wait if closed(expected, reported.is_empty(), now) => {
@@ -609,15 +692,21 @@ fn closed(expected: &Expected, none_reported: bool, now: SystemTime) -> bool {
     none_reported && expected.until.is_some_and(|until| now > until)
 }
 
+/// A payment whose status changed since the last look, with the status in words.
+struct Change<'a> {
+    payment: &'a Payment,
+    status: String,
+}
+
 /// The top-up's payments among those listed: new ones to its address, or the card payment by its
-/// ID. Returns each status that changed since the last look, and where the first payment that
-/// ends the wait leaves it.
-fn follow(
-    payments: &[Payment],
+/// ID. Returns each payment whose status changed since the last look, and where the first payment
+/// that ends the wait leaves it.
+fn follow<'a>(
+    payments: &'a [Payment],
     expected: &Expected,
     earlier: &HashSet<String>,
     reported: &mut HashMap<String, String>,
-) -> (Vec<String>, Next) {
+) -> (Vec<Change<'a>>, Next) {
     let mut lines = Vec::new();
     for payment in payments.iter().filter(|payment| {
         !earlier.contains(&payment.id)
@@ -629,8 +718,8 @@ fn follow(
     }) {
         let (status, next) = describe(payment);
         if reported.get(&payment.id) != Some(&status) {
-            lines.push(status.clone());
-            reported.insert(payment.id.clone(), status);
+            reported.insert(payment.id.clone(), status.clone());
+            lines.push(Change { payment, status });
         }
         if next != Next::Wait {
             return (lines, next);
@@ -893,7 +982,7 @@ mod tests {
     }
 
     fn payment(record: Value) -> Payment {
-        serde_json::from_value(record).unwrap()
+        listed(record).unwrap()
     }
 
     /// A card payment of $26.62 for $25.00 of credit, as the payments list returns it.
@@ -914,6 +1003,14 @@ mod tests {
             "payerIsViewer": true, "provider": "ccpayment", "providerHold": hold, "state": state,
             "status": "settled",
         }))
+    }
+
+    /// The statuses of the payments that a look reported, in order.
+    fn statuses((changes, next): (Vec<Change<'_>>, Next)) -> (Vec<String>, Next) {
+        (
+            changes.into_iter().map(|change| change.status).collect(),
+            next,
+        )
     }
 
     fn expected_coin() -> Expected {
@@ -1093,7 +1190,8 @@ mod tests {
         let expected = expected_coin();
         let earlier = HashSet::from(["old".to_owned()]);
         let mut reported = HashMap::new();
-        let mut look = |payments: &[Payment]| follow(payments, &expected, &earlier, &mut reported);
+        let mut look =
+            |payments: &[Payment]| statuses(follow(payments, &expected, &earlier, &mut reported));
         // Nothing arrived yet, and an earlier payment to the same address is not this top-up.
         assert_eq!(look(&[]), (vec![], Next::Wait));
         assert_eq!(
@@ -1129,6 +1227,28 @@ mod tests {
         );
     }
 
+    /// --json prints a payment as the payments list returned it, with the fields that the
+    /// command itself never reads, so a program reads what the API reference documents.
+    #[test]
+    fn reports_a_changed_payment_with_the_record_that_the_list_returned() {
+        let record = json!({
+            "amount": "5.1", "card": null, "creditStatus": "waiting_settlement",
+            "creditUsd": "4.9", "currency": "USDT", "id": "new", "method": "TRX",
+            "payerIsViewer": true, "provider": "ccpayment", "providerHold": false,
+            "state": "confirming", "status": "settled", "transactionHash": "abc",
+        });
+        let payments = [payment(record.clone())];
+        let (changes, next) = follow(
+            &payments,
+            &expected_coin(),
+            &HashSet::new(),
+            &mut HashMap::new(),
+        );
+        assert_eq!(next, Next::Wait);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].payment.listed, record);
+    }
+
     #[test]
     fn follows_only_payments_of_the_coin_and_network_it_asked_for() {
         let expected = expected_coin();
@@ -1145,7 +1265,12 @@ mod tests {
             other(|payment| payment.payer_is_viewer = false),
         ];
         assert_eq!(
-            follow(&payments, &expected, &HashSet::new(), &mut HashMap::new()),
+            statuses(follow(
+                &payments,
+                &expected,
+                &HashSet::new(),
+                &mut HashMap::new()
+            )),
             (vec![], Next::Wait)
         );
     }
@@ -1158,7 +1283,7 @@ mod tests {
             coin_payment("second", "confirming", false),
             coin_payment("first", "credited", false),
         ];
-        let (lines, next) = follow(&payments, &expected, &HashSet::new(), &mut reported);
+        let (lines, next) = statuses(follow(&payments, &expected, &HashSet::new(), &mut reported));
         assert_eq!(
             lines,
             [
@@ -1172,7 +1297,12 @@ mod tests {
             coin_payment("first", "too_small", false),
             coin_payment("second", "confirming", false),
         ];
-        let (lines, next) = follow(&stopped, &expected, &HashSet::new(), &mut HashMap::new());
+        let (lines, next) = statuses(follow(
+            &stopped,
+            &expected,
+            &HashSet::new(),
+            &mut HashMap::new(),
+        ));
         assert_eq!(lines.len(), 1);
         assert_eq!(next, Next::Stop);
     }
@@ -1188,7 +1318,7 @@ mod tests {
             card_payment("mine", "confirming", "pending", &Value::Null),
         ];
         assert_eq!(
-            follow(&payments, &expected, &HashSet::new(), &mut reported),
+            statuses(follow(&payments, &expected, &HashSet::new(), &mut reported)),
             (
                 vec!["Your bank approved the payment. The charge is pending.".to_owned()],
                 Next::Wait
@@ -1201,7 +1331,7 @@ mod tests {
             &json!("prepaid_limit"),
         )];
         assert_eq!(
-            follow(&canceled, &expected, &HashSet::new(), &mut reported),
+            statuses(follow(&canceled, &expected, &HashSet::new(), &mut reported)),
             (
                 vec!["The card payment was canceled, and your card wasn't charged.".to_owned()],
                 Next::Stop

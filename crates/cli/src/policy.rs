@@ -53,7 +53,8 @@ pub struct Target {
     /// scope needs none.
     #[arg(value_parser = parse_id)]
     id: Option<String>,
-    /// The organization's ID; without it, the first organization you joined.
+    /// The organization's ID; without it, the one that `STOGAS_ORG` names, or else the first
+    /// organization you joined.
     #[arg(long, value_parser = parse_organization)]
     organization: Option<String>,
     /// The file with your organization key. Each value that the key encrypts then reads in plain

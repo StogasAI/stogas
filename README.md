@@ -20,6 +20,8 @@ Then start a local endpoint:
 stogas serve --security tls
 ```
 
+The install script checks the archive's SHA-256, and with [GitHub's CLI](https://cli.github.com) installed also the release's [build attestation](#verify-a-release).
+
 `stogas serve` checks the gateway's hardware attestation and build, and then prints a base URL for OpenAI clients and one for Anthropic clients, such as Claude Code. Keep the URL private. The [CLI guide](https://stogas.ai/docs/cli) lists every command and the other ways to install.
 
 The CLI is also a container image:

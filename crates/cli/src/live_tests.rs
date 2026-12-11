@@ -35,11 +35,13 @@ async fn signs_up_tops_up_and_signs_out() {
     let base = &format!("/api/{organization}/funding");
 
     // A new account has no billing location, so this asks for one first.
-    topup::wallet(&dashboard, base, "BTC".into(), "5")
+    topup::wallet(&dashboard, base, "BTC".into(), "5", false)
         .await
         .unwrap();
     // A card payment opens Stripe's page, which the CLI checks before it shows the link.
-    topup::card(&dashboard, base, "5", false).await.unwrap();
+    topup::card(&dashboard, base, "5", false, false)
+        .await
+        .unwrap();
 
     let assets: Value = dashboard
         .get(&format!("{base}/ccpayment/assets"))
@@ -51,7 +53,7 @@ async fn signs_up_tops_up_and_signs_out() {
         asset["symbol"].as_str().unwrap(),
         asset["chain"].as_str().unwrap(),
     );
-    let expected = topup::ccpayment(&dashboard, base, symbol, Some(chain), "5")
+    let expected = topup::ccpayment(&dashboard, base, symbol, Some(chain), "5", false)
         .await
         .unwrap();
     // The dashboard returns the same address again, with the amount to send.
@@ -78,7 +80,7 @@ async fn signs_up_tops_up_and_signs_out() {
         "STOGAS_CLI_TEST_DEPOSIT={} {amount}",
         deposit["address"].as_str().unwrap()
     );
-    topup::wait(&dashboard, base, &expected, &HashSet::new())
+    topup::wait(&dashboard, base, &expected, &HashSet::new(), false)
         .await
         .unwrap();
     // The payment made the organization active, so its policy can change.

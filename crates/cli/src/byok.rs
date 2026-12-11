@@ -39,7 +39,8 @@ pub struct CheckArgs {
     /// The credentials' IDs, which Copy ID in a credential's menu on the dashboard copies.
     #[arg(required = true, value_parser = parse_id)]
     credentials: Vec<String>,
-    /// The organization that holds the credentials. Without it, the first organization you joined.
+    /// The organization that holds the credentials. Without it, the one that `STOGAS_ORG` names,
+    /// or else the first organization you joined.
     #[arg(long, value_parser = parse_organization)]
     organization: Option<String>,
     /// The file with the key that encrypted the credentials, as `stogas encryption-key` wrote it.

@@ -64,3 +64,19 @@ fn a_usage_mistake_exits_with_2_and_shows_the_usage_of_its_command() {
     );
     assert!(error.contains("Usage: stogas api "), "{error}");
 }
+
+/// A saved card charges at once under an agreement and a price that a person reads, so --json,
+/// which prints neither, refuses it before anything is sent.
+#[test]
+fn json_output_refuses_a_saved_card() {
+    let output = Command::new(env!("CARGO_BIN_EXE_stogas"))
+        .args(["topup", "25", "card", "--saved", "4242", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--json"),
+        "{output:?}"
+    );
+    assert_eq!(output.stdout, b"");
+}

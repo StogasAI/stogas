@@ -273,6 +273,12 @@ enum Command {
     Proof(ProofArgs),
     /// Run the verified loopback proxy.
     Serve(ServeArgs),
+    /// Print the completion script of a shell, which completes commands and options on Tab.
+    ///
+    /// Load it when the shell starts, such as `source <(stogas completion bash)` in ~/.bashrc,
+    /// `source <(stogas completion zsh)` in ~/.zshrc or
+    /// `stogas completion fish > ~/.config/fish/completions/stogas.fish`.
+    Completion { shell: clap_complete::Shell },
 }
 
 #[derive(Subcommand)]
@@ -314,7 +320,8 @@ struct ProofArgs {
     /// it also saves the proof for others to check.
     #[arg(long, value_parser = parse_request_id, conflicts_with = "proof")]
     request_id: Option<String>,
-    /// The organization of --request-id; without it, the first organization you joined.
+    /// The organization of --request-id; without it, the one that `STOGAS_ORG` names, or else
+    /// the first organization you joined.
     // clap drops `requires` when a present argument conflicts with the required one, so this
     // names the same conflicts.
     #[arg(
@@ -550,7 +557,10 @@ impl Command {
     const fn connects(&self) -> bool {
         match self {
             Self::Encrypt(args) => args.checks(),
-            Self::EncryptionKey { .. } | Self::ProofKey { .. } | Self::Verify(_) => false,
+            Self::EncryptionKey { .. }
+            | Self::ProofKey { .. }
+            | Self::Verify(_)
+            | Self::Completion { .. } => false,
             Self::VerifyRelease { evidence, .. } => evidence.is_none(),
             // --request-id reads the proof from the dashboard even when the evidence is local.
             Self::Proof(args) => args.evidence.is_none() || args.request_id.is_some(),
@@ -664,6 +674,12 @@ async fn run() -> Result<()> {
         }
         Command::Serve(args) => {
             run_serve(args, security, key_exchange, route, requirements).await?;
+        }
+        Command::Completion { shell } => {
+            let mut cli = <Cli as clap::CommandFactory>::command();
+            let mut script = Vec::new();
+            clap_complete::generate(shell, &mut cli, "stogas", &mut script);
+            std::io::Write::write_all(&mut std::io::stdout(), &script)?;
         }
     }
     Ok(())
@@ -1874,9 +1890,30 @@ mod tests {
                 ],
                 false,
             ),
+            (&["stogas", "completion", "zsh"], false),
         ] {
             let cli = Cli::try_parse_from(arguments).unwrap();
             assert_eq!(cli.command.connects(), connects, "{arguments:?}");
+        }
+    }
+
+    /// Every shell gets a script that names each command, so an option that the generator
+    /// cannot describe fails here and not at a user's prompt.
+    #[test]
+    fn every_shell_gets_a_completion_script() {
+        use clap::ValueEnum as _;
+        let commands: Vec<String> = <Cli as clap::CommandFactory>::command()
+            .get_subcommands()
+            .map(|command| command.get_name().to_owned())
+            .collect();
+        for shell in clap_complete::Shell::value_variants() {
+            let mut cli = <Cli as clap::CommandFactory>::command();
+            let mut script = Vec::new();
+            clap_complete::generate(*shell, &mut cli, "stogas", &mut script);
+            let script = String::from_utf8(script).unwrap();
+            for command in &commands {
+                assert!(script.contains(command.as_str()), "{shell} lacks {command}");
+            }
         }
     }
 

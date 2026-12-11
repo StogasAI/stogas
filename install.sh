@@ -5,7 +5,13 @@
 #
 # Options: --version <version> installs that release instead of the newest, and --dir <directory>
 # installs into that directory instead of ~/.local/bin. STOGAS_VERSION and STOGAS_INSTALL_DIR set
-# the same. The archive must match the SHA-256 that the release manifest lists for it.
+# the same.
+#
+# The archive must match the SHA-256 that the release manifest lists for it, which catches a
+# damaged download. The manifest comes from the release, so it does not show who built the archive.
+# The release's build proof does: where GitHub's CLI (gh) is installed, the archive must also be
+# one that this repository's release workflow built from the version's tag. --proof require
+# (STOGAS_PROOF=require) stops without gh, and --proof skip leaves the check out.
 set -eu
 
 REPOSITORY="StogasAI/stogas"
@@ -19,7 +25,7 @@ fetch() {
 	if command -v curl >/dev/null 2>&1; then
 		curl --proto '=https' --tlsv1.2 -fsSL --retry 3 "$1"
 	elif command -v wget >/dev/null 2>&1; then
-		wget -qO- "$1"
+		https_wget -qO- "$1"
 	else
 		fail "curl or wget is required"
 	fi
@@ -29,8 +35,26 @@ download() {
 	if command -v curl >/dev/null 2>&1; then
 		curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$2" "$1"
 	else
-		wget -qO "$2" "$1"
+		https_wget -qO "$2" "$1"
 	fi
+}
+
+# GNU wget can refuse a redirect that leaves HTTPS, as curl's --proto does; BusyBox's cannot.
+https_wget() {
+	if wget --help 2>&1 | grep -q -- --https-only; then
+		wget --https-only "$@"
+	else
+		wget "$@"
+	fi
+}
+
+# Whether the archive is one that this repository's release workflow built from the version's
+# tag, as the release's build proof says. gh checks the proof against Sigstore's keys, which it
+# fetches itself, so a replaced release cannot pass. It needs no GitHub sign-in.
+proven() {
+	gh attestation verify "$1" --bundle "$2" --repo "$REPOSITORY" \
+		--signer-workflow "$REPOSITORY/.github/workflows/release.yml" \
+		--source-ref "refs/tags/v$version" --deny-self-hosted-runners >/dev/null
 }
 
 sha256() {
@@ -89,29 +113,48 @@ platform() {
 main() {
 	version="${STOGAS_VERSION:-}"
 	directory="${STOGAS_INSTALL_DIR:-${HOME:?}/.local/bin}"
+	proof="${STOGAS_PROOF:-}"
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--version) version="${2:?--version needs a value}"; shift 2 ;;
 			--dir) directory="${2:?--dir needs a value}"; shift 2 ;;
+			--proof) proof="${2:?--proof needs require or skip}"; shift 2 ;;
 			*) fail "unknown option $1" ;;
 		esac
 	done
+	case "$proof" in
+		"" | require | skip) ;;
+		*) fail "--proof takes require or skip" ;;
+	esac
 	version="${version#v}"
 	[ -n "$version" ] || version=$(newest)
 	# The version goes into file names and addresses.
 	case "$version" in
-		*[!0-9A-Za-z.-]* | "") fail "$version is not a version, such as 1.2.3" ;;
+		*[!0-9A-Za-z.-]* | [!0-9]* | "") fail "$version is not a version, such as 1.2.3" ;;
 	esac
 	name="stogas-cli-v$version-$(platform)"
 	base="https://github.com/$REPOSITORY/releases/download/v$version"
 
 	work=$(mktemp -d)
 	trap 'rm -rf "$work"' EXIT
+	# Some shells run the EXIT trap only on a normal exit, so a signal exits through it.
+	trap 'exit 1' HUP INT TERM
 	download "$base/$name.tar.gz" "$work/$name.tar.gz" || fail "cannot download $name.tar.gz from release v$version"
 	download "$base/release-manifest.json" "$work/release-manifest.json" || fail "cannot download the manifest of release v$version"
 	expected=$(grep -o "\"name\":\"$name\.tar\.gz\",\"sha256\":\"[0-9a-f]\{64\}\"" "$work/release-manifest.json" | sed 's/.*"sha256":"//; s/"$//')
 	[ -n "$expected" ] || fail "the manifest of release v$version lists no $name.tar.gz"
 	[ "$(sha256 "$work/$name.tar.gz")" = "$expected" ] || fail "$name.tar.gz does not match its SHA-256 in the release manifest"
+
+	checked="Its build proof was not checked, which needs GitHub's CLI (gh)."
+	if [ "$proof" = skip ]; then
+		checked="Its build proof was not checked."
+	elif gh attestation verify --help >/dev/null 2>&1; then
+		download "$base/github-attestation.jsonl" "$work/github-attestation.jsonl" || fail "cannot download the build proof of release v$version"
+		proven "$work/$name.tar.gz" "$work/github-attestation.jsonl" || fail "$name.tar.gz does not match the build proof of release v$version"
+		checked="The release workflow of $REPOSITORY built it from tag v$version."
+	elif [ "$proof" = require ]; then
+		fail "checking the build proof needs GitHub's CLI (gh) 2.49 or later"
+	fi
 
 	tar -xzf "$work/$name.tar.gz" -C "$work"
 	mkdir -p "$directory"
@@ -119,6 +162,7 @@ main() {
 	chmod 755 "$directory/.stogas.$$"
 	mv -f "$directory/.stogas.$$" "$directory/stogas"
 	echo "Installed stogas $version in $directory"
+	echo "$checked"
 	case ":$PATH:" in
 		*":$directory:"*) ;;
 		*) echo "Add $directory to your PATH to run stogas." ;;
