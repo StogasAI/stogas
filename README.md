@@ -22,6 +22,14 @@ stogas serve --security tls
 
 `stogas serve` checks the gateway's hardware attestation and build, and then prints a base URL for OpenAI clients and one for Anthropic clients, such as Claude Code. Keep the URL private. The [CLI guide](https://stogas.ai/docs/cli) lists every command and the other ways to install.
 
+The CLI is also a container image:
+
+```console
+docker run --rm ghcr.io/stogasai/stogas <command>
+```
+
+`serve` listens on the container's own loopback address, so on Linux run it with `--network host`, or in the pod of the client that calls it.
+
 ## Use an SDK
 
 The SDK gives your OpenAI client or HTTP library a transport that verifies the gateway. Choose a [language guide](https://stogas.ai/docs/sdk-overview) or a runnable [example](https://github.com/StogasAI/stogas/tree/main/examples).
@@ -55,7 +63,13 @@ Every file of a [release](https://github.com/StogasAI/stogas/releases) has a Git
 gh attestation verify <file> --repo StogasAI/stogas --signer-workflow StogasAI/stogas/.github/workflows/release.yml --source-ref refs/tags/v<version> --deny-self-hosted-runners
 ```
 
-[Verify an SDK download](https://stogas.ai/docs/reproducible-builds#verify-an-sdk-download) also covers the container image and GitLab's build proof.
+For the container image, give `oci://ghcr.io/stogasai/stogas:<version>` in place of the file. A registry can move a tag to another image, so to run exactly the image that you checked, name its digest, which the release notes give:
+
+```console
+docker run --rm ghcr.io/stogasai/stogas@sha256:<digest> <command>
+```
+
+[Verify an SDK download](https://stogas.ai/docs/reproducible-builds#verify-an-sdk-download) also covers GitLab's build proof and our signature.
 
 ## Develop
 
