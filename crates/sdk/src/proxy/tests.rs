@@ -486,3 +486,28 @@ async fn a_credential_source_replaces_the_api_key_that_the_client_sends() {
     assert_eq!(failure.submission, "not_sent");
     assert_eq!(failure.message, "the token exchange was refused");
 }
+
+#[test]
+fn a_proof_key_goes_only_with_inference_requests_that_send_none() {
+    let key = ProofKey::parse("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap();
+    for path in ["/v1/chat/completions", "/v1/responses", "/v1/messages"] {
+        let mut headers = HeaderMap::new();
+        add_proof_key(&mut headers, &key, path);
+        let sent: Vec<_> = headers.get_all("stogas-proof-key").iter().collect();
+        assert_eq!(sent, ["AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"]);
+        assert!(sent[0].is_sensitive());
+        // A client's own key stays.
+        let mut own = HeaderMap::new();
+        own.insert("stogas-proof-key", HeaderValue::from_static("mine"));
+        add_proof_key(&mut own, &key, path);
+        assert_eq!(
+            own.get_all("stogas-proof-key").iter().collect::<Vec<_>>(),
+            ["mine"]
+        );
+    }
+    for path in ["/v1/policies/validate", "/v1/models", "/v1/catalog"] {
+        let mut headers = HeaderMap::new();
+        add_proof_key(&mut headers, &key, path);
+        assert!(headers.is_empty(), "{path}");
+    }
+}

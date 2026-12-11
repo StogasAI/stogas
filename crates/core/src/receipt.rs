@@ -393,6 +393,25 @@ pub fn stream_response(sse: &[u8]) -> Result<(serde_json::Value, Vec<u8>), Error
     Ok((response, metadata))
 }
 
+/// The response that a complete saved stream carries, as a request record commits it, whether
+/// or not the stream has a receipt.
+///
+/// # Errors
+/// Rejects incomplete or malformed streams.
+pub fn stream_content(sse: &[u8]) -> Result<serde_json::Value, Error> {
+    let mut content = StreamContent::default();
+    let mut rest = sse;
+    while !rest.is_empty() {
+        let end = rest
+            .windows(2)
+            .position(|pair| pair == b"\n\n")
+            .ok_or(Error::Invalid)?;
+        content.push(&rest[..end + 2])?;
+        rest = &rest[end + 2..];
+    }
+    content.finish()
+}
+
 /// Verify a detached final `stogas` bag against content digests computed locally. A side
 /// without a digest stays hidden.
 ///

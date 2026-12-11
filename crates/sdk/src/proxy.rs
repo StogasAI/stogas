@@ -1,5 +1,5 @@
 use crate::{
-    TransportOptions, encrypted_client,
+    ProofKey, TransportOptions, encrypted_client,
     encrypted_http::is_catalog_read,
     evidence_client::{self, EvidenceClient},
     http2_pool, native_http,
@@ -73,6 +73,8 @@ pub struct ServeConfig {
     encryption_keys: Option<Zeroizing<String>>,
     /// The API key that every request is sent with, in place of the client's.
     credential: Option<CredentialSource>,
+    /// The proof key that inference requests without one are sent with.
+    proof_key: Option<ProofKey>,
     /// Whether the URLs print as one JSON object.
     json: bool,
 }
@@ -97,6 +99,7 @@ impl ServeConfig {
             browser_origin: browser_origin.map(secure_browser_origin).transpose()?,
             encryption_keys: options.encryption_keys.member(),
             credential: None,
+            proof_key: None,
             json: false,
         })
     }
@@ -104,6 +107,12 @@ impl ServeConfig {
     #[must_use]
     pub fn with_credential(mut self, source: Option<CredentialSource>) -> Self {
         self.credential = source;
+        self
+    }
+    /// Sends the proof key as `Stogas-Proof-Key` with each inference request that sends none.
+    #[must_use]
+    pub fn with_proof_key(mut self, key: Option<ProofKey>) -> Self {
+        self.proof_key = key;
         self
     }
     /// Prints the URLs as one JSON object, for a program that starts the endpoint and reads them.
@@ -521,30 +530,12 @@ async fn forward_request(
                 "request body exceeds its byte limit or was interrupted",
             )
         })?;
-    let hop_headers: HashSet<String> = parts
-        .headers
-        .get_all(header::CONNECTION)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(',').map(|name| name.trim().to_ascii_lowercase()))
-        .collect();
-    let names: Vec<_> = parts
-        .headers
-        .keys()
-        .filter(|name| {
-            is_hop_by_hop(name)
-                || is_local_browser_header(name)
-                || **name == header::HOST
-                || **name == header::CONTENT_LENGTH
-                || hop_headers.contains(name.as_str())
-        })
-        .cloned()
-        .collect();
-    for name in names {
-        parts.headers.remove(name);
-    }
+    remove_local_request_headers(&mut parts.headers);
     if let Some(source) = &state.config.credential {
         set_credential(&mut parts.headers, source).await?;
+    }
+    if let Some(key) = &state.config.proof_key {
+        add_proof_key(&mut parts.headers, key, path);
     }
     let mut url = state.config.upstream.clone();
     url.set_path(path);
@@ -600,6 +591,29 @@ async fn forward_request(
     }));
     Ok(Response::from_parts(parts, body))
 }
+/// Removes the headers that describe only the client's connection to this proxy.
+fn remove_local_request_headers(headers: &mut HeaderMap) {
+    let hop_headers: HashSet<String> = headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(',').map(|name| name.trim().to_ascii_lowercase()))
+        .collect();
+    let names: Vec<_> = headers
+        .keys()
+        .filter(|name| {
+            is_hop_by_hop(name)
+                || is_local_browser_header(name)
+                || **name == header::HOST
+                || **name == header::CONTENT_LENGTH
+                || hop_headers.contains(name.as_str())
+        })
+        .cloned()
+        .collect();
+    for name in names {
+        headers.remove(name);
+    }
+}
 /// Replaces the client's API key with the source's, so a client needs none of its own. The key
 /// goes in `Authorization`, and every other header that the gateway reads a key from goes, since
 /// the gateway refuses two different keys.
@@ -619,13 +633,31 @@ async fn set_credential(headers: &mut HeaderMap, source: &CredentialSource) -> R
     Ok(())
 }
 
+/// Whether a request to the path is an inference request, which a receipt and a request record
+/// can prove.
+fn is_inference(path: &str) -> bool {
+    matches!(
+        path,
+        "/v1/chat/completions" | "/v1/responses" | "/v1/messages"
+    )
+}
+
 /// Whether a request to the path opens encrypted parts with the transport's keys. Routing
 /// simulation takes labels, and a catalog read sends no body.
 fn opens_encrypted_parts(path: &str) -> bool {
-    matches!(
-        path,
-        "/v1/chat/completions" | "/v1/responses" | "/v1/messages" | "/v1/policies/validate"
-    )
+    is_inference(path) || path == "/v1/policies/validate"
+}
+
+/// Sends the proof key with an inference request that sends none of its own.
+fn add_proof_key(headers: &mut HeaderMap, key: &ProofKey, path: &str) {
+    const PROOF_KEY: HeaderName = HeaderName::from_static("stogas-proof-key");
+    if !is_inference(path) || headers.contains_key(PROOF_KEY) {
+        return;
+    }
+    let mut value =
+        HeaderValue::from_str(&key.encode()).expect("unpadded base64url is a header value");
+    value.set_sensitive(true);
+    headers.insert(PROOF_KEY, value);
 }
 
 /// Adds the transport's `encryption_keys` to a JSON object that has none, after decoding a body

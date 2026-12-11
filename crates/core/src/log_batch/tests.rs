@@ -519,3 +519,66 @@ fn write_log_proof_sample() {
     )
     .unwrap();
 }
+
+#[test]
+fn a_record_proves_content_under_the_salts_of_its_commitments() {
+    use crate::receipt::{
+        Salts,
+        canonical::{ProofKey, Side, commitment},
+    };
+    let key = ProofKey::parse("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap();
+    let id = "01a2624f-4401-720f-ad6e-f2c93855ba3f";
+    let [request_salt, response_salt] = key.salts(id).unwrap();
+    let (request, response) = ([7; 64], [8; 64]);
+    let row = |receipt_commitments| VerifiedRow {
+        request_id: Some(id.into()),
+        node_id: "node".into(),
+        boot_sha256: "00".repeat(32),
+        sequence: 1,
+        index: 0,
+        leaf_count: 1,
+        opened_at: "2026-11-03T08:35:00.000Z".into(),
+        sealed_at: "2026-11-03T08:36:00.000Z".into(),
+        receipt_commitments,
+    };
+    let held = row(Some(ReceiptCommitments {
+        request: hex::encode(commitment(Side::Request, &request_salt, &request)),
+        response: hex::encode(commitment(Side::Response, &response_salt, &response)),
+    }));
+    let salts = Salts {
+        request: Some(hex::encode(request_salt)),
+        response: Some(hex::encode(response_salt)),
+    };
+    held.verify_content(Some(&request), Some(&response), &salts)
+        .unwrap();
+    // Each side checks alone, and a side left out needs no salt.
+    let only = |request, response| Salts { request, response };
+    held.verify_content(Some(&request), None, &only(salts.request.clone(), None))
+        .unwrap();
+    held.verify_content(None, Some(&response), &only(None, salts.response.clone()))
+        .unwrap();
+    // Other content, swapped salts, a missing or malformed salt and a record without
+    // commitments each fail.
+    assert!(matches!(
+        held.verify_content(Some(&response), None, &salts),
+        Err(Error::Content(Side::Request))
+    ));
+    let swapped = only(salts.response.clone(), salts.request.clone());
+    assert!(matches!(
+        held.verify_content(None, Some(&response), &swapped),
+        Err(Error::Content(Side::Response))
+    ));
+    assert!(matches!(
+        held.verify_content(Some(&request), None, &Salts::default()),
+        Err(Error::Salt(Side::Request))
+    ));
+    let uppercase = only(Some(hex::encode_upper(request_salt)), None);
+    assert!(matches!(
+        held.verify_content(Some(&request), None, &uppercase),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        row(None).verify_content(Some(&request), None, &salts),
+        Err(Error::Commitments)
+    ));
+}

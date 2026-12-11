@@ -13,7 +13,7 @@ uint32_t stogas_node_report_data(const StogasNodeKeys *, uint8_t, const uint8_t 
 uint32_t stogas_node_boot_document(const StogasNodeKeys *, uint8_t, const uint8_t *, const uint8_t *, const uint8_t *, size_t, const uint8_t *, StogasBuffer *);
 uint32_t stogas_node_sign_boot_request(const StogasNodeKeys *, uint8_t, const uint8_t *, size_t, int64_t, StogasBuffer *);
 uint32_t stogas_node_sign_quote_batch(const StogasNodeKeys *, const uint8_t *, StogasBuffer *);
-uint32_t stogas_node_sign_receipt(const StogasNodeKeys *, const uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, size_t, StogasBuffer *);
+uint32_t stogas_node_sign_receipt(const StogasNodeKeys *, const uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, size_t, StogasBuffer *);
 uint32_t stogas_node_open_provisioning(const StogasNodeKeys *, const uint8_t *, const uint8_t *, size_t, StogasBuffer *);
 void stogas_node_keys_free(StogasNodeKeys *);
 uint32_t stogas_tls_key_generate(StogasTlsKey **, uint8_t *);
@@ -163,15 +163,21 @@ func (k *NodeKeys) SignQuoteBatch(reportData [64]byte) ([]byte, error) {
 }
 
 // SignReceipt signs content digests from RequestDigest, ResponseDigest or a StreamContent
-// under fresh salts, and the metadata object without its receipt and salts members. It
+// under the salts that ProofSalts derives from the client's proof key, or under fresh salts
+// when salts is nil, and the metadata object without its receipt and salts members. It
 // returns {"receipt": ..., "salts": ...}. The salts belong in the caller's response only,
 // never in a log or an export.
-func (k *NodeKeys) SignReceipt(bootSHA256 [32]byte, request, response ContentDigest, metadata []byte) ([]byte, error) {
+func (k *NodeKeys) SignReceipt(bootSHA256 [32]byte, request, response ContentDigest, salts *[2][32]byte, metadata []byte) ([]byte, error) {
 	var buffer C.StogasBuffer
+	var saltsPointer *C.uint8_t
+	if salts != nil {
+		saltsPointer = bytePointer(salts[0][:])
+	}
 	err := k.call(func(handle *C.StogasNodeKeys) C.uint32_t {
 		return C.stogas_node_sign_receipt(handle, bytePointer(bootSHA256[:]), bytePointer(request[:]), bytePointer(response[:]),
-			bytePointer(metadata), C.size_t(len(metadata)), &buffer)
+			saltsPointer, bytePointer(metadata), C.size_t(len(metadata)), &buffer)
 	})
+	runtime.KeepAlive(salts)
 	if err != nil {
 		return nil, err
 	}

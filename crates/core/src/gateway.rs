@@ -148,8 +148,9 @@ impl NodeKeys {
             .sign(&crate::attestation::batch_signature_message(report_data))?)
     }
 
-    /// Sign the request and response under fresh salts, and the metadata bag without its
-    /// `receipt` and `salts` members. The salts are returned once and kept nowhere.
+    /// Sign the request and response under the salts that the client's proof key gives the
+    /// request, or under fresh ones, and the metadata bag without its `receipt` and `salts`
+    /// members. The salts are returned once and kept nowhere.
     ///
     /// # Errors
     /// Rejects malformed or oversized metadata, and randomness or signing failures.
@@ -159,9 +160,15 @@ impl NodeKeys {
         request: &ContentDigest,
         response: &ContentDigest,
         metadata: &[u8],
+        proof_salts: Option<&[Salt; 2]>,
     ) -> Result<SignedReceipt, Error> {
-        let mut salts = [[0; canonical::SALT_BYTES]; 2];
-        getrandom::fill(salts.as_flattened_mut()).map_err(|_| signing::Error::Randomness)?;
+        let salts = if let Some(salts) = proof_salts {
+            *salts
+        } else {
+            let mut salts = [[0; canonical::SALT_BYTES]; 2];
+            getrandom::fill(salts.as_flattened_mut()).map_err(|_| signing::Error::Randomness)?;
+            salts
+        };
         self.sign_salted_receipt(boot_sha256, [request, response], metadata, &salts)
     }
 

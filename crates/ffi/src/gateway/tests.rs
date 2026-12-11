@@ -120,11 +120,29 @@ fn boot_requests_and_receipts_sign_under_the_logged_boot_key() {
             boot.sha256.as_ptr(),
             [5; 64].as_ptr(),
             [6; 64].as_ptr(),
+            std::ptr::null(),
             metadata.as_ptr(),
             metadata.len(),
             &raw mut receipt,
         );
         assert_eq!(status, 0);
+        // A proof key's salts sign in place of fresh ones and come back unchanged.
+        let salts = [[3; 32], [4; 32]];
+        let mut keyed = StogasBuffer::EMPTY;
+        let status = stogas_node_sign_receipt(
+            boot.keys,
+            boot.sha256.as_ptr(),
+            [5; 64].as_ptr(),
+            [6; 64].as_ptr(),
+            salts.as_flattened().as_ptr(),
+            metadata.as_ptr(),
+            metadata.len(),
+            &raw mut keyed,
+        );
+        assert_eq!(status, 0);
+        let keyed: serde_json::Value = serde_json::from_slice(&take(keyed)).unwrap();
+        assert_eq!(keyed["salts"]["request"], hex::encode([3; 32]));
+        assert_eq!(keyed["salts"]["response"], hex::encode([4; 32]));
     }
     let message = [
         &b"stogas.registration-complete.v1\0"[..],

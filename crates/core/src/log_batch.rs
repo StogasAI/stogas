@@ -53,6 +53,14 @@ pub enum Error {
     Identity,
     #[error("the batch signature failed")]
     Signature,
+    #[error(
+        "the request sent neither Stogas-Proof-Key nor Stogas-Metadata, so its record holds no commitments"
+    )]
+    Commitments,
+    #[error("the {0} does not match its record")]
+    Content(canonical::Side),
+    #[error("no {0} salt was given, so the {0} cannot be checked")]
+    Salt(canonical::Side),
     #[error(transparent)]
     Format(#[from] crate::format::FormatError),
 }
@@ -66,6 +74,9 @@ impl Error {
             Self::Inclusion => "log_inclusion",
             Self::Identity => "log_identity",
             Self::Signature => "log_signature",
+            Self::Commitments => "log_commitments",
+            Self::Content(_) => "log_content",
+            Self::Salt(_) => "log_salt",
             Self::Format(error) => error.code(),
         }
     }
@@ -132,6 +143,47 @@ impl VerifiedRow {
                 held.request == receipt.request_commitment
                     && held.response == receipt.response_commitment
             })
+    }
+
+    /// Checks content against the commitments that the record holds, under the salts that a
+    /// proof key gives the request or that its holder shared. Each side given checks the caller's
+    /// own digest of that side's content; a side left out stays hidden.
+    ///
+    /// # Errors
+    /// The record holds no commitments, a checked side has no salt, or its content differs.
+    pub fn verify_content(
+        &self,
+        request: Option<&canonical::ContentDigest>,
+        response: Option<&canonical::ContentDigest>,
+        salts: &crate::receipt::Salts,
+    ) -> Result<(), Error> {
+        let held = self
+            .receipt_commitments
+            .as_ref()
+            .ok_or(Error::Commitments)?;
+        for (side, digest, salt, commitment) in [
+            (
+                canonical::Side::Request,
+                request,
+                &salts.request,
+                &held.request,
+            ),
+            (
+                canonical::Side::Response,
+                response,
+                &salts.response,
+                &held.response,
+            ),
+        ] {
+            let Some(digest) = digest else { continue };
+            let salt = salt.as_deref().ok_or(Error::Salt(side))?;
+            let salt = crate::receipt::decode_hex::<{ canonical::SALT_BYTES }>(salt)
+                .map_err(|_| Error::Invalid)?;
+            if hex::encode(canonical::commitment(side, &salt, digest)) != *commitment {
+                return Err(Error::Content(side));
+            }
+        }
+        Ok(())
     }
 }
 

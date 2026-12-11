@@ -465,6 +465,13 @@ mod hardware {
             let (response, metadata) = stream_response(&chunked).unwrap();
             assert_eq!(response, completion());
             assert_eq!(metadata, serde_json::to_vec(&bag).unwrap());
+            // A request record commits the same response, whether or not the stream has its
+            // receipt.
+            assert_eq!(stream_content(&chunked).unwrap(), completion());
+            let unsigned = [chat_events(&pieces).concat(), terminal.to_vec()].concat();
+            assert_eq!(stream_content(&unsigned).unwrap(), completion());
+            assert!(stream_response(&unsigned).is_err());
+            assert!(stream_content(&unsigned[..unsigned.len() - 1]).is_err());
         }
         // Every read boundary gives the same response and bag.
         let split_wire = wire(&chat_events(&["Hel", "lo there"]), &bag, terminal);
@@ -647,4 +654,55 @@ mod hardware {
             assert!(stream.finish(peer.boot()).is_err());
         }
     }
+}
+
+#[test]
+fn a_proof_key_gives_each_request_and_side_its_own_salt() {
+    let text = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+    let key = canonical::ProofKey::parse(text).unwrap();
+    assert_eq!(*key.encode(), text);
+    assert_eq!(format!("{key:?}"), "ProofKey(..)");
+    let id = "01a2624f-4401-720f-ad6e-f2c93855ba3f";
+    // RFC 5869 HKDF-SHA512, computed independently with Python's hmac and hashlib.
+    let [request, response] = key.salts(id).unwrap();
+    assert_eq!(
+        hex::encode(request),
+        "5139b7c4f84ae0f837ce94690130838c2eabed453ddad0bdc8f922c5036378d6"
+    );
+    assert_eq!(
+        hex::encode(response),
+        "ddb30e44d3a10425d2db4a019441271da92198944d6668890a7dab641f4771f0"
+    );
+    let next = key.salts("01a2624f-4401-720f-ad6e-f2c93855ba40").unwrap();
+    assert!(next != [request, response] && next[0] != next[1]);
+    // Another form of the same ID would give other salts, so only the gateway's form gives any.
+    for other in [
+        "01A2624F-4401-720F-AD6E-F2C93855BA3F",
+        "01a2624f4401720fad6ef2c93855ba3f",
+        "01a2624f-4401-720f-ad6e-f2c93855ba3",
+        "",
+    ] {
+        assert_eq!(key.salts(other), None);
+    }
+}
+
+#[test]
+fn a_proof_key_is_32_bytes_in_unpadded_base64url() {
+    for text in [
+        "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+        "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8A",
+        "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHg",
+        "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh+",
+        " AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+        "",
+    ] {
+        assert!(canonical::ProofKey::parse(text).is_none(), "{text}");
+    }
+    let generated = canonical::ProofKey::generate().unwrap();
+    let again = canonical::ProofKey::parse(&generated.encode()).unwrap();
+    assert_eq!(again.encode(), generated.encode());
+    assert_ne!(
+        canonical::ProofKey::generate().unwrap().encode(),
+        generated.encode()
+    );
 }

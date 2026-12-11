@@ -28,6 +28,7 @@ mod encryption_key;
 mod evidence_archive;
 mod policy;
 mod policy_check;
+mod proof_key;
 mod route;
 mod sdk_release;
 mod sign_in;
@@ -255,9 +256,14 @@ enum Command {
         #[arg(long, default_value = ".")]
         output: PathBuf,
     },
+    /// Create a key that requests send as `Stogas-Proof-Key`, so that their records prove their
+    /// content without receipts.
+    ProofKey {
+        #[command(subcommand)]
+        command: proof_key::Command,
+    },
     /// Verify a receipt or a request record against the archived evidence of the boot that
-    /// signed it, and write a proof for others: of a receipt with only the sides you choose, or
-    /// of a request record.
+    /// signed it, and write a proof for others with only the sides you choose.
     Proof(ProofArgs),
     /// Run the verified loopback proxy.
     Serve(ServeArgs),
@@ -293,17 +299,14 @@ struct VerifyArgs {
 struct ProofArgs {
     /// The final Stogas metadata on its own, as --share writes it, or a request record's proof.
     /// With metadata, --response holds the response JSON, with or without it, and may be left
-    /// out to check only the rest. A record's proof stands alone.
-    #[arg(long, conflicts_with = "stream")]
+    /// out to check only the rest. A record's proof stands alone, or checks --request and
+    /// --response with --proof-key-file or --salts.
+    #[arg(long)]
     proof: Option<PathBuf>,
     /// The ID of a request that you can read in Analytics. The command reads the proof of its
     /// record from the dashboard API, which needs `stogas login`, and verifies it. With --share,
     /// it also saves the proof for others to check.
-    #[arg(
-        long,
-        value_parser = parse_request_id,
-        conflicts_with_all = ["proof", "stream", "request", "response", "hide"]
-    )]
+    #[arg(long, value_parser = parse_request_id, conflicts_with = "proof")]
     request_id: Option<String>,
     /// The organization of --request-id; without it, the first organization you joined.
     // clap drops `requires` when a present argument conflicts with the required one, so this
@@ -312,9 +315,18 @@ struct ProofArgs {
         long,
         requires = "request_id",
         value_parser = topup::parse_organization,
-        conflicts_with_all = ["proof", "stream", "request", "response", "hide"]
+        conflicts_with_all = ["proof", "record"]
     )]
     organization: Option<String>,
+    /// The file with the proof key that the request sent as `Stogas-Proof-Key`. With
+    /// --request-id or a record's proof, the command checks --request and --response against the
+    /// commitments in the record, under the salts that the key gives the request.
+    #[arg(long, value_name = "FILE", conflicts_with = "salts")]
+    proof_key_file: Option<PathBuf>,
+    /// The salts that a shared record's proof comes with, as --share writes them. The command
+    /// checks --request and --response against the commitments in the record under them.
+    #[arg(long, value_name = "FILE")]
+    salts: Option<PathBuf>,
     /// Read --response as a complete SSE stream, including its metadata and terminal event.
     #[arg(long)]
     stream: bool,
@@ -326,8 +338,9 @@ struct ProofArgs {
     /// JSON alone.
     #[arg(long, required_unless_present_any = ["proof", "request_id"])]
     response: Option<PathBuf>,
-    /// After verifying, write metadata.json and each side it proves into this directory, or
-    /// with --request-id the record's proof. Anyone can check them with the command this prints.
+    /// After verifying, write metadata.json and each side it proves into this directory, or with
+    /// --request-id the record's proof, and with --proof-key-file the salts and each side it
+    /// checks. Anyone can check them with the command this prints.
     #[arg(long)]
     share: Option<PathBuf>,
     /// Leave this side out of the shared proof. Its commitment then reveals nothing about it.
@@ -366,6 +379,37 @@ struct ProofArgs {
     /// Exact appraisal time in milliseconds, for tests and historical audits only.
     #[arg(long, hide = true)]
     now_unix_ms: Option<i64>,
+}
+
+impl ProofArgs {
+    /// Whether --proof-key-file or --salts gives the salts to check a record's content with.
+    const fn checks_record_content(&self) -> bool {
+        self.proof_key_file.is_some() || self.salts.is_some()
+    }
+
+    /// Refuses combinations that no check uses, before anything is read.
+    fn check(&self) -> Result<()> {
+        if self.stream && self.response.is_none() {
+            usage!("--stream reads --response as a saved stream, so it needs --response");
+        }
+        if self.request_id.is_some() {
+            self.check_record_content()?;
+        }
+        Ok(())
+    }
+
+    /// Refuses content without salts to check it against a record with, and salts without
+    /// content.
+    fn check_record_content(&self) -> Result<()> {
+        let content = self.request.is_some() || self.response.is_some();
+        if content && !self.checks_record_content() {
+            usage!("--request and --response check a record only with --proof-key-file or --salts");
+        }
+        if !content && self.checks_record_content() {
+            usage!("--proof-key-file and --salts check --request or --response against the record");
+        }
+        Ok(())
+    }
 }
 
 fn parse_request_id(value: &str) -> Result<String, String> {
@@ -417,6 +461,10 @@ struct ServeArgs {
     /// Repeat it for more keys.
     #[arg(long, value_name = "LABEL=FILE", value_parser = encryption_key::parse_label_file)]
     encryption_key_file: Vec<(String, PathBuf)>,
+    /// Send the proof key in this file as `Stogas-Proof-Key` with each inference request that
+    /// sends none, so that the request's record proves its content without its receipt.
+    #[arg(long, value_name = "FILE")]
+    proof_key_file: Option<PathBuf>,
     /// With --api-key-id, send a workload's access token with every request in place of the
     /// client's API key, and renew it before it expires.
     #[command(flatten)]
@@ -496,7 +544,7 @@ impl Command {
     const fn connects(&self) -> bool {
         match self {
             Self::Encrypt(args) => args.checks(),
-            Self::EncryptionKey { .. } | Self::Verify(_) => false,
+            Self::EncryptionKey { .. } | Self::ProofKey { .. } | Self::Verify(_) => false,
             Self::VerifyRelease { evidence, .. } => evidence.is_none(),
             // --request-id reads the proof from the dashboard even when the evidence is local.
             Self::Proof(args) => args.evidence.is_none() || args.request_id.is_some(),
@@ -587,6 +635,7 @@ async fn run() -> Result<()> {
             .await?;
         }
         Command::EncryptionKey { command } => encryption_key::run(command).await?,
+        Command::ProofKey { command } => proof_key::run(command)?,
         Command::Encrypt(args) => {
             encryption_key::encrypt(args, &dashboard()?, gateway()).await?;
         }
@@ -597,12 +646,14 @@ async fn run() -> Result<()> {
             output,
         } => download_evidence(environment, network(environment)?, &boot, &output).await?,
         Command::Proof(args) => {
+            args.check()?;
+            let content = RecordContent::read(&args).await?;
             let fetched = match &args.request_id {
                 Some(id) => Some(fetch_log_proof(&args, id, &dashboard()?).await?),
                 None => None,
             };
             let network = network(args.environment)?;
-            run_proof(&args, fetched, network).await?;
+            run_proof(&args, fetched, content, network).await?;
         }
         Command::Serve(args) => {
             run_serve(args, security, key_exchange, route, requirements).await?;
@@ -674,18 +725,29 @@ async fn read_requirements(file: &Path) -> Result<stogas::Requirements> {
         .with_context(|| format!("{} is not a requirements file", file.display()))
 }
 
-async fn run_proof(args: &ProofArgs, fetched: Option<Vec<u8>>, network: Network) -> Result<()> {
+async fn run_proof(
+    args: &ProofArgs,
+    fetched: Option<Vec<u8>>,
+    content: Option<RecordContent>,
+    network: Network,
+) -> Result<()> {
     let verifier = Verifier::stogas(args.environment)?;
     if let Some(bytes) = fetched {
-        let (record, shared) = verify_fetched_log_proof(args, &bytes, &verifier, network).await?;
+        let (record, shared) =
+            verify_fetched_log_proof(args, &bytes, content, &verifier, network).await?;
         return print_log_row_output(&record, shared.as_deref(), args.json);
     }
     if let Some(proof) = read_log_proof(args).await? {
-        let record = verify_log_proof(args, &proof, &verifier, network).await?;
+        let record = verify_log_proof(args, &proof, content, &verifier, network).await?;
         return print_log_row_output(&record, None, args.json);
     }
     if !args.policy.is_empty() {
         usage!("--policy needs a request record: pass --request-id or the record's proof");
+    }
+    if content.is_some() {
+        usage!(
+            "--proof-key-file and --salts check a request record: pass --request-id or the record's proof"
+        );
     }
     let proof = verify_proof_files(args, &verifier, network.clone()).await?;
     let record = match &args.record {
@@ -715,7 +777,7 @@ async fn verify_receipt_record(
 ) -> Result<log_batch::VerifiedRow> {
     let bytes = read_bounded_file(path, log_batch::MAX_PROOF_BYTES, "record's proof").await?;
     let proof = log_batch::Proof::parse(&bytes).context("the record's proof is malformed")?;
-    let row = verify_log_proof(input, &proof, verifier, network)
+    let row = verify_log_proof(input, &proof, None, verifier, network)
         .await?
         .row;
     let request_id = receipt
@@ -772,6 +834,11 @@ async fn run_serve(
             "--identity-token-file must name a file, not -, because serve reads it again to renew its access token"
         );
     }
+    let proof_key = input
+        .proof_key_file
+        .as_deref()
+        .map(proof_key::read)
+        .transpose()?;
     let shutdown = shutdown_signal(input.exit_on_stdin_close)?;
     // The dashboard serves production accounts.
     let credential =
@@ -803,6 +870,7 @@ async fn run_serve(
             listen: input.listen,
             browser_origin: input.browser_origin,
             credential,
+            proof_key,
             json: input.json,
         },
         shutdown,
@@ -881,15 +949,7 @@ async fn verify_proof_files(
     network: Network,
 ) -> Result<VerifiedProof> {
     let request = match &input.request {
-        Some(path) => {
-            let bytes = read_bounded_file(path, MAX_REQUEST_BYTES, "request body").await?;
-            let mut request = receipt::canonical::parse_object(&bytes)
-                .context("the request body is not JSON that a receipt can sign")?;
-            if let Some(object) = request.as_object_mut() {
-                object.remove("encryption_keys");
-            }
-            Some(request)
-        }
+        Some(path) => Some(read_request(path).await?),
         None => None,
     };
     let request_digest = request
@@ -957,33 +1017,88 @@ async fn fetch_log_proof(input: &ProofArgs, id: &str, network: &Network) -> Resu
 async fn verify_fetched_log_proof(
     input: &ProofArgs,
     bytes: &[u8],
+    content: Option<RecordContent>,
     verifier: &Verifier,
     network: Network,
 ) -> Result<(VerifiedRecord, Option<String>)> {
     let proof = log_batch::Proof::parse(bytes).context("the record's proof is malformed")?;
-    let record = verify_log_proof(input, &proof, verifier, network).await?;
+    let record = verify_log_proof(input, &proof, content, verifier, network).await?;
     let shared = match &input.share {
-        Some(directory) => Some(share_log_proof(&record.row, bytes, directory).await?),
+        Some(directory) => Some(share_log_proof(input, &record, bytes, directory).await?),
         None => None,
     };
     Ok((record, shared))
 }
 
-/// Writes the record's proof into `directory`, and returns the command that checks it.
+/// Writes the record's proof into `directory`, with the salts and each side of the content
+/// that it checked and that --hide leaves in, and returns the command that checks them.
 async fn share_log_proof(
-    row: &log_batch::VerifiedRow,
+    input: &ProofArgs,
+    record: &VerifiedRecord,
     proof: &[u8],
     directory: &Path,
 ) -> Result<String> {
     tokio::fs::create_dir_all(directory)
         .await
         .with_context(|| format!("could not create {}", directory.display()))?;
-    let id = row.request_id.as_deref().unwrap_or("record");
-    let path = directory.join(format!("request-{id}-proof.json"));
-    tokio::fs::write(&path, proof)
-        .await
-        .with_context(|| format!("could not write {}", path.display()))?;
-    Ok(format!("stogas proof --proof {}", shell_word(&path)))
+    let id = record.row.request_id.as_deref().unwrap_or("record");
+    let write = |name: String, bytes: Vec<u8>| {
+        let path = directory.join(name);
+        async move {
+            tokio::fs::write(&path, bytes)
+                .await
+                .with_context(|| format!("could not write {}", path.display()))?;
+            Ok::<_, anyhow::Error>(shell_word(&path))
+        }
+    };
+    let mut command = vec![
+        "stogas proof --proof".to_owned(),
+        write(format!("request-{id}-proof.json"), proof.to_vec()).await?,
+    ];
+    let Some(checked) = &record.content else {
+        return Ok(command.join(" "));
+    };
+    let reveal = |side| !input.hide.contains(&side);
+    let request = checked
+        .request
+        .as_ref()
+        .filter(|_| reveal(ProofSide::Request));
+    let response = checked
+        .response
+        .as_ref()
+        .filter(|_| reveal(ProofSide::Response));
+    if request.is_none() && response.is_none() {
+        return Ok(command.join(" "));
+    }
+    let salts = receipt::Salts {
+        request: request.and_then(|_| checked.salts.request.clone()),
+        response: response.and_then(|_| checked.salts.response.clone()),
+    };
+    command.extend([
+        "--salts".to_owned(),
+        write(
+            format!("request-{id}-salts.json"),
+            pretty_json(&serde_json::to_value(&salts)?)?,
+        )
+        .await?,
+    ]);
+    if let Some(request) = request {
+        command.extend([
+            "--request".to_owned(),
+            write(format!("request-{id}-body.json"), pretty_json(request)?).await?,
+        ]);
+    }
+    if let Some(response) = response {
+        command.extend([
+            "--response".to_owned(),
+            write(
+                format!("request-{id}-response.json"),
+                pretty_json(response)?,
+            )
+            .await?,
+        ]);
+    }
+    Ok(command.join(" "))
 }
 
 /// The request record's proof that --proof names, when it names one rather than a receipt's
@@ -996,15 +1111,10 @@ async fn read_log_proof(input: &ProofArgs) -> Result<Option<log_batch::Proof>> {
     if !serde_json::from_slice(&bytes).is_ok_and(|value| log_batch::Proof::is_proof(&value)) {
         return Ok(None);
     }
-    if input.request.is_some()
-        || input.response.is_some()
-        || input.share.is_some()
-        || input.record.is_some()
-    {
-        usage!(
-            "a record's proof cannot be combined with --request, --response, --share or --record"
-        );
+    if input.share.is_some() || input.record.is_some() {
+        usage!("a record's proof cannot be combined with --share or --record");
     }
+    input.check_record_content()?;
     Ok(Some(
         log_batch::Proof::parse(&bytes).context("the record's proof is malformed")?,
     ))
@@ -1013,6 +1123,7 @@ async fn read_log_proof(input: &ProofArgs) -> Result<Option<log_batch::Proof>> {
 async fn verify_log_proof(
     input: &ProofArgs,
     proof: &log_batch::Proof,
+    content: Option<RecordContent>,
     verifier: &Verifier,
     network: Network,
 ) -> Result<VerifiedRecord> {
@@ -1021,14 +1132,138 @@ async fn verify_log_proof(
     let boot = verified_boot(input, Some(&proof.batch.boot_sha256), verifier, network).await?;
     let row = proof.verify(&boot)?;
     let policies = named_policies(&input.policy, &proof.row).await?;
-    Ok(VerifiedRecord { row, policies })
+    let content = content.map(|content| content.verify(&row)).transpose()?;
+    Ok(VerifiedRecord {
+        row,
+        policies,
+        content,
+    })
 }
 
-/// A verified record, and each --policy file with the policy of the record that holds it.
+/// A verified record, each --policy file with the policy of the record that holds it, and the
+/// content that its commitments proved.
 #[derive(Debug)]
 struct VerifiedRecord {
     row: log_batch::VerifiedRow,
     policies: Vec<NamedPolicy>,
+    content: Option<CheckedContent>,
+}
+
+/// The content that a request record's commitments are checked against, and where its salts
+/// come from.
+#[derive(Debug)]
+struct RecordContent {
+    salts: RecordSalts,
+    request: Option<serde_json::Value>,
+    response: Option<serde_json::Value>,
+}
+
+#[derive(Debug)]
+enum RecordSalts {
+    /// The proof key that the request sent, which gives the record's request its salts.
+    Key(stogas::ProofKey),
+    /// The salts that a shared proof comes with.
+    Shared(receipt::Salts),
+}
+
+/// Content that a record's commitments proved, and the salts that they proved it under.
+#[derive(Debug)]
+struct CheckedContent {
+    salts: receipt::Salts,
+    request: Option<serde_json::Value>,
+    response: Option<serde_json::Value>,
+}
+
+/// The salts in a shared proof: two salts of 32 bytes in hex, and whitespace.
+const MAX_SALTS_FILE_BYTES: usize = 1024;
+
+impl RecordContent {
+    /// Reads the source of the salts and each side given, or nothing when the command checks
+    /// no record's content.
+    async fn read(input: &ProofArgs) -> Result<Option<Self>> {
+        let salts = match (&input.proof_key_file, &input.salts) {
+            (Some(path), _) => RecordSalts::Key(proof_key::read(path)?),
+            (None, Some(path)) => {
+                let bytes = read_bounded_file(path, MAX_SALTS_FILE_BYTES, "salts").await?;
+                RecordSalts::Shared(
+                    serde_json::from_slice(&bytes)
+                        .context("the salts file does not hold salts as --share writes them")?,
+                )
+            }
+            (None, None) => return Ok(None),
+        };
+        let request = match &input.request {
+            Some(path) => Some(read_request(path).await?),
+            None => None,
+        };
+        let response = match &input.response {
+            Some(path) => Some(read_response(path, input.stream).await?),
+            None => None,
+        };
+        Ok(Some(Self {
+            salts,
+            request,
+            response,
+        }))
+    }
+
+    /// Checks each side against the verified record's commitments.
+    fn verify(self, row: &log_batch::VerifiedRow) -> Result<CheckedContent> {
+        let salts = match self.salts {
+            RecordSalts::Shared(salts) => salts,
+            RecordSalts::Key(key) => {
+                let [request, response] = row
+                    .request_id
+                    .as_deref()
+                    .and_then(|id| key.salts(id))
+                    .context("the record names no request ID that a proof key gives salts")?;
+                receipt::Salts {
+                    request: Some(hex::encode(request)),
+                    response: Some(hex::encode(response)),
+                }
+            }
+        };
+        let digest = |side: &Option<serde_json::Value>| {
+            side.as_ref().map(receipt::canonical::digest).transpose()
+        };
+        row.verify_content(
+            digest(&self.request)?.as_ref(),
+            digest(&self.response)?.as_ref(),
+            &salts,
+        )?;
+        Ok(CheckedContent {
+            salts,
+            request: self.request,
+            response: self.response,
+        })
+    }
+}
+
+/// A request body as a receipt and a request record commit it: without its `encryption_keys`.
+async fn read_request(path: &Path) -> Result<serde_json::Value> {
+    let bytes = read_bounded_file(path, MAX_REQUEST_BYTES, "request body").await?;
+    let mut request = receipt::canonical::parse_object(&bytes)
+        .context("the request body is not JSON that a receipt can sign")?;
+    if let Some(object) = request.as_object_mut() {
+        object.remove("encryption_keys");
+    }
+    Ok(request)
+}
+
+/// A response as a receipt and a request record commit it: buffered JSON without its `stogas`
+/// object, or the response that a complete saved stream carries.
+async fn read_response(path: &Path, stream: bool) -> Result<serde_json::Value> {
+    let bytes = read_bounded_file(path, receipt::MAX_BUFFERED_BYTES, "response").await?;
+    if stream {
+        return receipt::stream_content(&bytes)
+            .context("the response is not a complete saved stream");
+    }
+    let mut response = receipt::canonical::parse_object(&bytes)
+        .context("the response is not JSON that a receipt can sign")?;
+    if let Some(object) = response.as_object_mut() {
+        object.remove("stogas");
+    }
+    Ok(response)
 }
 
 /// A policy that the record names, whose content a --policy file holds. The policy that the
@@ -1089,9 +1324,21 @@ async fn named_policies(files: &[PathBuf], row: &serde_json::Value) -> Result<Ve
 
 fn print_log_row_output(record: &VerifiedRecord, shared: Option<&str>, json: bool) -> Result<()> {
     use dashboard::printable;
-    let VerifiedRecord { row, policies } = record;
+    let VerifiedRecord {
+        row,
+        policies,
+        content,
+    } = record;
+    let request_verified = content
+        .as_ref()
+        .is_some_and(|content| content.request.is_some());
+    let response_verified = content
+        .as_ref()
+        .is_some_and(|content| content.response.is_some());
     if json {
         let mut output = serde_json::to_value(row)?;
+        output["request_verified"] = request_verified.into();
+        output["response_verified"] = response_verified.into();
         if !policies.is_empty() {
             output["policies"] = serde_json::to_value(policies)?;
         }
@@ -1123,10 +1370,21 @@ fn print_log_row_output(record: &VerifiedRecord, shared: Option<&str>, json: boo
     )?;
     if let Some(commitments) = &row.receipt_commitments {
         out!(
-            "  receipt: request_commitment {}, response_commitment {}",
+            "  commitments: request {}, response {}",
             printable(&commitments.request),
             printable(&commitments.response)
         )?;
+    }
+    if content.is_some() {
+        let side = |verified: bool, name: &str| {
+            if verified {
+                format!("  {name}: matches the record")
+            } else {
+                format!("  {name}: not checked; the record holds only its commitment")
+            }
+        };
+        out!("{}", side(request_verified, "request"))?;
+        out!("{}", side(response_verified, "response"))?;
     }
     for policy in policies {
         match (&policy.id, policy.revision) {
@@ -1156,19 +1414,14 @@ async fn read_signed_response(
     request: Option<receipt::ContentDigest>,
 ) -> Result<(receipt::Signed, Option<serde_json::Value>)> {
     if let Some(path) = &input.proof {
+        if input.stream {
+            usage!(
+                "with the metadata on its own, --response is the response JSON, so leave out --stream"
+            );
+        }
         let proof = read_bounded_file(path, receipt::MAX_METADATA_BYTES, "Stogas metadata").await?;
         let response = match &input.response {
-            Some(path) => {
-                let bytes =
-                    read_bounded_file(path, receipt::MAX_BUFFERED_BYTES, "response").await?;
-                let mut response = receipt::canonical::parse_object(&bytes)
-                    .context("the response is not JSON that a receipt can sign")?;
-                // A receipt never covers the bag that carries it.
-                if let Some(object) = response.as_object_mut() {
-                    object.remove("stogas");
-                }
-                Some(response)
-            }
+            Some(path) => Some(read_response(path, false).await?),
             None => None,
         };
         let digest = response
@@ -1426,17 +1679,35 @@ mod tests {
         assert!(proof(&["--request-id", ID]));
         assert!(proof(&["--request-id", ID, "--organization", ID]));
         assert!(proof(&["--request-id", ID, "--share", "proof", "--json"]));
-        // The dashboard holds the proof, so no file and no side of a receipt goes with the ID.
-        for file in ["--proof", "--request", "--response"] {
-            assert!(!proof(&["--request-id", ID, file, "saved.json"]), "{file}");
-        }
-        assert!(!proof(&[
+        // The dashboard holds the proof, so no proof file goes with the ID.
+        assert!(!proof(&["--request-id", ID, "--proof", "saved.json"]));
+        assert!(!proof(&["--request-id", ID, "--record", "saved.json"]));
+        // A proof key or shared salts check the sides that go with the ID, and only one of them
+        // gives the salts.
+        let keyed = [
             "--request-id",
             ID,
+            "--proof-key-file",
+            "proof.key",
+            "--request",
+            "request.json",
+            "--response",
+            "response",
+            "--stream",
             "--share",
             "proof",
             "--hide",
-            "request"
+            "response",
+        ];
+        assert!(proof(&keyed));
+        assert!(!proof(&[&keyed[..], &["--salts", "salts.json"]].concat()));
+        assert!(proof(&[
+            "--proof",
+            "record.json",
+            "--salts",
+            "salts.json",
+            "--request",
+            "request.json"
         ]));
         assert!(!proof(&["--request-id", "latest"]));
         assert!(!proof(&[
@@ -1800,17 +2071,15 @@ mod tests {
         ];
         let evidence = ["--evidence", "evidence.json", "--boot", "boot.json"];
         assert!(Cli::try_parse_from(base.into_iter().chain(evidence)).is_ok());
-        for framing in [vec!["--stream"], vec!["--proof", "receipt.json"]] {
+        // --stream with --proof parses, since a record's proof takes a saved stream, and the
+        // command refuses it once --proof turns out to hold a receipt's metadata.
+        for framing in [
+            vec!["--stream"],
+            vec!["--proof", "receipt.json"],
+            vec!["--stream", "--proof", "receipt.json"],
+        ] {
             assert!(Cli::try_parse_from(base.into_iter().chain(evidence).chain(framing)).is_ok());
         }
-        assert!(
-            Cli::try_parse_from(base.into_iter().chain(evidence).chain([
-                "--stream",
-                "--proof",
-                "receipt.json"
-            ]))
-            .is_err()
-        );
         assert!(Cli::try_parse_from(base).is_ok());
         // Either side may stay unchecked, but something must carry the receipt.
         assert!(Cli::try_parse_from(["stogas", "proof", "--response", "response"]).is_ok());

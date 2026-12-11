@@ -7,7 +7,8 @@ use std::{
     slice,
 };
 use stogas_core::receipt::{
-    self, CanonicalError, ContentDigest, StreamContent, canonical::DIGEST_BYTES,
+    self, CanonicalError, Commitment, ContentDigest, Salt, Side, StreamContent,
+    canonical::{self, DIGEST_BYTES, ProofKey},
 };
 
 /// The largest request body that the gateway admits.
@@ -15,6 +16,9 @@ const MAX_REQUEST_BYTES: usize = 128 * 1024 * 1024;
 
 /// A stream's events, read into the response that its receipt signs.
 pub struct StogasStreamContent(Option<StreamContent>);
+
+/// The length of a proof key's text: 32 bytes in unpadded base64.
+const PROOF_KEY_TEXT_BYTES: usize = 43;
 
 fn status(operation: impl FnOnce() -> Result<(), u32>) -> u32 {
     match catch_unwind(AssertUnwindSafe(operation)) {
@@ -97,6 +101,80 @@ pub unsafe extern "C" fn stogas_receipt_response_digest(
     })
 }
 
+/// Write the two 32-byte salts, request first, that a proof key gives a request.
+///
+/// The key is its text, 32 bytes as unpadded base64url, as `Stogas-Proof-Key` sends it. The
+/// request ID has the form that the gateway writes, 36 lowercase characters. Returns 1 for any
+/// other key and 2 for any other request ID.
+///
+/// # Safety
+/// The key and the request ID address their readable lengths; the salts address 64 writable
+/// bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stogas_receipt_proof_salts(
+    key: *const u8,
+    key_len: usize,
+    request_id: *const u8,
+    request_id_len: usize,
+    salts: *mut u8,
+) -> u32 {
+    status(|| {
+        // SAFETY: the caller supplies a readable key and ID and writable salts.
+        unsafe {
+            let key = std::str::from_utf8(input(key, key_len, PROOF_KEY_TEXT_BYTES)?)
+                .ok()
+                .and_then(ProofKey::parse)
+                .ok_or(1_u32)?;
+            let request_id = input(request_id, request_id_len, 36).map_err(|_| 2_u32)?;
+            let derived = std::str::from_utf8(request_id)
+                .ok()
+                .and_then(|request_id| key.salts(request_id))
+                .ok_or(2_u32)?;
+            let output = salts.cast::<[Salt; 2]>().as_mut().ok_or(1_u32)?;
+            *output = derived;
+            Ok(())
+        }
+    })
+}
+
+/// Write the two 64-byte commitments, request first, of two content digests under their salts,
+/// as a receipt signs them and a request record holds them.
+///
+/// # Safety
+/// The salts address 64 readable bytes; each digest addresses 64 readable bytes; the commitments
+/// address 128 writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stogas_receipt_commitments(
+    salts: *const u8,
+    request_digest: *const u8,
+    response_digest: *const u8,
+    commitments: *mut u8,
+) -> u32 {
+    status(|| {
+        // SAFETY: the caller supplies readable salts and digests and writable commitments.
+        unsafe {
+            let [request_salt, response_salt] = salts.cast::<[Salt; 2]>().as_ref().ok_or(1_u32)?;
+            let request = request_digest
+                .cast::<ContentDigest>()
+                .as_ref()
+                .ok_or(1_u32)?;
+            let response = response_digest
+                .cast::<ContentDigest>()
+                .as_ref()
+                .ok_or(1_u32)?;
+            let output = commitments
+                .cast::<[Commitment; 2]>()
+                .as_mut()
+                .ok_or(1_u32)?;
+            *output = [
+                canonical::commitment(Side::Request, request_salt, request),
+                canonical::commitment(Side::Response, response_salt, response),
+            ];
+            Ok(())
+        }
+    })
+}
+
 /// Start reading a stream's events. Free the reader with `stogas_stream_content_free`.
 #[unsafe(no_mangle)]
 pub extern "C" fn stogas_stream_content_new() -> *mut StogasStreamContent {
@@ -107,8 +185,8 @@ pub extern "C" fn stogas_stream_content_new() -> *mut StogasStreamContent {
 
 /// Read one complete event as it was sent, with or without its closing blank line.
 ///
-/// A block of comments, such as a keepalive or the receipt, changes nothing. After a failure the
-/// reader rejects every later call.
+/// A block of comments, such as a keepalive, changes nothing, and neither does the `stogas`
+/// object of the stream's last events. After a failure the reader rejects every later call.
 ///
 /// # Safety
 /// The reader is live and used by one thread at a time; the event addresses its readable
@@ -213,6 +291,69 @@ mod tests {
         };
         assert_eq!(status, 0);
         assert_eq!(digest, receipt::response_digest(br#"{"id":"r"}"#).unwrap());
+    }
+
+    #[test]
+    fn a_proof_key_derives_salts_that_commit_both_sides() {
+        let key = b"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+        let id = b"01a2624f-4401-720f-ad6e-f2c93855ba3f";
+        let mut salts = [[0; 32]; 2];
+        let (request, response) = ([7; 64], [8; 64]);
+        let mut commitments = [[0; 64]; 2];
+        // SAFETY: every buffer is live for its call and as long as the call reads or writes.
+        unsafe {
+            let derive = |key: &[u8], id: &[u8], salts: *mut u8| {
+                stogas_receipt_proof_salts(key.as_ptr(), key.len(), id.as_ptr(), id.len(), salts)
+            };
+            assert_eq!(derive(key, id, salts.as_flattened_mut().as_mut_ptr()), 0);
+            let parsed = ProofKey::parse(std::str::from_utf8(key).unwrap()).unwrap();
+            assert_eq!(
+                salts,
+                parsed
+                    .salts("01a2624f-4401-720f-ad6e-f2c93855ba3f")
+                    .unwrap()
+            );
+            // A key that the client sent wrong and an ID that the gateway formed wrong differ.
+            for other in [
+                &key[..42],
+                b"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+                b"",
+            ] {
+                assert_eq!(derive(other, id, [0; 64].as_mut_ptr()), 1);
+            }
+            assert_eq!(
+                derive(key, &id.to_ascii_uppercase(), [0; 64].as_mut_ptr()),
+                2
+            );
+            assert_eq!(derive(key, &[b'0'; 37], [0; 64].as_mut_ptr()), 2);
+            assert_eq!(derive(key, id, ptr::null_mut()), 1);
+            assert_eq!(
+                stogas_receipt_proof_salts(
+                    ptr::null(),
+                    43,
+                    id.as_ptr(),
+                    id.len(),
+                    [0; 64].as_mut_ptr()
+                ),
+                1
+            );
+            assert_eq!(
+                stogas_receipt_commitments(
+                    salts.as_flattened().as_ptr(),
+                    request.as_ptr(),
+                    response.as_ptr(),
+                    commitments.as_flattened_mut().as_mut_ptr(),
+                ),
+                0
+            );
+        }
+        assert_eq!(
+            commitments,
+            [
+                canonical::commitment(Side::Request, &salts[0], &request),
+                canonical::commitment(Side::Response, &salts[1], &response),
+            ]
+        );
     }
 
     #[test]

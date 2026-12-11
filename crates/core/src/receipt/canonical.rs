@@ -2,12 +2,16 @@
 //!
 //! A receipt binds the request and the response by meaning rather than by bytes: each side is
 //! hashed in its RFC 8785 form, so whitespace, key order and how a stream was cut into events
-//! do not change it. Each digest is then committed under its own random salt, which only the
-//! client receives. Without that salt, nobody holding a receipt or a log can confirm a guessed
-//! prompt by hashing it, and a client can reveal one side's salt without the other's.
+//! do not change it. Each digest is then committed under its own salt, random or derived from the
+//! client's proof key, which only the client holds. Without that salt, nobody holding a receipt or
+//! a log can confirm a guessed prompt by hashing it, and a client can reveal one side's salt
+//! without the other's.
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use hkdf::Hkdf;
 use serde_json::Value;
 use sha2::{Digest as _, Sha512};
+use zeroize::Zeroizing;
 
 /// SHA-512, because the client chooses what is hashed: a collision would let it claim either
 /// of two contents, and SHA-512 keeps collisions out of reach where SHA-256 offers half as much.
@@ -16,6 +20,7 @@ pub const SALT_BYTES: usize = 32;
 /// SHA-512 as well, so that a receipt and a request record rest on one hash function.
 pub const COMMITMENT_BYTES: usize = 64;
 const COMMITMENT_DOMAIN: &[u8] = b"stogas.receipt.v1.commitment";
+const SALT_DOMAIN: &[u8] = b"stogas.receipt.v1.salt";
 /// The largest integer that every JSON reader holds exactly (RFC 7493, section 2.2).
 const MAX_EXACT_INTEGER: &[u8] = b"9007199254740991";
 
@@ -105,6 +110,78 @@ pub fn commitment(side: Side, salt: &Salt, digest: &ContentDigest) -> Commitment
         .chain_update(digest)
         .finalize()
         .into()
+}
+
+/// A client's secret that the gateway derives each request's salts from, in place of random ones.
+///
+/// Its holder derives them again for any request that it sent with the key, so the commitments in
+/// the request's record prove its content without the receipt.
+#[derive(Clone)]
+pub struct ProofKey(Zeroizing<[u8; PROOF_KEY_BYTES]>);
+pub const PROOF_KEY_BYTES: usize = 32;
+
+impl ProofKey {
+    /// A new key from the system's random source.
+    ///
+    /// # Errors
+    /// The system has no random source.
+    pub fn generate() -> Result<Self, getrandom::Error> {
+        let mut key = Zeroizing::new([0; PROOF_KEY_BYTES]);
+        getrandom::fill(key.as_mut())?;
+        Ok(Self(key))
+    }
+
+    /// Reads a key in its only form, 32 bytes as unpadded base64url.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let decoded = Zeroizing::new(URL_SAFE_NO_PAD.decode(text).ok()?);
+        let mut key = Zeroizing::new([0; PROOF_KEY_BYTES]);
+        (decoded.len() == PROOF_KEY_BYTES).then(|| {
+            key.copy_from_slice(&decoded);
+            Self(key)
+        })
+    }
+
+    /// The key in its only form, as `Stogas-Proof-Key` sends it.
+    #[must_use]
+    pub fn encode(&self) -> Zeroizing<String> {
+        Zeroizing::new(URL_SAFE_NO_PAD.encode(self.0.as_slice()))
+    }
+
+    /// The salts that the key gives one request: HKDF-SHA512 of the key, with
+    /// `stogas.receipt.v1.salt`, a zero byte, the request ID, a zero byte and the side as its
+    /// info. The ID must have the form that the gateway writes, 36 lowercase characters, because
+    /// another form of the same ID would give other salts.
+    #[must_use]
+    pub fn salts(&self, request_id: &str) -> Option<[Salt; 2]> {
+        let canonical = request_id.len() == 36
+            && request_id.bytes().enumerate().all(|(index, byte)| {
+                if matches!(index, 8 | 13 | 18 | 23) {
+                    byte == b'-'
+                } else {
+                    byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+                }
+            });
+        if !canonical {
+            return None;
+        }
+        let hkdf = Hkdf::<Sha512>::new(None, self.0.as_slice());
+        let mut salts = [[0; SALT_BYTES]; 2];
+        for (side, salt) in [Side::Request, Side::Response].into_iter().zip(&mut salts) {
+            hkdf.expand_multi_info(
+                &[SALT_DOMAIN, &[0], request_id.as_bytes(), &[0], side.label()],
+                salt,
+            )
+            .ok()?;
+        }
+        Some(salts)
+    }
+}
+
+impl std::fmt::Debug for ProofKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ProofKey(..)")
+    }
 }
 
 /// Read one JSON object as a receipt reads content: without duplicate keys or invalid Unicode,

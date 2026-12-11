@@ -280,18 +280,21 @@ pub unsafe extern "C" fn stogas_node_sign_boot_request(
 /// Sign two content digests and the metadata bag, and return `{"receipt": ..., "salts": ...}`.
 ///
 /// Compute the digests with `stogas_receipt_request_digest` and `stogas_receipt_response_digest`
-/// or a stream content reader. The salts belong in the caller's response only, never in a log or
-/// an export.
+/// or a stream content reader. The salts are the 64 bytes that `stogas_receipt_proof_salts`
+/// derives from the client's proof key, or null for fresh ones. They belong in the caller's
+/// response only, never in a log or an export.
 ///
 /// # Safety
-/// Keys are live; the boot digest addresses 32 bytes and each content digest 64; metadata
-/// addresses its readable length; the receipt output is writable.
+/// Keys are live; the boot digest addresses 32 bytes and each content digest 64; the salts are
+/// null or address 64 bytes; metadata addresses its readable length; the receipt output is
+/// writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_node_sign_receipt(
     keys: *const StogasNodeKeys,
     boot_sha256: *const u8,
     request_digest: *const u8,
     response_digest: *const u8,
+    salts: *const u8,
     metadata: *const u8,
     metadata_len: usize,
     receipt: *mut StogasBuffer,
@@ -305,13 +308,15 @@ pub unsafe extern "C" fn stogas_node_sign_receipt(
         if metadata_len > stogas_core::receipt::MAX_METADATA_BYTES {
             return Err(Status::Input);
         }
-        // SAFETY: the caller supplies live keys and readable inputs.
+        // SAFETY: the caller supplies live keys and readable inputs, and null or 64 bytes of
+        // salts.
         let signed = unsafe {
             keys.as_ref().ok_or(Status::Input)?.0.sign_receipt(
                 array(boot_sha256)?,
                 array(request_digest)?,
                 array(response_digest)?,
                 input(metadata, metadata_len)?,
+                salts.cast::<[stogas_core::receipt::Salt; 2]>().as_ref(),
             )?
         };
         let bytes = serde_json::to_vec(&signed).map_err(|_| Status::Input)?;

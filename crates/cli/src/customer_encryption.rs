@@ -9,7 +9,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-fn read_private(path: &Path, maximum: usize) -> Result<Zeroizing<Vec<u8>>> {
+pub fn read_private(path: &Path, maximum: usize) -> Result<Zeroizing<Vec<u8>>> {
     let file =
         std::fs::File::open(path).with_context(|| format!("could not read {}", path.display()))?;
     read_limited(file, maximum).with_context(|| format!("could not read {}", path.display()))
@@ -43,7 +43,7 @@ pub fn refuse_existing(path: &Path) -> Result<()> {
     }
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

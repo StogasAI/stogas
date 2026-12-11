@@ -156,7 +156,7 @@ fn receipts_commit_freshly_salted_content_and_verify_under_the_boot_key() {
     let metadata = br#"{"node_id":"amber-anchor-00","receipt":{"ignored":true},"salts":{"ignored":true},"usage":{"b":1,"a":2}}"#;
     let (request, response) = ([7; 64], [8; 64]);
     let signed = keys
-        .sign_receipt(&boot, &request, &response, metadata)
+        .sign_receipt(&boot, &request, &response, metadata, None)
         .unwrap();
     assert_eq!(signed.receipt.boot_sha256, hex::encode(boot));
     let salt = |salt: &Option<String>| receipt::decode_hex::<32>(salt.as_deref().unwrap()).unwrap();
@@ -193,7 +193,7 @@ fn receipts_commit_freshly_salted_content_and_verify_under_the_boot_key() {
     );
     // Each receipt has its own salts, so two receipts for the same content share no commitment.
     let again = keys
-        .sign_receipt(&boot, &request, &response, metadata)
+        .sign_receipt(&boot, &request, &response, metadata, None)
         .unwrap();
     assert_ne!(again.salts.request, signed.salts.request);
     assert_ne!(again.salts.response, signed.salts.response);
@@ -202,13 +202,36 @@ fn receipts_commit_freshly_salted_content_and_verify_under_the_boot_key() {
         signed.receipt.request_commitment
     );
     assert!(
-        keys.sign_receipt(&boot, &request, &response, b"[]")
+        keys.sign_receipt(&boot, &request, &response, b"[]", None)
             .is_err()
     );
     assert!(
-        keys.sign_receipt(&boot, &request, &response, br#"{"a":1,"a":2}"#)
+        keys.sign_receipt(&boot, &request, &response, br#"{"a":1,"a":2}"#, None)
             .is_err()
     );
+    // Under a proof key's salts, the receipt commits exactly what the key's holder derives
+    // again from the request ID, so the record's commitments prove the request without it.
+    let key = canonical::ProofKey::parse("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap();
+    let derived = key.salts("01a2624f-4401-720f-ad6e-f2c93855ba3f").unwrap();
+    for _ in 0..2 {
+        let keyed = keys
+            .sign_receipt(&boot, &request, &response, metadata, Some(&derived))
+            .unwrap();
+        assert_eq!(keyed.salts.request, Some(hex::encode(derived[0])));
+        assert_eq!(keyed.salts.response, Some(hex::encode(derived[1])));
+        assert_eq!(
+            keyed.receipt.request_commitment,
+            hex::encode(canonical::commitment(Side::Request, &derived[0], &request))
+        );
+        assert_eq!(
+            keyed.receipt.response_commitment,
+            hex::encode(canonical::commitment(
+                Side::Response,
+                &derived[1],
+                &response
+            ))
+        );
+    }
 }
 
 #[test]

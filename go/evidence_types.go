@@ -79,6 +79,8 @@ var (
 	// ErrInexactInteger reports an integer beyond -9007199254740991 to 9007199254740991,
 	// which RFC 8785 cannot write exactly.
 	ErrInexactInteger = errors.New("content has an integer beyond -9007199254740991 to 9007199254740991")
+	// ErrProofKey reports a proof key in another form than 32 bytes as unpadded base64url.
+	ErrProofKey = errors.New("a proof key is 32 bytes in unpadded base64url")
 )
 
 func digestBytes(digest *ContentDigest) []byte {

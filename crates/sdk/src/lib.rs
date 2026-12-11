@@ -13,6 +13,7 @@ use tokio::{runtime::Handle, sync::oneshot};
 use zeroize::Zeroizing;
 
 pub use stogas_core::evidence::{Error, Requirements, Snapshot, Verifier};
+pub use stogas_core::receipt::canonical::ProofKey;
 
 mod encrypted_client;
 mod encrypted_http;
@@ -265,6 +266,9 @@ pub struct ServeOptions {
     /// The API key to send with every request in place of the client's, such as a workload's
     /// access token that the source renews.
     pub credential: Option<CredentialSource>,
+    /// The proof key to send as `Stogas-Proof-Key` with each inference request that sends none,
+    /// so that the request's record proves its content without its receipt.
+    pub proof_key: Option<ProofKey>,
     /// Print the URLs as one JSON object when the endpoint is ready, in place of lines of text,
     /// for a program that starts the endpoint and reads them.
     pub json: bool,
@@ -560,6 +564,7 @@ pub async fn serve(
     )
     .map_err(TransportError::options)?
     .with_credential(options.credential)
+    .with_proof_key(options.proof_key)
     .with_json(options.json);
     proxy::serve(config, shutdown)
         .await

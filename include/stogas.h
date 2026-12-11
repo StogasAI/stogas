@@ -43,14 +43,22 @@ char *stogas_evidence_verify_receipt_archive(const StogasEvidence *handle, const
 /* Receipt content: the 64-byte SHA-512 of each side's RFC 8785 form, which a receipt commits
  * to. A request leaves out its top-level encryption_keys; a buffered response leaves out its
  * top-level stogas object. A stream reader takes each complete event as sent, and digests the
- * response the stream carries; a block of comments, such as a keepalive or the receipt, changes
- * nothing. Status: 0 success, 1 not one JSON
+ * response the stream carries without the stogas object of its last events; a block of
+ * comments, such as a keepalive, changes nothing. Status: 0 success, 1 not one JSON
  * object or event that a receipt can commit to, 3 an integer beyond -9007199254740991 to
  * 9007199254740991, 255 panic (discard the reader). A reader rejects every call after a
- * failure or its digest; free it exactly once. */
+ * failure or its digest; free it exactly once.
+ *
+ * A proof key, as Stogas-Proof-Key sends it (32 bytes in unpadded base64url), gives each request
+ * two salts, request first, for a request ID in the gateway's form of 36 lowercase characters.
+ * Status 1 reports a key in any other form, and 2 an ID in any other form. Commitments, request
+ * first, commit two digests under their salts, as a receipt signs them and a request record
+ * holds them. */
 typedef struct StogasStreamContent StogasStreamContent;
 uint32_t stogas_receipt_request_digest(const uint8_t *body, size_t body_len, uint8_t digest[64]);
 uint32_t stogas_receipt_response_digest(const uint8_t *body, size_t body_len, uint8_t digest[64]);
+uint32_t stogas_receipt_proof_salts(const uint8_t *key, size_t key_len, const uint8_t *request_id, size_t request_id_len, uint8_t salts[64]);
+uint32_t stogas_receipt_commitments(const uint8_t salts[64], const uint8_t request_digest[64], const uint8_t response_digest[64], uint8_t commitments[128]);
 StogasStreamContent *stogas_stream_content_new(void);
 uint32_t stogas_stream_content_push(StogasStreamContent *content, const uint8_t *event, size_t event_len);
 uint32_t stogas_stream_content_digest(StogasStreamContent *content, uint8_t digest[64]);

@@ -70,6 +70,8 @@ impl Files {
             proof: None,
             request_id: None,
             organization: None,
+            proof_key_file: None,
+            salts: None,
             stream: false,
             request: Some(directory.join("request")),
             response: Some(directory.join("response")),
@@ -363,12 +365,17 @@ async fn offline_files_fail_closed_on_changed_evidence_content_and_oversized_rec
 }
 
 async fn check(input: &ProofArgs, verifier: &Verifier) -> Result<log_batch::VerifiedRow> {
+    Ok(check_record(input, verifier).await?.row)
+}
+
+/// Verifies a record's proof as `stogas proof --proof` does, with the content that the command
+/// line gives.
+async fn check_record(input: &ProofArgs, verifier: &Verifier) -> Result<VerifiedRecord> {
     let proof = read_log_proof(input)
         .await?
         .context("not a record's proof")?;
-    Ok(verify_log_proof(input, &proof, verifier, Network::direct())
-        .await?
-        .row)
+    let content = RecordContent::read(input).await?;
+    verify_log_proof(input, &proof, content, verifier, Network::direct()).await
 }
 
 /// A proof that the dashboard returned for --request-id verifies as a saved one does, and --share
@@ -379,9 +386,10 @@ async fn check_fetched(files: &Files, verifier: &Verifier, request_id: &str) {
     (lookup.request, lookup.response) = (None, None);
     lookup.request_id = Some(request_id.into());
     lookup.share = Some(files.path("shared"));
-    let (found, command) = verify_fetched_log_proof(&lookup, &fetched, verifier, Network::direct())
-        .await
-        .unwrap();
+    let (found, command) =
+        verify_fetched_log_proof(&lookup, &fetched, None, verifier, Network::direct())
+            .await
+            .unwrap();
     assert_eq!((found.row.sequence, found.row.index), (4, 1));
     let saved = files
         .path("shared")
@@ -401,6 +409,7 @@ async fn check_fetched(files: &Files, verifier: &Verifier, request_id: &str) {
     let error = verify_fetched_log_proof(
         &lookup,
         forged.to_string().as_bytes(),
+        None,
         verifier,
         Network::direct(),
     )
@@ -570,11 +579,14 @@ async fn a_log_rows_proof_verifies_under_its_boot_and_stands_alone() {
 
     check_fetched(&files, &verifier, row.request_id.as_deref().unwrap()).await;
 
-    // A row's proof carries everything that it proves.
+    // A row's proof checks content only under salts.
     let mut input = Files::args(&files.directory, files.input.now_unix_ms);
     input.proof.clone_from(&files.input.proof);
     let error = check(&input, &verifier).await.unwrap_err().to_string();
-    assert!(error.contains("cannot be combined"), "{error}");
+    assert!(
+        error.contains("only with --proof-key-file or --salts"),
+        "{error}"
+    );
 
     // A changed row fails before any evidence is read.
     let mut changed = rows[1].clone();
@@ -660,4 +672,203 @@ async fn a_policy_file_is_found_among_a_records_policies_by_its_content() {
             "{error}"
         );
     }
+}
+
+/// The record of a request that sent a proof key proves its content without the receipt: to the
+/// key's holder, and to anyone that the holder gives the salts of a side.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keep the holder's checks, the shared proof and the third party's check of one record together."
+)]
+async fn a_proof_key_proves_a_records_content_without_its_receipt() {
+    let files = Files::new();
+    let (verifier, node) = sample_boot(&files);
+    let key = stogas::ProofKey::parse("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap();
+    std::fs::write(files.path("proof.key"), format!("{}\n", *key.encode())).unwrap();
+    let salts = key.salts(RECORDED_REQUEST).unwrap();
+    // A stream's response is the completion that its chunks assemble to, which a buffered
+    // response of the same content matches.
+    let completion = json!({
+        "object": "chat.completion",
+        "choices": [{"index": 0, "message": {"content": "Hello"}}],
+    });
+    let chunk = |text: &str| {
+        format!(
+            "data: {}\n\n",
+            json!({"object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"content": text}}]})
+        )
+    };
+    let stream = format!(
+        ": STOGAS PROCESSING\n\n{}{}data: [DONE]\n\n",
+        chunk("Hel"),
+        chunk("lo")
+    );
+    std::fs::write(files.path("stream"), &stream).unwrap();
+    files.write_response(completion.to_string());
+    let request = receipt::request_digest(REQUEST).unwrap();
+    let held = json!({
+        "request": hex::encode(canonical::commitment(Side::Request, &salts[0], &request)),
+        "response": hex::encode(canonical::commitment(
+            Side::Response,
+            &salts[1],
+            &canonical::digest(&completion).unwrap()
+        )),
+    });
+    let rows = |held: &Value| -> Vec<Value> {
+        (0..3)
+            .map(|index| {
+                json!({
+                    "request_id": format!("01a1a1a1-0000-7000-8000-00000000000{index}"),
+                    "node_id": node,
+                    "log_batch": {"sequence": 4, "index": index},
+                    "receipt_commitments": if index == 1 { held.clone() } else { Value::Null },
+                })
+            })
+            .collect()
+    };
+    let write_record = |held: &Value| {
+        let rows = rows(held);
+        std::fs::write(
+            files.path("log-proof.json"),
+            batch_proof(&files, &node, &rows)(&rows[1]).to_string(),
+        )
+        .unwrap();
+    };
+    write_record(&held);
+    let mut input = Files::args(&files.directory, files.input.now_unix_ms);
+    input.proof = Some(files.path("log-proof.json"));
+    input.proof_key_file = Some(files.path("proof.key"));
+    let sides = |record: &VerifiedRecord| {
+        let content = record.content.as_ref().unwrap();
+        (content.request.is_some(), content.response.is_some())
+    };
+    let record = check_record(&input, &verifier).await.unwrap();
+    assert_eq!(sides(&record), (true, true));
+    assert_eq!(
+        record.content.as_ref().unwrap().salts.request,
+        Some(hex::encode(salts[0]))
+    );
+    // A saved stream proves the same response, and either side checks alone.
+    input.response = Some(files.path("stream"));
+    input.stream = true;
+    assert_eq!(
+        sides(&check_record(&input, &verifier).await.unwrap()),
+        (true, true)
+    );
+    input.request = None;
+    assert_eq!(
+        sides(&check_record(&input, &verifier).await.unwrap()),
+        (false, true)
+    );
+    input.request = Some(files.path("request"));
+    (input.response, input.stream) = (None, false);
+    assert_eq!(
+        sides(&check_record(&input, &verifier).await.unwrap()),
+        (true, false)
+    );
+    input.response = Some(files.path("response"));
+
+    // Changed content, another key and a record without commitments each fail.
+    files.write_response(json!({"object": "chat.completion", "choices": []}).to_string());
+    let error = check(&input, &verifier).await.unwrap_err().to_string();
+    assert_eq!(error, "the response does not match its record");
+    files.write_response(completion.to_string());
+    std::fs::write(
+        files.path("other.key"),
+        "AQECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+    )
+    .unwrap();
+    input.proof_key_file = Some(files.path("other.key"));
+    let error = check(&input, &verifier).await.unwrap_err().to_string();
+    assert_eq!(error, "the request does not match its record");
+    input.proof_key_file = Some(files.path("proof.key"));
+    write_record(&Value::Null);
+    let error = check(&input, &verifier).await.unwrap_err().to_string();
+    assert!(
+        error.contains("so its record holds no commitments"),
+        "{error}"
+    );
+    write_record(&held);
+
+    // --share writes the salts and the content of each side that it keeps, and the command that
+    // checks them needs no key.
+    let fetched = std::fs::read(files.path("log-proof.json")).unwrap();
+    let mut lookup = Files::args(&files.directory, files.input.now_unix_ms);
+    lookup.request_id = Some(RECORDED_REQUEST.into());
+    lookup.proof_key_file = Some(files.path("proof.key"));
+    lookup.share = Some(files.path("shared"));
+    lookup.hide = vec![ProofSide::Response];
+    let content = RecordContent::read(&lookup).await.unwrap();
+    let (_, command) =
+        verify_fetched_log_proof(&lookup, &fetched, content, &verifier, Network::direct())
+            .await
+            .unwrap();
+    let shared = |name: &str| {
+        files
+            .path("shared")
+            .join(format!("request-{RECORDED_REQUEST}-{name}.json"))
+    };
+    assert_eq!(
+        command.unwrap(),
+        format!(
+            "stogas proof --proof {} --salts {} --request {}",
+            shell_word(&shared("proof")),
+            shell_word(&shared("salts")),
+            shell_word(&shared("body"))
+        )
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&std::fs::read(shared("salts")).unwrap()).unwrap(),
+        json!({"request": hex::encode(salts[0])})
+    );
+    assert!(!shared("response").exists());
+    let body = std::fs::read_to_string(shared("body")).unwrap();
+    assert!(!body.contains("secret-root"), "{body}");
+    let mut reader = Files::args(&files.directory, files.input.now_unix_ms);
+    reader.proof = Some(shared("proof"));
+    reader.salts = Some(shared("salts"));
+    reader.request = Some(shared("body"));
+    reader.response = None;
+    assert_eq!(
+        sides(&check_record(&reader, &verifier).await.unwrap()),
+        (true, false)
+    );
+    // The hidden side has no salt to check it with.
+    reader.response = Some(files.path("response"));
+    let error = check(&reader, &verifier).await.unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "no response salt was given, so the response cannot be checked"
+    );
+
+    // Salts without content, content without salts, and salts for a receipt are mistakes.
+    let mut idle = Files::args(&files.directory, files.input.now_unix_ms);
+    (idle.request_id, idle.request, idle.response) = (Some(RECORDED_REQUEST.into()), None, None);
+    idle.proof_key_file = Some(files.path("proof.key"));
+    assert!(
+        idle.check()
+            .unwrap_err()
+            .to_string()
+            .contains("check --request or --response")
+    );
+    idle.proof_key_file = None;
+    idle.request = Some(files.path("request"));
+    assert!(
+        idle.check()
+            .unwrap_err()
+            .to_string()
+            .contains("only with --proof-key-file")
+    );
+    let response = json!({"choices": []});
+    std::fs::write(
+        files.path("metadata.json"),
+        files.bag(&response).to_string(),
+    )
+    .unwrap();
+    let mut detached = Files::args(&files.directory, files.input.now_unix_ms);
+    detached.proof = Some(files.path("metadata.json"));
+    detached.stream = true;
+    let error = files.check(&detached).await.unwrap_err().to_string();
+    assert!(error.contains("leave out --stream"), "{error}");
 }
