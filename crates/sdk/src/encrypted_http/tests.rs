@@ -181,7 +181,7 @@ async fn acknowledged_response_waits_for_provider_status_and_preserves_retry_hea
                     let metadata = serde_json::to_vec(&json!({
                         "status": status,
                         "refused": refused,
-                        "headers": {"content-type": "application/json", "retry-after": "7", "x-should-retry": "false", "cache-control": "no-store"}
+                        "headers": {"content-type": "application/json", "retry-after": "7", "x-should-retry": "false", "cache-control": "no-store", "x-request-id": "01a2624f-4401-720f-ad6e-f2c93855ba3f"}
                     })).unwrap();
                     let (output, receiver) = tokio::sync::mpsc::channel(1);
                     tokio::spawn(async move {
@@ -237,6 +237,10 @@ async fn acknowledged_response_waits_for_provider_status_and_preserves_retry_hea
         assert_eq!(response.headers()[header::RETRY_AFTER], "7");
         assert_eq!(response.headers()["x-should-retry"], "false");
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            response.headers()["x-request-id"],
+            "01a2624f-4401-720f-ad6e-f2c93855ba3f"
+        );
         assert_eq!(
             to_bytes(response.into_body(), 1024).await.unwrap(),
             br#"{"message":"provider result"}"#.as_slice()

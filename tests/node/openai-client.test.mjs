@@ -152,7 +152,7 @@ test('acknowledgement precedes inner headers, runs outside decoding and fires on
 	output.enqueue(
 		record(
 			1,
-			'{"status":429,"headers":{"content-type":"application/json","retry-after":"7","x-should-retry":"false"}}'
+			'{"status":429,"headers":{"content-type":"application/json","retry-after":"7","x-should-retry":"false","x-request-id":"01a2624f-4401-720f-ad6e-f2c93855ba3f"}}'
 		)
 	);
 	output.enqueue(record(2, '{"error":"later rejection"}'));
@@ -162,6 +162,7 @@ test('acknowledgement precedes inner headers, runs outside decoding and fires on
 	assert.equal(response.status, 429);
 	assert.equal(response.headers.get('retry-after'), '7');
 	assert.equal(response.headers.get('x-should-retry'), 'false');
+	assert.equal(response.headers.get('x-request-id'), '01a2624f-4401-720f-ad6e-f2c93855ba3f');
 	assert.deepEqual(await response.json(), { error: 'later rejection' });
 	assert.equal(calls, 1);
 	assert.equal(state.exchanges[0].freed, 1);

@@ -128,6 +128,8 @@ async fn forward(
         "cache-control",
         "retry-after",
         "x-should-retry",
+        "x-request-id",
+        "request-id",
     ] {
         if let Some(value) = response.headers().get(name) {
             headers.insert(name.into(), Value::String(value.to_str().unwrap().into()));
