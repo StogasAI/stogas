@@ -7,6 +7,19 @@ use stogas_sdk::{
 };
 mod evidence;
 
+/// Reads a workload identity as JSON text, so an unknown field fails as in every other binding.
+fn workload_identity_of(
+    value: &Bound<'_, PyAny>,
+) -> PyResult<stogas_sdk::workload::WorkloadIdentity> {
+    let text: String = value
+        .py()
+        .import("json")?
+        .call_method1("dumps", (value,))?
+        .extract()?;
+    serde_json::from_str(&text)
+        .map_err(|error| PyValueError::new_err(format!("invalid workload_identity: {error}")))
+}
+
 /// The same stable codes as every other binding, on `VerificationError`, a `ValueError`.
 fn transport_error(py: Python<'_>, error: &TransportError) -> PyErr {
     evidence::coded_error(py, error.code(), error.to_string())
@@ -24,7 +37,7 @@ impl PythonTransport {
         clippy::too_many_arguments,
         reason = "one parameter for each Python keyword"
     )]
-    #[pyo3(signature = (*, environment = "prod", security = "tls", key_exchange = None, max_connections = 4, base_url = None, proxy = None, onion = false, encryption_keys = None, requirements = None))]
+    #[pyo3(signature = (*, environment = "prod", security = "tls", key_exchange = None, max_connections = 4, base_url = None, proxy = None, onion = false, encryption_keys = None, requirements = None, workload_identity = None))]
     fn new(
         py: Python<'_>,
         environment: &str,
@@ -36,6 +49,7 @@ impl PythonTransport {
         onion: bool,
         encryption_keys: Option<std::collections::BTreeMap<String, String>>,
         requirements: Option<&Bound<'_, PyAny>>,
+        workload_identity: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let options = TransportOptions {
             environment: serde_json::from_value(serde_json::Value::String(environment.to_owned()))
@@ -56,6 +70,7 @@ impl PythonTransport {
             no_proxy: None,
             encryption_keys: encryption_keys.unwrap_or_default().into_iter().collect(),
             requirements: requirements.map(evidence::requirements).transpose()?,
+            workload_identity: workload_identity.map(workload_identity_of).transpose()?,
         };
         let inner = py
             .detach(move || ManagedTransport::start(&options))

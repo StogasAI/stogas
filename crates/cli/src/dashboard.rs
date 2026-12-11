@@ -6,13 +6,14 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{fmt, time::Duration};
 use stogas::{
+    Environment,
     https::{self, HttpsClient},
     network::Network,
 };
 use url::Url;
 use zeroize::Zeroizing;
 
-pub const ORIGIN: &str = "https://app.stogas.ai";
+pub const ORIGIN: &str = Environment::Production.app_origin();
 /// The dashboard API version whose requests and responses the CLI reads and writes.
 /// `stogas api -H "Stogas-Version: <version>"` replaces it.
 pub const API_VERSION: &str = "2026-11-16";
@@ -90,12 +91,31 @@ impl fmt::Display for ApiError {
 impl std::error::Error for ApiError {}
 
 impl Dashboard {
+    /// The dashboard, which serves production accounts. With --onion it is the onion address
+    /// that verified evidence names, so the access token and the account's data never cross a
+    /// Tor exit. Evidence that names no address leaves the clearnet dashboard, through the exit.
+    pub async fn open(token: Option<Zeroizing<String>>, network: &Network) -> Result<Self> {
+        let origin = stogas::app_origin(Environment::Production, network)
+            .await
+            .context("current evidence, which names the onion address, is unavailable")?;
+        Self::new(origin.as_str(), token, network.clone())
+    }
+
     pub fn new(origin: &str, token: Option<Zeroizing<String>>, network: Network) -> Result<Self> {
         Ok(Self {
             client: HttpsClient::public(network)?,
             origin: Url::parse(origin)?,
             token,
         })
+    }
+
+    /// The same dashboard with another access token.
+    pub fn with_token(&self, token: Zeroizing<String>) -> Self {
+        Self {
+            client: self.client.clone(),
+            origin: self.origin.clone(),
+            token: Some(token),
+        }
     }
 
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
@@ -160,7 +180,8 @@ impl Dashboard {
         .await
     }
 
-    /// The dashboard's origin, which serves its pages too.
+    /// The dashboard's origin, which serves its pages too: the onion address when requests go
+    /// there, so the links that a command prints open in Tor Browser.
     pub const fn origin(&self) -> &Url {
         &self.origin
     }

@@ -5,6 +5,7 @@ use crate::{
     http2_pool, native_http,
     network::SETUP_BUDGET,
     upstream::{self, Upstream},
+    workload::{Renewing, Workload},
 };
 use anyhow::{Context as _, Result, bail};
 use axum::{
@@ -23,7 +24,6 @@ use std::{
     future::Future,
     io::Read as _,
     net::SocketAddr,
-    pin::Pin,
     sync::{Arc, Weak, mpsc::SyncSender},
     time::Duration,
 };
@@ -40,27 +40,6 @@ const CLOSE_BUDGET: Duration = Duration::from_secs(5);
 /// decodes.
 const MAX_REQUEST_BYTES: usize = 128 * 1024 * 1024;
 
-/// Gives the API key to send with a request. The proxy asks it for every request, so it can
-/// return an access token that it renews before the token expires.
-#[derive(Clone)]
-pub struct CredentialSource(Arc<CredentialFn>);
-type CredentialFn =
-    dyn Fn() -> Pin<Box<dyn Future<Output = Result<Zeroizing<String>>> + Send>> + Send + Sync;
-impl CredentialSource {
-    pub fn new<F, Fut>(source: F) -> Self
-    where
-        F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Zeroizing<String>>> + Send + 'static,
-    {
-        Self(Arc::new(move || Box::pin(source())))
-    }
-}
-impl fmt::Debug for CredentialSource {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("CredentialSource")
-    }
-}
-
 pub struct ServeConfig {
     options: TransportOptions,
     upstream: Url,
@@ -71,8 +50,6 @@ pub struct ServeConfig {
     browser_origin: Option<String>,
     /// The `encryption_keys` member that requests without one receive.
     encryption_keys: Option<Zeroizing<String>>,
-    /// The API key that every request is sent with, in place of the client's.
-    credential: Option<CredentialSource>,
     /// The proof key that inference requests without one are sent with.
     proof_key: Option<ProofKey>,
     /// Whether the URLs print as one JSON object.
@@ -98,16 +75,9 @@ impl ServeConfig {
             client_capability: random_capability()?,
             browser_origin: browser_origin.map(secure_browser_origin).transpose()?,
             encryption_keys: options.encryption_keys.member(),
-            credential: None,
             proof_key: None,
             json: false,
         })
-    }
-    /// Sends the source's API key with every request, in place of the one that the client sends.
-    #[must_use]
-    pub fn with_credential(mut self, source: Option<CredentialSource>) -> Self {
-        self.credential = source;
-        self
     }
     /// Sends the proof key as `Stogas-Proof-Key` with each inference request that sends none.
     #[must_use]
@@ -140,6 +110,8 @@ struct ProxyState {
     config: ServeConfig,
     evidence: Arc<EvidenceClient>,
     upstream: Upstream,
+    /// The access token that every request is sent with, in place of the client's API key.
+    workload: Option<Arc<Renewing>>,
 }
 impl ProxyState {
     async fn new(config: ServeConfig) -> Result<Self> {
@@ -154,10 +126,19 @@ impl ProxyState {
             .refresh(Instant::now() + evidence.network().patient(SETUP_BUDGET))
             .await?;
         let upstream = Upstream::new(&config.options, &config.upstream, Arc::clone(&evidence))?;
+        // The evidence's route, so the token endpoint takes the onion address that it named.
+        let workload = config
+            .options
+            .workload_identity
+            .clone()
+            .map(|identity| Workload::new(environment, identity, evidence.network().clone()))
+            .transpose()?
+            .map(Renewing::new);
         Ok(Self {
             config,
             evidence,
             upstream,
+            workload,
         })
     }
     async fn close(&self, deadline: Instant) {
@@ -531,8 +512,11 @@ async fn forward_request(
             )
         })?;
     remove_local_request_headers(&mut parts.headers);
-    if let Some(source) = &state.config.credential {
-        set_credential(&mut parts.headers, source).await?;
+    if let Some(workload) = &state.workload {
+        let token = workload.token().await.map_err(|error| {
+            Failure::before(StatusCode::BAD_GATEWAY, "credential", error.to_string())
+        })?;
+        set_credential(&mut parts.headers, &token)?;
     }
     if let Some(key) = &state.config.proof_key {
         add_proof_key(&mut parts.headers, key, path);
@@ -614,17 +598,18 @@ fn remove_local_request_headers(headers: &mut HeaderMap) {
         headers.remove(name);
     }
 }
-/// Replaces the client's API key with the source's, so a client needs none of its own. The key
+/// Replaces the client's API key with `credential`, so a client needs none of its own. The key
 /// goes in `Authorization`, and every other header that the gateway reads a key from goes, since
 /// the gateway refuses two different keys.
-async fn set_credential(headers: &mut HeaderMap, source: &CredentialSource) -> Result<(), Failure> {
-    let failure = |message: String| Failure::before(StatusCode::BAD_GATEWAY, "credential", message);
-    let credential = (source.0)()
-        .await
-        .map_err(|error| failure(format!("{error:#}")))?;
-    let mut value =
-        HeaderValue::from_str(&Zeroizing::new(format!("Bearer {}", credential.as_str())))
-            .map_err(|_| failure("the API key has characters that a header cannot carry".into()))?;
+fn set_credential(headers: &mut HeaderMap, credential: &str) -> Result<(), Failure> {
+    let mut value = HeaderValue::from_str(&Zeroizing::new(format!("Bearer {credential}")))
+        .map_err(|_| {
+            Failure::before(
+                StatusCode::BAD_GATEWAY,
+                "credential",
+                "the access token has characters that a header cannot carry",
+            )
+        })?;
     value.set_sensitive(true);
     for name in ["api-key", "x-api-key", "x-goog-api-key"] {
         headers.remove(name);

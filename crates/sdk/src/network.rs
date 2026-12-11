@@ -45,7 +45,7 @@ enum Route {
     Direct,
     Proxied {
         proxy: Proxy,
-        onion: Option<Onion>,
+        onion: Option<Box<Onion>>,
         /// Hosts that connect directly, as `NO_PROXY` names them.
         bypass: Vec<String>,
     },
@@ -73,7 +73,8 @@ struct Login {
     password: String,
 }
 
-/// The environment's onion address, which only verified evidence names, so no build carries it.
+/// The environment's onion addresses, which only verified evidence names, so no build carries
+/// them.
 struct Onion {
     address: RwLock<Address>,
     /// The API and E2EE hosts, which connect only through the onion address.
@@ -89,7 +90,12 @@ enum Address {
     Unknown,
     /// The verified evidence names no onion address.
     Unpublished,
-    Named(Arc<str>),
+    Named {
+        /// Passes TLS for the API, E2EE and evidence hosts on unread.
+        api: Arc<str>,
+        /// The dashboard, which answers plain HTTP inside Tor's own encryption.
+        app: Arc<str>,
+    },
 }
 
 impl Network {
@@ -136,7 +142,7 @@ impl Network {
         };
         let proxy = Proxy::parse(proxy)?;
         let onion = if onion {
-            Some(Onion::new(environment)?)
+            Some(Box::new(Onion::new(environment)?))
         } else {
             None
         };
@@ -154,8 +160,9 @@ impl Network {
             onion: Some(onion), ..
         } = &*self.0
         {
-            let address = services.map_or(Address::Unpublished, |services| {
-                Address::Named(services.api.as_str().into())
+            let address = services.map_or(Address::Unpublished, |services| Address::Named {
+                api: services.api.as_str().into(),
+                app: services.app.as_str().into(),
             });
             *onion
                 .address
@@ -181,7 +188,8 @@ impl Network {
                     Some(onion) => onion.target(host)?,
                     None => host.into(),
                 };
-                if *target == *host && bypassed(bypass, host) {
+                // Only the proxy reaches an onion address, whatever `NO_PROXY` lists (RFC 7686).
+                if *target == *host && !is_onion(host) && bypassed(bypass, host) {
                     return direct(host, port).await;
                 }
                 let target = &*target;
@@ -232,6 +240,24 @@ impl Network {
                 onion: Some(onion), ..
             } => *onion.address.read().unwrap_or_else(PoisonError::into_inner) == Address::Unknown,
             _ => false,
+        }
+    }
+
+    /// The dashboard's onion address, once this route asks for onion addresses and verified
+    /// evidence names them. The address is the service's public key, so Tor itself checks the
+    /// service and encrypts the connection to it, and requests to it are plain HTTP, as Tor
+    /// Browser sends them.
+    #[must_use]
+    pub fn app_onion(&self) -> Option<Arc<str>> {
+        let Route::Proxied {
+            onion: Some(onion), ..
+        } = &*self.0
+        else {
+            return None;
+        };
+        match &*onion.address.read().unwrap_or_else(PoisonError::into_inner) {
+            Address::Named { app, .. } => Some(Arc::clone(app)),
+            Address::Unknown | Address::Unpublished => None,
         }
     }
 
@@ -403,7 +429,7 @@ impl Onion {
             return Ok(host.into());
         }
         match &*self.address.read().unwrap_or_else(PoisonError::into_inner) {
-            Address::Named(address) => Ok(Arc::clone(address)),
+            Address::Named { api, .. } => Ok(Arc::clone(api)),
             Address::Unpublished => Ok(host.into()),
             Address::Unknown if evidence => Ok(host.into()),
             Address::Unknown => Err(io::Error::new(
@@ -412,6 +438,11 @@ impl Onion {
             )),
         }
     }
+}
+
+fn is_onion(host: &str) -> bool {
+    host.len() > ".onion".len()
+        && host.as_bytes()[host.len() - ".onion".len()..].eq_ignore_ascii_case(b".onion")
 }
 
 /// The hosts that a `NO_PROXY` list names, lowercase and without a leading `*.` or `.`, a

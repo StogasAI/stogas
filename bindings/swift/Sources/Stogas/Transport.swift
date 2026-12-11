@@ -1,6 +1,28 @@
 import CStogas
 import Foundation
 
+/// The API key that trusts this workload, and where the platform's token comes from.
+public struct WorkloadIdentity: Encodable, Sendable {
+    public var apiKeyID: String
+    /// A file with the platform's token, such as a Kubernetes service account token, read again for
+    /// every exchange. Without one, the transport requests the job's token in GitHub Actions.
+    public var identityTokenFile: String?
+    /// The audience of the token that the transport requests in GitHub Actions.
+    public var audience: String
+
+    public init(apiKeyID: String, identityTokenFile: String? = nil, audience: String = "stogas") {
+        self.apiKeyID = apiKeyID
+        self.identityTokenFile = identityTokenFile
+        self.audience = audience
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case audience
+        case apiKeyID = "api_key_id"
+        case identityTokenFile = "identity_token_file"
+    }
+}
+
 public struct TransportOptions: Encodable, Sendable {
     public var environment: String
     public var security: String
@@ -18,11 +40,14 @@ public struct TransportOptions: Encodable, Sendable {
     /// A JSON object of requirements of your own that every gateway's hardware report must meet,
     /// on top of what signed evidence requires.
     public var requirements: Data?
+    /// The workload to sign in as. The transport then sends the workload's access token with every
+    /// request, in place of the API key that the client sends, and renews it.
+    public var workloadIdentity: WorkloadIdentity?
 
     public init(
         environment: String = "prod", security: String = "tls", keyExchange: String? = nil,
         maxConnections: UInt32 = 4, baseURL: String? = nil, proxy: String? = nil, onion: Bool = false, encryptionKeys: [String: String] = [:],
-        requirements: Data? = nil
+        requirements: Data? = nil, workloadIdentity: WorkloadIdentity? = nil
     ) {
         self.environment = environment
         self.security = security
@@ -33,6 +58,7 @@ public struct TransportOptions: Encodable, Sendable {
         self.onion = onion
         self.encryptionKeys = encryptionKeys
         self.requirements = requirements
+        self.workloadIdentity = workloadIdentity
     }
 
     enum CodingKeys: String, CodingKey {
@@ -41,6 +67,7 @@ public struct TransportOptions: Encodable, Sendable {
         case maxConnections = "max_connections"
         case baseURL = "base_url"
         case encryptionKeys = "encryption_keys"
+        case workloadIdentity = "workload_identity"
     }
 }
 

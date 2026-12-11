@@ -21,6 +21,7 @@ final class TransportTests: XCTestCase {
             (.init(proxy: "socks5h://127.0.0.1"), "needs a host and a port"),
             (.init(onion: true), "onion needs a proxy"),
             (.init(proxy: "socks5://127.0.0.1:9050", onion: true), "use socks5h://"),
+            (.init(workloadIdentity: .init(apiKeyID: "key")), "api_key_id must be the API key's ID"),
         ]
         for (options, expected) in cases {
             XCTAssertThrowsError(try Transport(options: options)) { error in

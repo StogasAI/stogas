@@ -85,6 +85,11 @@ uint32_t stogas_abi_version(void);
  * encryption_keys with each request that sends none.
  * Optional requirements is an object of requirements of your own that every gateway's hardware
  * report must meet, on top of what signed evidence requires.
+ * Optional workload_identity signs the transport in as a workload: an object with api_key_id,
+ * the ID of the API key that trusts it, and optionally identity_token_file, a file with the
+ * platform's token, and audience, for the token that GitHub Actions gives without a file. The
+ * transport then sends the workload's access token with every request, in place of the API key
+ * that the client sends, and renews it.
  * Connections/sessions open lazily. There is no evidence polling or inference replay.
  * On success, *transport_out owns a live
  * handle and the returned envelope contains {"base_url":"http://127.0.0.1:<port>/<capability>/v1"}.

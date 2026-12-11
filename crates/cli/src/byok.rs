@@ -7,7 +7,7 @@
 use crate::route::VerifiedGateway;
 use crate::{
     account, credentials, customer_encryption,
-    dashboard::{self, Dashboard, gateway_refusal, printable},
+    dashboard::{Dashboard, gateway_refusal, printable},
     topup::{parse_organization, uuid},
 };
 use anyhow::{Context as _, Result, bail};
@@ -253,8 +253,8 @@ impl CheckApi for Remote<'_> {
 
     fn page(&self) -> String {
         format!(
-            "{}/{}/byok?credential={}",
-            dashboard::ORIGIN,
+            "{}{}/byok?credential={}",
+            self.dashboard.origin(),
             self.organization,
             self.id
         )
@@ -878,7 +878,7 @@ mod tests {
 
     #[test]
     fn links_to_the_credential_on_the_dashboard() {
-        let dashboard = Dashboard::new(dashboard::ORIGIN, None, Network::direct()).unwrap();
+        let dashboard = Dashboard::new(crate::dashboard::ORIGIN, None, Network::direct()).unwrap();
         let remote = Remote::new(
             &dashboard,
             "6f1c7d1e-9a3b-4c2d-8e5f-0a1b2c3d4e5f",

@@ -25,7 +25,7 @@ pub async fn signed_in(network: &Network) -> Result<Dashboard> {
     let token = credentials::token(ORIGIN)
         .await?
         .with_context(|| format!("not signed in; run `stogas login`, or set {VARIABLE}"))?;
-    Dashboard::new(ORIGIN, Some(token), network.clone())
+    Dashboard::open(Some(token), network).await
 }
 
 /// The organization that commands use when --organization names none: the one that `STOGAS_ORG`
@@ -62,7 +62,7 @@ fn named_organization(value: Option<&str>) -> Result<Option<String>> {
 
 pub async fn register_account(network: &Network) -> Result<()> {
     refuse_environment_token()?;
-    let dashboard = Dashboard::new(ORIGIN, None, network.clone())?;
+    let dashboard = Dashboard::open(None, network).await?;
     let previous = credentials::stored(ORIGIN).await?;
     let account = register(&dashboard, &Machine::this().name).await?;
     // The password comes first, so a failed save below cannot lose the account.
@@ -71,7 +71,7 @@ pub async fn register_account(network: &Network) -> Result<()> {
     // that would let the command end quietly.
     out!("{}", account.password.as_str())
         .map_err(|error| anyhow::anyhow!("could not print the password: {error}"))?;
-    save(account.token, previous, network).await?;
+    save(account.token, previous, &dashboard).await?;
     eprintln!("Run `stogas login` to choose how long this machine stays signed in.");
     Ok(())
 }
@@ -80,7 +80,7 @@ pub async fn register_account(network: &Network) -> Result<()> {
 /// set, the route goes through Tor, or no browser can open here.
 pub async fn login(network: &Network, code: bool, tor: bool) -> Result<()> {
     refuse_environment_token()?;
-    let dashboard = Dashboard::new(ORIGIN, None, network.clone())?;
+    let dashboard = Dashboard::open(None, network).await?;
     let previous = credentials::stored(ORIGIN).await?;
     let replaces = previous.as_deref().map(String::as_str);
     let machine = Machine::this();
@@ -99,7 +99,7 @@ pub async fn login(network: &Network, code: bool, tor: bool) -> Result<()> {
         }
         sign_in::with_code(&dashboard, &machine, replaces).await?
     };
-    save(token, previous, network).await
+    save(token, previous, &dashboard).await
 }
 
 pub async fn logout(network: &Network) -> Result<()> {
@@ -109,7 +109,7 @@ pub async fn logout(network: &Network) -> Result<()> {
         return Ok(());
     };
     // Keep the saved token when the dashboard cannot delete it, since it would still work.
-    revoke(ORIGIN, token, network)
+    revoke(&Dashboard::open(None, network).await?, token)
         .await
         .context("could not delete the access token, so it still works")?;
     credentials::delete(ORIGIN).await?;
@@ -192,7 +192,11 @@ fn lifetime(seconds: u64) -> String {
 
 /// Saves the new token, then deletes the one it replaces so that old tokens do not pile up. When
 /// the same account approved the new one, the dashboard already deleted it.
-async fn save(token: Token, previous: Option<Zeroizing<String>>, network: &Network) -> Result<()> {
+async fn save(
+    token: Token,
+    previous: Option<Zeroizing<String>>,
+    dashboard: &Dashboard,
+) -> Result<()> {
     let lasts = token.expires_in.map(lifetime);
     if credentials::store(ORIGIN, token.token.clone()).await? {
         match &lasts {
@@ -208,7 +212,7 @@ async fn save(token: Token, previous: Option<Zeroizing<String>>, network: &Netwo
         }
     }
     if let Some(previous) = previous
-        && let Err(error) = revoke(ORIGIN, previous, network).await
+        && let Err(error) = revoke(dashboard, previous).await
     {
         eprintln!(
             "Could not delete the previous access token ({error:#}). Delete it on the Account page."
@@ -217,8 +221,10 @@ async fn save(token: Token, previous: Option<Zeroizing<String>>, network: &Netwo
     Ok(())
 }
 
-pub async fn revoke(origin: &str, token: Zeroizing<String>, network: &Network) -> Result<()> {
-    Dashboard::new(origin, Some(token), network.clone())?
+/// Deletes `token` on `dashboard`, whatever token the client itself holds.
+pub async fn revoke(dashboard: &Dashboard, token: Zeroizing<String>) -> Result<()> {
+    dashboard
+        .with_token(token)
         .send(Method::POST, "/api/auth/logout", None)
         .await
         .map(drop)

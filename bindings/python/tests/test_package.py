@@ -140,6 +140,8 @@ class PackageTests(unittest.TestCase):
             ({"proxy": "socks5h://127.0.0.1"}, "needs a host and a port"),
             ({"onion": True}, "onion needs a proxy"),
             ({"proxy": "socks5://127.0.0.1:9050", "onion": True}, "use socks5h://"),
+            ({"workload_identity": {"api_key_id": "key"}}, "api_key_id must be the API key's ID"),
+            ({"workload_identity": {"key": "key"}}, "invalid workload_identity"),
         ):
             with self.subTest(options=options), self.assertRaisesRegex(ValueError, message):
                 Transport(**options)

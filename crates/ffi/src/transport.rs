@@ -29,6 +29,7 @@ struct AbiTransportOptions {
     onion: bool,
     encryption_keys: BTreeMap<String, String>,
     requirements: Option<stogas_sdk::Requirements>,
+    workload_identity: Option<stogas_sdk::workload::WorkloadIdentity>,
 }
 
 impl Default for AbiTransportOptions {
@@ -43,6 +44,7 @@ impl Default for AbiTransportOptions {
             onion: false,
             encryption_keys: BTreeMap::new(),
             requirements: None,
+            workload_identity: None,
         }
     }
 }
@@ -101,6 +103,7 @@ pub unsafe extern "C" fn stogas_transport_start(
             no_proxy: None,
             encryption_keys: configuration.encryption_keys.into_iter().collect(),
             requirements: configuration.requirements,
+            workload_identity: configuration.workload_identity,
         };
         let transport = ManagedTransport::start(&options)?;
         let base_url = transport.base_url().to_owned();

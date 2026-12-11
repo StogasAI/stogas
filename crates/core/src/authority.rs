@@ -76,6 +76,16 @@ impl Environment {
         }
     }
 
+    /// The dashboard, which serves accounts and the token endpoint.
+    #[must_use]
+    pub const fn app_origin(self) -> &'static str {
+        match self {
+            Self::Production => "https://app.stogas.ai",
+            #[cfg(feature = "staging")]
+            Self::Staging => "https://app-staging.stogas.ai",
+        }
+    }
+
     /// Compiled Stogas trust seed; evidence cannot select or replace this authority.
     ///
     /// # Errors

@@ -85,6 +85,7 @@ impl Route {
             no_proxy: self.no_proxy.clone(),
             encryption_keys: stogas::EncryptionKeys::default(),
             requirements: None,
+            workload_identity: None,
         }
     }
 }

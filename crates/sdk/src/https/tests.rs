@@ -278,6 +278,59 @@ async fn plain_http_reaches_only_loopback() {
     }
 }
 
+#[tokio::test]
+async fn plain_http_reaches_the_dashboard_onion_address_that_evidence_named() {
+    let server = plain(Router::new().route(
+        "/",
+        get(|request: Incoming| async move {
+            request.headers()[http::header::HOST]
+                .to_str()
+                .unwrap()
+                .to_owned()
+        }),
+    ))
+    .await;
+    let mut proxy = forwarding(server.url.socket_addrs(|| None).unwrap()[0]).await;
+    let services = stogas_core::authority::OnionServices {
+        api: "api.onion".into(),
+        app: "app.onion".into(),
+        website: "website.onion".into(),
+    };
+    let refused = async |client: &HttpsClient, url: &str| {
+        let error = client
+            .get(&Url::parse(url).unwrap(), HeaderMap::new())
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            error.to_string().ends_with("URL scheme must be https"),
+            "{url}: {error}"
+        );
+    };
+    // A proxy that was not asked for onion addresses takes none from evidence.
+    let exit = Network::new(Environment::Production, Some(&proxy.url), false).unwrap();
+    exit.learn(Some(&services));
+    refused(&HttpsClient::public(exit).unwrap(), "http://app.onion/").await;
+    // NO_PROXY names every host, and the onion address still takes the proxy.
+    let network = Network::bypassing(Environment::Production, Some(&proxy.url), true, "*").unwrap();
+    let client = HttpsClient::public(network.clone()).unwrap();
+    refused(&client, "http://app.onion/").await;
+    network.learn(Some(&services));
+    for other in ["http://api.onion/", "http://website.onion/"] {
+        refused(&client, other).await;
+    }
+    let response = client
+        .get(&Url::parse("http://app.onion/").unwrap(), HeaderMap::new())
+        .await
+        .unwrap();
+    assert_eq!(response.decoded(64).await.unwrap(), b"app.onion");
+    assert_eq!(
+        proxy.requests.try_recv().unwrap(),
+        ("app.onion".to_owned(), 80)
+    );
+    assert!(proxy.requests.try_recv().is_err());
+}
+
 /// Accepts TLS connections and reports the server name that each asked for and the key exchange
 /// it used.
 struct TlsListener {

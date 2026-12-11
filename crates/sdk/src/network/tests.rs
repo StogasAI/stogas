@@ -267,11 +267,14 @@ fn the_onion_address_serves_every_host_of_its_environment_once_evidence_names_it
     assert!(network.awaits_onion_address());
     network.clone().learn(Some(&services("first")));
     assert!(!network.awaits_onion_address());
+    assert_eq!(network.app_onion().as_deref(), Some("app.onion"));
     assert_eq!(
         format!("{network:?}"),
-        "Network::Proxy { proxy: socks5h://127.0.0.1:9050, onion: Some(Named(\"first.onion\")) }"
+        "Network::Proxy { proxy: socks5h://127.0.0.1:9050, onion: Some(Named { api: \"first.onion\", \
+         app: \"app.onion\" }) }"
     );
     network.learn(None);
+    assert_eq!(network.app_onion(), None);
     assert_eq!(
         format!("{network:?}"),
         "Network::Proxy { proxy: socks5h://127.0.0.1:9050, onion: Some(Unpublished) }"
@@ -280,6 +283,7 @@ fn the_onion_address_serves_every_host_of_its_environment_once_evidence_names_it
     let plain = Network::new(Environment::Staging, Some(PROXY), false).unwrap();
     assert!(!plain.awaits_onion_address() && !Network::direct().awaits_onion_address());
     plain.learn(Some(&services("first")));
+    assert_eq!(plain.app_onion(), None);
     assert_eq!(
         format!("{plain:?}"),
         "Network::Proxy { proxy: socks5h://127.0.0.1:9050, onion: None }"

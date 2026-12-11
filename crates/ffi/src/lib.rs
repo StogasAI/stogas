@@ -190,6 +190,14 @@ mod tests {
                 "cannot use base_url",
             ),
             (br#"{"proxy_url":"socks5h://127.0.0.1:9050"}"#, "unknown field"),
+            (
+                br#"{"workload_identity":{"api_key_id":"key"}}"#,
+                "api_key_id must be the API key's ID",
+            ),
+            (
+                br#"{"workload_identity":{"api_key_id":"0b9a8c7d-6e5f-4a3b-9c2d-1e0f2a3b4c5d","secret":"x"}}"#,
+                "unknown field",
+            ),
         ] {
             let mut transport = std::ptr::null_mut();
             // SAFETY: fixture bytes and the writable output pointer live for the synchronous call.

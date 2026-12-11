@@ -27,9 +27,9 @@ mod native_tls;
 pub mod network;
 pub mod probe;
 mod proxy;
-pub use proxy::CredentialSource;
 mod receipt_http;
 mod upstream;
+pub mod workload;
 
 pub use stogas_core::authority::Environment;
 use stogas_core::channel::setup::KeyExchange as SessionKeyExchange;
@@ -50,6 +50,34 @@ pub async fn current_evidence(
     Ok(EvidenceClient::new(environment, root, network, None)?
         .refresh(tokio::time::Instant::now() + timeout)
         .await?)
+}
+
+/// The dashboard's origin over `network`.
+///
+/// It is the dashboard's onion address when the route asks for onion addresses and the
+/// environment's verified evidence names them, which this fetches when no evidence has been
+/// verified yet, and its HTTPS origin otherwise. Requests to the onion address are plain HTTP,
+/// because Tor already checks the service and encrypts the connection to it.
+///
+/// # Errors
+/// Evidence that the onion address waits for and that no origin delivers or that does not verify.
+pub async fn app_origin(
+    environment: Environment,
+    network: &network::Network,
+) -> Result<url::Url, TransportError> {
+    if network.awaits_onion_address() {
+        current_evidence(
+            environment,
+            network.clone(),
+            network.patient(network::SETUP_BUDGET),
+        )
+        .await?;
+    }
+    let origin = network.app_onion().map_or_else(
+        || environment.app_origin().to_owned(),
+        |address| format!("http://{address}"),
+    );
+    url::Url::parse(&origin).map_err(|_| TransportError::local("invalid dashboard origin"))
 }
 
 /// Why a transport could not start, refresh its evidence or serve.
@@ -254,6 +282,9 @@ pub struct TransportOptions {
     /// Requirements of your own that every gateway's hardware report must meet, on top of what
     /// signed evidence requires: such as launch measurements, processors or a firmware minimum.
     pub requirements: Option<Requirements>,
+    /// The workload to sign in as. The transport then sends the workload's access token with
+    /// every request, in place of the API key that the client sends, and renews it.
+    pub workload_identity: Option<workload::WorkloadIdentity>,
 }
 
 #[derive(Clone, Debug)]
@@ -263,9 +294,6 @@ pub struct ServeOptions {
     pub listen: String,
     /// The only web origin that may call the endpoint. When unset, any page with the URL can.
     pub browser_origin: Option<String>,
-    /// The API key to send with every request in place of the client's, such as a workload's
-    /// access token that the source renews.
-    pub credential: Option<CredentialSource>,
     /// The proof key to send as `Stogas-Proof-Key` with each inference request that sends none,
     /// so that the request's record proves its content without its receipt.
     pub proof_key: Option<ProofKey>,
@@ -287,6 +315,7 @@ impl Default for TransportOptions {
             no_proxy: None,
             encryption_keys: EncryptionKeys::default(),
             requirements: None,
+            workload_identity: None,
         }
     }
 }
@@ -319,6 +348,9 @@ impl TransportOptions {
             return Err(TransportError::options(
                 "onion reaches only the environment's own hosts, so it cannot use base_url",
             ));
+        }
+        if let Some(identity) = &self.workload_identity {
+            identity.validate()?;
         }
         self.network().map(drop)
     }
@@ -563,7 +595,6 @@ pub async fn serve(
         options.browser_origin.as_deref(),
     )
     .map_err(TransportError::options)?
-    .with_credential(options.credential)
     .with_proof_key(options.proof_key)
     .with_json(options.json);
     proxy::serve(config, shutdown)

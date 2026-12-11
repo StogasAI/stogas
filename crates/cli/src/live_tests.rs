@@ -92,9 +92,7 @@ async fn signs_up_tops_up_and_signs_out() {
     #[cfg(feature = "staging")]
     edits_a_policy_with_an_organization_key(&dashboard).await;
 
-    account::revoke(&origin, token, &Network::direct())
-        .await
-        .unwrap();
+    account::revoke(&guest, token).await.unwrap();
     let refused = dashboard
         .send(Method::GET, &format!("{base}/payments"), None)
         .await
@@ -259,6 +257,7 @@ async fn checks_an_encrypted_credential(dashboard: &Dashboard) {
             no_proxy: None,
             encryption_keys: stogas::EncryptionKeys::default(),
             requirements: None,
+            workload_identity: None,
         }));
         let refused = byok::check(&api, &gateway, &Keys::new(KeySource::File(key.clone())))
             .await
@@ -309,6 +308,7 @@ async fn checks_plugin_settings_before_encrypting_them(dashboard: &Dashboard) {
             no_proxy: None,
             encryption_keys: stogas::EncryptionKeys::default(),
             requirements: None,
+            workload_identity: None,
         }));
         let policy = |redaction| serde_json::json!({ "plugins": { "redaction": redaction } });
         let valid = policy(serde_json::json!({
@@ -355,6 +355,7 @@ async fn edits_a_policy_with_an_organization_key(dashboard: &Dashboard) {
         no_proxy: None,
         encryption_keys: stogas::EncryptionKeys::default(),
         requirements: None,
+        workload_identity: None,
     }));
     let remote = policy::Remote::new(dashboard, &organization, "organization", &organization);
     let old = customer_encryption::parse_key(&key.encoded).unwrap();

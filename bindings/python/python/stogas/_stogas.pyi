@@ -35,9 +35,14 @@ class Transport:
         onion: bool = False,
         encryption_keys: dict[str, str] | None = None,
         requirements: dict[str, Any] | None = None,
+        workload_identity: dict[str, str] | None = None,
     ) -> Transport:
         """`requirements` are requirements of your own that every gateway's hardware report must
-        meet, on top of what signed evidence requires."""
+        meet, on top of what signed evidence requires. `workload_identity` signs the transport in
+        as a workload: `api_key_id` names the API key that trusts it, `identity_token_file` is a
+        file with the platform's token, and `audience` is for the token that GitHub Actions gives
+        without a file. The transport then sends the workload's access token with every request,
+        in place of the API key that the client sends, and renews it."""
     @property
     def base_url(self) -> str: ...
     def refresh_evidence(self) -> bool:

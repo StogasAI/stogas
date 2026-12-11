@@ -1,5 +1,5 @@
 //! HTTPS for evidence, E2EE and the dashboard. Connections open through the SDK's [`Network`],
-//! which is how a proxy and the onion address apply to these requests too.
+//! which is how a proxy and the onion addresses apply to these requests too.
 
 use crate::network::Network;
 use bytes::Bytes;
@@ -347,7 +347,11 @@ impl tower_service::Service<Uri> for Connector {
                     if name == "localhost"
                         || name
                             .parse::<IpAddr>()
-                            .is_ok_and(|address| address.is_loopback()) =>
+                            .is_ok_and(|address| address.is_loopback())
+                        || connector
+                            .network
+                            .app_onion()
+                            .is_some_and(|onion| onion.eq_ignore_ascii_case(name)) =>
                 {
                     false
                 }
@@ -368,8 +372,8 @@ impl tower_service::Service<Uri> for Connector {
     }
 }
 
-/// A connection the pool can reuse. Plain HTTP reaches only loopback test servers; every compiled
-/// origin is HTTPS.
+/// A connection the pool can reuse. Plain HTTP reaches only loopback test servers and the
+/// dashboard's onion address that verified evidence names; every compiled origin is HTTPS.
 enum Socket {
     Plain(TokioIo<TcpStream>),
     Tls(Box<TokioIo<TlsStream<TcpStream>>>),

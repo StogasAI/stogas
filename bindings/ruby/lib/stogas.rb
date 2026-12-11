@@ -58,14 +58,15 @@ module Stogas
 
     def initialize(environment: 'prod', security: 'tls', key_exchange: nil, max_connections: 4,
                    base_url: nil, proxy: nil, onion: false, encryption_keys: {},
-                   requirements: nil)
+                   requirements: nil, workload_identity: nil)
       raise 'Unsupported Stogas native ABI.' unless Native.stogas_abi_version == 1
       @mutex = Mutex.new
       bytes = JSON.generate({environment: environment, security: security,
                              key_exchange: key_exchange,
                              max_connections: max_connections, base_url: base_url,
                              proxy: proxy, onion: onion, encryption_keys: encryption_keys || {},
-                             requirements: requirements})
+                             requirements: requirements,
+                             workload_identity: workload_identity})
       Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP, Fiddle::RUBY_FREE) do |output|
         output[0, Fiddle::SIZEOF_VOIDP] = [0].pack('J')
         raw = Native.stogas_transport_start(bytes, bytes.bytesize, output)

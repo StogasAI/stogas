@@ -19,6 +19,18 @@ public sealed record TransportOptions
     [JsonPropertyName("encryption_keys")] public IReadOnlyDictionary<string, string> EncryptionKeys { get; init; } = new Dictionary<string, string>();
     /// <summary>Requirements of your own that every gateway's hardware report must meet, on top of what signed evidence requires.</summary>
     [JsonPropertyName("requirements")] public JsonElement? Requirements { get; init; }
+    /// <summary>The workload to sign in as. The transport then sends the workload's access token with every request, in place of the API key that the client sends, and renews it.</summary>
+    [JsonPropertyName("workload_identity")] public WorkloadIdentity? WorkloadIdentity { get; init; }
+}
+
+/// <summary>The API key that trusts this workload, and where the platform's token comes from.</summary>
+public sealed record WorkloadIdentity
+{
+    [JsonPropertyName("api_key_id")] public required string ApiKeyId { get; init; }
+    /// <summary>A file with the platform's token, such as a Kubernetes service account token, read again for every exchange. Without one, the transport requests the job's token in GitHub Actions.</summary>
+    [JsonPropertyName("identity_token_file")] public string? IdentityTokenFile { get; init; }
+    /// <summary>The audience of the token that the transport requests in GitHub Actions.</summary>
+    [JsonPropertyName("audience")] public string Audience { get; init; } = "stogas";
 }
 
 public sealed class VerificationException(string message, string code) : Exception(message)

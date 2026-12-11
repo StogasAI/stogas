@@ -61,9 +61,10 @@ use tokio::io::AsyncReadExt as _;
 #[command(name = "stogas", version, about)]
 struct Cli {
     /// Connect through Tor: the tor service on port 9050, or else Tor Browser on 9150, or the
-    /// port or address given, as --tor=9150. Each run gets its own Tor circuits, and reaches
-    /// Stogas at the onion address that its verified evidence names. Evidence that names none
-    /// leaves connections to a Tor exit, as Tor Browser reaches a site without one.
+    /// port or address given, as --tor=9150. Each run gets its own Tor circuits, and reaches the
+    /// gateway and the dashboard at the onion addresses that verified evidence names. Evidence
+    /// that names none leaves connections to a Tor exit, as Tor Browser reaches a site without
+    /// one.
     #[arg(
         long,
         global = true,
@@ -81,8 +82,8 @@ struct Cli {
     /// that `no_proxy` or `NO_PROXY` names.
     #[arg(long, global = true, env = "STOGAS_PROXY", value_name = "URL")]
     proxy: Option<String>,
-    /// Reach the environment at the onion address that its verified evidence names, through the
-    /// proxy, or through the proxy's exit where it names none. --tor turns this on.
+    /// Reach the gateway and the dashboard at the onion addresses that verified evidence names,
+    /// through the proxy, or through the proxy's exit where it names none. --tor turns this on.
     #[arg(long, global = true, env = "STOGAS_ONION", value_parser = BoolishValueParser::new())]
     onion: bool,
     /// How a command reaches a gateway: `tls` ends TLS inside the attested gateway, and `e2ee`
@@ -729,6 +730,7 @@ async fn run_probe(
             no_proxy: route.no_proxy.clone(),
             encryption_keys: stogas::EncryptionKeys::default(),
             requirements,
+            workload_identity: None,
         },
         timeout,
     )
@@ -863,16 +865,6 @@ async fn run_serve(
         .map(proof_key::read)
         .transpose()?;
     let shutdown = shutdown_signal(input.exit_on_stdin_close)?;
-    // The dashboard serves production accounts.
-    let credential =
-        workload::Workload::new(input.workload, route.network(Environment::Production)?)
-            .map(workload::Renewing::new)
-            .map(|renewing| {
-                stogas::CredentialSource::new(move || {
-                    let renewing = std::sync::Arc::clone(&renewing);
-                    async move { renewing.token().await }
-                })
-            });
     stogas::serve(
         stogas::ServeOptions {
             transport: stogas::TransportOptions {
@@ -889,10 +881,10 @@ async fn run_serve(
                     .map(|(label, key)| (label, key.encoded.as_str().to_owned()))
                     .collect(),
                 requirements,
+                workload_identity: input.workload.identity(),
             },
             listen: input.listen,
             browser_origin: input.browser_origin,
-            credential,
             proof_key,
             json: input.json,
         },
