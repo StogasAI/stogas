@@ -388,6 +388,16 @@ impl Incoming {
     }
 }
 
+/// The response headers that the encrypted channel passes to the caller, in lower case.
+const RESPONSE_HEADERS: [&str; 6] = [
+    "content-type",
+    "cache-control",
+    "retry-after",
+    "x-should-retry",
+    "x-request-id",
+    "request-id",
+];
+
 fn response_metadata(bytes: &[u8]) -> Result<ResponseMetadata, Error> {
     if bytes.len() > MAX_METADATA_BYTES {
         return Err(Error::Metadata);
@@ -418,17 +428,16 @@ fn response_metadata(bytes: &[u8]) -> Result<ResponseMetadata, Error> {
         .ok_or(Error::Metadata)?;
     let mut headers = HeaderMap::new();
     for (name, value) in values {
-        let name = HeaderName::try_from(name).map_err(|_| Error::Metadata)?;
-        if !matches!(
-            name.as_str(),
-            "content-type"
-                | "cache-control"
-                | "retry-after"
-                | "x-should-retry"
-                | "x-request-id"
-                | "request-id"
-        ) || headers.contains_key(&name)
-        {
+        // Only these headers reach the caller. A recipient ignores a header that it does not know,
+        // as HTTP's own recipients do, so a gateway can send a new one without breaking clients.
+        let Some(name) = RESPONSE_HEADERS
+            .iter()
+            .find(|known| name.eq_ignore_ascii_case(known))
+            .map(|known| HeaderName::from_static(known))
+        else {
+            continue;
+        };
+        if headers.contains_key(&name) {
             return Err(Error::Metadata);
         }
         let value = HeaderValue::from_str(value.as_str().ok_or(Error::Metadata)?)

@@ -129,7 +129,7 @@ test('malformed, missing and trailing completion fail without replaying the requ
 		[record(1, JSON.stringify(header)), record(2, 'partial')],
 		[record(1, JSON.stringify(header)), record(3), record(2, 'late')],
 		[record(1, JSON.stringify(header)), record(1, JSON.stringify(header)), record(3)],
-		[record(1, '{"status":200,"headers":{"Set-Cookie":"private"}}'), record(3)],
+		[record(1, '{"status":200,"headers":{"Content-Type":1}}'), record(3)],
 		[record(1, '{"status":200,"headers":{"content-type":"a","Content-Type":"b"}}'), record(3)],
 		[record(1, '{"status":101,"headers":{}}'), record(3)]
 	]) {
@@ -145,6 +145,16 @@ test('malformed, missing and trailing completion fail without replaying the requ
 		assert.equal(state.exchange.freed, 1);
 		assert.equal(state.releases, 1);
 	}
+});
+
+test('headers that the client does not know stay out of the response', async () => {
+	const metadata = { status: 200, headers: { 'Content-Type': 'text/plain', 'X-Added-Later': '1' } };
+	const state = fixture({
+		fetch: async () => response([record(1, JSON.stringify(metadata)), record(2, 'ok'), record(3)])
+	});
+	const result = await state.send();
+	assert.equal(await result.text(), 'ok');
+	assert.deepEqual([...result.headers.keys()], ['content-type']);
 });
 
 test('outer errors and lost connections never claim nonexecution', async () => {

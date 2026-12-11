@@ -5,6 +5,15 @@ import { verifyReceiptResponse, wantsReceipt } from './receipt-response.js';
 export const SESSION_CONTENT_TYPE = 'application/vnd.stogas.session';
 const MAX_RECORD_PAYLOAD = 65_515;
 const MAX_METADATA_BYTES = 16 * 1024;
+// The response headers that the encrypted channel passes to the caller, in lower case.
+const RESPONSE_HEADERS = [
+	'content-type',
+	'cache-control',
+	'retry-after',
+	'x-should-retry',
+	'x-request-id',
+	'request-id'
+];
 const MAX_REQUEST_BYTES = 128 * 1024 * 1024;
 const EMPTY = new Uint8Array();
 const encoder = new TextEncoder();
@@ -113,18 +122,10 @@ function responseMetadata(bytes) {
 	}
 	const headers = new Headers();
 	for (const [name, content] of Object.entries(value.headers)) {
-		if (
-			![
-				'content-type',
-				'cache-control',
-				'retry-after',
-				'x-should-retry',
-				'x-request-id',
-				'request-id'
-			].includes(name.toLowerCase()) ||
-			typeof content !== 'string' ||
-			headers.has(name)
-		) {
+		// Only these headers reach the caller. A recipient ignores a header that it does not know, as
+		// HTTP's own recipients do, so a gateway can send a new one without breaking clients.
+		if (!RESPONSE_HEADERS.includes(name.toLowerCase())) continue;
+		if (typeof content !== 'string' || headers.has(name)) {
 			throw new Error('invalid encrypted response header');
 		}
 		headers.set(name, content);

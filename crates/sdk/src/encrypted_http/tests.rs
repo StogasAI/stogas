@@ -369,7 +369,7 @@ async fn failures_never_return_successful_eof_or_repeat_submission() {
                     let incoming = to_bytes(request.into_body(), 65536).await.unwrap();
                     let mut records = Records::from_request(&server, &incoming);
                     let metadata: &[u8] = match case {
-                        "metadata" => br#"{"status":200,"headers":{"set-cookie":"unsafe"}}"#,
+                        "metadata" => br#"{"status":200,"headers":{"content-type":1}}"#,
                         "empty-body" => br#"{"status":204,"headers":{}}"#,
                         _ => br#"{"status":200,"headers":{}}"#,
                     };
@@ -493,6 +493,14 @@ fn metadata_rejects_transport_overrides_and_unsupported_paths_before_submission(
     ] {
         assert!(response_metadata(metadata).is_err());
     }
+    // A header that the client does not know stays out, so a gateway can add one without breaking
+    // the clients that came before it.
+    let metadata = response_metadata(
+        br#"{"status":200,"headers":{"Content-Type":"application/json","X-Added-Later":"1","not a name":"2"}}"#,
+    )
+    .unwrap();
+    assert_eq!(metadata.headers.len(), 1);
+    assert_eq!(metadata.headers["content-type"], "application/json");
 }
 
 // External client serializers use this test-only HTTP bridge. Production clients
