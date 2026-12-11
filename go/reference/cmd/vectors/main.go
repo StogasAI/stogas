@@ -363,9 +363,9 @@ func frodoSetup(out string) {
 	// What the server sends for the second exchange names the pre-shared key, and SHA3-256 over
 	// both of that exchange's secrets, the client's X448 key and what the server sent is the key.
 	sent := append(bytes.Clone(ciphertext), serverDH...)
-	pskID := sha256.Sum256(append([]byte("stogas.e2ee.psk-id.v2\x00"), sent...))
+	pskID := sha256.Sum256(append([]byte("stogas.e2ee.psk-id.v1\x00"), sent...))
 	psk := sha3.New256()
-	for _, part := range [][]byte{[]byte("stogas.e2ee.psk.v2\x00"), secret, dhSecret, clientDH, sent} {
+	for _, part := range [][]byte{[]byte("stogas.e2ee.psk.v1\x00"), secret, dhSecret, clientDH, sent} {
 		psk.Write(part)
 	}
 	context := schedule(1, shared, info, psk.Sum(nil), pskID[:])

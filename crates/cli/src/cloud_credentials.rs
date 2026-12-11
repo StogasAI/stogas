@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
 const AWS_SCHEMA: &str = "stogas.aws-byok.v1";
-const AZURE_SCHEMA: &str = "stogas.azure-byok.v6";
+const AZURE_SCHEMA: &str = "stogas.azure-byok.v1";
 const GOOGLE_SCHEMA: &str = "stogas.google-cloud-byok.v1";
 
 pub struct Registration {
@@ -554,7 +554,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             app.plaintext.as_slice(),
-            br#"{"clientId":"5a9d1c2e-7b3f-4e8a-9c1d-2e3f4a5b6c7d","schema":"stogas.azure-byok.v6","tenantId":"0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}"#
+            br#"{"clientId":"5a9d1c2e-7b3f-4e8a-9c1d-2e3f4a5b6c7d","schema":"stogas.azure-byok.v1","tenantId":"0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}"#
         );
     }
 
@@ -589,7 +589,7 @@ mod tests {
 
     #[test]
     fn azure_applications_become_the_document_that_gateways_read() {
-        let expected = br#"{"clientId":"5a9d1c2e-7b3f-4e8a-9c1d-2e3f4a5b6c7d","clientSecret":"Q~abc.DEF_123-xyz","schema":"stogas.azure-byok.v6","tenantId":"0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}"#;
+        let expected = br#"{"clientId":"5a9d1c2e-7b3f-4e8a-9c1d-2e3f4a5b6c7d","clientSecret":"Q~abc.DEF_123-xyz","schema":"stogas.azure-byok.v1","tenantId":"0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}"#;
         // What the dashboard asks for, with IDs as Azure may show them, and the document itself.
         let fields = json!({
             "tenantId": " 0F1E2D3C-4B5A-4968-8776-A5B4C3D2E1F0 ",
@@ -662,8 +662,8 @@ mod tests {
             "clientSecret is not a credential field"
         );
         assert_eq!(
-            error(with(&document, "schema", "stogas.azure-byok.v5".into())),
-            "schema must be stogas.azure-byok.v6"
+            error(with(&document, "schema", "stogas.azure-byok.v2".into())),
+            "schema must be stogas.azure-byok.v1"
         );
         assert_eq!(
             error(with(&az, "displayName", 7.into())),
