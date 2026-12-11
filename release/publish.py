@@ -884,9 +884,11 @@ class Registry:
         )
 
     def put_manifest(self, reference, data, media_type):
-        self.request(
+        """Returns the response's header names in lower case."""
+        _, headers, _ = self.request(
             "PUT", f"/manifests/{reference}", data=data, headers={"Content-Type": media_type}
         )
+        return {name.lower() for name in headers}
 
     def manifest(self, reference, media_type):
         status, _, data = self.request(
@@ -895,12 +897,41 @@ class Registry:
         return data if status == 200 else None
 
 
-def container(packages, version, image=channels.IMAGE, output=None):
+def release_proof(index, version):
+    """The build proof that release.yml signed for the image index, checked against the tag's
+    workflow as a user checks the image."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "index.json"
+        path.write_bytes(index)
+        verified = run(
+            [
+                "gh",
+                "attestation",
+                "verify",
+                str(path),
+                "--repo",
+                "StogasAI/stogas",
+                "--signer-workflow",
+                "StogasAI/stogas/.github/workflows/release.yml",
+                "--source-ref",
+                f"refs/tags/v{version}",
+                "--deny-self-hosted-runners",
+                "--format",
+                "json",
+            ],
+            stderr=None,
+        )
+    return json.loads(verified)[0]["attestation"]["bundle"]
+
+
+def container(packages, version, image=channels.IMAGE):
     """The release's container image in GitHub's container registry, byte for byte as the release
-    holds it, tagged with the version, and `latest` while package managers offer it. Writes
-    `digest=` for its build proof."""
+    holds it, tagged with the version, and `latest` while package managers offer it. The registry
+    also receives release.yml's build proof of the image, the one that GitHub serves, so tools
+    that read a proof from the registry check the same signer."""
     built = channels.read_oci_archive((packages / channels.container_archive(version)).read_bytes())
     index_digest = "sha256:" + hashlib.sha256(built["index"]).hexdigest()
+    proof = channels.proof_artifact(release_proof(built["index"], version), built["index"])
     registry = Registry(image, "pull,push", os.environ["GH_TOKEN"])
     tags = [version]
     if channels.offered(releases()) == version:
@@ -909,25 +940,34 @@ def container(packages, version, image=channels.IMAGE, output=None):
         existing = registry.manifest(tag, channels.OCI_INDEX)
         if existing is not None and existing != built["index"] and tag == version:
             raise ValueError(f"{image}:{tag} already names a different image")
-    for blob_digest, data in built["blobs"].items():
+    for blob_digest, data in (built["blobs"] | proof["blobs"]).items():
         registry.put_blob(blob_digest, data)
     for manifest_digest, data in built["manifests"].items():
         registry.put_manifest(manifest_digest, data, channels.OCI_MANIFEST)
     for tag in tags:
         registry.put_manifest(tag, built["index"], channels.OCI_INDEX)
+    proof_digest = proof["descriptor"]["digest"]
+    answered = registry.put_manifest(proof_digest, proof["manifest"], channels.OCI_MANIFEST)
+    # A registry with the referrers API answers OCI-Subject and lists the proof itself. Any
+    # other, such as GHCR, needs the list under a tag that the image's digest names.
+    if "oci-subject" not in answered:
+        listing = index_digest.replace(":", "-")
+        wanted = channels.referrers(
+            registry.manifest(listing, channels.OCI_INDEX), proof["descriptor"]
+        )
+        registry.put_manifest(listing, wanted, channels.OCI_INDEX)
+        if registry.manifest(listing, channels.OCI_INDEX) != wanted:
+            raise ValueError(f"{image}:{listing} does not list the build proof")
     # Read back what the registry serves under each tag, and every manifest the index names.
     for tag in tags:
         if registry.manifest(tag, channels.OCI_INDEX) != built["index"]:
             raise ValueError(f"{image}:{tag} differs from the built image")
-    for manifest_digest, data in built["manifests"].items():
+    for manifest_digest, data in (built["manifests"] | {proof_digest: proof["manifest"]}).items():
         if registry.manifest(manifest_digest, channels.OCI_MANIFEST) != data:
             raise ValueError(f"{image}@{manifest_digest} differs from the built image")
-    for blob_digest in built["blobs"]:
+    for blob_digest in built["blobs"] | proof["blobs"]:
         if registry.request("HEAD", f"/blobs/{blob_digest}", missing_ok=True)[0] != 200:
             raise ValueError(f"{image} lacks the blob {blob_digest}")
-    if output:
-        with open(output, "a") as lines:
-            lines.write(f"digest={index_digest}\n")
     # GitHub creates a new package as private, and only its settings page makes it public.
     try:
         public = Registry(image, "pull").manifest(version, channels.OCI_INDEX) == built["index"]
@@ -1247,7 +1287,7 @@ if __name__ == "__main__":
         )
         raise SystemExit
     elif args.ecosystem == "container":
-        container(packages, manifest["version"], output=os.environ.get("GITHUB_OUTPUT"))
+        container(packages, manifest["version"])
         raise SystemExit
     else:
         globals()[args.ecosystem](packages, manifest["version"])

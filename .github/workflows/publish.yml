@@ -382,8 +382,6 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      attestations: write
-      id-token: write
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -392,28 +390,13 @@ jobs:
       - uses: $/.github/actions/approved-release
         with:
           digest: ${{ needs.verify.outputs.digest }}
-      - name: Publish the CLI container image
-        id: image
+      # The registry also receives release.yml's build proof of the image, so this job signs
+      # nothing: a tool that reads the proof from the registry checks the signer that
+      # `gh attestation verify` checks.
+      - name: Publish the CLI container image and its build proof
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B release/publish.py container "$RUNNER_TEMP/approved"
-      # The build proof goes to the registry with the image, through Docker's login.
-      - if: ${{ steps.image.outputs.digest != '' }}
-        name: Sign in to the container registry
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
-      # release.yml's build proof already names the image's digest. This one records the push and
-      # goes to the registry with the image, where admission controllers and registry tools that
-      # do not ask GitHub find it.
-      - if: ${{ steps.image.outputs.digest != '' }}
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-name: ghcr.io/stogasai/stogas
-          subject-digest: ${{ steps.image.outputs.digest }}
-          push-to-registry: true
-          # GitHub's artifact inventory would need artifact-metadata: write; the proof needs none.
-          create-storage-record: false
 
   # Users install the CLI from these channels, so publication ends by doing the same.
   installs:

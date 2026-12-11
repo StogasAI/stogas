@@ -5,6 +5,7 @@ they install exactly the files that the release's build proof covers. The contai
 release file itself, written here when the release is packaged."""
 
 import argparse
+import base64
 import gzip
 import hashlib
 import io
@@ -31,6 +32,8 @@ OCI_INDEX = "application/vnd.oci.image.index.v1+json"
 OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 OCI_CONFIG = "application/vnd.oci.image.config.v1+json"
 OCI_LAYER = "application/vnd.oci.image.layer.v1.tar+gzip"
+OCI_EMPTY = "application/vnd.oci.empty.v1+json"
+SIGSTORE_BUNDLE = "application/vnd.dev.sigstore.bundle.v0.3+json"
 # The image's platforms, in its index's order: each runs that architecture's static musl CLI.
 ARCHITECTURES = (("amd64", None), ("arm64", "v8"))
 IMAGE_TARGETS = frozenset(f"linux-musl-{architecture}" for architecture, _ in ARCHITECTURES)
@@ -426,6 +429,58 @@ def oci_archive(version, built, epoch):
         add("index.json", layout)
         add("oci-layout", _json({"imageLayoutVersion": "1.0.0"}))
     return data.getvalue()
+
+
+def proof_artifact(bundle, index):
+    """A Sigstore bundle as the OCI artifact that names the image index as its subject, in the
+    form that cosign, `gh attestation verify --bundle-from-oci` and admission controllers read
+    from a registry. The same bundle gives the same artifact. Returns its blobs, its manifest and
+    the descriptor that lists it."""
+    if bundle.get("mediaType") != SIGSTORE_BUNDLE:
+        raise ValueError(f"The build proof is not a {SIGSTORE_BUNDLE}")
+    statement = json.loads(base64.b64decode(bundle["dsseEnvelope"]["payload"]))
+    if not any(
+        _blob(index) == f"sha256:{subject['digest'].get('sha256')}"
+        for subject in statement["subject"]
+    ):
+        raise ValueError("The build proof does not name the container image")
+    data, empty = _json(bundle), b"{}"
+    annotations = {
+        "dev.sigstore.bundle.content": "dsse-envelope",
+        "dev.sigstore.bundle.predicateType": statement["predicateType"],
+    }
+    manifest = _json(
+        {
+            "annotations": annotations,
+            "artifactType": SIGSTORE_BUNDLE,
+            "config": {"digest": _blob(empty), "mediaType": OCI_EMPTY, "size": len(empty)},
+            "layers": [{"digest": _blob(data), "mediaType": SIGSTORE_BUNDLE, "size": len(data)}],
+            "mediaType": OCI_MANIFEST,
+            "schemaVersion": 2,
+            "subject": {"digest": _blob(index), "mediaType": OCI_INDEX, "size": len(index)},
+        }
+    )
+    return {
+        "blobs": {_blob(empty): empty, _blob(data): data},
+        "manifest": manifest,
+        "descriptor": {
+            "annotations": annotations,
+            "artifactType": SIGSTORE_BUNDLE,
+            "digest": _blob(manifest),
+            "mediaType": OCI_MANIFEST,
+            "size": len(manifest),
+        },
+    }
+
+
+def referrers(listed, descriptor):
+    """The list of an image's artifacts with `descriptor` in it, which a registry without the
+    referrers API keeps under the tag `sha256-<the image's digest>`. `listed` is the list that
+    the registry holds, or None."""
+    manifests = json.loads(listed)["manifests"] if listed else []
+    if all(manifest["digest"] != descriptor["digest"] for manifest in manifests):
+        manifests.append(descriptor)
+    return _json({"manifests": manifests, "mediaType": OCI_INDEX, "schemaVersion": 2})
 
 
 def read_oci_archive(data):

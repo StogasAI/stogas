@@ -1,5 +1,6 @@
 """Check the package manager files and the container image without the network."""
 
+import base64
 import contextlib
 import functools
 import gzip
@@ -383,11 +384,31 @@ class ImageTests(unittest.TestCase):
             channels.read_oci_archive(tampered)
 
 
+# The tests of publication replace it, since it asks GitHub.
+RELEASE_PROOF = publish.release_proof
+
+
+def proof_bundle(index, predicate="https://slsa.dev/provenance/v1"):
+    """A Sigstore bundle whose statement names the image index, as release.yml's proof does."""
+    statement = {
+        "predicateType": predicate,
+        "subject": [
+            {"name": channels.IMAGE, "digest": {"sha256": hashlib.sha256(index).hexdigest()}}
+        ],
+    }
+    return {
+        "mediaType": channels.SIGSTORE_BUNDLE,
+        "dsseEnvelope": {"payload": base64.b64encode(json.dumps(statement).encode()).decode()},
+        "verificationMaterial": {},
+    }
+
+
 class FakeRegistry:
     """The OCI distribution API's upload and read paths, for one repository."""
 
-    def __init__(self, public=True):
+    def __init__(self, public=True, referrers=False):
         self.blobs, self.manifests, self.public, self.uploads = {}, {}, public, 0
+        self.referrers = referrers
 
     def __call__(self, request, timeout=None):
         url = urllib.parse.urlsplit(request.full_url)
@@ -431,7 +452,8 @@ class FakeRegistry:
         reference = path[len("/manifests/") :]
         if method == "PUT":
             self.manifests[reference] = (request.get_header("Content-type"), request.data)
-            return respond(201)
+            subject = json.loads(request.data).get("subject") if self.referrers else None
+            return respond(201, headers={"OCI-Subject": subject["digest"]} if subject else None)
         if reference not in self.manifests:
             return respond(404)
         return respond(body=self.manifests[reference][1])
@@ -451,9 +473,13 @@ class PublisherTests(unittest.TestCase):
         write_release_image(self.packages, VERSION)
         (self.packages / "release-manifest.json").write_text(json.dumps(manifest()))
         self.releases = [release(f"v{VERSION}")]
-        patcher = mock.patch.object(publish, "releases", lambda: self.releases)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for name, fake in (
+            ("releases", lambda: self.releases),
+            ("release_proof", lambda index, version: proof_bundle(index)),
+        ):
+            patcher = mock.patch.object(publish, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def bare(self, name):
         remote = self.work / name
@@ -542,29 +568,40 @@ class PublisherTests(unittest.TestCase):
 
     def test_container_pushes_reads_back_and_keeps_versions_immutable(self):
         registry = FakeRegistry(public=False)
-        outputs = self.work / "outputs"
+        built = built_image()
+        index_digest = "sha256:" + hashlib.sha256(built["index"]).hexdigest()
+        listing = index_digest.replace(":", "-")
+        # The image already has an artifact, which the list keeps.
+        other = {"digest": "sha256:" + "b" * 64, "mediaType": channels.OCI_MANIFEST, "size": 2}
+        registry.manifests[listing] = (
+            channels.OCI_INDEX,
+            json.dumps({"manifests": [other]}).encode(),
+        )
         with (
             mock.patch.dict(os.environ, {"GH_TOKEN": "token"}),
             mock.patch("urllib.request.urlopen", registry),
             self.quiet() as output,
         ):
-            publish.container(self.packages, VERSION, output=outputs)
-            publish.container(self.packages, VERSION, output=outputs)
-        built = built_image()
-        index_digest = "sha256:" + hashlib.sha256(built["index"]).hexdigest()
+            publish.container(self.packages, VERSION)
+            publish.container(self.packages, VERSION)
+        proof = channels.proof_artifact(proof_bundle(built["index"]), built["index"])
         self.assertEqual(registry.manifests[VERSION], (channels.OCI_INDEX, built["index"]))
         # Before the first full release, the newest preview is latest, as every channel offers it.
         self.assertEqual(registry.manifests["latest"], registry.manifests[VERSION])
-        self.assertEqual(set(registry.blobs), set(built["blobs"]))
+        self.assertEqual(registry.blobs, built["blobs"] | proof["blobs"])
         self.assertEqual(
             {
                 reference: data
                 for reference, (_, data) in registry.manifests.items()
                 if reference.startswith("sha256:")
             },
-            built["manifests"],
+            built["manifests"] | {proof["descriptor"]["digest"]: proof["manifest"]},
         )
-        self.assertEqual(outputs.read_text(), f"digest={index_digest}\n" * 2)
+        # The registry has no referrers API, so the tag that the image's digest names lists the
+        # release's build proof once, however often publication runs.
+        self.assertEqual(
+            json.loads(registry.manifests[listing][1])["manifests"], [other, proof["descriptor"]]
+        )
         self.assertIn("is private", output.getvalue())
         registry.manifests[VERSION] = (channels.OCI_INDEX, b"{}")
         with (
@@ -574,6 +611,57 @@ class PublisherTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "different image"):
                 publish.container(self.packages, VERSION)
+
+    def test_a_registry_with_the_referrers_api_lists_the_proof_itself(self):
+        registry = FakeRegistry(referrers=True)
+        with (
+            mock.patch.dict(os.environ, {"GH_TOKEN": "token"}),
+            mock.patch("urllib.request.urlopen", registry),
+            self.quiet(),
+        ):
+            publish.container(self.packages, VERSION)
+        self.assertFalse([name for name in registry.manifests if name.startswith("sha256-")])
+
+    def test_the_proof_is_release_ymls_for_the_tag(self):
+        index = built_image()["index"]
+        seen = []
+
+        def gh(arguments, **_):
+            seen.append((arguments, Path(arguments[3]).read_bytes()))
+            return json.dumps([{"attestation": {"bundle": proof_bundle(index)}}]).encode()
+
+        with mock.patch.object(publish, "run", gh):
+            self.assertEqual(RELEASE_PROOF(index, VERSION), proof_bundle(index))
+        ((arguments, checked),) = seen
+        self.assertEqual(checked, index)
+        self.assertEqual(arguments[:3], ["gh", "attestation", "verify"])
+        for flag, value in (
+            ("--repo", "StogasAI/stogas"),
+            ("--signer-workflow", "StogasAI/stogas/.github/workflows/release.yml"),
+            ("--source-ref", f"refs/tags/v{VERSION}"),
+        ):
+            self.assertEqual(arguments[arguments.index(flag) + 1], value)
+        self.assertIn("--deny-self-hosted-runners", arguments)
+
+    def test_the_registry_receives_only_a_proof_of_this_image(self):
+        index = built_image()["index"]
+        proof = channels.proof_artifact(proof_bundle(index), index)
+        manifest = json.loads(proof["manifest"])
+        self.assertEqual(
+            manifest["subject"]["digest"], "sha256:" + hashlib.sha256(index).hexdigest()
+        )
+        self.assertEqual(manifest["artifactType"], channels.SIGSTORE_BUNDLE)
+        self.assertEqual(
+            json.loads(proof["blobs"][manifest["layers"][0]["digest"]]), proof_bundle(index)
+        )
+        self.assertEqual(
+            proof["descriptor"]["annotations"]["dev.sigstore.bundle.predicateType"],
+            "https://slsa.dev/provenance/v1",
+        )
+        with self.assertRaisesRegex(ValueError, "does not name the container image"):
+            channels.proof_artifact(proof_bundle(b"another image"), index)
+        with self.assertRaisesRegex(ValueError, "is not a application/vnd.dev.sigstore.bundle"):
+            channels.proof_artifact({**proof_bundle(index), "mediaType": "text/plain"}, index)
 
     def test_a_full_release_becomes_latest_while_newest(self):
         write_release_image(self.packages, "0.1.0")
