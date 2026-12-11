@@ -294,7 +294,7 @@ pub async fn run(command: Command) -> Result<()> {
                 (Some(path), _) => customer_encryption::read_key(&path)?,
                 (None, Some((organization, label))) => saved(&organization, &label).await?,
                 (None, None) => {
-                    usage!("name the key with --organization and --label, or --key-file")
+                    usage!("pass the key with --organization and --label, or --key-file")
                 }
             };
             out!("{}", key.id)?;

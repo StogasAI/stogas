@@ -444,7 +444,7 @@ fn pointer_tokens(pointer: &str) -> Result<Vec<String>> {
         return Ok(Vec::new());
     }
     let Some(rest) = pointer.strip_prefix('/') else {
-        usage!("Write the path as a JSON Pointer that starts with /, such as /plugins/export");
+        usage!("write the path as a JSON Pointer that starts with /, such as /plugins/export");
     };
     Ok(rest
         .split('/')

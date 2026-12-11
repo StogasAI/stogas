@@ -157,7 +157,7 @@ fn request_method(args: &Args) -> Result<Method> {
         usage!("--paginate follows the pages of a GET request");
     }
     if method == Method::GET && args.input.is_some() {
-        usage!("a GET request has no body; give fields for its query instead");
+        usage!("a GET request has no body; pass its query with -f or -F instead");
     }
     Ok(method)
 }

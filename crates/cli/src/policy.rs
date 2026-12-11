@@ -139,7 +139,7 @@ pub async fn run(command: Command, network: &Network, gateway: TransportOptions)
         if let (Some(id), Some(organization)) = (id, organization)
             && id != organization
         {
-            usage!("the ID and --organization name different organizations; give it once");
+            usage!("the ID and --organization are different organizations; pass only one");
         }
         (id.clone().or_else(|| organization.clone()), None)
     } else {
@@ -214,7 +214,7 @@ fn read_input(file: Option<&Path>) -> Result<Value> {
             fs::read(path).with_context(|| format!("could not read {}", path.display()))?
         }
         None if std::io::stdin().is_terminal() => {
-            usage!("name the policy's file with --file, or pipe the policy in")
+            usage!("pass the policy's file with --file, or pipe the policy in")
         }
         None => {
             let mut text = Vec::new();

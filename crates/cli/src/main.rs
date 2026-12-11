@@ -820,7 +820,7 @@ async fn run_serve(
             .insert(label.clone(), customer_encryption::read_key(&path)?)
             .is_some()
         {
-            usage!("--encryption-key and --encryption-key-file both name {label}");
+            usage!("--encryption-key and --encryption-key-file both set a key for {label}");
         }
     }
     // Each renewal reads the platform's token again, and standard input holds it once.

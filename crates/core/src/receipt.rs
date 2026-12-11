@@ -35,7 +35,7 @@ pub enum Error {
     Invalid,
     #[error("the {0} does not match the receipt")]
     Content(Side),
-    #[error("the metadata has no {0} salt, so the {0} cannot be checked")]
+    #[error("the stogas object has no {0} salt, so the {0} cannot be checked")]
     Salt(Side),
     #[error("receipt does not identify the verified boot")]
     Identity,
