@@ -200,8 +200,37 @@ async fn state(dashboard: &Dashboard, base: &str) -> Result<State> {
     dashboard.get(&format!("{base}/cards")).await
 }
 
-/// Pays for the credit with a saved card. The bank may ask the payer to confirm the payment on
-/// its own page first, which is for a browser, as Stripe's payment page is.
+/// What a card pays for an amount of credit, as the dashboard states it.
+#[derive(Deserialize)]
+struct Price {
+    #[serde(rename = "creditUsd")]
+    credit: String,
+    #[serde(rename = "feeUsd")]
+    fee: String,
+    #[serde(rename = "taxUsd")]
+    tax: String,
+    #[serde(rename = "totalUsd")]
+    total: String,
+}
+
+/// The total and its parts, with sales tax only where the organization pays it.
+fn price_line(price: &Price) -> String {
+    let tax = match topup::cents(&price.tax) {
+        Some(0) => String::new(),
+        _ => format!(" and sales tax of {}", money(&price.tax)),
+    };
+    format!(
+        "The total is {}: {} of credit, a card fee of {}{tax}.",
+        money(&price.total),
+        money(&price.credit),
+        money(&price.fee),
+    )
+}
+
+/// Pays for the credit with a saved card, once the payer read the dashboard's price and agreed.
+/// The payment names that total, so the dashboard charges no other one. The bank may ask the
+/// payer to confirm the payment on its own page first, which is for a browser, as Stripe's
+/// payment page is.
 pub async fn pay(dashboard: &Dashboard, base: &str, card: &str, amount: &str) -> Result<Expected> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -209,12 +238,23 @@ pub async fn pay(dashboard: &Dashboard, base: &str, card: &str, amount: &str) ->
         id: String,
         redirect_url: Option<String>,
     }
+    if !io::stdin().is_terminal() {
+        usage!("pay with a saved card in a terminal, where you can read the total and agree");
+    }
     let state = state(dashboard, base).await?;
     let card = choose(&state.cards, card)?;
+    let price: Price = dashboard
+        .get(&format!("{base}/card/price?creditUsd={amount}"))
+        .await?;
     out!("Paying with {}.", name(card))?;
+    out!("{}", price_line(&price))?;
     out!("{} The Terms: {TERMS}", agreements().payment)?;
+    let total = money(&price.total);
+    if read_line(&format!("Type yes to pay {total}: "))? != "yes" {
+        bail!("nothing was paid");
+    }
     let path = format!("{base}/cards/{}/pay", card.id);
-    let body = json!({ "creditUsd": amount });
+    let body = json!({ "creditUsd": amount, "totalUsd": price.total });
     let paid: Paid =
         topup::with_location(dashboard, base, async || dashboard.post(&path, &body).await).await?;
     if let Some(url) = &paid.redirect_url {
@@ -557,6 +597,24 @@ mod tests {
         assert_eq!(
             listing(&none),
             ["No saved cards. Save one with `stogas cards add`."]
+        );
+    }
+
+    #[test]
+    fn states_the_total_with_its_parts() {
+        let price = |tax: &str, total: &str| Price {
+            credit: "1000".to_owned(),
+            fee: "50.31".to_owned(),
+            tax: tax.to_owned(),
+            total: total.to_owned(),
+        };
+        assert_eq!(
+            price_line(&price("0", "1050.31")),
+            "The total is $1,050.31: $1,000 of credit, a card fee of $50.31."
+        );
+        assert_eq!(
+            price_line(&price("4.4", "1054.71")),
+            "The total is $1,054.71: $1,000 of credit, a card fee of $50.31 and sales tax of $4.40."
         );
     }
 
