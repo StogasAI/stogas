@@ -20,6 +20,7 @@ mod account;
 mod altcha;
 mod api;
 mod byok;
+mod cards;
 mod cloud_credentials;
 mod credentials;
 mod customer_encryption;
@@ -191,6 +192,11 @@ enum Command {
     Api(api::Args),
     /// Add credit with a cryptocurrency or card payment.
     Topup(topup::Args),
+    /// Manage the saved cards and automatic reload.
+    Cards {
+        #[command(subcommand)]
+        command: cards::Command,
+    },
     /// Read or change a saved policy.
     Policy {
         #[command(subcommand)]
@@ -601,6 +607,7 @@ async fn run() -> Result<()> {
         Command::Token(args) => workload::run(args, dashboard()?).await?,
         Command::Api(args) => api::run(args, &dashboard()?).await?,
         Command::Topup(args) => topup::run(args, &dashboard()?, route.onion).await?,
+        Command::Cards { command } => cards::run(command, &dashboard()?).await?,
         Command::Policy { command } => {
             policy::run(command, &dashboard()?, gateway()).await?;
         }

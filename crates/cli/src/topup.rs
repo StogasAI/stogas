@@ -3,6 +3,7 @@
 
 use crate::{
     account::{default_organization, read_line, signed_in},
+    cards,
     dashboard::{ApiError, Dashboard, printable},
 };
 use anyhow::{Context as _, Result, bail};
@@ -18,10 +19,10 @@ use std::{
 use stogas::network::Network;
 use stogas_sigstore::rfc3339;
 
-const CHECK_EVERY: Duration = Duration::from_secs(15);
+pub const CHECK_EVERY: Duration = Duration::from_secs(15);
 /// The dashboard's minute sweep records a payment made just before its page closed within two
 /// minutes.
-const CARD_SWEEP: Duration = Duration::from_mins(2);
+pub const CARD_SWEEP: Duration = Duration::from_mins(2);
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -33,6 +34,10 @@ pub struct Args {
     /// The token's network, such as ETH or TRX, when it has several.
     #[arg(long)]
     network: Option<String>,
+    /// With `card`, pay with a saved card, by its last four digits or its ID, instead of
+    /// entering a card on Stripe's page.
+    #[arg(long, value_name = "CARD")]
+    saved: Option<String>,
     /// The organization's ID; without it, the first organization you joined.
     #[arg(long, value_parser = parse_organization)]
     organization: Option<String>,
@@ -47,6 +52,19 @@ pub struct Expected {
     id: Option<String>,
     /// When to stop waiting for a payment that has not arrived.
     until: Option<SystemTime>,
+}
+
+impl Expected {
+    /// The card payment with this ID, whose page closes at `closes`.
+    pub fn card(id: String, closes: SystemTime) -> Self {
+        Self {
+            provider: "stripe",
+            currency: "USD".to_owned(),
+            method: "card".to_owned(),
+            id: Some(id),
+            until: Some(closes + CARD_SWEEP),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -108,6 +126,9 @@ pub async fn run(args: Args, network: &Network, onion: bool) -> Result<()> {
     let wallet_coin = matches!(currency.as_str(), "BTC" | "XMR");
     let card = currency == "CARD";
     one_network(&currency, args.network.as_deref())?;
+    if args.saved.is_some() && !card {
+        usage!("--saved names a saved card; use it with `card`");
+    }
     let dashboard = signed_in(network).await?;
     let organization = match args.organization {
         Some(organization) => organization,
@@ -120,7 +141,9 @@ pub async fn run(args: Args, network: &Network, onion: bool) -> Result<()> {
         .into_iter()
         .map(|payment| payment.id)
         .collect();
-    let expected = if card {
+    let expected = if let Some(saved) = &args.saved {
+        cards::pay(&dashboard, &base, saved, &args.amount).await?
+    } else if card {
         self::card(&dashboard, &base, &args.amount, onion).await?
     } else if wallet_coin {
         wallet(&dashboard, &base, currency, &args.amount).await?
@@ -234,23 +257,22 @@ pub async fn card(
         .as_secs()
         / 60;
     out!("Pay by card on this page within {minutes} minutes:")?;
+    print_link(&checkout.url)?;
+    Ok(Expected::card(checkout.id, closes))
+}
+
+/// A checked link to open in a browser, with its code for a phone.
+pub fn print_link(url: &str) -> Result<()> {
     if escapes() {
-        out!("\x1b]8;;{0}\x1b\\{0}\x1b]8;;\x1b\\", checkout.url)?;
+        out!("\x1b]8;;{url}\x1b\\{url}\x1b]8;;\x1b\\")?;
     } else {
-        out!("{}", checkout.url)?;
+        out!("{url}")?;
     }
-    print_qr(&checkout.url)?;
-    Ok(Expected {
-        provider: "stripe",
-        currency: "USD".to_owned(),
-        method: "card".to_owned(),
-        id: Some(checkout.id),
-        until: Some(closes + CARD_SWEEP),
-    })
+    print_qr(url)
 }
 
 /// The link goes into a terminal escape sequence, so it must be Stripe's and plain text.
-fn stripe_page(url: &str) -> bool {
+pub fn stripe_page(url: &str) -> bool {
     url.starts_with("https://checkout.stripe.com/")
         && !url.chars().any(|c| c.is_control() || c.is_whitespace())
 }
@@ -363,7 +385,7 @@ fn choose(assets: Vec<Asset>, currency: &str, network: Option<&str>) -> Result<A
 
 /// Sends the request, and when the organization has no billing country, state and ZIP code yet,
 /// asks for them and sends the request again.
-async fn with_location<T>(
+pub async fn with_location<T>(
     dashboard: &Dashboard,
     base: &str,
     request: impl AsyncFn() -> Result<T>,
@@ -676,13 +698,18 @@ fn describe(payment: &Payment) -> (String, Next) {
             format!("{received}. It is smaller than its fees, so it adds no credit."),
             Next::Stop,
         ),
+        "disputed" => (
+            format!("{received}. Your bank disputed this payment."),
+            Next::Stop,
+        ),
+        "refunding" | "refunded" => (format!("{received}. We refunded this payment."), Next::Stop),
         // `not_credited`, and any state that a newer dashboard adds.
         _ => (format!("{received}. It adds no credit."), Next::Stop),
     }
 }
 
 /// Network failures, server errors and rate limits pass; other refusals do not.
-fn transient(error: &anyhow::Error) -> bool {
+pub fn transient(error: &anyhow::Error) -> bool {
     error.downcast_ref::<ApiError>().is_none_or(|refused| {
         refused.status.is_server_error() || refused.status == StatusCode::TOO_MANY_REQUESTS
     })
@@ -702,7 +729,7 @@ fn dollars(amount: &str) -> String {
     )
 }
 
-fn cents(amount: &str) -> Option<u128> {
+pub fn cents(amount: &str) -> Option<u128> {
     let (whole, fraction) = amount.split_once('.').unwrap_or((amount, ""));
     if whole.is_empty()
         || !whole
@@ -722,7 +749,7 @@ fn cents(amount: &str) -> Option<u128> {
 }
 
 /// The amount as the API's exact dollar string, without leading or trailing zeros.
-fn parse_usd(value: &str) -> Result<String, String> {
+pub fn parse_usd(value: &str) -> Result<String, String> {
     let digits = value.strip_prefix('$').unwrap_or(value);
     let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
     if (whole.is_empty() && fraction.is_empty())

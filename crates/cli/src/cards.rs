@@ -1,0 +1,577 @@
+//! Saved cards and automatic reload: the organization's cards, Stripe's page that saves one, a
+//! payment with a saved card, and the reload that charges the cards when the balance is low.
+
+use crate::{
+    account::{default_organization, read_line, signed_in},
+    dashboard::{Dashboard, printable},
+    topup::{self, Expected},
+};
+use anyhow::{Context as _, Result, bail};
+use http::Method;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    io::{self, IsTerminal as _},
+    time::{Duration, SystemTime},
+};
+use stogas::network::Network;
+use stogas_sigstore::rfc3339;
+
+const TERMS: &str = "https://stogas.ai/tos";
+/// A bank's page for a payment stays open as long as Stripe's payment page does.
+const BANK_PAGE: Duration = Duration::from_mins(31);
+
+#[derive(clap::Subcommand)]
+pub enum Command {
+    /// List the saved cards and automatic reload.
+    List(Scope),
+    /// Save a card on Stripe's page.
+    Add(Scope),
+    /// Remove a saved card.
+    Remove {
+        /// The card's last four digits or its ID.
+        card: String,
+        #[command(flatten)]
+        scope: Scope,
+    },
+    /// Turn automatic reload on, change it, or turn it off.
+    Reload {
+        #[command(subcommand)]
+        command: ReloadCommand,
+    },
+}
+
+#[derive(clap::Subcommand)]
+pub enum ReloadCommand {
+    /// Turn automatic reload on, or change what it adds and the cards it charges.
+    On {
+        /// Credit that each reload adds in US dollars, such as 25.
+        #[arg(value_parser = parse_cents)]
+        amount: String,
+        /// The balance in US dollars below which a reload starts.
+        #[arg(long, value_parser = parse_cents)]
+        below: String,
+        /// A saved card to charge, by its last four digits or its ID. Repeat it for the cards to
+        /// try next when a card is declined.
+        #[arg(long = "card", required = true)]
+        cards: Vec<String>,
+        /// Agree to the authorization that the command prints, without the question.
+        #[arg(long)]
+        agree: bool,
+        #[command(flatten)]
+        scope: Scope,
+    },
+    /// Turn automatic reload off.
+    Off(Scope),
+}
+
+#[derive(clap::Args)]
+pub struct Scope {
+    /// The organization's ID; without it, the first organization you joined.
+    #[arg(long, value_parser = topup::parse_organization)]
+    organization: Option<String>,
+}
+
+/// The agreements in the dashboard's words, which a test of the dashboard compares with its own.
+#[derive(Deserialize)]
+struct Agreements {
+    payment: String,
+    reload: String,
+}
+
+fn agreements() -> Agreements {
+    serde_json::from_str(include_str!("card_agreements.json")).expect("the agreements are JSON")
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct State {
+    cards: Vec<Card>,
+    reload: Option<Reload>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Card {
+    id: String,
+    brand: Option<String>,
+    last4: String,
+    exp_month: Option<u32>,
+    exp_year: Option<u32>,
+    problem: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Reload {
+    state: String,
+    reason: Option<String>,
+    threshold_usd: String,
+    amount_usd: String,
+    cards: Vec<String>,
+}
+
+pub async fn run(command: Command, network: &Network) -> Result<()> {
+    let dashboard = signed_in(network).await?;
+    match command {
+        Command::List(scope) => {
+            let base = base(&dashboard, scope).await?;
+            for line in listing(&state(&dashboard, &base).await?) {
+                out!("{line}")?;
+            }
+        }
+        Command::Add(scope) => add(&dashboard, &base(&dashboard, scope).await?).await?,
+        Command::Remove { card, scope } => {
+            let base = base(&dashboard, scope).await?;
+            let state = state(&dashboard, &base).await?;
+            let card = choose(&state.cards, &card)?;
+            dashboard
+                .send(Method::DELETE, &format!("{base}/cards/{}", card.id), None)
+                .await?;
+            out!("Removed {}.", name(card))?;
+        }
+        Command::Reload {
+            command:
+                ReloadCommand::On {
+                    amount,
+                    below,
+                    cards,
+                    agree,
+                    scope,
+                },
+        } => {
+            let base = base(&dashboard, scope).await?;
+            let state = state(&dashboard, &base).await?;
+            let chosen = cards
+                .iter()
+                .map(|card| choose(&state.cards, card))
+                .collect::<Result<Vec<_>>>()?;
+            out!("{}", reload_agreement(&amount, &below))?;
+            out!(
+                "Cards: {}",
+                chosen
+                    .iter()
+                    .map(|card| name(card))
+                    .collect::<Vec<_>>()
+                    .join(", then ")
+            )?;
+            if !agree {
+                if !io::stdin().is_terminal() {
+                    usage!("add --agree to agree to this authorization");
+                }
+                if read_line("Type yes to agree: ")? != "yes" {
+                    bail!("automatic reload did not change");
+                }
+            }
+            let body = json!({
+                "consent": true,
+                "settings": {
+                    "amountUsd": amount,
+                    "thresholdUsd": below,
+                    "cards": chosen.iter().map(|card| &card.id).collect::<Vec<_>>(),
+                },
+            });
+            let _: Value = dashboard.put(&format!("{base}/reload"), &body).await?;
+            out!("Automatic reload is on.")?;
+        }
+        Command::Reload {
+            command: ReloadCommand::Off(scope),
+        } => {
+            let base = base(&dashboard, scope).await?;
+            dashboard
+                .send(Method::DELETE, &format!("{base}/reload"), None)
+                .await?;
+            out!("Automatic reload is off.")?;
+        }
+    }
+    Ok(())
+}
+
+async fn base(dashboard: &Dashboard, scope: Scope) -> Result<String> {
+    let organization = match scope.organization {
+        Some(organization) => organization,
+        None => default_organization(dashboard).await?,
+    };
+    Ok(format!("/api/{organization}/funding"))
+}
+
+async fn state(dashboard: &Dashboard, base: &str) -> Result<State> {
+    dashboard.get(&format!("{base}/cards")).await
+}
+
+/// Pays for the credit with a saved card. The bank may ask the payer to confirm the payment on
+/// its own page first, which is for a browser, as Stripe's payment page is.
+pub async fn pay(dashboard: &Dashboard, base: &str, card: &str, amount: &str) -> Result<Expected> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Paid {
+        id: String,
+        redirect_url: Option<String>,
+    }
+    let state = state(dashboard, base).await?;
+    let card = choose(&state.cards, card)?;
+    out!("Paying with {}.", name(card))?;
+    out!("{} The Terms: {TERMS}", agreements().payment)?;
+    let path = format!("{base}/cards/{}/pay", card.id);
+    let body = json!({ "creditUsd": amount });
+    let paid: Paid =
+        topup::with_location(dashboard, base, async || dashboard.post(&path, &body).await).await?;
+    if let Some(url) = &paid.redirect_url {
+        if !bank_page(url) {
+            bail!("the dashboard returned an unexpected confirmation page");
+        }
+        out!("Your bank asks you to confirm this payment. Open this page in a browser:")?;
+        topup::print_link(url)?;
+    }
+    Ok(Expected::card(paid.id, SystemTime::now() + BANK_PAGE))
+}
+
+/// The link goes into a terminal escape sequence, so it must be Stripe's and plain text.
+fn bank_page(url: &str) -> bool {
+    url.strip_prefix("https://")
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        .is_some_and(|host| host == "stripe.com" || host.ends_with(".stripe.com"))
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+/// Opens Stripe's page that saves a card, and waits until it saved one or closed.
+async fn add(dashboard: &Dashboard, base: &str) -> Result<()> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Page {
+        id: String,
+        url: String,
+        expires_at: String,
+    }
+    #[derive(Deserialize)]
+    struct Returned {
+        saved: bool,
+        cards: State,
+    }
+    let earlier: HashSet<String> = state(dashboard, base)
+        .await?
+        .cards
+        .into_iter()
+        .map(|card| card.id)
+        .collect();
+    let page: Page = dashboard
+        .post(&format!("{base}/cards/setup"), &json!({}))
+        .await?;
+    if !topup::stripe_page(&page.url) {
+        bail!("the dashboard returned an unexpected page");
+    }
+    let closes = rfc3339::unix_time(&page.expires_at)
+        .map(|time| SystemTime::UNIX_EPOCH + time)
+        .context("the dashboard sent an unexpected expiry date")?;
+    out!("Save your card on this page:")?;
+    topup::print_link(&page.url)?;
+    out!("Waiting for the card. Press Ctrl-C to stop waiting.")?;
+    let path = format!("{base}/cards/setup/{}/refresh", page.id);
+    loop {
+        tokio::time::sleep(topup::CHECK_EVERY).await;
+        let returned: Returned = match dashboard.post(&path, &json!({})).await {
+            Ok(returned) => returned,
+            Err(error) if topup::transient(&error) => {
+                eprintln!("Could not check for the card: {error:#}");
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        if returned.saved {
+            let saved = returned
+                .cards
+                .cards
+                .iter()
+                .find(|card| !earlier.contains(&card.id));
+            return match saved {
+                Some(card) => Ok(out!("Saved {}.", name(card))?),
+                None => Ok(out!("Saved the card.")?),
+            };
+        }
+        if SystemTime::now() > closes + topup::CARD_SWEEP {
+            bail!("the page closed without a card; run the command again to save one");
+        }
+    }
+}
+
+/// The card that `named` picks: its ID, or the last four digits when one saved card has them.
+fn choose<'a>(cards: &'a [Card], named: &str) -> Result<&'a Card> {
+    if let Some(card) = cards
+        .iter()
+        .find(|card| card.id.eq_ignore_ascii_case(named))
+    {
+        return Ok(card);
+    }
+    let matching: Vec<_> = cards.iter().filter(|card| card.last4 == named).collect();
+    match matching.as_slice() {
+        [card] => Ok(card),
+        [] if cards.is_empty() => {
+            usage!("the organization has no saved card; save one with `stogas cards add`")
+        }
+        [] => usage!(
+            "no saved card ends in or has the ID {}; `stogas cards list` shows them",
+            printable(named)
+        ),
+        _ => usage!(
+            "several saved cards end in {}; name one by its ID from `stogas cards list`",
+            printable(named)
+        ),
+    }
+}
+
+/// A card as the Balance page names it, such as Visa ending in 4242.
+fn name(card: &Card) -> String {
+    let brand = match card.brand.as_deref() {
+        Some("amex") => "American Express",
+        Some("cartes_bancaires") => "Cartes Bancaires",
+        Some("diners") => "Diners Club",
+        Some("discover") => "Discover",
+        Some("eftpos_au") => "eftpos",
+        Some("interac") => "Interac",
+        Some("jcb") => "JCB",
+        Some("mastercard") => "Mastercard",
+        Some("unionpay") => "UnionPay",
+        Some("visa") => "Visa",
+        _ => "Card",
+    };
+    format!("{brand} ending in {}", printable(&card.last4))
+}
+
+/// The cards with their status and ID, then what automatic reload does.
+fn listing(state: &State) -> Vec<String> {
+    if state.cards.is_empty() {
+        return vec!["No saved cards. Save one with `stogas cards add`.".to_owned()];
+    }
+    let mut lines: Vec<_> = state
+        .cards
+        .iter()
+        .map(|card| {
+            let expires = match (card.exp_month, card.exp_year) {
+                (Some(month), Some(year)) => format!(", expires {month:02}/{year}"),
+                _ => String::new(),
+            };
+            let problem = match card.problem.as_deref() {
+                None => "",
+                Some("authentication_required") => " (confirmation needed)",
+                Some("card_expired") => " (expired)",
+                Some("payment_failed") => " (failed)",
+                Some(_) => " (declined)",
+            };
+            format!("{}{expires}{problem}  {}", name(card), printable(&card.id))
+        })
+        .collect();
+    lines.push(state.reload.as_ref().map_or_else(
+        || "Automatic reload: off".to_owned(),
+        |reload| {
+            let charged = reload
+                .cards
+                .iter()
+                .filter_map(|id| state.cards.iter().find(|card| card.id == *id))
+                .map(name)
+                .collect::<Vec<_>>()
+                .join(", then ");
+            let status = match (reload.state.as_str(), reload.reason.as_deref()) {
+                ("on", _) => "on".to_owned(),
+                ("paused", Some(reason)) => format!("paused ({})", pause(reason)),
+                _ => "off".to_owned(),
+            };
+            format!(
+                "Automatic reload: {status}. Adds {} when the balance falls below {}{}.",
+                money(&reload.amount_usd),
+                money(&reload.threshold_usd),
+                if charged.is_empty() {
+                    String::new()
+                } else {
+                    format!(", with {charged}")
+                }
+            )
+        },
+    ));
+    lines
+}
+
+/// Why a reload stopped charging, as the Balance page says it.
+fn pause(reason: &str) -> String {
+    match reason {
+        "billing_details" => "billing details are incomplete".to_owned(),
+        "member_left" => "the member who turned it on no longer manages billing".to_owned(),
+        "no_card" => "none of its cards can pay".to_owned(),
+        "organization_restricted" => "the organization is restricted".to_owned(),
+        "payment_canceled" => "a card payment was canceled, refunded or disputed".to_owned(),
+        other => printable(other),
+    }
+}
+
+/// What a member authorizes when they turn automatic reload on, in the dashboard's words.
+fn reload_agreement(amount: &str, below: &str) -> String {
+    agreements()
+        .reload
+        .replace("<amount>", &money(amount))
+        .replace("<threshold>", &money(below))
+}
+
+/// Whole dollars without cents, and thousands apart, as the agreement writes amounts.
+fn money(amount: &str) -> String {
+    let Some(cents) = topup::cents(amount) else {
+        return printable(amount);
+    };
+    let digits = (cents / 100).to_string();
+    let mut whole = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            whole.push(',');
+        }
+        whole.push(digit);
+    }
+    match cents % 100 {
+        0 => format!("${whole}"),
+        cents => format!("${whole}.{cents:02}"),
+    }
+}
+
+/// An amount that the agreement can state exactly: US dollars in whole cents.
+fn parse_cents(value: &str) -> Result<String, String> {
+    let amount = topup::parse_usd(value)?;
+    match amount.split_once('.') {
+        Some((_, fraction)) if fraction.len() > 2 => {
+            Err("enter US dollars in whole cents, such as 25 or 12.50".into())
+        }
+        _ => Ok(amount),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(id: &str, brand: &str, last4: &str) -> Card {
+        Card {
+            id: id.to_owned(),
+            brand: Some(brand.to_owned()),
+            last4: last4.to_owned(),
+            exp_month: Some(3),
+            exp_year: Some(2031),
+            problem: None,
+        }
+    }
+
+    #[test]
+    fn states_the_agreement_in_the_dashboards_words() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Example {
+            amount_usd: String,
+            threshold_usd: String,
+            amount: String,
+            threshold: String,
+        }
+        #[derive(Deserialize)]
+        struct Vector {
+            examples: Vec<Example>,
+        }
+        let vector: Vector = serde_json::from_str(include_str!("card_agreements.json")).unwrap();
+        assert!(!vector.examples.is_empty());
+        for example in vector.examples {
+            assert_eq!(money(&example.amount_usd), example.amount);
+            assert_eq!(money(&example.threshold_usd), example.threshold);
+            let agreement = reload_agreement(&example.amount_usd, &example.threshold_usd);
+            assert!(
+                agreement.contains(&format!("for {} of credit", example.amount)),
+                "{agreement}"
+            );
+            assert!(
+                agreement.contains(&format!("falls below {},", example.threshold)),
+                "{agreement}"
+            );
+        }
+    }
+
+    #[test]
+    fn takes_reload_amounts_in_whole_cents_only() {
+        assert_eq!(parse_cents("$25").as_deref(), Ok("25"));
+        assert_eq!(parse_cents("12.50").as_deref(), Ok("12.5"));
+        assert_eq!(parse_cents("0.05").as_deref(), Ok("0.05"));
+        assert!(parse_cents("5.001").is_err());
+        assert!(parse_cents("0").is_err());
+    }
+
+    #[test]
+    fn picks_a_card_by_its_id_or_by_last_digits_that_one_card_has() {
+        let cards = [
+            card("0192f3a4-5b6c-7d8e-9f01-23456789abcd", "visa", "4242"),
+            card("0192f3a4-5b6c-7d8e-9f01-23456789abce", "mastercard", "4444"),
+            card("0192f3a4-5b6c-7d8e-9f01-23456789abcf", "amex", "4444"),
+        ];
+        assert_eq!(choose(&cards, "4242").unwrap().id, cards[0].id);
+        assert_eq!(
+            choose(&cards, "0192F3A4-5B6C-7D8E-9F01-23456789ABCF")
+                .unwrap()
+                .id,
+            cards[2].id
+        );
+        let several = choose(&cards, "4444").err().unwrap().to_string();
+        assert!(
+            several.contains("several saved cards end in 4444"),
+            "{several}"
+        );
+        let none = choose(&cards, "1111").err().unwrap().to_string();
+        assert!(none.contains("no saved card"), "{none}");
+        let empty = choose(&[], "4242").err().unwrap().to_string();
+        assert!(empty.contains("stogas cards add"), "{empty}");
+    }
+
+    #[test]
+    fn lists_the_cards_and_what_the_reload_charges_in_order() {
+        let mut cards = vec![
+            card("a", "visa", "4242"),
+            card("b", "mastercard", "4444"),
+            card("c", "unknown", "0005"),
+        ];
+        cards[1].problem = Some("card_declined".to_owned());
+        cards[2].exp_month = None;
+        let state = State {
+            cards,
+            reload: Some(Reload {
+                state: "paused".to_owned(),
+                reason: Some("no_card".to_owned()),
+                threshold_usd: "5".to_owned(),
+                amount_usd: "1000".to_owned(),
+                cards: vec!["b".to_owned(), "a".to_owned()],
+            }),
+        };
+        assert_eq!(
+            listing(&state),
+            [
+                "Visa ending in 4242, expires 03/2031  a",
+                "Mastercard ending in 4444, expires 03/2031 (declined)  b",
+                "Card ending in 0005  c",
+                "Automatic reload: paused (none of its cards can pay). Adds $1,000 when the \
+                 balance falls below $5, with Mastercard ending in 4444, then Visa ending in 4242.",
+            ]
+        );
+        let none = State {
+            cards: Vec::new(),
+            reload: None,
+        };
+        assert_eq!(
+            listing(&none),
+            ["No saved cards. Save one with `stogas cards add`."]
+        );
+    }
+
+    #[test]
+    fn opens_only_stripes_pages_for_a_bank_confirmation() {
+        assert!(bank_page("https://hooks.stripe.com/3d_secure_2/hosted?x=1"));
+        assert!(bank_page("https://stripe.com/a"));
+        for url in [
+            "http://hooks.stripe.com/a",
+            "https://stripe.com.example.org/a",
+            "https://examplestripe.com/a",
+            "https://hooks.stripe.com/a\x1b]8;;",
+            "https://hooks.stripe.com/a b",
+        ] {
+            assert!(!bank_page(url), "{url}");
+        }
+    }
+}
