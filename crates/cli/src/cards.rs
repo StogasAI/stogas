@@ -18,16 +18,27 @@ use std::{
 use stogas::network::Network;
 use stogas_sigstore::rfc3339;
 
-const TERMS: &str = "https://stogas.ai/tos";
 /// A bank's page for a payment stays open as long as Stripe's payment page does.
 const BANK_PAGE: Duration = Duration::from_mins(31);
 
 #[derive(clap::Subcommand)]
 pub enum Command {
     /// List the saved cards and automatic reload.
-    List(Scope),
+    List {
+        /// Print the dashboard API's answer as JSON, for a program.
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        scope: Scope,
+    },
     /// Save a card on Stripe's page.
-    Add(Scope),
+    Add {
+        /// Exit after the page's link instead of waiting for the card.
+        #[arg(long)]
+        no_wait: bool,
+        #[command(flatten)]
+        scope: Scope,
+    },
     /// Remove a saved card.
     Remove {
         /// The card's last four digits or its ID.
@@ -68,20 +79,10 @@ pub enum ReloadCommand {
 
 #[derive(clap::Args)]
 pub struct Scope {
-    /// The organization's ID; without it, the first organization you joined.
+    /// The organization's ID; without it, the one that `STOGAS_ORG` names, or else the first
+    /// organization you joined.
     #[arg(long, value_parser = topup::parse_organization)]
     organization: Option<String>,
-}
-
-/// The agreements in the dashboard's words, which a test of the dashboard compares with its own.
-#[derive(Deserialize)]
-struct Agreements {
-    payment: String,
-    reload: String,
-}
-
-fn agreements() -> Agreements {
-    serde_json::from_str(include_str!("card_agreements.json")).expect("the agreements are JSON")
 }
 
 #[derive(Deserialize)]
@@ -115,13 +116,20 @@ struct Reload {
 pub async fn run(command: Command, network: &Network) -> Result<()> {
     let dashboard = signed_in(network).await?;
     match command {
-        Command::List(scope) => {
+        Command::List { json: true, scope } => {
+            let base = base(&dashboard, scope).await?;
+            let state: Value = dashboard.get(&format!("{base}/cards")).await?;
+            out!("{state}")?;
+        }
+        Command::List { json: false, scope } => {
             let base = base(&dashboard, scope).await?;
             for line in listing(&state(&dashboard, &base).await?) {
                 out!("{line}")?;
             }
         }
-        Command::Add(scope) => add(&dashboard, &base(&dashboard, scope).await?).await?,
+        Command::Add { no_wait, scope } => {
+            add(&dashboard, &base(&dashboard, scope).await?, no_wait).await?;
+        }
         Command::Remove { card, scope } => {
             let base = base(&dashboard, scope).await?;
             let state = state(&dashboard, &base).await?;
@@ -147,7 +155,12 @@ pub async fn run(command: Command, network: &Network) -> Result<()> {
                 .iter()
                 .map(|card| choose(&state.cards, card))
                 .collect::<Result<Vec<_>>>()?;
-            out!("{}", reload_agreement(&amount, &below))?;
+            let agreement: Agreement = dashboard
+                .get(&format!(
+                    "{base}/reload/agreement?amountUsd={amount}&thresholdUsd={below}"
+                ))
+                .await?;
+            out!("{}", printable(&agreement.agreement))?;
             out!(
                 "Cards: {}",
                 chosen
@@ -200,7 +213,8 @@ async fn state(dashboard: &Dashboard, base: &str) -> Result<State> {
     dashboard.get(&format!("{base}/cards")).await
 }
 
-/// What a card pays for an amount of credit, as the dashboard states it.
+/// What a card pays for an amount of credit, and what paying it agrees to, as the dashboard
+/// states them.
 #[derive(Deserialize)]
 struct Price {
     #[serde(rename = "creditUsd")]
@@ -211,20 +225,29 @@ struct Price {
     tax: String,
     #[serde(rename = "totalUsd")]
     total: String,
+    agreement: String,
+    #[serde(rename = "termsUrl")]
+    terms: String,
+}
+
+/// What turning automatic reload on with its amounts agrees to, as the dashboard states it.
+#[derive(Deserialize)]
+struct Agreement {
+    agreement: String,
 }
 
 /// The total and its parts, with sales tax only where the organization pays it.
 fn price_line(price: &Price) -> String {
-    let tax = match topup::cents(&price.tax) {
-        Some(0) => String::new(),
-        _ => format!(" and sales tax of {}", money(&price.tax)),
+    let credit = money(&price.credit);
+    let fees = money(&price.fee);
+    let parts = match topup::cents(&price.tax) {
+        Some(0) => format!("{credit} of credit and {fees} in fees"),
+        _ => format!(
+            "{credit} of credit, {fees} in fees and {} of sales tax",
+            money(&price.tax)
+        ),
     };
-    format!(
-        "The total is {}: {} of credit, a card fee of {}{tax}.",
-        money(&price.total),
-        money(&price.credit),
-        money(&price.fee),
-    )
+    format!("The total is {}: {parts}.", money(&price.total))
 }
 
 /// Pays for the credit with a saved card, once the payer read the dashboard's price and agreed.
@@ -248,7 +271,11 @@ pub async fn pay(dashboard: &Dashboard, base: &str, card: &str, amount: &str) ->
         .await?;
     out!("Paying with {}.", name(card))?;
     out!("{}", price_line(&price))?;
-    out!("{} The Terms: {TERMS}", agreements().payment)?;
+    out!(
+        "{} The Terms: {}",
+        printable(&price.agreement),
+        printable(&price.terms)
+    )?;
     let total = money(&price.total);
     if read_line(&format!("Type yes to pay {total}: "))? != "yes" {
         bail!("nothing was paid");
@@ -275,8 +302,9 @@ fn bank_page(url: &str) -> bool {
         && !url.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
-/// Opens Stripe's page that saves a card, and waits until it saved one or closed.
-async fn add(dashboard: &Dashboard, base: &str) -> Result<()> {
+/// Opens Stripe's page that saves a card, and waits until it saved one or closed, unless the
+/// caller only wants the page.
+async fn add(dashboard: &Dashboard, base: &str, no_wait: bool) -> Result<()> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Page {
@@ -306,6 +334,9 @@ async fn add(dashboard: &Dashboard, base: &str) -> Result<()> {
         .context("the dashboard sent an unexpected expiry date")?;
     out!("Save your card on this page:")?;
     topup::print_link(&page.url)?;
+    if no_wait {
+        return Ok(());
+    }
     out!("Waiting for the card. Press Ctrl-C to stop waiting.")?;
     let path = format!("{base}/cards/setup/{}/refresh", page.id);
     loop {
@@ -443,15 +474,7 @@ fn pause(reason: &str) -> String {
     }
 }
 
-/// What a member authorizes when they turn automatic reload on, in the dashboard's words.
-fn reload_agreement(amount: &str, below: &str) -> String {
-    agreements()
-        .reload
-        .replace("<amount>", &money(amount))
-        .replace("<threshold>", &money(below))
-}
-
-/// Whole dollars without cents, and thousands apart, as the agreement writes amounts.
+/// Whole dollars without cents, and thousands apart, as the agreements write amounts.
 fn money(amount: &str) -> String {
     let Some(cents) = topup::cents(amount) else {
         return printable(amount);
@@ -497,33 +520,15 @@ mod tests {
     }
 
     #[test]
-    fn states_the_agreement_in_the_dashboards_words() {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Example {
-            amount_usd: String,
-            threshold_usd: String,
-            amount: String,
-            threshold: String,
-        }
-        #[derive(Deserialize)]
-        struct Vector {
-            examples: Vec<Example>,
-        }
-        let vector: Vector = serde_json::from_str(include_str!("card_agreements.json")).unwrap();
-        assert!(!vector.examples.is_empty());
-        for example in vector.examples {
-            assert_eq!(money(&example.amount_usd), example.amount);
-            assert_eq!(money(&example.threshold_usd), example.threshold);
-            let agreement = reload_agreement(&example.amount_usd, &example.threshold_usd);
-            assert!(
-                agreement.contains(&format!("for {} of credit", example.amount)),
-                "{agreement}"
-            );
-            assert!(
-                agreement.contains(&format!("falls below {},", example.threshold)),
-                "{agreement}"
-            );
+    fn writes_dollars_as_the_agreements_do() {
+        for (amount, written) in [
+            ("25", "$25"),
+            ("1250.5", "$1,250.50"),
+            ("0.01", "$0.01"),
+            ("2000", "$2,000"),
+            ("1999.99", "$1,999.99"),
+        ] {
+            assert_eq!(money(amount), written);
         }
     }
 
@@ -607,14 +612,16 @@ mod tests {
             fee: "50.31".to_owned(),
             tax: tax.to_owned(),
             total: total.to_owned(),
+            agreement: String::new(),
+            terms: String::new(),
         };
         assert_eq!(
             price_line(&price("0", "1050.31")),
-            "The total is $1,050.31: $1,000 of credit, a card fee of $50.31."
+            "The total is $1,050.31: $1,000 of credit and $50.31 in fees."
         );
         assert_eq!(
             price_line(&price("4.4", "1054.71")),
-            "The total is $1,054.71: $1,000 of credit, a card fee of $50.31 and sales tax of $4.40."
+            "The total is $1,054.71: $1,000 of credit, $50.31 in fees and $4.40 of sales tax."
         );
     }
 
