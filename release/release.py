@@ -518,7 +518,12 @@ if __name__ == "__main__":
             print("Qualified a preview: every offline case passed, and no live case ran")
     elif args.command == "sbom":
         with args.out.open("xb") as output:
-            output.write(channels.sbom(channels.read_oci_archive(args.image.read_bytes())))
+            output.write(
+                channels.sbom(
+                    channels.read_oci_archive(args.image.read_bytes()),
+                    (ROOT / "Cargo.lock").read_text(),
+                )
+            )
     elif args.command == "qualify":
         packages = args.packages.resolve()
         with release_source(packages, read_document(packages / "release-manifest.json")) as source:

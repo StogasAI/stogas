@@ -939,7 +939,10 @@ def container(packages, version, image=channels.IMAGE):
         )
         for kind, predicate in (
             (channels.PROVENANCE, None),
-            (channels.CYCLONEDX, json.loads(channels.sbom(built))),
+            (
+                channels.CYCLONEDX,
+                json.loads(channels.sbom(built, (SOURCE / "Cargo.lock").read_text())),
+            ),
         )
     ]
     proof_blobs = {digest: data for proof in proofs for digest, data in proof["blobs"].items()}

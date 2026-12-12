@@ -307,6 +307,16 @@ jobs:
             echo "::error::$GITHUB_REF_NAME already has a release"
             exit 1
           fi
+      # These two steps sign nothing and can fail, so they run before the first signature.
+      - name: Read the container image's digest
+        id: image
+        run: |
+          set -euo pipefail
+          digest=$(tar -xOf "$RUNNER_TEMP/sdk-packages/stogas-container-$GITHUB_REF_NAME.tar" index.json | jq -r '.manifests[0].digest')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: List the container image's dependencies
+        run: python3 -B release/release.py sbom "$RUNNER_TEMP/sdk-packages/stogas-container-$GITHUB_REF_NAME.tar" --out "$RUNNER_TEMP/image.cdx.json"
       # One proof names every artifact, the manifest and the test report, so
       # `gh attestation verify` works on any single file.
       - name: Create one build proof for every file
@@ -317,13 +327,6 @@ jobs:
       # The registry serves the container image that the release holds, under the digest its
       # index names, so `gh attestation verify oci://…` checks the image with this workflow's
       # proof too. Publication pushes the image.
-      - name: Read the container image's digest
-        id: image
-        run: |
-          set -euo pipefail
-          digest=$(tar -xOf "$RUNNER_TEMP/sdk-packages/stogas-container-$GITHUB_REF_NAME.tar" index.json | jq -r '.manifests[0].digest')
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Create a build proof for the container image
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -333,8 +336,6 @@ jobs:
           create-storage-record: false
       # Scanners read each CLI's crates from the image itself. The signed list serves the tools and
       # cluster policies that take a dependency list only as an attestation.
-      - name: List the container image's dependencies
-        run: python3 -B release/release.py sbom "$RUNNER_TEMP/sdk-packages/stogas-container-$GITHUB_REF_NAME.tar" --out "$RUNNER_TEMP/image.cdx.json"
       - name: Sign the container image's dependency list
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:

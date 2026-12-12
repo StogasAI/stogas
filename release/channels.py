@@ -14,6 +14,7 @@ import re
 import struct
 import tarfile
 import time
+import tomllib
 import uuid
 import zlib
 from pathlib import Path
@@ -41,6 +42,8 @@ SIGSTORE_BUNDLE = "application/vnd.dev.sigstore.bundle.v0.3+json"
 # What release.yml signs for the image: how it was built, and its dependency list.
 PROVENANCE = "https://slsa.dev/provenance/v1"
 CYCLONEDX = "https://cyclonedx.org/bom"
+# The company's full name: the dependency list's author and the image's producer.
+PRODUCER = "Stogas LLC"
 # The image's platforms, in its index's order: each runs that architecture's static musl CLI.
 ARCHITECTURES = (("amd64", None), ("arm64", "v8"))
 IMAGE_TARGETS = frozenset(f"linux-musl-{architecture}" for architecture, _ in ARCHITECTURES)
@@ -559,18 +562,51 @@ def _crate(package):
     return f"pkg:cargo/{package['name']}@{quote(package['version'], safe='')}"
 
 
-def sbom(built):
+def _compiler(cli):
+    """The version of the Rust compiler that built a CLI, which rustc writes into the file."""
+    found = re.search(rb"rustc version (\d+\.\d+\.\d+) ", _elf_section(cli, b".comment"))
+    if not found:
+        raise ValueError("The image's CLI does not name its Rust compiler")
+    return found[1].decode()
+
+
+def sbom(built, lock):
     """The image's dependency list as a CycloneDX document: every crate that either platform's
     CLI lists in its cargo-auditable section, which is where scanners read the same list from the
-    image itself. The same image gives the same document."""
+    image itself, with the hash that `lock`, the release's Cargo.lock, gives its archive, and the
+    Rust standard library, which that section leaves out. The same image gives the same
+    document. Its fields are those of the 2026 minimum elements that CISA and its partners
+    published. No file of the release states a crate's producer or license, so the list has
+    neither."""
     index = json.loads(built["index"])
-    version = index["annotations"]["org.opencontainers.image.version"]
+    labels = index["annotations"]
+    version = labels["org.opencontainers.image.version"]
+    checksums = {
+        (package["name"], package["version"]): package["checksum"]
+        for package in tomllib.loads(lock)["package"]
+        if package.get("source") == "registry+https://github.com/rust-lang/crates.io-index"
+    }
     components, uses, roots = {}, {}, set()
     for item in index["manifests"]:
         (descriptor,) = json.loads(built["manifests"][item["digest"]])["layers"]
         with tarfile.open(fileobj=io.BytesIO(built["blobs"][descriptor["digest"]])) as tar:
             cli = tar.extractfile("usr/local/bin/stogas").read()
         packages = json.loads(zlib.decompress(_elf_section(cli, b".dep-v0")))["packages"]
+        compiler = _compiler(cli)
+        # Syft's name for the standard library, and the name that the NVD files its advisories
+        # under.
+        standard = f"pkg:generic/rust@{compiler}"
+        components[standard] = {
+            "bom-ref": standard,
+            "cpe": f"cpe:2.3:a:rust-lang:rust:{compiler}:*:*:*:*:*:*:*",
+            "description": "The Rust standard library, which this compiler builds into the CLI",
+            "name": "rust",
+            "purl": standard,
+            "scope": "required",
+            "type": "library",
+            "version": compiler,
+        }
+        uses.setdefault(standard, set())
         for package in packages:
             reference = _crate(package)
             component = components.setdefault(
@@ -583,6 +619,13 @@ def sbom(built):
                     "version": package["version"],
                 },
             )
+            if package["source"] == "crates.io":
+                checksum = checksums.get((package["name"], package["version"]))
+                if not checksum:
+                    raise ValueError(
+                        f"Cargo.lock has no hash of {package['name']} {package['version']}"
+                    )
+                component["hashes"] = [{"alg": "SHA-256", "content": checksum}]
             if package.get("kind", "runtime") == "runtime":
                 component["scope"] = "required"
             uses.setdefault(reference, set()).update(
@@ -590,6 +633,7 @@ def sbom(built):
             )
             if package.get("root"):
                 roots.add(reference)
+                uses[reference].add(standard)
     # A crate that only build scripts and macros use is in no platform's CLI. The property is how
     # cargo-auditable's own CycloneDX converter marks one.
     for component in components.values():
@@ -598,12 +642,15 @@ def sbom(built):
     digest = _blob(built["index"])
     image_reference = (
         f"pkg:oci/{IMAGE.rsplit('/', 1)[1]}@{quote(digest, safe='')}"
-        f"?repository_url={IMAGE}&tag={quote(version, safe='')}"
+        f"?repository_url={quote(IMAGE, safe='')}&tag={quote(version, safe='')}"
     )
     return _json(
         {
             "bomFormat": "CycloneDX",
             "components": [components[reference] for reference in sorted(components)],
+            # The C library and the compiler's runtime are also in each CLI, and neither the CLI
+            # nor the lock file names their versions.
+            "compositions": [{"aggregate": "incomplete", "dependencies": [image_reference]}],
             "dependencies": [
                 {"dependsOn": sorted(roots), "ref": image_reference},
                 *(
@@ -614,14 +661,35 @@ def sbom(built):
             "metadata": {
                 "component": {
                     "bom-ref": image_reference,
+                    "hashes": [{"alg": "SHA-256", "content": digest.removeprefix("sha256:")}],
+                    "licenses": [{"expression": labels["org.opencontainers.image.licenses"]}],
+                    "manufacturer": {"name": PRODUCER},
                     "name": IMAGE,
                     "purl": image_reference,
                     "type": "container",
                     "version": version,
                 },
-                "timestamp": index["annotations"]["org.opencontainers.image.created"],
+                # The list is read from the built CLIs, not from their source.
+                "lifecycles": [{"phase": "post-build"}],
+                # The list's author. CycloneDX names an organization here, and tools that check
+                # for an author read `authors`.
+                "authors": [{"name": PRODUCER}],
+                "manufacturer": {"name": PRODUCER},
+                "supplier": {"name": PRODUCER},
+                "timestamp": labels["org.opencontainers.image.created"],
+                "tools": {
+                    "components": [
+                        {
+                            "name": "Stogas SDK release tools",
+                            "type": "application",
+                            "version": version,
+                        }
+                    ]
+                },
             },
-            "serialNumber": f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, f'{IMAGE}@{digest}')}",
+            # GitHub signs no CycloneDX file without a serial number. One that names the image
+            # stays the same when the list is written again.
+            "serialNumber": f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, image_reference)}",
             "specVersion": "1.6",
             "version": 1,
         }
