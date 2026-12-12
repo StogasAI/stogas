@@ -17,6 +17,8 @@ pub const ORIGIN: &str = Environment::Production.app_origin();
 /// The dashboard API version whose requests and responses the CLI reads and writes.
 /// `stogas api -H "Stogas-Version: <version>"` replaces it.
 pub const API_VERSION: &str = "2026-11-16";
+/// Where a person learns to install a newer CLI, once the dashboard ends `API_VERSION`.
+const INSTALL: &str = "https://stogas.ai/docs/cli#install";
 // Far above any API request or response; the CLI holds a whole body in memory.
 pub const MAX_BODY_BYTES: usize = 32 << 20;
 const REQUEST_BUDGET: Duration = Duration::from_mins(1);
@@ -206,6 +208,7 @@ impl Dashboard {
             HeaderValue::from_static(concat!("stogas-cli/", env!("CARGO_PKG_VERSION"))),
         );
         headers.insert("stogas-version", HeaderValue::from_static(API_VERSION));
+        let own_version = !extra.contains_key("stogas-version");
         for name in extra.keys() {
             if PROTECTED_HEADERS.contains(name) {
                 usage!("the {name} header cannot be changed");
@@ -252,9 +255,14 @@ impl Dashboard {
                 body,
             })
         };
-        tokio::time::timeout(self.client.network().patient(REQUEST_BUDGET), exchange)
+        let reply = tokio::time::timeout(self.client.network().patient(REQUEST_BUDGET), exchange)
             .await
-            .context("the Stogas dashboard did not answer in time")?
+            .context("the Stogas dashboard did not answer in time")??;
+        if own_version && let Some(notice) = version_notice(&reply)? {
+            static SHOWN: std::sync::Once = std::sync::Once::new();
+            SHOWN.call_once(|| eprintln!("{notice}"));
+        }
+        Ok(reply)
     }
 
     /// Only paths under `/api/` on the dashboard origin receive the token.
@@ -268,6 +276,29 @@ impl Dashboard {
         }
         Ok(url)
     }
+}
+
+/// What the dashboard says of the API version that this CLI sends. A version that it no longer
+/// accepts fails with how to update, and a version with an end date, which the dashboard names in
+/// `Sunset` (RFC 8594) at least 24 months ahead, gives a notice.
+fn version_notice(reply: &Reply) -> Result<Option<String>> {
+    if reply.status == StatusCode::BAD_REQUEST
+        && api_error(reply.status, &reply.body).code.as_deref() == Some("INVALID_API_VERSION")
+    {
+        bail!(
+            "the dashboard no longer accepts API version {API_VERSION}, which this CLI sends; install a newer CLI: {INSTALL}"
+        );
+    }
+    Ok(reply
+        .headers
+        .get("sunset")
+        .and_then(|value| httpdate::parse_http_date(value.to_str().ok()?).ok())
+        .map(|end| {
+            format!(
+                "The dashboard ends API version {API_VERSION}, which this CLI sends, on {}. Install a newer CLI: {INSTALL}",
+                httpdate::fmt_http_date(end)
+            )
+        }))
 }
 
 pub fn api_error(status: StatusCode, body: &[u8]) -> ApiError {
@@ -378,6 +409,69 @@ mod tests {
                 format!("the {name} header cannot be changed")
             );
         }
+    }
+
+    /// The CLI cannot learn new behavior after it is installed, so it reads both ends of a
+    /// version's life from the first release on.
+    #[test]
+    fn names_the_end_of_its_api_version_and_how_to_update() {
+        let reply = |status: StatusCode, sunset: Option<&'static str>, body: &[u8]| Reply {
+            status,
+            headers: sunset
+                .map(|value| {
+                    HeaderMap::from_iter([(
+                        header::HeaderName::from_static("sunset"),
+                        HeaderValue::from_static(value),
+                    )])
+                })
+                .unwrap_or_default(),
+            body: body.to_vec(),
+        };
+        assert!(
+            version_notice(&reply(StatusCode::OK, None, b"{}"))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            version_notice(&reply(
+                StatusCode::OK,
+                Some("Fri, 01 Dec 2028 00:00:00 GMT"),
+                b"{}"
+            ))
+            .unwrap()
+            .unwrap(),
+            format!(
+                "The dashboard ends API version {API_VERSION}, which this CLI sends, on Fri, 01 Dec 2028 00:00:00 GMT. Install a newer CLI: https://stogas.ai/docs/cli#install"
+            )
+        );
+        // A value that is no date names nothing, so no server text reaches the terminal.
+        assert!(
+            version_notice(&reply(StatusCode::OK, Some("soon"), b"{}"))
+                .unwrap()
+                .is_none()
+        );
+        let retired = version_notice(&reply(
+            StatusCode::BAD_REQUEST,
+            None,
+            br#"{"message":"Set the Stogas-Version header to 2028-12-01.","code":"INVALID_API_VERSION"}"#,
+        ))
+        .unwrap_err();
+        assert_eq!(
+            retired.to_string(),
+            format!(
+                "the dashboard no longer accepts API version {API_VERSION}, which this CLI sends; install a newer CLI: https://stogas.ai/docs/cli#install"
+            )
+        );
+        // Another refusal stays the caller's to read.
+        assert!(
+            version_notice(&reply(
+                StatusCode::BAD_REQUEST,
+                None,
+                br#"{"message":"Invalid request body","code":"INVALID_REQUEST"}"#
+            ))
+            .unwrap()
+            .is_none()
+        );
     }
 
     #[test]

@@ -3927,6 +3927,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "http",
+ "httpdate",
  "keyring-core",
  "qrcode",
  "rpassword",
