@@ -117,6 +117,42 @@ test('browser boot history remains offline and separate from current evidence', 
 					content: code(() => api.request_digest(text('{"seed":9007199254740993}'))),
 					stream: code(() => api.stream_response(text('data: {"id":"cut"}\n\n'))),
 					row: core.verify_log_proof_archive(...boot, encode(proof)),
+					// Shared salts check content against the record's own commitments. These salts are
+					// another request's, so no side is checked without failure, and content differs.
+					rowUnchecked: core.verify_log_content_archive(
+						...boot,
+						encode(proof),
+						encode(receipt.salts),
+						unchecked,
+						unchecked
+					),
+					rowContent: code(() =>
+						core.verify_log_content_archive(
+							...boot,
+							encode(proof),
+							encode(receipt.salts),
+							sides[0],
+							unchecked
+						)
+					),
+					rowSalt: code(() =>
+						core.verify_log_content_archive(
+							...boot,
+							encode(proof),
+							encode({ response: receipt.salts.response }),
+							sides[0],
+							unchecked
+						)
+					),
+					rowSalts: code(() =>
+						core.verify_log_content_archive(
+							...boot,
+							encode(proof),
+							encode({ request: 1 }),
+							unchecked,
+							unchecked
+						)
+					),
 					altered: code(() =>
 						core.verify_log_proof_archive(
 							...boot,
@@ -174,6 +210,20 @@ test('browser boot history remains offline and separate from current evidence', 
 				sealed_at: proof.batch.sealed_at,
 				receipt_commitments: proof.row.receipt_commitments
 			},
+			rowUnchecked: {
+				request_id: proof.row.request_id,
+				node_id: proof.batch.node_id,
+				boot_sha256: receipt.receipt.boot_sha256,
+				sequence: 4,
+				index: 2,
+				leaf_count: 3,
+				opened_at: proof.batch.opened_at,
+				sealed_at: proof.batch.sealed_at,
+				receipt_commitments: proof.row.receipt_commitments
+			},
+			rowContent: 'log_content',
+			rowSalt: 'log_salt',
+			rowSalts: 'invalid_operation',
 			altered: 'log_inclusion',
 			later: 'log_signature'
 		}

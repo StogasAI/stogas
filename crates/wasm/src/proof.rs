@@ -58,13 +58,53 @@ impl EvidenceVerifier {
         evidence: &[u8],
         proof: &[u8],
     ) -> Result<JsValue, JsValue> {
-        let log_error = |error: log_batch::Error| coded_error(&error.to_string(), error.code());
+        Ok(super::to_js_value(
+            &self.verified_row(archive, evidence, proof)?,
+        )?)
+    }
+
+    /// Verify a request record's proof as `verify_log_proof_archive` does, then check content
+    /// against the commitments that the record holds. `salts` is the JSON object that the
+    /// content's holder shared, with the hex salt of each side that it reveals, as
+    /// `stogas proof --share` writes it. Each digest comes from `request_digest` or
+    /// `response_digest` and is 64 bytes, or empty to leave that side unchecked.
+    ///
+    /// # Errors
+    /// Rejects what `verify_log_proof_archive` rejects, then a record without commitments, a
+    /// checked side without its salt and changed content.
+    pub fn verify_log_content_archive(
+        &self,
+        archive: &[u8],
+        evidence: &[u8],
+        proof: &[u8],
+        salts: &[u8],
+        request_digest: &[u8],
+        response_digest: &[u8],
+    ) -> Result<JsValue, JsValue> {
+        let request = content_digest(request_digest, "request")?;
+        let response = content_digest(response_digest, "response")?;
+        let salts: receipt::Salts = serde_json::from_slice(salts).map_err(|_| {
+            coded_error(
+                "salts must be a JSON object with a request or a response salt",
+                "invalid_operation",
+            )
+        })?;
+        let row = self.verified_row(archive, evidence, proof)?;
+        row.verify_content(request.as_ref(), response.as_ref(), &salts)
+            .map_err(log_error)?;
+        Ok(super::to_js_value(&row)?)
+    }
+
+    fn verified_row(
+        &self,
+        archive: &[u8],
+        evidence: &[u8],
+        proof: &[u8],
+    ) -> Result<log_batch::VerifiedRow, JsValue> {
         let proof = Proof::parse(proof).map_err(log_error)?;
         proof.verify_inclusion().map_err(log_error)?;
         let boot = self.archived_boot(archive, evidence)?;
-        Ok(super::to_js_value(
-            &proof.verify(&boot).map_err(log_error)?,
-        )?)
+        proof.verify(&boot).map_err(log_error)
     }
 
     fn archived_boot(
@@ -122,6 +162,11 @@ pub fn stream_response(stream: &[u8]) -> Result<JsValue, JsValue> {
         );
     }
     Ok(saved.into())
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn log_error(error: log_batch::Error) -> JsValue {
+    coded_error(&error.to_string(), error.code())
 }
 
 #[allow(clippy::needless_pass_by_value)]
