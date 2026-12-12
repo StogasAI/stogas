@@ -56,10 +56,18 @@ impl KeyState {
             let current = &learned.keys.document;
             // A root renewal with unchanged keys may arrive before complete evidence
             // that carries it. Keep existing work eligible until its original
-            // deadline; never accept the older document as a new candidate.
+            // deadline; never accept the older document as a new candidate. A renewal
+            // that omits a retired key is a retirement, which takes effect at once: the
+            // older document would still accept that key's boot proofs.
             if keys.generation > current.generation
                 || !keys.active_key.same_signer(&current.active_key)
                 || keys.expires_at > current.expires_at
+                || !keys.retired_keys.iter().all(|retired| {
+                    current
+                        .retired_keys
+                        .iter()
+                        .any(|kept| kept.same_signer(retired))
+                })
             {
                 return Err(Error::Rollback);
             }
@@ -124,6 +132,48 @@ mod tests {
             state.require_current(&original.document).unwrap_err(),
             Error::Rollback
         );
+    }
+
+    #[test]
+    fn renewal_that_omits_a_retired_key_ends_old_snapshots() {
+        let mut original = sample_keys();
+        let mut retired = original.document.active_key.clone();
+        retired.key_id = "retired".into();
+        retired.public_key = "retired key".into();
+        original.document.retired_keys = vec![retired];
+        let state = KeyState::default();
+        state.learn(original.clone()).unwrap();
+
+        let mut kept = original.clone();
+        kept.document.generation += 1;
+        kept.digest = "renewal that keeps the retired key".into();
+        state.learn(kept.clone()).unwrap();
+        state.require_current(&original.document).unwrap();
+
+        let mut replaced = kept.clone();
+        replaced.document.generation += 1;
+        replaced.document.retired_keys[0].public_key = "another key under the same name".into();
+        replaced.digest = "renewal that replaces the retired key".into();
+        let replaced_state = KeyState::default();
+        replaced_state.learn(original.clone()).unwrap();
+        replaced_state.learn(replaced).unwrap();
+        assert_eq!(
+            replaced_state
+                .require_current(&original.document)
+                .unwrap_err(),
+            Error::Rollback
+        );
+
+        let mut removed = kept;
+        removed.document.generation += 1;
+        removed.document.retired_keys.clear();
+        removed.digest = "renewal that omits the retired key".into();
+        state.learn(removed.clone()).unwrap();
+        assert_eq!(
+            state.require_current(&original.document).unwrap_err(),
+            Error::Rollback
+        );
+        state.require_current(&removed.document).unwrap();
     }
 
     #[test]

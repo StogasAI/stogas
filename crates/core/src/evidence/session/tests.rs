@@ -374,10 +374,11 @@ fn online_key_rotation_keeps_the_same_hardware_boot_and_release_verifiable() {
     let bytes = serde_json::to_vec(&pruning["evidence"]).unwrap();
     let pruned = verifier.refresh(&bytes, now).unwrap();
     assert!(pruned.evidence().keys().retired_keys.is_empty());
-    // Removing historical public keys does not change the active signer or
-    // shorten its deadline. Existing request-owned evidence remains usable.
-    after.require_current_keys().unwrap();
-    after.check_session(&updated, now).unwrap();
+    // Omitting a retired key is a retirement, so it ends the snapshots that still
+    // list the key at once, as a change of the active key does. A session of such a
+    // snapshot is appraised again, and one whose boot proof the omitted key signed fails.
+    assert!(after.require_current_keys().is_err());
+    assert!(after.check_session(&updated, now).is_err());
     assert!(matches!(
         pruned.reappraise_session(&updated, now),
         Err(Error::Authority(crate::authority::Error::InactiveKey))
