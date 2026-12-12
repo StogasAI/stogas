@@ -11,9 +11,13 @@ import hashlib
 import io
 import json
 import re
+import struct
 import tarfile
 import time
+import uuid
+import zlib
 from pathlib import Path
+from urllib.parse import quote
 
 from artifacts import REPOSITORY
 
@@ -34,6 +38,9 @@ OCI_CONFIG = "application/vnd.oci.image.config.v1+json"
 OCI_LAYER = "application/vnd.oci.image.layer.v1.tar+gzip"
 OCI_EMPTY = "application/vnd.oci.empty.v1+json"
 SIGSTORE_BUNDLE = "application/vnd.dev.sigstore.bundle.v0.3+json"
+# What release.yml signs for the image: how it was built, and its dependency list.
+PROVENANCE = "https://slsa.dev/provenance/v1"
+CYCLONEDX = "https://cyclonedx.org/bom"
 # The image's platforms, in its index's order: each runs that architecture's static musl CLI.
 ARCHITECTURES = (("amd64", None), ("arm64", "v8"))
 IMAGE_TARGETS = frozenset(f"linux-musl-{architecture}" for architecture, _ in ARCHITECTURES)
@@ -431,11 +438,12 @@ def oci_archive(version, built, epoch):
     return data.getvalue()
 
 
-def proof_artifact(bundle, index):
+def proof_artifact(bundle, index, kind, predicate=None):
     """A Sigstore bundle as the OCI artifact that names the image index as its subject, in the
     form that cosign, `gh attestation verify --bundle-from-oci` and admission controllers read
-    from a registry. The same bundle gives the same artifact. Returns its blobs, its manifest and
-    the descriptor that lists it."""
+    from a registry. The same bundle gives the same artifact. `kind` is the predicate type that
+    the bundle must sign, and `predicate` what it must say, when the caller knows. Returns its
+    blobs, its manifest and the descriptor that lists it."""
     if bundle.get("mediaType") != SIGSTORE_BUNDLE:
         raise ValueError(f"The build proof is not a {SIGSTORE_BUNDLE}")
     statement = json.loads(base64.b64decode(bundle["dsseEnvelope"]["payload"]))
@@ -444,6 +452,10 @@ def proof_artifact(bundle, index):
         for subject in statement["subject"]
     ):
         raise ValueError("The build proof does not name the container image")
+    if statement["predicateType"] != kind:
+        raise ValueError(f"The build proof signs {statement['predicateType']}, not {kind}")
+    if predicate is not None and statement["predicate"] != predicate:
+        raise ValueError(f"The signed {kind} differs from the image's own")
     data, empty = _json(bundle), b"{}"
     annotations = {
         "dev.sigstore.bundle.content": "dsse-envelope",
@@ -473,13 +485,14 @@ def proof_artifact(bundle, index):
     }
 
 
-def referrers(listed, descriptor):
-    """The list of an image's artifacts with `descriptor` in it, which a registry without the
+def referrers(listed, descriptors):
+    """The list of an image's artifacts with `descriptors` in it, which a registry without the
     referrers API keeps under the tag `sha256-<the image's digest>`. `listed` is the list that
     the registry holds, or None."""
     manifests = json.loads(listed)["manifests"] if listed else []
-    if all(manifest["digest"] != descriptor["digest"] for manifest in manifests):
-        manifests.append(descriptor)
+    for descriptor in descriptors:
+        if all(manifest["digest"] != descriptor["digest"] for manifest in manifests):
+            manifests.append(descriptor)
     return _json({"manifests": manifests, "mediaType": OCI_INDEX, "schemaVersion": 2})
 
 
@@ -517,6 +530,102 @@ def read_oci_archive(data):
         ):
             blobs[descriptor["digest"]] = blob(descriptor, media_type)
     return {"index": index, "manifests": manifests, "blobs": blobs}
+
+
+def _elf_section(binary, name):
+    """A section of a 64-bit little-endian ELF file, which both of the image's CLIs are."""
+    if binary[:6] != b"\x7fELF\x02\x01":
+        raise ValueError("The image's CLI is not a 64-bit little-endian ELF file")
+    (table,) = struct.unpack_from("<Q", binary, 0x28)
+    size, count, names = struct.unpack_from("<HHH", binary, 0x3A)
+
+    def header(number):
+        return struct.unpack_from("<I20xQQ", binary, table + number * size)
+
+    _, strings, _ = header(names)
+    for number in range(count):
+        label, offset, length = header(number)
+        start = strings + label
+        if binary[start : binary.index(b"\0", start)] == name:
+            return binary[offset : offset + length]
+    raise ValueError(f"The image's CLI has no {name.decode()} section")
+
+
+def _crate(package):
+    """A crate's package URL, which is also its reference in the dependency list. Git and other
+    registries would need another form, and the workspace's own crates are on crates.io."""
+    if package["source"] not in ("crates.io", "local"):
+        raise ValueError(f"{package['name']} comes from {package['source']}, not crates.io")
+    return f"pkg:cargo/{package['name']}@{quote(package['version'], safe='')}"
+
+
+def sbom(built):
+    """The image's dependency list as a CycloneDX document: every crate that either platform's
+    CLI lists in its cargo-auditable section, which is where scanners read the same list from the
+    image itself. The same image gives the same document."""
+    index = json.loads(built["index"])
+    version = index["annotations"]["org.opencontainers.image.version"]
+    components, uses, roots = {}, {}, set()
+    for item in index["manifests"]:
+        (descriptor,) = json.loads(built["manifests"][item["digest"]])["layers"]
+        with tarfile.open(fileobj=io.BytesIO(built["blobs"][descriptor["digest"]])) as tar:
+            cli = tar.extractfile("usr/local/bin/stogas").read()
+        packages = json.loads(zlib.decompress(_elf_section(cli, b".dep-v0")))["packages"]
+        for package in packages:
+            reference = _crate(package)
+            component = components.setdefault(
+                reference,
+                {
+                    "bom-ref": reference,
+                    "name": package["name"],
+                    "purl": reference,
+                    "type": "application" if package.get("root") else "library",
+                    "version": package["version"],
+                },
+            )
+            if package.get("kind", "runtime") == "runtime":
+                component["scope"] = "required"
+            uses.setdefault(reference, set()).update(
+                _crate(packages[number]) for number in package.get("dependencies", ())
+            )
+            if package.get("root"):
+                roots.add(reference)
+    # A crate that only build scripts and macros use is in no platform's CLI. The property is how
+    # cargo-auditable's own CycloneDX converter marks one.
+    for component in components.values():
+        if component.setdefault("scope", "excluded") == "excluded":
+            component["properties"] = [{"name": "cdx:rustc:dependency_kind", "value": "build"}]
+    digest = _blob(built["index"])
+    image_reference = (
+        f"pkg:oci/{IMAGE.rsplit('/', 1)[1]}@{quote(digest, safe='')}"
+        f"?repository_url={IMAGE}&tag={quote(version, safe='')}"
+    )
+    return _json(
+        {
+            "bomFormat": "CycloneDX",
+            "components": [components[reference] for reference in sorted(components)],
+            "dependencies": [
+                {"dependsOn": sorted(roots), "ref": image_reference},
+                *(
+                    {"dependsOn": sorted(uses[reference]), "ref": reference}
+                    for reference in sorted(uses)
+                ),
+            ],
+            "metadata": {
+                "component": {
+                    "bom-ref": image_reference,
+                    "name": IMAGE,
+                    "purl": image_reference,
+                    "type": "container",
+                    "version": version,
+                },
+                "timestamp": index["annotations"]["org.opencontainers.image.created"],
+            },
+            "serialNumber": f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, f'{IMAGE}@{digest}')}",
+            "specVersion": "1.6",
+            "version": 1,
+        }
+    )
 
 
 def _created(epoch):

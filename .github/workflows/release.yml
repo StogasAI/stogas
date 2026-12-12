@@ -331,6 +331,17 @@ jobs:
           subject-digest: ${{ steps.image.outputs.digest }}
           # GitHub's artifact inventory would need artifact-metadata: write; the proof needs none.
           create-storage-record: false
+      # Scanners read each CLI's crates from the image itself. The signed list serves the tools and
+      # cluster policies that take a dependency list only as an attestation.
+      - name: List the container image's dependencies
+        run: python3 -B release/release.py sbom "$RUNNER_TEMP/sdk-packages/stogas-container-$GITHUB_REF_NAME.tar" --out "$RUNNER_TEMP/image.cdx.json"
+      - name: Sign the container image's dependency list
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/stogasai/stogas
+          subject-digest: ${{ steps.image.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/image.cdx.json
+          create-storage-record: false
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
