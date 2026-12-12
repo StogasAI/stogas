@@ -191,6 +191,7 @@ fn request_metadata(request: &Request<Bytes>) -> Result<Vec<u8>, Error> {
                     | "/v1/policies/validate"
                     | "/v1/policies/simulate"
                     | "/v1/policies/reach"
+                    | "/v1/policies/test-export"
                     | "/v1/byok/check"
             ))
             || (request.body().is_empty()

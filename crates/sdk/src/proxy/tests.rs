@@ -508,3 +508,28 @@ fn a_proof_key_goes_only_with_inference_requests_that_send_none() {
         assert!(headers.is_empty(), "{path}");
     }
 }
+
+#[test]
+fn policy_checks_and_export_tests_take_the_transport_s_keys() {
+    let config = config(None);
+    for path in [
+        "/v1/policies/validate",
+        "/v1/policies/simulate",
+        "/v1/policies/reach",
+        "/v1/policies/test-export",
+    ] {
+        let request = request(&config, &format!("/{}{path}", config.client_capability));
+        assert!(
+            matches!(route(&config, &request).unwrap(), Route::Gateway(value) if value == path)
+        );
+    }
+    // A routing simulation names keys by their labels and opens nothing.
+    for (path, keyed) in [
+        ("/v1/policies/validate", true),
+        ("/v1/policies/test-export", true),
+        ("/v1/policies/simulate", false),
+        ("/v1/policies/reach", false),
+    ] {
+        assert_eq!(opens_encrypted_parts(path), keyed, "{path}");
+    }
+}

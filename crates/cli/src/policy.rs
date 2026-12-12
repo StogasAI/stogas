@@ -8,6 +8,7 @@ use crate::{
     customer_encryption::{self, Opened, OrganizationKey},
     dashboard::{ApiError, Dashboard, printable},
     encryption_key::{self, parse_label},
+    export_test,
     policy_check::{self, CheckGateway, GrantApi},
     topup::{parse_organization, uuid},
 };
@@ -87,6 +88,16 @@ pub struct SetArgs {
     dry_run: bool,
 }
 
+#[derive(clap::Args)]
+pub struct TestExportArgs {
+    #[command(flatten)]
+    target: Target,
+    /// A file with the policy to test in place of the saved one, such as a draft before you save
+    /// it. Pass - to read what is piped in.
+    #[arg(long)]
+    file: Option<PathBuf>,
+}
+
 #[derive(clap::Subcommand)]
 pub enum Command {
     /// Open a policy in $VISUAL or $EDITOR, and save it when you close the file.
@@ -95,6 +106,9 @@ pub enum Command {
     Get(Target),
     /// Save a policy from a file or from what is piped in, without an editor or a question.
     Set(SetArgs),
+    /// Send a test record to each export destination of a saved policy or of a file, and print
+    /// what each destination answered. It fails unless every destination accepts the record.
+    TestExport(TestExportArgs),
     /// Print the SHA-512 that names a policy's content, from a file or from what is piped in.
     /// Request records name each policy by this value, and `Stogas-Accept-Policies` takes it.
     /// The command needs no account and sends nothing.
@@ -104,7 +118,7 @@ pub enum Command {
 impl Command {
     /// Whether the command saves a policy, whose encrypted plugins a gateway checks first.
     pub const fn checks(&self) -> bool {
-        matches!(self, Self::Edit(_) | Self::Set(_))
+        matches!(self, Self::Edit(_) | Self::Set(_) | Self::TestExport(_))
     }
 }
 
@@ -120,9 +134,10 @@ fn parse_id(value: &str) -> Result<String, String> {
 }
 
 pub async fn run(command: Command, network: &Network, gateway: TransportOptions) -> Result<()> {
-    let (target, set) = match &command {
+    let (target, file) = match &command {
         Command::Edit(target) | Command::Get(target) => (target, None),
-        Command::Set(args) => (&args.target, Some(args)),
+        Command::Set(args) => (&args.target, Some(args.file.as_deref())),
+        Command::TestExport(args) => (&args.target, args.file.as_deref().map(Some)),
         Command::Hash(args) => {
             out!("{}", content_sha512(&read_input(args.file.as_deref())?)?)?;
             return Ok(());
@@ -149,10 +164,10 @@ pub async fn run(command: Command, network: &Network, gateway: TransportOptions)
             .with_context(|| format!("name the {scope} with its ID"))?;
         (organization.clone(), Some(id))
     };
-    // A policy to save is read before anything is asked of the dashboard, so a missing or
+    // A policy to save or test is read before anything is asked of the dashboard, so a missing or
     // unreadable file changes nothing.
-    let input = set
-        .map(|args| read_input(args.file.as_deref()))
+    let input = file
+        .map(|file| read_input(file.filter(|path| *path != Path::new("-"))))
         .transpose()?;
     let dashboard = account::signed_in(network).await?;
     let organization = match organization {
@@ -179,10 +194,41 @@ pub async fn run(command: Command, network: &Network, gateway: TransportOptions)
         (Command::Get(_), None) => get(&remote, scope).await,
         (Command::Set(args), Some(api)) => report_set(api, scope, args, input).await,
         (Command::Set(args), None) => report_set(&remote, scope, args, input).await,
+        (Command::TestExport(_), _) => {
+            let keys = opening
+                .as_ref()
+                .map_or(&[][..], |opening| &opening.keys[..]);
+            test_export(&remote, keys, &dashboard, &gateway, &organization, input)
+                .await
+                .map(drop)
+        }
         (Command::Hash(_), _) => unreachable!("a hash needs no account"),
     };
     gateway.0.close().await;
     result
+}
+
+/// Tests the export destinations of the file's policy, or else of the saved one. Each key opens
+/// the values that it encrypted, so the gateway gets them in plain text over its verified
+/// connection, as a check before a save does; values that no key opens stay sealed and untested.
+async fn test_export(
+    remote: &impl PolicyApi,
+    keys: &[OrganizationKey],
+    api: &impl export_test::TestApi,
+    gateway: &impl export_test::TestGateway,
+    organization: &str,
+    input: Option<Value>,
+) -> Result<Vec<String>> {
+    let document = match input {
+        Some(document) => document,
+        None => remote.read().await?.config,
+    };
+    let mut policy = settings(&document);
+    if !keys.is_empty() {
+        policy = customer_encryption::open_policy(keys, organization, policy)?.0;
+    }
+    let (policy, _) = customer_encryption::marked_parts(policy)?;
+    export_test::test(api, gateway, organization, &policy).await
 }
 
 /// The SHA-512 of a policy's RFC 8785 form, which is how a request record and the gateway name
@@ -1475,6 +1521,85 @@ pub mod tests {
         )
         .unwrap();
         customer_encryption::seal_policy(key, ORGANIZATION, policy, &parts, &[]).unwrap()
+    }
+
+    // An export test sends what each key opens in plain text over the verified connection, and
+    // a value that no key opens as it is stored, which the gateway reports as untested.
+    #[tokio::test]
+    async fn an_export_test_sends_each_value_that_a_key_opens_in_plain_text() {
+        let key = customer_encryption::generate().unwrap();
+        let destination = json!({ "url": "https://logs.example.com/a?token=t" });
+        let plain = json!({ "plugins": {
+            "export": { "destinations": [destination.clone()] },
+            "redaction": { "literals": [{ "values": ["Falcon"] }] }
+        } });
+        let stored = encrypted_policy(&key, plain.clone());
+        let api = Script::new(
+            vec![saved(stored.clone(), 7), saved(stored.clone(), 7)],
+            vec![],
+        );
+        let accepted = export_test::tests::gateway(
+            StatusCode::OK,
+            json!({ "destinations": [{ "index": 0, "status": 200 }], "untested": [] }),
+        );
+        let lines = test_export(
+            &api,
+            &[key],
+            &export_test::tests::Api,
+            &accepted,
+            ORGANIZATION,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(lines, ["Destination 1: accepted (200)"]);
+        assert_eq!(
+            accepted.sent.lock().unwrap()[0].1,
+            json!({ "policy": plain })
+        );
+        let sealed = export_test::tests::gateway(
+            StatusCode::OK,
+            json!({ "destinations": [], "untested": [{}] }),
+        );
+        assert!(
+            test_export(
+                &api,
+                &[],
+                &export_test::tests::Api,
+                &sealed,
+                ORGANIZATION,
+                None
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            sealed.sent.lock().unwrap()[0].1,
+            json!({ "policy": stored })
+        );
+        // A draft's marks are its plain values, and its schema link is no setting.
+        let draft = json!({
+            "$schema": KEY_SCHEMA,
+            "plugins": { "export": { "destinations": [{ "url": { "encrypt": "https://draft.example/" } }] } }
+        });
+        let tested = export_test::tests::gateway(
+            StatusCode::OK,
+            json!({ "destinations": [{ "index": 0, "status": 202 }], "untested": [] }),
+        );
+        test_export(
+            &api,
+            &[],
+            &export_test::tests::Api,
+            &tested,
+            ORGANIZATION,
+            Some(draft),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            tested.sent.lock().unwrap()[0].1,
+            json!({ "policy": { "plugins": { "export": { "destinations": [{ "url": "https://draft.example/" }] } } } })
+        );
     }
 
     #[tokio::test]
