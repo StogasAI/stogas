@@ -1,8 +1,10 @@
 //! Signed batches of request records.
 //!
-//! A gateway boot seals every row that it sends to analytics into numbered batches. A batch is
+//! A gateway boot places every row that it sends to analytics in a numbered batch. A batch is
 //! an RFC 9162 Merkle tree over SHA-512, with one leaf per row, and the boot's key signs its
-//! root together with the batch's number, the time it was open and its size. Each row names its
+//! root together with the batch's number, when it opened, when it was signed and its size. A
+//! gateway signs a batch each time it stores rows, so a signed batch covers the rows up to its
+//! leaf count, and a later signature of the same batch covers more. Each row names its
 //! batch and leaf in `log_batch`, so the row hashes with its own place in the tree. A proof
 //! carries the row as analytics returns it, the signed batch, and the hashes on the row's path to
 //! the root; it shows that the attested gateway wrote exactly this row, unchanged since.
@@ -11,7 +13,7 @@
 //! 8785 form, so whitespace and key order never matter. An inner node is SHA-512 of a one byte
 //! and its two children. The signed message is `stogas.log-batch.v1`, a zero byte, the boot
 //! document's SHA-256, the big-endian 32-bit batch number, the big-endian 64-bit Unix
-//! milliseconds when the batch opened and when it was sealed, the big-endian 32-bit leaf count
+//! milliseconds when the batch opened and when it was signed, the big-endian 32-bit leaf count
 //! and the 64-byte root.
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -25,8 +27,8 @@ use crate::receipt::canonical;
 
 pub const SCHEMA: &str = "stogas.log-batch.v1";
 pub const PROOF_SCHEMA: &str = "stogas.log-proof.v1";
-/// The most rows that one batch holds. A gateway seals a fuller minute early, so a path holds at
-/// most 13 hashes and a batch's leaves stay well under a megabyte.
+/// The most rows that one batch holds. A gateway opens the next batch after them, so a path
+/// holds at most 13 hashes and a batch's leaves stay well under a megabyte.
 pub const MAX_LEAVES: u32 = 8_192;
 /// A gateway writes a row in at most 144 KiB, and a reader's JSON writes each of its bytes in at
 /// most six.

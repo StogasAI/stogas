@@ -1379,7 +1379,7 @@ fn print_log_row_output(record: &VerifiedRecord, shared: Option<&str>, json: boo
         row.leaf_count
     )?;
     out!(
-        "  batch: boot {}, open from {} to {}",
+        "  batch: boot {}, opened {}, signed {}",
         row.boot_sha256,
         row.opened_at,
         row.sealed_at
