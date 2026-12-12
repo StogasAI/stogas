@@ -52,12 +52,14 @@ impl Default for AbiTransportOptions {
 #[derive(Serialize)]
 struct StartedTransport {
     base_url: String,
+    anthropic_base_url: String,
 }
 
 /// Start an in-process managed transport and verify its initial evidence.
 ///
 /// `configuration` is bounded JSON. `transport_out` is set only on success. The returned JSON
-/// contains the capability-protected loopback `base_url`.
+/// contains the capability-protected loopback `base_url`, and `anthropic_base_url`, the same URL
+/// without `/v1`.
 ///
 /// # Safety
 ///
@@ -106,13 +108,16 @@ pub unsafe extern "C" fn stogas_transport_start(
             workload_identity: configuration.workload_identity,
         };
         let transport = ManagedTransport::start(&options)?;
-        let base_url = transport.base_url().to_owned();
+        let started = StartedTransport {
+            base_url: transport.base_url().to_owned(),
+            anthropic_base_url: transport.anthropic_base_url().to_owned(),
+        };
         let transport = Box::into_raw(Box::new(StogasTransport {
             transport: Mutex::new(transport),
         }));
         // SAFETY: output was validated above and is written exactly once on success.
         unsafe { transport_out.write(transport) };
-        Ok(StartedTransport { base_url })
+        Ok(started)
     })
 }
 

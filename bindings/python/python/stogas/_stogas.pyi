@@ -18,7 +18,8 @@ class VerificationError(ValueError):
 
 @final
 class Transport:
-    """A managed transport whose `base_url` an OpenAI-compatible client uses."""
+    """A managed transport whose `base_url` an OpenAI client uses, and `anthropic_base_url` an
+    Anthropic client."""
 
     def __new__(
         cls,
@@ -45,6 +46,9 @@ class Transport:
         in place of the API key that the client sends, and renews it."""
     @property
     def base_url(self) -> str: ...
+    @property
+    def anthropic_base_url(self) -> str:
+        """`base_url` without `/v1`, which Anthropic's clients add themselves."""
     def refresh_evidence(self) -> bool:
         """Refresh the evidence now, and return whether it changed."""
     def close(self) -> None: ...

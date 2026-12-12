@@ -44,7 +44,8 @@ module Stogas
   private_constant :Native
 
   class Transport
-    attr_reader :base_url
+    # anthropic_base_url is base_url without /v1, which Anthropic's clients add themselves.
+    attr_reader :base_url, :anthropic_base_url
 
     def self.open(**options)
       transport = new(**options)
@@ -76,6 +77,7 @@ module Stogas
           value = Native.result(raw)
           raise 'Native transport returned no handle.' if @handle.null?
           @base_url = value.fetch('base_url').freeze
+          @anthropic_base_url = value.fetch('anthropic_base_url').freeze
         rescue Exception
           @handle.call_free
           raise

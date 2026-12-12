@@ -191,6 +191,23 @@ class PackageTests(unittest.TestCase):
                         self.assertEqual(
                             json.loads(response.read())["error"]["type"], "authentication_error"
                         )
+                    # Anthropic's clients add /v1 themselves.
+                    self.assertEqual(transport.anthropic_base_url + "/v1", transport.base_url)
+                    request = urllib.request.Request(
+                        transport.anthropic_base_url + "/v1/messages",
+                        data=b'{"model":"stogas-status-monitor","max_tokens":1,'
+                        b'"messages":[{"role":"user","content":"ping"}]}',
+                        headers={
+                            "x-api-key": "stogas-status-monitor-uncredentialed",
+                            "anthropic-version": "2023-06-01",
+                            "Content-Type": "application/json",
+                        },
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as caught:
+                        opener.open(request, timeout=30)
+                    with caught.exception as response:
+                        self.assertEqual(response.code, 401)
                     with ThreadPoolExecutor(3) as pool:
                         list(pool.map(lambda _: transport.refresh_evidence(), range(3)))
                 finally:

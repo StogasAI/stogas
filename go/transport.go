@@ -59,9 +59,10 @@ type WorkloadIdentity struct {
 
 // Transport owns evidence recovery, attested TLS, E2EE, and streaming in the native Rust core.
 type Transport struct {
-	mu      sync.Mutex
-	handle  *C.StogasTransport
-	baseURL string
+	mu               sync.Mutex
+	handle           *C.StogasTransport
+	baseURL          string
+	anthropicBaseURL string
 }
 
 // NewTransport constructs the managed transport. Verification occurs on first use,
@@ -84,7 +85,8 @@ func NewTransport(options TransportOptions) (*Transport, error) {
 		&handle,
 	)
 	var started struct {
-		BaseURL string `json:"base_url"`
+		BaseURL          string `json:"base_url"`
+		AnthropicBaseURL string `json:"anthropic_base_url"`
 	}
 	if err := decodeResponse(response, &started); err != nil {
 		if handle != nil {
@@ -92,13 +94,13 @@ func NewTransport(options TransportOptions) (*Transport, error) {
 		}
 		return nil, err
 	}
-	if handle == nil || started.BaseURL == "" {
+	if handle == nil || started.BaseURL == "" || started.AnthropicBaseURL == "" {
 		if handle != nil {
 			C.stogas_transport_free(handle)
 		}
 		return nil, errors.New("native transport returned an incomplete result")
 	}
-	return &Transport{handle: handle, baseURL: started.BaseURL}, nil
+	return &Transport{handle: handle, baseURL: started.BaseURL, anthropicBaseURL: started.AnthropicBaseURL}, nil
 }
 
 // BaseURL returns the capability-protected loopback URL for an OpenAI-compatible client.
@@ -109,6 +111,16 @@ func (transport *Transport) BaseURL() (string, error) {
 		return "", ErrTransportClosed
 	}
 	return transport.baseURL, nil
+}
+
+// AnthropicBaseURL returns the same URL without /v1, for an Anthropic client, which adds /v1 itself.
+func (transport *Transport) AnthropicBaseURL() (string, error) {
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	if transport.handle == nil {
+		return "", ErrTransportClosed
+	}
+	return transport.anthropicBaseURL, nil
 }
 
 // RefreshEvidence fetches and atomically activates newer evidence now.
@@ -135,6 +147,7 @@ func (transport *Transport) Close() error {
 		C.stogas_transport_free(transport.handle)
 		transport.handle = nil
 		transport.baseURL = ""
+		transport.anthropicBaseURL = ""
 	}
 	return nil
 }

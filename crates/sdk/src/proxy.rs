@@ -148,6 +148,7 @@ impl ProxyState {
 
 pub struct EmbeddedEndpoints {
     pub base_url: String,
+    pub anthropic_base_url: String,
     pub evidence: Weak<EvidenceClient>,
     pub runtime: tokio::runtime::Handle,
 }
@@ -208,6 +209,7 @@ async fn run(
         if ready
             .send(Ok(EmbeddedEndpoints {
                 base_url: state.config.base_url(),
+                anthropic_base_url: state.config.anthropic_base_url(),
                 evidence: Arc::downgrade(&state.evidence),
                 runtime: tokio::runtime::Handle::current(),
             }))

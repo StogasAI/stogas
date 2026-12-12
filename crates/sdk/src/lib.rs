@@ -371,11 +371,12 @@ impl TransportOptions {
 
 /// A managed Rust transport running inside the caller's process.
 ///
-/// The SDK returns a capability-protected loopback base URL so existing OpenAI-compatible clients
-/// keep their native request and response types while Rust owns fresh attestation, evidence recovery,
-/// encrypted streaming and receipt verification.
+/// The SDK returns capability-protected loopback base URLs so existing OpenAI-compatible and
+/// Anthropic clients keep their native request and response types while Rust owns fresh
+/// attestation, evidence recovery, encrypted streaming and receipt verification.
 pub struct Transport {
     base_url: String,
+    anthropic_base_url: String,
     /// The worker's evidence, which ends with the worker.
     evidence: Weak<EvidenceClient>,
     /// The worker's runtime, which also runs refreshes.
@@ -461,6 +462,7 @@ impl Transport {
         };
         Ok(Self {
             base_url: endpoints.base_url,
+            anthropic_base_url: endpoints.anthropic_base_url,
             evidence: endpoints.evidence,
             runtime: endpoints.runtime,
             shutdown: Some(shutdown_tx),
@@ -492,6 +494,12 @@ impl Transport {
     #[must_use]
     pub fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    /// The same URL without `/v1`, for Anthropic's clients, which add `/v1` themselves.
+    #[must_use]
+    pub fn anthropic_base_url(&self) -> &str {
+        &self.anthropic_base_url
     }
 
     /// Fetch and atomically activate newer evidence now, within the budget of the first
@@ -616,6 +624,7 @@ mod tests {
         drop(runtime);
         Transport {
             base_url: "http://127.0.0.1:1".to_owned(),
+            anthropic_base_url: "http://127.0.0.1:1".to_owned(),
             evidence: Weak::new(),
             runtime: handle,
             shutdown: None,

@@ -89,6 +89,9 @@ func TestLiveGatewayRejectsAnInvalidKeyThroughEachKeyExchange(t *testing.T) {
 			if parsed, err := url.Parse(baseURL); err != nil || parsed.Hostname() != "127.0.0.1" {
 				t.Fatalf("unexpected local endpoint %q", baseURL)
 			}
+			if anthropicBaseURL, err := transport.AnthropicBaseURL(); err != nil || anthropicBaseURL+"/v1" != baseURL {
+				t.Fatalf("unexpected Anthropic endpoint %q: %v", anthropicBaseURL, err)
+			}
 			request, err := http.NewRequest(http.MethodPost, baseURL+"/chat/completions",
 				strings.NewReader(`{"model":"stogas-status-monitor","messages":[{"role":"user","content":"ping"}]}`))
 			if err != nil {

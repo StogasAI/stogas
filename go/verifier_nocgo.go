@@ -42,6 +42,11 @@ func (*Transport) BaseURL() (string, error) {
 	return "", ErrNativeLibraryUnavailable
 }
 
+// AnthropicBaseURL reports that the packaged native SDK is unavailable.
+func (*Transport) AnthropicBaseURL() (string, error) {
+	return "", ErrNativeLibraryUnavailable
+}
+
 // RefreshEvidence reports that the packaged native SDK is unavailable.
 func (*Transport) RefreshEvidence() (bool, error) {
 	return false, ErrNativeLibraryUnavailable

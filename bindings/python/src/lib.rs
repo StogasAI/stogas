@@ -86,6 +86,14 @@ impl PythonTransport {
             .ok_or_else(|| PyValueError::new_err("Stogas transport is closed"))
     }
 
+    #[getter]
+    fn anthropic_base_url(&self) -> PyResult<&str> {
+        self.inner
+            .as_ref()
+            .map(ManagedTransport::anthropic_base_url)
+            .ok_or_else(|| PyValueError::new_err("Stogas transport is closed"))
+    }
+
     fn refresh_evidence(&self, py: Python<'_>) -> PyResult<bool> {
         let inner = self
             .inner

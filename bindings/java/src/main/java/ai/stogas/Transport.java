@@ -22,6 +22,7 @@ public final class Transport implements AutoCloseable {
     private final State state;
     private final Owner owner;
     private final URI baseUrl;
+    private final URI anthropicBaseUrl;
 
     public Transport() { this(Collections.emptyMap()); }
 
@@ -39,6 +40,7 @@ public final class Transport implements AutoCloseable {
             JsonNode value = result(result);
             if (pointer == null) throw new IllegalStateException("Native transport returned no handle.");
             baseUrl = URI.create(value.required("base_url").asText());
+            anthropicBaseUrl = URI.create(value.required("anthropic_base_url").asText());
             state = new State(pointer);
             owner = new Owner(this, state);
         } catch (RuntimeException | Error error) {
@@ -48,6 +50,8 @@ public final class Transport implements AutoCloseable {
     }
 
     public URI baseUrl() { return baseUrl; }
+    /** The same URL without /v1, for an Anthropic client, which adds /v1 itself. */
+    public URI anthropicBaseUrl() { return anthropicBaseUrl; }
     public boolean refreshEvidence() {
         try {
             synchronized (state) {

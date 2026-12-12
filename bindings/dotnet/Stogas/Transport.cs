@@ -44,6 +44,8 @@ public sealed class Transport : IDisposable
     private readonly TransportHandle handle;
     private readonly object closeLock = new();
     public Uri BaseUrl { get; }
+    /// <summary>The same URL without /v1, for an Anthropic client, which adds /v1 itself.</summary>
+    public Uri AnthropicBaseUrl { get; }
 
     public Transport(TransportOptions? options = null)
     {
@@ -56,6 +58,7 @@ public sealed class Transport : IDisposable
             JsonElement value = Native.Result(raw);
             if (handle.IsInvalid) throw new InvalidOperationException("Native transport returned no handle.");
             BaseUrl = new Uri(value.GetProperty("base_url").GetString()!, UriKind.Absolute);
+            AnthropicBaseUrl = new Uri(value.GetProperty("anthropic_base_url").GetString()!, UriKind.Absolute);
         }
         catch
         {

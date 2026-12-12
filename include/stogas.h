@@ -92,7 +92,9 @@ uint32_t stogas_abi_version(void);
  * that the client sends, and renews it.
  * Connections/sessions open lazily. There is no evidence polling or inference replay.
  * On success, *transport_out owns a live
- * handle and the returned envelope contains {"base_url":"http://127.0.0.1:<port>/<capability>/v1"}.
+ * handle and the returned envelope contains {"base_url":"http://127.0.0.1:<port>/<capability>/v1",
+ * "anthropic_base_url":"http://127.0.0.1:<port>/<capability>"}, the URLs for OpenAI's clients and
+ * for Anthropic's, which add /v1 themselves.
  */
 char *stogas_transport_start(
     const uint8_t *configuration,

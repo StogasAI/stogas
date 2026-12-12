@@ -82,6 +82,8 @@ public enum VerificationError: Error, Equatable {
 /// Use its URL with an HTTP client; the caller owns retry policy and must bypass loopback proxies.
 public final class Transport: @unchecked Sendable {
     public let baseURL: URL
+    /// The same URL without /v1, for an Anthropic client, which adds /v1 itself.
+    public let anthropicBaseURL: URL
     private let lock = NSLock()
     // The lock serializes every use and release of this native handle.
     private var handle: OpaquePointer?
@@ -101,8 +103,11 @@ public final class Transport: @unchecked Sendable {
         }
         do {
             let value: Started = try nativeResult(response)
-            guard let pointer, let url = URL(string: value.baseURL) else { throw VerificationError.invalidResponse }
+            guard let pointer, let url = URL(string: value.baseURL),
+                  let anthropicURL = URL(string: value.anthropicBaseURL)
+            else { throw VerificationError.invalidResponse }
             self.baseURL = url
+            self.anthropicBaseURL = anthropicURL
             self.handle = pointer
         } catch {
             if let pointer { stogas_transport_free(pointer) }
@@ -134,7 +139,11 @@ public final class Transport: @unchecked Sendable {
 
 private struct Started: Decodable {
     let baseURL: String
-    enum CodingKeys: String, CodingKey { case baseURL = "base_url" }
+    let anthropicBaseURL: String
+    enum CodingKeys: String, CodingKey {
+        case baseURL = "base_url"
+        case anthropicBaseURL = "anthropic_base_url"
+    }
 }
 
 private struct NativeEnvelope<Value: Decodable>: Decodable {
