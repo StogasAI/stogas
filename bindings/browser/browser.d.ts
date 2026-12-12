@@ -7,7 +7,7 @@ export interface StogasTransportOptions {
 	/**
 	 * The key exchange of each session setup. `mlkem1024-p384-frodokem-1344-x448` adds a second
 	 * exchange that uses no NIST design, FrodoKEM-1344 with X448, and 43 KB to each setup. Default:
-	 * `mlkem1024-p384`.
+	 * `mlkem1024-p384-frodokem-1344-x448`.
 	 */
 	keyExchange?: 'mlkem1024-p384' | 'mlkem1024-p384-frodokem-1344-x448';
 	/** One initial session, growing on capacity pressure to this maximum. Default: four. */

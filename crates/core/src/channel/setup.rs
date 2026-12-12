@@ -52,12 +52,14 @@ const CONFIRMATION_DOMAIN: &[u8] = b"stogas.e2ee.confirmation.v1\0";
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum KeyExchange {
     /// MLKEM1024-P384 (ML-KEM-1024 with ECDH on P-384) in HPKE's base mode.
-    #[default]
     MlKem1024P384,
     /// MLKEM1024-P384 in HPKE's pre-shared key mode (RFC 9180, section 5.1.2), keyed by a second
     /// exchange in the same two messages: FrodoKEM-1344-AES with X448. Neither algorithm of the
     /// second exchange is a NIST design. A recorded session stays private while one of the four
-    /// parts holds, which without a quantum computer includes the two curves.
+    /// parts holds, which without a quantum computer includes the two curves. It is the default:
+    /// a transport that names no key exchange gets the widest margin, and the registered suite
+    /// alone is the choice of a caller that needs the smaller setup.
+    #[default]
     MlKem1024P384FrodoKem1344X448,
 }
 

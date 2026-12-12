@@ -97,8 +97,8 @@ struct Cli {
         default_value = "tls"
     )]
     security: SecurityMode,
-    /// A key exchange of the security mode, when not its default. `mlkem1024-p384-frodokem-1344-x448`
-    /// adds FrodoKEM-1344 and X448 to each `e2ee` session setup.
+    /// A key exchange of the security mode, when not its default. `mlkem1024-p384` leaves
+    /// FrodoKEM-1344 and X448 out of each `e2ee` session setup, which is then 43 KB smaller.
     #[arg(long, global = true, env = "STOGAS_KEY_EXCHANGE", value_parser = key_exchange_parser())]
     key_exchange: Option<stogas::KeyExchange>,
     /// A JSON file of requirements of your own that every gateway's hardware report must meet,

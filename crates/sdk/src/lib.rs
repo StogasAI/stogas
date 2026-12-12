@@ -193,10 +193,11 @@ impl SecurityMode {
 pub enum KeyExchange {
     /// Attested TLS: P-384 with ML-KEM-1024 (RFC 10024).
     SecP384r1MlKem1024,
-    /// E2EE, the default: MLKEM1024-P384, which is P-384 with ML-KEM-1024.
+    /// E2EE: MLKEM1024-P384, which is P-384 with ML-KEM-1024.
     MlKem1024P384,
-    /// E2EE: MLKEM1024-P384 with a second exchange that uses no NIST design, FrodoKEM-1344 (a
-    /// post-quantum scheme of another family) with X448. Each session setup carries 43 KB more.
+    /// E2EE, the default: MLKEM1024-P384 with a second exchange that uses no NIST design,
+    /// FrodoKEM-1344 (a post-quantum scheme of another family) with X448. Each session setup
+    /// carries 43 KB more.
     MlKem1024P384FrodoKem1344X448,
 }
 
