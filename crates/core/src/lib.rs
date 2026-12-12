@@ -37,7 +37,7 @@ use thiserror::Error;
 pub const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
 // The formats of the release documents that evidence lists.
 pub const GATEWAY_RELEASE_SCHEMA: &str = "stogas.gateway.release.v1";
-pub const CATALOG_RELEASE_SCHEMA: &str = "stogas.catalog.release.v2";
+pub const CATALOG_RELEASE_SCHEMA: &str = "stogas.catalog.release.v1";
 pub const LAUNCH_POLICIES_SCHEMA: &str = "stogas.snp-launch-policies.v1";
 const MAX_NODES: usize = 1_024;
 /// Release sequences stay exact in every JSON consumer.
@@ -1212,7 +1212,7 @@ mod tests {
                 "artifacts": {
                     "catalog.json": { "sha256": "11".repeat(32), "size_bytes": 1 }
                 },
-                "schema": "stogas.catalog.release.v2",
+                "schema": "stogas.catalog.release.v1",
                 "sequence": 1,
                 "source": {
                     "commit": "33".repeat(20),
@@ -1423,20 +1423,20 @@ mod tests {
         assert!(verify_catalog_release(&catalog, production()).is_err());
     }
 
-    /// Catalog 46, which GitHub Actions and a GitLab.com hosted runner each built from its tag on
-    /// December 2, 2026, with GitLab's proof in Rekor v2.
+    /// Catalog 78, which GitHub Actions and a GitLab.com hosted runner each built from its tag on
+    /// December 12, 2026, with GitLab's proof in Rekor v2.
     fn built_catalog() -> AllowedCatalog {
         let proof = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
         AllowedCatalog {
             document: serde_json::from_slice(include_bytes!(
-                "../../../tests/fixtures/catalog-v46-release.json"
+                "../../../tests/fixtures/catalog-v78-release.json"
             ))
             .unwrap(),
             provenance: proof(include_bytes!(
-                "../../../tests/fixtures/catalog-v46-github-attestation.jsonl"
+                "../../../tests/fixtures/catalog-v78-github-attestation.jsonl"
             )),
             gitlab_provenance: Some(proof(include_bytes!(
-                "../../../tests/fixtures/catalog-v46-gitlab-attestation.jsonl"
+                "../../../tests/fixtures/catalog-v78-gitlab-attestation.jsonl"
             ))),
         }
     }
@@ -1448,8 +1448,8 @@ mod tests {
         assert!(matches!(verified.provenance, ReleaseProvenance::Builders));
         assert!(verified.github_integrated_time_unix_ms.is_some());
         verify_catalog_gitlab_build(
-            include_bytes!("../../../tests/fixtures/catalog-v46-release.json"),
-            include_bytes!("../../../tests/fixtures/catalog-v46-gitlab-attestation.jsonl"),
+            include_bytes!("../../../tests/fixtures/catalog-v78-release.json"),
+            include_bytes!("../../../tests/fixtures/catalog-v78-gitlab-attestation.jsonl"),
             production(),
         )
         .unwrap();

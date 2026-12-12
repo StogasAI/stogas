@@ -385,8 +385,8 @@ mod staging {
             ),
             (
                 "/document/catalogs/1/document/schema",
-                "stogas.catalog.release.v1",
-                "retired_format",
+                "stogas.catalog.release.v2",
+                "newer_format",
             ),
         ] {
             let mut changed = evidence.clone();
