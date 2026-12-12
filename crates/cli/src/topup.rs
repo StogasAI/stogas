@@ -758,6 +758,10 @@ fn describe(payment: &Payment) -> (String, Next) {
             Next::Wait,
         ),
         "crediting" => (format!("{received}. Adding the credit."), Next::Wait),
+        "pricing" => (
+            format!("{received}. Waiting until two price sources agree on its price."),
+            Next::Wait,
+        ),
         "pending" => (
             format!(
                 "{received}. The credit is pending until the prepaid limits or a restriction allow it."
@@ -1046,6 +1050,12 @@ mod tests {
                 "crediting",
                 false,
                 "Received 5.1 USDT. Adding the credit.",
+                Next::Wait,
+            ),
+            (
+                "pricing",
+                false,
+                "Received 5.1 USDT. Waiting until two price sources agree on its price.",
                 Next::Wait,
             ),
             (
