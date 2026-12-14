@@ -141,7 +141,7 @@ pub fn verify(
 /// for files that passed every test in the same workflow run. GitLab's proof names every artifact
 /// and the manifest again: GitLab's hosted runners rebuilt them from the same commit and made the
 /// same bytes, with only the Apple compiler outputs taken from GitHub's build, as its predicate
-/// lists. Releases before [`FIRST_GITLAB_VERSION`] have no GitLab proof.
+/// lists. Releases before 0.1.0-alpha.6 have no GitLab proof.
 ///
 /// # Errors
 /// Rejects altered, staging or dirty releases, a proof from another builder, repository, commit or

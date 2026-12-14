@@ -365,7 +365,7 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
                 .is_ok()
         );
     }
-    assert!(rest.is_empty());
+    assert_eq!(rest, b"");
     let (status, output) = evidence(&framed[2..], MAX_EVIDENCE_BYTES + 1);
     assert_eq!(status, 1);
     assert!(output.data.is_null());

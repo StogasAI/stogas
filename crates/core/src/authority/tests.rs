@@ -899,7 +899,7 @@ fn compiled_staging_root_verifies_actual_logged_operational_delegation() {
         "staging-stogas-online-2026-12-04-02"
     );
     assert_eq!(keys.generation, 1);
-    assert!(keys.retired_keys.is_empty());
+    assert_eq!(keys.retired_keys, []);
     let mut changed = value;
     changed["document"]["generation"] = json!(6);
     assert!(

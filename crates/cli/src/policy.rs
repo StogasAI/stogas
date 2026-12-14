@@ -1377,7 +1377,7 @@ pub mod tests {
             set(&api, &change, Some(7), true).await.unwrap(),
             SetOutcome::DryRun(7)
         );
-        assert!(api.sent().is_empty());
+        assert_eq!(api.sent(), []);
         // A dry run refuses what the save would refuse.
         let api = Script::new(vec![saved(json!({}), 7)], vec![]);
         assert!(
@@ -1387,7 +1387,7 @@ pub mod tests {
                 .to_string()
                 .contains("limits.rpm must be a whole number")
         );
-        assert!(api.sent().is_empty());
+        assert_eq!(api.sent(), []);
         // A change saves the settings with the revision that was read, and a refusal is the
         // command's error.
         let api = Script::new(
@@ -1453,7 +1453,7 @@ pub mod tests {
             panic!("the dry run checks the encrypted policy once")
         };
         assert!(!checked.to_string().contains("audit.example.com"));
-        assert!(api.sent().is_empty());
+        assert_eq!(api.sent(), []);
         // The gateway's refusal of a plugin is the dry run's error.
         let invalid = gateway(
             StatusCode::BAD_REQUEST,
@@ -1488,7 +1488,7 @@ pub mod tests {
                 .to_string()
                 .contains("which is encrypted as a whole")
         );
-        assert!(nested.sent().is_empty());
+        assert_eq!(nested.sent(), []);
         let [(sent, 1)] = &api.sent()[..] else {
             panic!("one save with the revision that was read");
         };
@@ -1821,7 +1821,7 @@ pub mod tests {
             "Policy configuration is invalid: unknown preset"
         );
         assert!(left.contains("email_adress"));
-        assert!(api.sent().is_empty());
+        assert_eq!(api.sent(), []);
         assert_eq!(refusing.sent.lock().unwrap().len(), 1);
     }
 
@@ -1844,7 +1844,7 @@ pub mod tests {
         let api = Script::new(vec![saved(policy, 3)], vec![]);
         let (result, _) = run_edit(&api, vec![(None, " \n")], vec![]).await;
         assert_eq!(result.ok(), Some(Outcome::Cancelled(3)));
-        assert!(api.sent().is_empty());
+        assert_eq!(api.sent(), []);
         // `null`, like a document without settings, removes a policy.
         let api = Script::new(
             vec![saved(json!({ "limits": { "rpm": 5 } }), 3)],

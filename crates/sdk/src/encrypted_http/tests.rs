@@ -282,7 +282,7 @@ async fn binary_upload_streams_bounded_records_and_authenticates_fragmented_resp
                             assert!(value["headers"].get("content-length").is_none());
                         }
                         Kind::Data => data.extend_from_slice(&bytes),
-                        Kind::Finished => assert!(bytes.is_empty()),
+                        Kind::Finished => assert_eq!(bytes, b""),
                         Kind::Keepalive => panic!("unexpected upload keepalive"),
                     }
                     input = &input[length..];

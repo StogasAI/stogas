@@ -378,7 +378,7 @@ mod tests {
             off_curve.0[ENCAPSULATION_BYTES - 1] ^= 1;
             let mut compressed = ciphertext.clone();
             compressed.0[MLKEM_CIPHERTEXT_BYTES] = 2;
-            let mut infinity = ciphertext.clone();
+            let mut infinity = ciphertext;
             infinity.0[MLKEM_CIPHERTEXT_BYTES..].fill(0);
             for changed in [off_curve, compressed, infinity] {
                 assert!(matches!(

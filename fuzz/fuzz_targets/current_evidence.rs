@@ -24,10 +24,9 @@ fuzz_target!(|data: &[u8]| {
     verifier.refresh(evidence, *now).unwrap();
     let candidate = if data.first() == Some(&b'S') {
         let mut candidate = evidence.clone();
-        for mutation in data[1..].chunks_exact(3) {
-            let offset =
-                usize::from(u16::from_be_bytes([mutation[0], mutation[1]])) % candidate.len();
-            candidate[offset] = mutation[2];
+        for &[high, low, value] in data[1..].as_chunks::<3>().0 {
+            let offset = usize::from(u16::from_be_bytes([high, low])) % candidate.len();
+            candidate[offset] = value;
         }
         candidate
     } else {

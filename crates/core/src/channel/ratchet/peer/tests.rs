@@ -176,8 +176,8 @@ fn delayed_messages_cross_turns_and_reordering_loss_and_asymmetric_bursts() {
             }
         }
     }
-    for side in 0..2 {
-        for packet in queues[side].drain(..).rev() {
+    for (side, queue) in queues.into_iter().enumerate() {
+        for packet in queue.into_iter().rev() {
             deliver(&mut peers[1 - side], &packet, 80);
         }
         assert!(peers[1 - side].order.is_empty());

@@ -119,14 +119,7 @@ impl BatchProof {
         if depth != (bytes.len() - 4) / 64 {
             return Err(Error::Shape);
         }
-        let siblings = bytes[4..]
-            .chunks_exact(64)
-            .map(|chunk| {
-                let mut hash = [0; 64];
-                hash.copy_from_slice(chunk);
-                hash
-            })
-            .collect();
+        let siblings = bytes[4..].as_chunks::<64>().0.to_vec();
         Ok(Self {
             leaf_count,
             leaf_index,

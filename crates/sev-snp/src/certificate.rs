@@ -320,7 +320,7 @@ fn amd_arc(oid: &ObjectIdentifier) -> Option<Vec<u32>> {
 }
 
 /// A DER INTEGER from 0 to 255 in its shortest form.
-fn der_u8(value: &[u8]) -> Option<u8> {
+const fn der_u8(value: &[u8]) -> Option<u8> {
     match value {
         [0x02, 0x01, byte] if *byte < 0x80 => Some(*byte),
         [0x02, 0x02, 0x00, byte] if *byte >= 0x80 => Some(*byte),

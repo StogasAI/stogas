@@ -143,7 +143,8 @@ fn json_bytes<'py, T: serde::Serialize>(
 }
 
 #[pymodule]
-fn _stogas(module: &Bound<'_, PyModule>) -> PyResult<()> {
+#[pyo3(name = "_stogas")]
+fn stogas(module: &Bound<'_, PyModule>) -> PyResult<()> {
     evidence::register(module)?;
     module.add_class::<PythonTransport>()
 }

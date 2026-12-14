@@ -1052,7 +1052,7 @@ mod tests {
         };
         silent.body(b"{}").unwrap();
         silent.body(b"").unwrap();
-        assert!(silent.out.is_empty());
+        assert_eq!(silent.out, b"");
     }
 
     #[test]

@@ -54,9 +54,13 @@ unsafe_code = "forbid"
 missing_docs = "allow"
 
 [workspace.lints.clippy]
-all = "warn"
-pedantic = "warn"
-nursery = "warn"
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+# An async trait method that answers at once, as a test double does, stays an `async fn`: the
+# `impl Future` and `ready` that this lint asks for run its body when it is called, not when the
+# caller awaits it.
+unused_async_trait_impl = "allow"
 
 # Line tables keep backtraces readable. Full debug information made the FFI's static archive,
 # which each Go test links, twice as large, and made CI's build caches pass the 10 GB that GitHub

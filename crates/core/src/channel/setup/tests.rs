@@ -154,7 +154,7 @@ fn incompatible_setup_is_rejected_even_with_genuine_hardware_evidence() {
     let native = snapshot
         .verify_native_certificate(&certificate, challenge, now)
         .unwrap();
-    assert!(!native.boot().hardware().node_id().is_empty());
+    assert_ne!(native.boot().hardware().node_id(), "");
     assert!(
         pending
             .complete_verified(&response, &snapshot, now)

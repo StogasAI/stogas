@@ -373,7 +373,7 @@ fn online_key_rotation_keeps_the_same_hardware_boot_and_release_verifiable() {
     .unwrap();
     let bytes = serde_json::to_vec(&pruning["evidence"]).unwrap();
     let pruned = verifier.refresh(&bytes, now).unwrap();
-    assert!(pruned.evidence().keys().retired_keys.is_empty());
+    assert_eq!(pruned.evidence().keys().retired_keys, []);
     // Omitting a retired key is a retirement, so it ends the snapshots that still
     // list the key at once, as a change of the active key does. A session of such a
     // snapshot is appraised again, and one whose boot proof the omitted key signed fails.

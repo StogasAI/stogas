@@ -42,7 +42,7 @@ async fn bridge(upstream: Url) -> Server {
                     let (kind, data) = reader.open(&mut record).unwrap();
                     match kind {
                         Kind::Data => body.extend_from_slice(data),
-                        Kind::Finished => assert!(data.is_empty()),
+                        Kind::Finished => assert_eq!(data, b""),
                         _ => panic!("unexpected upload record"),
                     }
                     input = &input[size..];

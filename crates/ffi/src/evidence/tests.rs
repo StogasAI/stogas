@@ -147,11 +147,10 @@ fn real_boot_verifies_and_snapshot_outlives_refresh_and_verifier() {
             &raw mut snapshot,
         ));
         assert_eq!(refreshed["ok"], true, "{refreshed}");
-        assert!(
-            !refreshed["value"]["gateways"]
-                .as_array()
-                .unwrap()
-                .is_empty()
+        assert_ne!(
+            refreshed["value"]["gateways"].as_array().unwrap().len(),
+            0,
+            "{refreshed}"
         );
         let evidence = parsed.evidence;
         let mut rejected = ptr::dangling_mut();

@@ -49,7 +49,7 @@ impl<'a> CertificateTable<'a> {
     pub fn parse(table: &'a [u8]) -> Result<Self, Error> {
         let mut certificates = Self::default();
         let (entries, end) = entries(table)?;
-        for (index, entry) in entries.enumerate() {
+        for (index, entry) in entries.iter().enumerate() {
             let slot = match <[u8; 16]>::try_from(&entry[..16]).unwrap_or_default() {
                 VCEK => &mut certificates.vcek,
                 VLEK => &mut certificates.vlek,
@@ -75,7 +75,7 @@ impl<'a> CertificateTable<'a> {
     pub fn entry(table: &'a [u8], guid: [u8; 16]) -> Result<Option<&'a [u8]>, Error> {
         let mut found = None;
         let (entries, end) = entries(table)?;
-        for (index, entry) in entries.enumerate() {
+        for (index, entry) in entries.iter().enumerate() {
             if entry[..16] == guid && found.replace(content(table, end, entry, index)?).is_some() {
                 return Err(repeated(index));
             }
@@ -113,19 +113,20 @@ impl<'a> CertificateTable<'a> {
 }
 
 /// The entries before the all-zero one that ends them, and where the entries end.
-fn entries(table: &[u8]) -> Result<(core::slice::ChunksExact<'_, u8>, usize), Error> {
+fn entries(table: &[u8]) -> Result<(&[[u8; ENTRY]], usize), Error> {
     if table.is_empty() {
-        return Ok((table.chunks_exact(ENTRY), 0));
+        return Ok((&[], 0));
     }
-    let count = table
-        .chunks_exact(ENTRY)
+    let (all, _) = table.as_chunks::<ENTRY>();
+    let count = all
+        .iter()
         .position(|entry| entry[..16] == [0; 16])
         .ok_or_else(|| malformed("the certificate table has no final entry"))?;
     let end = (count + 1) * ENTRY;
     if table[end - 8..end] != [0; 8] {
         return Err(malformed("the certificate table's final entry is not zero"));
     }
-    Ok((table[..end - ENTRY].chunks_exact(ENTRY), end))
+    Ok((&all[..count], end))
 }
 
 /// What an entry points at: bytes after the entries, which end at `end`, and inside the table.

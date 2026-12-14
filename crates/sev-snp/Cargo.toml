@@ -2,7 +2,6 @@
 name = "stogas-sev-snp"
 description = "Networkless verification of AMD SEV-SNP attestation reports, for no_std, native and WebAssembly"
 readme = "README.md"
-homepage = "https://github.com/StogasAI/stogas"
 documentation = "https://docs.rs/stogas-sev-snp"
 keywords = ["sev-snp", "amd", "attestation", "confidential", "no-std"]
 categories = ["authentication", "cryptography", "no-std", "wasm"]

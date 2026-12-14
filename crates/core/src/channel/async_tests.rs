@@ -324,7 +324,7 @@ fn session_close_and_async_cancel_preserve_independent_admitted_directions() {
             }
             assert!(matches!(client.request(), Err(Error::Closed)));
             if cancel {
-                assert!(emitted.is_empty());
+                assert_eq!(emitted, b"");
                 assert_eq!(
                     ready(
                         response.push_async(&body, 0, |_, _| panic!("cancelled response resumed"))

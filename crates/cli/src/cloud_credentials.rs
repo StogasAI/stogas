@@ -50,11 +50,11 @@ pub fn prepare(purpose: &str, input: &[u8]) -> Result<Registration> {
 fn object(input: &[u8]) -> Result<Map<String, Value>> {
     let decoded = match input {
         [0xff, 0xfe, rest @ ..] | [0xfe, 0xff, rest @ ..] if rest.len() % 2 == 0 => {
-            let units = rest.chunks_exact(2).map(|pair| {
+            let units = rest.as_chunks::<2>().0.iter().map(|&pair| {
                 if input[0] == 0xff {
-                    u16::from_le_bytes([pair[0], pair[1]])
+                    u16::from_le_bytes(pair)
                 } else {
-                    u16::from_be_bytes([pair[0], pair[1]])
+                    u16::from_be_bytes(pair)
                 }
             });
             char::decode_utf16(units)

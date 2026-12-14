@@ -71,9 +71,9 @@ fn mutate_fixture_or_raw(fixture: &[u8], data: &[u8]) -> Vec<u8> {
 
 fn mutate_fixture(fixture: &[u8], data: &[u8]) -> Vec<u8> {
     let mut candidate = fixture.to_vec();
-    for mutation in data.chunks_exact(3) {
-        let offset = usize::from(u16::from_be_bytes([mutation[0], mutation[1]])) % candidate.len();
-        candidate[offset] = mutation[2];
+    for &[high, low, value] in data.as_chunks::<3>().0 {
+        let offset = usize::from(u16::from_be_bytes([high, low])) % candidate.len();
+        candidate[offset] = value;
     }
     candidate
 }

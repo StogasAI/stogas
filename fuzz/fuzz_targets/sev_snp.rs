@@ -56,9 +56,9 @@ fuzz_target!(|data: &[u8]| {
 /// The fixture with each 3 bytes of `data` setting one byte: a 2-byte offset, then the value.
 fn mutate(fixture: &[u8], data: &[u8]) -> Vec<u8> {
     let mut candidate = fixture.to_vec();
-    for change in data.chunks_exact(3) {
-        let offset = usize::from(u16::from_be_bytes([change[0], change[1]])) % candidate.len();
-        candidate[offset] = change[2];
+    for &[high, low, value] in data.as_chunks::<3>().0 {
+        let offset = usize::from(u16::from_be_bytes([high, low])) % candidate.len();
+        candidate[offset] = value;
     }
     candidate
 }

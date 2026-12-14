@@ -2,7 +2,6 @@
 name = "stogas-sigstore"
 description = "Networkless verification of GitHub and GitLab build attestations"
 readme = "README.md"
-homepage = "https://github.com/StogasAI/stogas"
 documentation = "https://docs.rs/stogas-sigstore"
 keywords = ["sigstore", "in-toto", "slsa", "verification", "wasm"]
 categories = ["authentication", "cryptography", "wasm"]
