@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { copyFileSync, rmSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -21,8 +22,23 @@ function pack(directory) {
 		stdio: 'inherit'
 	});
 	if (result.error) throw result.error;
-	if (result.status !== 0) process.exit(result.status ?? 1);
+	return result.status ?? 1;
 }
 
-for (const directory of ['.', 'packages/sev-snp', 'packages/sigstore'])
-	pack(resolve(repositoryRoot, directory));
+// npm packs only what a package's directory holds, so each WebAssembly package holds a copy of the
+// notices of the crates that it compiles in while npm packs it.
+function packWithNotices(directory) {
+	const copy = resolve(repositoryRoot, directory, 'THIRD-PARTY-NOTICES');
+	copyFileSync(resolve(repositoryRoot, 'THIRD-PARTY-NOTICES'), copy);
+	try {
+		return pack(resolve(repositoryRoot, directory));
+	} finally {
+		rmSync(copy);
+	}
+}
+
+process.exit(
+	pack(repositoryRoot) ||
+		packWithNotices('packages/sev-snp') ||
+		packWithNotices('packages/sigstore')
+);

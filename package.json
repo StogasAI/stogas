@@ -32,7 +32,8 @@
 		"bindings/worker",
 		"pkg/browser",
 		"README.md",
-		"LICENSE"
+		"LICENSE",
+		"THIRD-PARTY-NOTICES"
 	],
 	"exports": {
 		".": {

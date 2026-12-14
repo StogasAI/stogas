@@ -127,13 +127,14 @@ class ArtifactsTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     write_record(tree)
 
-    def test_wheel_record_names_an_added_script_and_every_file_by_digest(self):
+    def test_wheel_record_names_added_scripts_and_licenses_and_every_file_by_digest(self):
         with tempfile.TemporaryDirectory() as temporary:
             tree = Path(temporary)
-            (tree / "sdk.dist-info").mkdir()
+            (tree / "sdk.dist-info/licenses").mkdir(parents=True)
             (tree / "sdk.data/scripts").mkdir(parents=True)
             (tree / "module.py").write_text("pass\n")
             (tree / "sdk.data/scripts/sdk").write_bytes(b"\x7fELF")
+            (tree / "sdk.dist-info/licenses/LICENSE").write_bytes(b"license")
             (tree / "sdk.dist-info/RECORD").write_text(
                 "module.py,sha256=old,1\nsdk.dist-info/RECORD,,\n"
             )
@@ -143,6 +144,8 @@ class ArtifactsTests(unittest.TestCase):
                 (
                     "module.py,sha256=n1bnYdeb_bNDBKASWGywTRa0Ne9hMAkal3AuVZJgovI,5\n"
                     "sdk.data/scripts/sdk,sha256=O9u0_oOXzSuEJDCznM_wGoZjx1GUXvXpoJ4mf7ix01k,4\n"
+                    "sdk.dist-info/licenses/LICENSE,"
+                    "sha256=zB07AjSEZxSwrtpsw0sFe0MFu4PdRH-4j4Fu_rWaTpY,7\n"
                     "sdk.dist-info/RECORD,,\n"
                 ),
             )

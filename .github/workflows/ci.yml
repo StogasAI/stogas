@@ -88,6 +88,10 @@ jobs:
       - name: Check that every package states the workspace version
         if: ${{ !cancelled() }}
         run: python3 -B scripts/package-versions.py check "$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+      # Every package carries the license texts of the crates that it compiles in.
+      - name: Check that the third-party notices match Cargo.lock
+        if: ${{ !cancelled() }}
+        run: python3 -B scripts/third-party-notices.py --check
       # actionlint checks the workflows' syntax and expressions and runs ShellCheck on their
       # scripts. Version 1.7.12 does not know workflow cache modes, concurrency queues or `$/`
       # references to this repository's own workflows and actions yet. zizmor audits the

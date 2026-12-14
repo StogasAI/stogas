@@ -11,7 +11,7 @@ Gem::Specification.new do |s|
   }
   s.required_ruby_version = '>= 3.3'
   s.platform = Gem::Platform.new(ENV.fetch('STOGAS_RUBY_PLATFORM', Gem::Platform.local.to_s))
-  s.files = Dir['lib/**/*', 'README.md', 'LICENSE']
+  s.files = Dir['lib/**/*', 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES']
   s.require_paths = ['lib']
   s.add_runtime_dependency 'fiddle', '>= 1.1', '< 2'
 end

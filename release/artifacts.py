@@ -19,6 +19,9 @@ from pathlib import Path, PurePosixPath
 
 REPOSITORY = "https://github.com/StogasAI/stogas"
 MANIFEST = "release-manifest.json"
+# The license texts that every package carries beside its code: the SDK's own, and those of the
+# crates that the code compiles in, which scripts/third-party-notices.py writes.
+LICENSES = ("LICENSE", "THIRD-PARTY-NOTICES")
 # The build and packaging images run x86-64 compilers and tools, and their base images also come
 # in other architectures, so every build names this one.
 BUILD_PLATFORM = "linux/amd64"
@@ -211,9 +214,13 @@ def zip_archive(destination, root, epoch, prefix=""):
             archive.writestr(entry, path.read_bytes(), compresslevel=9)
 
 
+# What the release build adds to a wheel that Maturin wrote: the CLI and the license texts.
+ADDED_TO_WHEELS = ("*.data/scripts", "*.dist-info/licenses")
+
+
 def write_record(tree):
     """Rewrite an unpacked wheel's RECORD with the SHA-256 and size of every file it holds. The
-    wheel as built names each of them except an added script, and no other path."""
+    wheel as built names each of them except an added script or license file, and no other path."""
     tree = Path(tree)
     records = list(tree.glob("*.dist-info/RECORD"))
     if len(records) != 1:
@@ -222,9 +229,11 @@ def write_record(tree):
     with record.open(newline="") as stream:
         listed = [row[0] for row in csv.reader(stream)]
     names = [path.relative_to(tree).as_posix() for path in regular_files(tree)]
-    added = {name for name in names if PurePosixPath(name).parent.match("*.data/scripts")} - set(
-        listed
-    )
+    added = {
+        name
+        for name in names
+        if any(PurePosixPath(name).parent.match(added) for added in ADDED_TO_WHEELS)
+    } - set(listed)
     if len(listed) != len(set(listed)) or set(listed) | added != set(names):
         raise ValueError("Wheel RECORD does not match its file inventory")
     rows = []

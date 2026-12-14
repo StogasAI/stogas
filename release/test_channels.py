@@ -21,7 +21,7 @@ from unittest import mock
 
 import channels
 import publish
-from artifacts import tar_gz
+from artifacts import LICENSES, tar_gz
 
 VERSION = "0.1.0-alpha.1"
 PLATFORMS = (
@@ -371,7 +371,9 @@ def image_list(built, lock=LOCK, metadata=METADATA, archives=ARCHIVES):
 def built_image(version=VERSION, clis=(AMD64_CLI, ARM64_CLI)):
     layers = {}
     for (architecture, _), cli in zip(channels.ARCHITECTURES, clis):
-        tar = channels.layer(cli, b"license", manifest()["source"]["epoch"])
+        tar = channels.layer(
+            cli, {text: text.encode() for text in LICENSES}, manifest()["source"]["epoch"]
+        )
         layers[architecture] = (tar, channels.compress(tar))
     return channels.image(version, manifest()["source"], layers)
 
@@ -386,7 +388,8 @@ def write_release_image(packages, version, clis=(AMD64_CLI, ARM64_CLI)):
             root.mkdir()
             (root / "stogas").write_bytes(cli)
             (root / "stogas").chmod(0o755)
-            (root / "LICENSE").write_bytes(b"license")
+            for text in LICENSES:
+                (root / text).write_bytes(text.encode())
             tar_gz(Path(packages) / f"{name}.tar.gz", root, epoch, name)
     (Path(packages) / channels.container_archive(version)).write_bytes(
         channels.oci_archive(version, built_image(version, clis), epoch)
@@ -439,9 +442,11 @@ class ImageTests(unittest.TestCase):
             with tarfile.open(fileobj=io.BytesIO(tar)) as archive:
                 entries = {entry.name: entry for entry in archive}
                 self.assertEqual(archive.extractfile("usr/local/bin/stogas").read(), binary)
-                self.assertEqual(
-                    archive.extractfile("usr/local/share/doc/stogas/LICENSE").read(), b"license"
-                )
+                for name in LICENSES:
+                    self.assertEqual(
+                        archive.extractfile(f"usr/local/share/doc/stogas/{name}").read(),
+                        name.encode(),
+                    )
             self.assertEqual(entries["usr/local/bin/stogas"].mode, 0o755)
             self.assertEqual(entries["tmp"].mode, 0o1777)
             self.assertTrue(
@@ -582,7 +587,7 @@ class DependencyListTests(unittest.TestCase):
                 {
                     "bom-ref": rust,
                     "cpe": "cpe:2.3:a:rust-lang:rust:1.97.1:*:*:*:*:*:*:*",
-                    "licenses": license("MIT OR Apache-2.0"),
+                    "licenses": license("(MIT OR Apache-2.0) AND Unicode-3.0"),
                     "manufacturer": {"name": "Rust project"},
                     "name": "rust",
                     "purl": rust,

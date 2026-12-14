@@ -22,9 +22,28 @@ android {
     publishing { singleVariant("release") { withSourcesJar(); withJavadocJar() } }
 }
 
+// The license texts, which the repository keeps at its root, as Java resources in a directory of
+// their own, so an app that merges several libraries' files keeps each library's.
+abstract class Licenses : DefaultTask() {
+    @get:InputFiles abstract val texts: ConfigurableFileCollection
+    @get:OutputDirectory abstract val output: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val directory = output.get().dir("META-INF/stogas").asFile
+        directory.deleteRecursively()
+        texts.forEach { it.copyTo(directory.resolve(it.name)) }
+    }
+}
+
+val licenses = tasks.register<Licenses>("licenses") {
+    texts.from("../../LICENSE", "../../THIRD-PARTY-NOTICES")
+}
+
 androidComponents {
     onVariants { variant ->
         variant.sources.java?.addStaticSourceDirectory("../java/src/main/java")
+        variant.sources.resources?.addGeneratedSourceDirectory(licenses, Licenses::output)
     }
 }
 

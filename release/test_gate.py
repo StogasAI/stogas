@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 
 import channels
-from artifacts import function_names, tar_gz, without_names, write_json
+from artifacts import LICENSES, function_names, tar_gz, without_names, write_json
 from gate import (
     CASES,
     CRATES,
@@ -109,7 +109,7 @@ class WasmDebugTests(unittest.TestCase):
         check_wasm_debug(directory, "1.2.3")
 
     def debug(self, *named):
-        files = {"LICENSE": b"license"}
+        files = {name: name.encode() for name in LICENSES}
         for (_, path), module in zip(NPM_MODULES, named, strict=True):
             name = Path(path).name
             files |= {name: module, f"{name}.symbols": function_names(module)}

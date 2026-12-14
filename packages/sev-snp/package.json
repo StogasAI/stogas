@@ -29,7 +29,8 @@
 		"bindings",
 		"LICENSE",
 		"pkg",
-		"README.md"
+		"README.md",
+		"THIRD-PARTY-NOTICES"
 	],
 	"exports": {
 		".": {

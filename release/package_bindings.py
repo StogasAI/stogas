@@ -11,6 +11,7 @@ from pathlib import Path
 import channels
 from artifacts import (
     BUILD_PLATFORM,
+    LICENSES,
     MANIFEST,
     MAVEN_ARGS,
     digest,
@@ -96,11 +97,13 @@ def assemble(build_directory, output):
         work = Path(temporary)
         shutil.copytree(source / "bindings", work / "bindings")
         shutil.copytree(source / "include", work / "include")
-        shutil.copyfile(source / "LICENSE", work / "LICENSE")
+        for name in LICENSES:
+            shutil.copyfile(source / name, work / name)
         shutil.copyfile(source / "package.json", work / "package.json")
         shutil.copytree(source / "release", work / "release")
         shutil.copytree(source / "go", work / "go")
-        shutil.copyfile(source / "LICENSE", work / "go/LICENSE")
+        for name in LICENSES:
+            shutil.copyfile(source / name, work / "go" / name)
         spec = importlib.util.spec_from_file_location(
             "stage_native", source / "scripts/stage-native-bindings.py"
         )
@@ -157,7 +160,8 @@ def assemble(build_directory, output):
                 destination.mkdir(parents=True)
                 shutil.copyfile(archive, destination / archive.name)
             if "ruby" in target:
-                shutil.copyfile(source / "LICENSE", work / "bindings/ruby/LICENSE")
+                for name in LICENSES:
+                    shutil.copyfile(source / name, work / "bindings/ruby" / name)
                 gem = f"stogas-{version.replace('-', '.')}-{target['ruby']}.gem"
                 container(
                     RUBY,
@@ -301,7 +305,8 @@ def assemble(build_directory, output):
                 and not (swift / "CStogas.xcframework").is_dir()
             ):
                 raise ValueError("Apple Swift packaging requires build --platform apple")
-            shutil.copyfile(source / "LICENSE", swift / "LICENSE")
+            for name in LICENSES:
+                shutil.copyfile(source / name, swift / name)
             pack_archive(
                 work, swift, claim(output, f"stogas-swift-v{version}.tar.gz"), epoch, "Stogas"
             )

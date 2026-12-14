@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 
 import channels
 from artifacts import (
+    LICENSES,
     canonical,
     function_names,
     release_source,
@@ -229,7 +230,7 @@ def check_wasm_debug(directory, version):
     modules = [(package, path, PurePosixPath(path).name) for package, path in NPM_MODULES]
     expected = sorted(
         [
-            f"{prefix}/LICENSE",
+            *(f"{prefix}/{name}" for name in LICENSES),
             *(f"{prefix}/{name}{suffix}" for *_, name in modules for suffix in ("", ".symbols")),
         ]
     )

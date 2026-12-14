@@ -13,7 +13,12 @@
     <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.14.2</version><scope>test</scope></dependency>
   </dependencies>
   <!-- .mvn/maven.config makes Maven refuse every file, plugins included, whose SHA-256 .mvn/checksums does not list. After a dependency or a plugin changes, delete .mvn/checksums and record it again: mvn -f bindings/java/pom.xml install -Daether.artifactResolver.postProcessor.trustedChecksums.record=true -->
-  <build><plugins>
+  <!-- The license texts, which the repository keeps at its root, in a directory of their own, so an
+       application that merges several libraries' files keeps each library's. -->
+  <build><resources>
+    <resource><directory>src/main/resources</directory></resource>
+    <resource><directory>../..</directory><targetPath>META-INF/stogas</targetPath><includes><include>LICENSE</include><include>THIRD-PARTY-NOTICES</include></includes></resource>
+  </resources><plugins>
     <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-resources-plugin</artifactId><version>3.5.0</version></plugin>
     <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.16.0</version></plugin>
     <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.7.0</version></plugin>

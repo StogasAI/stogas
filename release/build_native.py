@@ -12,7 +12,16 @@ import tomllib
 from pathlib import Path
 
 from apple_metadata import normalize_dsym, normalize_wheel
-from artifacts import crate_list_root, digest, tar_gz, unpack, write_json, write_record, zip_archive
+from artifacts import (
+    LICENSES,
+    crate_list_root,
+    digest,
+    tar_gz,
+    unpack,
+    write_json,
+    write_record,
+    zip_archive,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = json.loads((ROOT / "release/targets.json").read_text())["targets"]
@@ -239,7 +248,8 @@ def build(platform, output, epoch, tools):
             require_crate_list(objcopy, cli / executable, "stogas-cli", apple, env)
         for directory in (runtime, symbols, cli):
             if directory.is_dir():
-                shutil.copyfile(ROOT / "LICENSE", directory / "LICENSE")
+                for name in LICENSES:
+                    shutil.copyfile(ROOT / name, directory / name)
         shutil.copyfile(ROOT / "include/stogas.h", runtime / "stogas.h")
         name = f"stogas-v{version}-{platform}"
         pack, extension = (zip_archive, "zip") if windows else (tar_gz, "tar.gz")
@@ -300,8 +310,9 @@ def build(platform, output, epoch, tools):
                     require_crate_list(objcopy, extensions[0], "stogas-python", apple, env)
                     if apple:
                         normalize_wheel(tree, ROOT)
+                    (dist_info,) = tree.glob("*.dist-info")
+                    add_licenses(dist_info)
                     if cli.is_dir():
-                        (dist_info,) = tree.glob("*.dist-info")
                         scripts = tree / dist_info.name.replace(".dist-info", ".data") / "scripts"
                         scripts.mkdir(parents=True)
                         shutil.copyfile(cli / executable, scripts / executable)
@@ -325,6 +336,18 @@ def build(platform, output, epoch, tools):
             ],
         },
     )
+
+
+def add_licenses(dist_info):
+    """Put the license texts in a wheel as PEP 639 describes. Maturin takes them only from the
+    directory of pyproject.toml, which is bindings/python."""
+    (dist_info / "licenses").mkdir()
+    for name in LICENSES:
+        shutil.copyfile(ROOT / name, dist_info / "licenses" / name)
+    metadata = dist_info / "METADATA"
+    headers, separator, body = metadata.read_text(encoding="utf-8").partition("\n\n")
+    headers += "".join(f"\nLicense-File: {name}" for name in LICENSES)
+    metadata.write_text(headers + separator + body, encoding="utf-8")
 
 
 def require_crate_list(objcopy, binary, package, apple, env):

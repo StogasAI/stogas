@@ -21,7 +21,7 @@ import zlib
 from pathlib import Path
 from urllib.parse import quote
 
-from artifacts import REPOSITORY, digest
+from artifacts import LICENSES, REPOSITORY, digest
 
 HOMEPAGE = "https://stogas.ai"
 # Homebrew's limit is 80 characters, with no leading article and no final period.
@@ -209,8 +209,11 @@ def pkgbuild(manifest, pkgrel=1):
         + "\n"
         "package() {\n"
         '\tinstall -Dm755 stogas-cli-v*/stogas "$pkgdir/usr/bin/stogas"\n'
-        '\tinstall -Dm644 stogas-cli-v*/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"\n'
-        "}\n"
+        + "".join(
+            f'\tinstall -Dm644 stogas-cli-v*/{name} "$pkgdir/usr/share/licenses/$pkgname/{name}"\n'
+            for name in LICENSES
+        )
+        + "}\n"
     )
 
 
@@ -267,10 +270,10 @@ def cli_files(packages, version, architecture):
                 raise ValueError(f"{name}/{member} is not a file")
             return archive.extractfile(entry).read()
 
-        return read("stogas"), read("LICENSE")
+        return read("stogas"), {name: read(name) for name in LICENSES}
 
 
-def layer(cli, license_text, epoch):
+def layer(cli, licenses, epoch):
     """The image's one layer, uncompressed and written the same way every time: the CLI in
     /usr/local/bin, its license, and a /tmp that every user can write."""
     data = io.BytesIO()
@@ -299,7 +302,8 @@ def layer(cli, license_text, epoch):
         ):
             add(directory, 0o755)
         add("usr/local/bin/stogas", 0o755, cli)
-        add("usr/local/share/doc/stogas/LICENSE", 0o644, license_text)
+        for name, text in licenses.items():
+            add(f"usr/local/share/doc/stogas/{name}", 0o644, text)
     return data.getvalue()
 
 
@@ -617,7 +621,13 @@ def sbom(built, lock, metadata, archives):
         components[standard] = {
             "bom-ref": standard,
             "cpe": f"cpe:2.3:a:rust-lang:rust:{compiler}:*:*:*:*:*:*:*",
-            "licenses": [{"acknowledgement": "declared", "expression": "MIT OR Apache-2.0"}],
+            # Its Unicode tables are under the Unicode License, the rest under either license.
+            "licenses": [
+                {
+                    "acknowledgement": "declared",
+                    "expression": "(MIT OR Apache-2.0) AND Unicode-3.0",
+                }
+            ],
             "manufacturer": {"name": "Rust project"},
             "name": "rust",
             "purl": standard,

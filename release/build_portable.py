@@ -10,6 +10,7 @@ import tomllib
 from pathlib import Path
 
 from artifacts import (
+    LICENSES,
     crate_list_root,
     digest,
     function_names,
@@ -105,7 +106,8 @@ def build(output, epoch):
         (debug / module.name).write_bytes(named)
         (debug / f"{module.name}.symbols").write_bytes(function_names(named))
         module.write_bytes(without_names(named))
-    shutil.copyfile(work / "LICENSE", debug / "LICENSE")
+    for name in LICENSES:
+        shutil.copyfile(work / name, debug / name)
     tar_gz(
         output / f"stogas-v{version}-wasm32-debug.tar.gz",
         debug,
