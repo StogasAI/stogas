@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 from apple_metadata import normalize_dsym, normalize_wheel
@@ -15,6 +16,7 @@ from artifacts import crate_list_root, digest, tar_gz, unpack, write_json, write
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = json.loads((ROOT / "release/targets.json").read_text())["targets"]
+RUST = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
 
 
 def run(arguments, env):
@@ -34,8 +36,6 @@ def build(platform, output, epoch, tools):
             != "Xcode 26.3\nBuild version 17C529"
         ):
             raise ValueError("Apple release builds require Xcode 26.3 (17C529)")
-    if subprocess.check_output(["rustc", "--version"], text=True).split()[1] != "1.97.1":
-        raise ValueError("Release builds require Rust 1.97.1")
     version = json.loads((ROOT / "package.json").read_text())["version"]
     triple = target["triple"]
     zig_triple = triple + (".2.17" if target.get("libc") == "glibc" else "")
@@ -77,12 +77,16 @@ def build(platform, output, epoch, tools):
             "RUSTUP_HOME": os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup"))
             if apple
             else "/usr/local/rustup",
-            "RUSTUP_TOOLCHAIN": "1.97.1",
+            "RUSTUP_TOOLCHAIN": RUST,
             "RUSTFLAGS": flags,
             "TZ": "UTC",
             "LC_ALL": "C.UTF-8",
         }
     )
+    # Every rustc and Cargo command runs with this environment: without RUSTUP_TOOLCHAIN, rustup
+    # follows rust-toolchain.toml and downloads the development components that it lists.
+    if subprocess.check_output(["rustc", "--version"], text=True, env=env).split()[1] != RUST:
+        raise ValueError(f"Release builds require Rust {RUST}")
     # cargo-auditable lists each executable's and shared library's crates in it, which Trivy,
     # Grype, Syft and `cargo audit bin` read. Maturin and the cross-compilers run Cargo
     # themselves, so this `cargo` sends every Cargo command through it.
@@ -121,8 +125,14 @@ def build(platform, output, epoch, tools):
         env["SDKROOT"] = subprocess.check_output(
             ["xcrun", "--sdk", sdk, "--show-sdk-path"], text=True
         ).strip()
-    sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
-    host = subprocess.check_output(["rustc", "-vV"], text=True).split("host: ")[1].splitlines()[0]
+    sysroot = Path(
+        subprocess.check_output(["rustc", "--print", "sysroot"], text=True, env=env).strip()
+    )
+    host = (
+        subprocess.check_output(["rustc", "-vV"], text=True, env=env)
+        .split("host: ")[1]
+        .splitlines()[0]
+    )
     objcopy = sysroot / "lib/rustlib" / host / "bin/llvm-objcopy"
     if not objcopy.is_file():
         raise ValueError("The release compiler requires llvm-tools-preview")

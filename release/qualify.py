@@ -26,7 +26,7 @@ GO = (
 PYTHON = "quay.io/pypa/manylinux2014_x86_64@sha256:ffd6d1f11237599748657996b750db6b3a5b724fea5a81cd9ea65add4f45b6c9"
 SWIFT = "swift@sha256:9bea530093ffff8cf6c259991715ee843fe4d0f932e612f7f4b79cca6e00db87"
 GO_MUSL = "golang:1.26.5-alpine3.23@sha256:622e56dbc11a8cfe87cafa2331e9a201877271cbff918af53d3be315f3da88cc"
-MAVEN_MUSL = "maven:3.9.11-amazoncorretto-17-alpine@sha256:2d81965c6bfd4e6789a7b278a2a388d84af2925bacb37a20f2eaf59b22af1619"
+MAVEN_MUSL = "maven:3.10.2-amazoncorretto-17-alpine@sha256:69dee5fa25c6d21967fd2d813523a57d43bd3eda2ad4b58b8b3271296c7a7636"
 DOTNET_MUSL = "mcr.microsoft.com/dotnet/sdk:10.0-alpine3.23@sha256:3f9c03432d664163a90d20e3ed0a3784d0aa82c1b9cbd1a7dd4609fede95669e"
 RUBY_MUSL = (
     "ruby:3.4.9-alpine3.23@sha256:5262d250d0f79ce3494377cef4218d983588ef61f857d7387308462a3ec57708"

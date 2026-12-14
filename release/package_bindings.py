@@ -20,10 +20,12 @@ from artifacts import (
     write_json,
 )
 
-MAVEN = "maven:3.9.11-eclipse-temurin-17@sha256:e4a7ace3dc0d645ed97f8d9ad0b0d3f0b14fa8d150138f27f116d7105a639b82"
-DOTNET = "mcr.microsoft.com/dotnet/sdk:10.0@sha256:35d40304542c8689331f8cab17c65926cdf48fe711e289321d71924b230a7d29"
+MAVEN = "maven:3.10.2-eclipse-temurin-17@sha256:57ea536092d3bfaa7c1889c544e2428f39b7b115cddecfe4fe2b401bded0fd58"
+DOTNET = "mcr.microsoft.com/dotnet/sdk:10.0@sha256:90e7fd8e883c907d946b623372587fbca8c4f89e10823881f38409610c907fde"
 RUBY = "ruby:3.4.9-bookworm@sha256:83c7e4fb558ab6c73fbc89bbdd577dbe882fd8c9b9fdf562ccd009785153d8e1"
-PACKER = "ghcr.io/rust-cross/cargo-xwin:0.23.1@sha256:9856b895265d4966f212228ba64802cf89337e2a2a537aa2533c1b8784cbc81b"
+PACKER = (
+    "rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2"
+)
 
 
 def container(image, source, arguments, epoch, environment=()):

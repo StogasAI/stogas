@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 from artifacts import (
@@ -39,7 +40,9 @@ def build(output, epoch):
             "SOURCE_DATE_EPOCH": str(epoch),
             "CARGO_HOME": "/usr/local/cargo",
             "RUSTUP_HOME": "/usr/local/rustup",
-            "RUSTUP_TOOLCHAIN": "1.97.1",
+            "RUSTUP_TOOLCHAIN": tomllib.loads((ROOT / "rust-toolchain.toml").read_text())[
+                "toolchain"
+            ]["channel"],
             "RUSTFLAGS": "--remap-path-prefix=/build/portable=/stogas",
             "TZ": "UTC",
             "LC_ALL": "C.UTF-8",

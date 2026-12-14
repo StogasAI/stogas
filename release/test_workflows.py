@@ -41,6 +41,23 @@ class ReleaseWorkflowTests(unittest.TestCase):
         digest = re.search(r"sha256:([0-9a-f]{64}) \S+/cargo-auditable-", image)[1]
         self.assertIn(f'echo "{digest}  $RUNNER_TEMP/cargo-auditable.crate"', workflow)
 
+    def test_every_release_image_has_the_repository_rust(self):
+        # build_native.py refuses another Rust only once a tagged release builds.
+        root = WORKFLOWS.parents[1]
+        channel = re.search(
+            r'^channel = "(.+)"$', (root / "rust-toolchain.toml").read_text(), re.M
+        )[1]
+        recipes = [
+            path
+            for pattern in ("release/*Dockerfile", "release/*.py")
+            for path in root.glob(pattern)
+            if not path.name.startswith("test_")
+        ]
+        pins = {
+            pin for path in recipes for pin in re.findall(r"\brust:([0-9.]+)-", path.read_text())
+        }
+        self.assertEqual(pins, {channel})
+
     def test_a_version_is_attested_once_at_its_tagged_commit(self):
         job = jobs("release.yml")["release"]
         self.assertLess(

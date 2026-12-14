@@ -178,16 +178,16 @@ jobs:
               platform: windows-amd64,
               desktop: true,
               runner: windows-2025,
-              mingw: llvm-mingw-20261006-ucrt-x86_64,
-              mingw-sha256: 317492c456aa27ee607a5919f1d2d38dcdc1112516a24d0bf4b00d078f52d17a
+              mingw: llvm-mingw-20261202-ucrt-x86_64,
+              mingw-sha256: 89853ceeae5863c9e69b13576d0da910b586aff5b250a3a4c2951cd71b497158
             }
           - {
               name: windows-arm64,
               platform: windows-arm64,
               desktop: true,
               runner: windows-11-arm,
-              mingw: llvm-mingw-20261006-ucrt-aarch64,
-              mingw-sha256: 9a835d5179c9f3a5a783c11a7f14062a249b4765dd11add64a66786864e82ab2
+              mingw: llvm-mingw-20261202-ucrt-aarch64,
+              mingw-sha256: cd0f47fbc4ce22b9b584fc57e0b9a0107fca4230c462c26302415834fa880d0a
             }
           - { name: darwin-amd64, platform: darwin-amd64, desktop: true, runner: macos-15-intel }
           - { name: darwin-arm64, platform: darwin-arm64, desktop: true, runner: macos-15 }
