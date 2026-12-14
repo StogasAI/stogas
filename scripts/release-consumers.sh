@@ -13,7 +13,7 @@ work=$(mktemp -d "$target/release-consumers.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 run() {
   if [ "${VALGRIND:-}" = 1 ]; then
-    valgrind --quiet --error-exitcode=99 --leak-check=full --show-leak-kinds=definite --errors-for-leak-kinds=definite "$@"
+    scripts/valgrind.sh "$@"
   else
     "$@"
   fi

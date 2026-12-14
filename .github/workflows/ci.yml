@@ -451,7 +451,7 @@ jobs:
       - if: matrix.platform == 'linux-amd64'
         name: 'C interface: tests under Valgrind'
         env:
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: valgrind --quiet --error-exitcode=99 --leak-check=full --show-leak-kinds=definite --errors-for-leak-kinds=definite
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/scripts/valgrind.sh
         run: cargo test --locked --package stogas-ffi --features staging,gateway
       # A release runs these on every platform's packages; one platform here catches a change
       # that would break them before a release does.
