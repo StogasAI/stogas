@@ -23,12 +23,17 @@ pub struct ReleaseEvidence<T> {
     pub gitlab_provenance: Option<Value>,
 }
 
-/// One group of the signed hardware policy: chips that share a processor and firmware
-/// requirements. Masks are `0x` and 16 lowercase hexadecimal digits.
+/// One group of the signed hardware policy: chips that share a location, a processor and
+/// firmware requirements. Masks are `0x` and 16 lowercase hexadecimal digits.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AmdSevSnpPolicy {
     pub chip_ids: Vec<String>,
+    /// The company that runs the machines, as the operator states it.
+    pub provider: String,
+    /// The ISO 3166 code of the country, such as `FR`, or subdivision, such as `US-VA`, where
+    /// the machines stand, as the operator states it.
+    pub region: String,
     pub cpuid_family: u8,
     pub cpuid_model: u8,
     pub cpuid_stepping: u8,

@@ -187,7 +187,8 @@ pub fn amd_vcek_path(
 }
 
 /// Check the signed hardware policy and turn its groups into platform rules. Every group lists
-/// its chips and names their processor and minimum TCB, and groups are unique and sorted.
+/// its chips, says where they stand and names their processor and minimum TCB, and groups are
+/// unique and sorted. A chip in several groups, during a firmware change, stands in one place.
 fn validate_hardware_policies(policies: &[AmdSevSnpPolicy]) -> Result<Vec<PlatformRule>, Error> {
     if policies.is_empty() || policies.len() > MAX_NODES {
         return Err(Error::InvalidEvidence(
@@ -195,6 +196,7 @@ fn validate_hardware_policies(policies: &[AmdSevSnpPolicy]) -> Result<Vec<Platfo
         ));
     }
     let mut previous_group: Option<String> = None;
+    let mut locations = std::collections::HashMap::new();
     let mut rules = Vec::with_capacity(policies.len());
     for policy in policies {
         if policy.chip_ids.is_empty() || policy.chip_ids.len() > MAX_NODES {
@@ -208,6 +210,19 @@ fn validate_hardware_policies(policies: &[AmdSevSnpPolicy]) -> Result<Vec<Platfo
             return Err(Error::InvalidEvidence(
                 "hardware policy has an invalid, unsorted, or duplicate chip id".into(),
             ));
+        }
+        if !is_hosting_provider(&policy.provider) || !is_hosting_region(&policy.region) {
+            return Err(Error::InvalidEvidence(
+                "hardware policy has an invalid provider or region".into(),
+            ));
+        }
+        for chip_id in &policy.chip_ids {
+            let location = (policy.provider.as_str(), policy.region.as_str());
+            if *locations.entry(chip_id.as_str()).or_insert(location) != location {
+                return Err(Error::InvalidEvidence(
+                    "hardware policy places a chip in two locations".into(),
+                ));
+            }
         }
         let group = canonical_json(
             &serde_json::to_value(policy)
@@ -510,6 +525,28 @@ fn is_lower_hex(value: &str, bytes: usize) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Up to 64 bytes of printable ASCII words separated by single spaces.
+fn is_hosting_provider(value: &str) -> bool {
+    value.len() <= 64
+        && value
+            .split(' ')
+            .all(|word| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_graphic()))
+}
+
+/// An ISO 3166 code: a country's two capital letters, optionally followed by a hyphen and one to
+/// three capital letters or digits that name a subdivision.
+fn is_hosting_region(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 2
+        && bytes[..2].iter().all(u8::is_ascii_uppercase)
+        && (bytes.len() == 2
+            || ((4..=6).contains(&bytes.len())
+                && bytes[2] == b'-'
+                && bytes[3..]
+                    .iter()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())))
 }
 
 fn is_prefixed_lower_hex(value: &str, bytes: usize) -> bool {
@@ -1041,6 +1078,54 @@ mod tests {
         invalid = policies.clone();
         invalid[1].cpuid_family = 0;
         assert!(validate_hardware_policies(&invalid).is_err());
+        // Every group of a chip names the same provider and region.
+        invalid = policies.clone();
+        invalid[1].region = "US-OR".into();
+        assert!(validate_hardware_policies(&invalid).is_err());
+        invalid[0].region = "US-OR".into();
+        validate_hardware_policies(&invalid).unwrap();
+        invalid = policies.clone();
+        invalid[1].provider = "Hetzner".into();
+        assert!(validate_hardware_policies(&invalid).is_err());
+        let long = "x".repeat(65);
+        let invalid_providers = [
+            "",
+            " OVHcloud",
+            "OVHcloud ",
+            "OVH  cloud",
+            "OVH\tcloud",
+            "OVHcloud\u{e9}",
+            &long,
+        ];
+        for provider in invalid_providers {
+            invalid = policies.clone();
+            invalid[0].provider = provider.into();
+            assert!(
+                validate_hardware_policies(&invalid).is_err(),
+                "{provider:?}"
+            );
+        }
+        for provider in ["OVH US LLC", "x".repeat(64).as_str()] {
+            let mut moved = policies.clone();
+            for policy in &mut moved {
+                policy.provider = provider.into();
+            }
+            validate_hardware_policies(&moved).unwrap();
+        }
+        for region in [
+            "U", "us-VA", "USA-VA", "US-VAXX", "US_VA", "U1-VA", "US-", "USA",
+        ] {
+            invalid = policies.clone();
+            invalid[0].region = region.into();
+            assert!(validate_hardware_policies(&invalid).is_err(), "{region:?}");
+        }
+        for region in ["FR", "FR-75C", "GB-ENG", "DE-BY"] {
+            let mut moved = policies.clone();
+            for policy in &mut moved {
+                policy.region = region.into();
+            }
+            validate_hardware_policies(&moved).unwrap();
+        }
         // A Milan minimum has no FMC SPL, which only Turin's TCB carries.
         invalid = policies;
         invalid[1].minimum_tcb.fmc = Some(0);
