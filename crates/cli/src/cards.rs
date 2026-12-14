@@ -3,7 +3,7 @@
 
 use crate::{
     account::{default_organization, read_line, signed_in},
-    dashboard::{Dashboard, printable},
+    dashboard::{ApiError, Dashboard, printable},
     topup::{self, Expected},
 };
 use anyhow::{Context as _, Result, bail};
@@ -281,9 +281,26 @@ pub async fn pay(dashboard: &Dashboard, base: &str, card: &str, amount: &str) ->
         bail!("nothing was paid");
     }
     let path = format!("{base}/cards/{}/pay", card.id);
-    let body = json!({ "creditUsd": amount, "totalUsd": price.total });
-    let paid: Paid =
-        topup::with_location(dashboard, base, async || dashboard.post(&path, &body).await).await?;
+    let body = json!({
+        "creditUsd": amount,
+        "totalUsd": price.total,
+        "idempotencyKey": payment_key()?,
+    });
+    let paid: Paid = topup::with_location(dashboard, base, async || {
+        // The key names this payment, so a request that got no answer goes out again and the
+        // card is still charged once. An answer from the dashboard is final, whatever it says.
+        let mut left = SEND_AGAIN;
+        loop {
+            match dashboard.post(&path, &body).await {
+                Err(error) if left > 0 && error.downcast_ref::<ApiError>().is_none() => {
+                    left -= 1;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                answer => break answer,
+            }
+        }
+    })
+    .await?;
     if let Some(url) = &paid.redirect_url {
         if !bank_page(url) {
             bail!("the dashboard returned an unexpected confirmation page");
@@ -292,6 +309,26 @@ pub async fn pay(dashboard: &Dashboard, base: &str, card: &str, amount: &str) ->
         topup::print_link(url)?;
     }
     Ok(Expected::card(paid.id, SystemTime::now() + BANK_PAGE))
+}
+
+/// How often a payment whose request got no answer is sent again.
+const SEND_AGAIN: u8 = 2;
+
+/// A random UUID (version 4), which names one payment with a saved card.
+fn payment_key() -> Result<String> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).context("cannot make a key for the payment")?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = hex::encode(bytes);
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
 }
 
 /// The link goes into a terminal escape sequence, so it must be Stripe's and plain text.

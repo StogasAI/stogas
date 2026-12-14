@@ -286,19 +286,43 @@ fn version_notice(reply: &Reply) -> Result<Option<String>> {
         && api_error(reply.status, &reply.body).code.as_deref() == Some("INVALID_API_VERSION")
     {
         bail!(
-            "the dashboard no longer accepts API version {API_VERSION}, which this CLI sends; install a newer CLI: {INSTALL}"
+            "API version {API_VERSION}, which this CLI uses, has ended; install a newer CLI: {INSTALL}"
         );
     }
     Ok(reply
         .headers
         .get("sunset")
         .and_then(|value| httpdate::parse_http_date(value.to_str().ok()?).ok())
+        .and_then(day)
         .map(|end| {
             format!(
-                "The dashboard ends API version {API_VERSION}, which this CLI sends, on {}. Install a newer CLI: {INSTALL}",
-                httpdate::fmt_http_date(end)
+                "API version {API_VERSION}, which this CLI uses, ends on {end}. Install a newer CLI: {INSTALL}"
             )
         }))
+}
+
+/// A time's day in UTC, such as December 1, 2028.
+fn day(time: std::time::SystemTime) -> Option<String> {
+    // The standard form of an HTTP date: Fri, 01 Dec 2028 00:00:00 GMT.
+    let date = httpdate::fmt_http_date(time);
+    let mut parts = date.split(' ').skip(1);
+    let (day, month, year) = (parts.next()?, parts.next()?, parts.next()?);
+    let month = match month {
+        "Jan" => "January",
+        "Feb" => "February",
+        "Mar" => "March",
+        "Apr" => "April",
+        "May" => "May",
+        "Jun" => "June",
+        "Jul" => "July",
+        "Aug" => "August",
+        "Sep" => "September",
+        "Oct" => "October",
+        "Nov" => "November",
+        "Dec" => "December",
+        _ => return None,
+    };
+    Some(format!("{month} {}, {year}", day.trim_start_matches('0')))
 }
 
 pub fn api_error(status: StatusCode, body: &[u8]) -> ApiError {
@@ -441,7 +465,7 @@ mod tests {
             .unwrap()
             .unwrap(),
             format!(
-                "The dashboard ends API version {API_VERSION}, which this CLI sends, on Fri, 01 Dec 2028 00:00:00 GMT. Install a newer CLI: https://stogas.ai/docs/cli#install"
+                "API version {API_VERSION}, which this CLI uses, ends on December 1, 2028. Install a newer CLI: https://stogas.ai/docs/cli#install"
             )
         );
         // A value that is no date names nothing, so no server text reaches the terminal.
@@ -459,7 +483,7 @@ mod tests {
         assert_eq!(
             retired.to_string(),
             format!(
-                "the dashboard no longer accepts API version {API_VERSION}, which this CLI sends; install a newer CLI: https://stogas.ai/docs/cli#install"
+                "API version {API_VERSION}, which this CLI uses, has ended; install a newer CLI: https://stogas.ai/docs/cli#install"
             )
         );
         // Another refusal stays the caller's to read.
