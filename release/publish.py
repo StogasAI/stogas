@@ -941,7 +941,7 @@ def container(packages, version, image=channels.IMAGE):
             (channels.PROVENANCE, None),
             (
                 channels.CYCLONEDX,
-                json.loads(channels.sbom(built, (SOURCE / "Cargo.lock").read_text())),
+                json.loads(channels.dependency_list(built, packages, SOURCE)),
             ),
         )
     ]

@@ -8,7 +8,7 @@ RUN ln -s /usr/local/zig-x86_64-linux-0.16.0/zig /usr/local/bin/zig
 RUN rustup set auto-self-update disable && rustup toolchain install 1.97.1 --profile minimal --component llvm-tools-preview && rustup default 1.97.1
 # Each Cargo tool is its crate archive by digest, built with the dependencies of the archive's
 # own lock file, which names their digests.
-ADD --checksum=sha256:ccdd489bc94d1338cd04389a842e00661300331ec915fb376b4810ef7d480b5d https://static.crates.io/crates/cargo-auditable/cargo-auditable-0.7.7.crate /tmp/cargo-auditable.crate
+ADD --checksum=sha256:fb53604bb3adb21bf08e2ba8277a9b6aa33e3d67345adf53f9889a71b3978cf2 https://static.crates.io/crates/cargo-auditable/cargo-auditable-0.7.8.crate /tmp/cargo-auditable.crate
 RUN mkdir /tmp/cargo-auditable && tar -xzf /tmp/cargo-auditable.crate --strip-components=1 -C /tmp/cargo-auditable && \
     cargo install --locked --path /tmp/cargo-auditable && rm -rf /tmp/cargo-auditable /tmp/cargo-auditable.crate
 RUN curl --fail --location --silent --show-error --retry 5 --retry-all-errors \

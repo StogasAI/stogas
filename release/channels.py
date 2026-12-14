@@ -12,6 +12,7 @@ import io
 import json
 import re
 import struct
+import subprocess
 import tarfile
 import time
 import tomllib
@@ -20,7 +21,7 @@ import zlib
 from pathlib import Path
 from urllib.parse import quote
 
-from artifacts import REPOSITORY
+from artifacts import REPOSITORY, digest
 
 HOMEPAGE = "https://stogas.ai"
 # Homebrew's limit is 80 characters, with no leading article and no final period.
@@ -44,6 +45,7 @@ PROVENANCE = "https://slsa.dev/provenance/v1"
 CYCLONEDX = "https://cyclonedx.org/bom"
 # The company's full name: the dependency list's author and the image's producer.
 PRODUCER = "Stogas LLC"
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 # The image's platforms, in its index's order: each runs that architecture's static musl CLI.
 ARCHITECTURES = (("amd64", None), ("arm64", "v8"))
 IMAGE_TARGETS = frozenset(f"linux-musl-{architecture}" for architecture, _ in ARCHITECTURES)
@@ -556,10 +558,17 @@ def _elf_section(binary, name):
 
 def _crate(package):
     """A crate's package URL, which is also its reference in the dependency list. Git and other
-    registries would need another form, and the workspace's own crates are on crates.io."""
+    registries would need another form, and the release publishes the workspace's own crates on
+    crates.io."""
     if package["source"] not in ("crates.io", "local"):
         raise ValueError(f"{package['name']} comes from {package['source']}, not crates.io")
     return f"pkg:cargo/{package['name']}@{quote(package['version'], safe='')}"
+
+
+def _author(text):
+    """A crate's author, whom Cargo.toml names as `Name <email>`, as a CycloneDX contact."""
+    name, email = re.fullmatch(r"(.*?)\s*(?:<([^>]*)>)?", text).groups()
+    return {key: value for key, value in (("email", email), ("name", name)) if value}
 
 
 def _compiler(cli):
@@ -570,23 +579,31 @@ def _compiler(cli):
     return found[1].decode()
 
 
-def sbom(built, lock):
-    """The image's dependency list as a CycloneDX document: every crate that either platform's
-    CLI lists in its cargo-auditable section, which is where scanners read the same list from the
-    image itself, with the hash that `lock`, the release's Cargo.lock, gives its archive, and the
-    Rust standard library, which that section leaves out. The same image gives the same
-    document. Its fields are those of the 2026 minimum elements that CISA and its partners
-    published. No file of the release states a crate's producer or license, so the list has
-    neither."""
+def sbom(built, lock, metadata, archives):
+    """The image's dependency list as a CycloneDX document with the 2026 minimum elements that
+    CISA and its partners published. It lists each crate that either platform's CLI runs, as the
+    CLI's cargo-auditable section names them, which is where scanners read the crates from the
+    image itself, and the Rust standard library, which that section leaves out. `metadata`, what
+    `cargo metadata` prints for the release's source, gives each crate's license and authors.
+    `lock`, the release's Cargo.lock, gives the hash of each crates.io crate's archive, and
+    `archives` that of each of the workspace's own crates by name and version. The same image
+    gives the same document."""
     index = json.loads(built["index"])
     labels = index["annotations"]
     version = labels["org.opencontainers.image.version"]
     checksums = {
         (package["name"], package["version"]): package["checksum"]
         for package in tomllib.loads(lock)["package"]
-        if package.get("source") == "registry+https://github.com/rust-lang/crates.io-index"
+        if package.get("source") == CRATES_IO
     }
-    components, uses, roots = {}, {}, set()
+    # cargo metadata gives a workspace crate no source.
+    sources = {CRATES_IO: "crates.io", None: "local"}
+    described = {
+        (package["name"], package["version"], sources[package["source"]]): package
+        for package in metadata["packages"]
+        if package["source"] in sources
+    }
+    components, uses, roots, standards = {}, {}, set(), set()
     for item in index["manifests"]:
         (descriptor,) = json.loads(built["manifests"][item["digest"]])["layers"]
         with tarfile.open(fileobj=io.BytesIO(built["blobs"][descriptor["digest"]])) as tar:
@@ -596,61 +613,91 @@ def sbom(built, lock):
         # Syft's name for the standard library, and the name that the NVD files its advisories
         # under.
         standard = f"pkg:generic/rust@{compiler}"
+        standards.add(standard)
         components[standard] = {
             "bom-ref": standard,
             "cpe": f"cpe:2.3:a:rust-lang:rust:{compiler}:*:*:*:*:*:*:*",
-            "description": "The Rust standard library, which this compiler builds into the CLI",
+            "licenses": [{"acknowledgement": "declared", "expression": "MIT OR Apache-2.0"}],
+            "manufacturer": {"name": "Rust project"},
             "name": "rust",
             "purl": standard,
-            "scope": "required",
             "type": "library",
             "version": compiler,
         }
-        uses.setdefault(standard, set())
-        for package in packages:
+        # The section also names the crates that only build scripts and macros use, which are
+        # not in the CLI.
+        runs = [package.get("kind", "runtime") == "runtime" for package in packages]
+        for package in (package for package, runtime in zip(packages, runs) if runtime):
+            name, crate_version, source = package["name"], package["version"], package["source"]
             reference = _crate(package)
-            component = components.setdefault(
-                reference,
-                {
-                    "bom-ref": reference,
-                    "name": package["name"],
-                    "purl": reference,
-                    "type": "application" if package.get("root") else "library",
-                    "version": package["version"],
-                },
-            )
-            if package["source"] == "crates.io":
-                checksum = checksums.get((package["name"], package["version"]))
-                if not checksum:
-                    raise ValueError(
-                        f"Cargo.lock has no hash of {package['name']} {package['version']}"
-                    )
-                component["hashes"] = [{"alg": "SHA-256", "content": checksum}]
-            if package.get("kind", "runtime") == "runtime":
-                component["scope"] = "required"
+            about = described.get((name, crate_version, source))
+            if about is None:
+                raise ValueError(f"cargo metadata does not describe {name} {crate_version}")
+            if source == "local":
+                checksum = archives.get((name, crate_version))
+                producer = {"manufacturer": {"name": PRODUCER}}
+                if checksum is None:
+                    raise ValueError(f"The release has no archive of {name} {crate_version}")
+            else:
+                checksum = checksums.get((name, crate_version))
+                producer = (
+                    {"authors": [_author(author) for author in about["authors"]]}
+                    if about["authors"]
+                    else {}
+                )
+                if checksum is None:
+                    raise ValueError(f"Cargo.lock has no hash of {name} {crate_version}")
+            components[reference] = {
+                "bom-ref": reference,
+                "hashes": [{"alg": "SHA-256", "content": checksum}],
+                **producer,
+                # Old crates separate alternatives with a slash.
+                **(
+                    {
+                        "licenses": [
+                            {
+                                "acknowledgement": "declared",
+                                "expression": re.sub(r"\s*/\s*", " OR ", about["license"]),
+                            }
+                        ]
+                    }
+                    if about["license"]
+                    else {}
+                ),
+                "name": name,
+                "purl": reference,
+                "type": "application" if package.get("root") else "library",
+                "version": crate_version,
+            }
             uses.setdefault(reference, set()).update(
-                _crate(packages[number]) for number in package.get("dependencies", ())
+                _crate(packages[number])
+                for number in package.get("dependencies", ())
+                if runs[number]
             )
             if package.get("root"):
                 roots.add(reference)
                 uses[reference].add(standard)
-    # A crate that only build scripts and macros use is in no platform's CLI. The property is how
-    # cargo-auditable's own CycloneDX converter marks one.
-    for component in components.values():
-        if component.setdefault("scope", "excluded") == "excluded":
-            component["properties"] = [{"name": "cdx:rustc:dependency_kind", "value": "build"}]
-    digest = _blob(built["index"])
+    index_digest = _blob(built["index"])
     image_reference = (
-        f"pkg:oci/{IMAGE.rsplit('/', 1)[1]}@{quote(digest, safe='')}"
+        f"pkg:oci/{IMAGE.rsplit('/', 1)[1]}@{quote(index_digest, safe='')}"
         f"?repository_url={quote(IMAGE, safe='')}&tag={quote(version, safe='')}"
     )
     return _json(
         {
             "bomFormat": "CycloneDX",
             "components": [components[reference] for reference in sorted(components)],
-            # The C library and the compiler's runtime are also in each CLI, and neither the CLI
-            # nor the lock file names their versions.
-            "compositions": [{"aggregate": "incomplete", "dependencies": [image_reference]}],
+            "compositions": [
+                {
+                    "aggregate": "complete",
+                    "dependencies": sorted({image_reference, *uses} - roots),
+                },
+                # The C library and the compiler's runtime are also in each CLI, and neither the
+                # CLI nor its source names their versions.
+                {"aggregate": "incomplete", "dependencies": sorted(roots)},
+                # The standard library holds crates and code of other projects that no file of
+                # the release names.
+                {"aggregate": "unknown", "dependencies": sorted(standards)},
+            ],
             "dependencies": [
                 {"dependsOn": sorted(roots), "ref": image_reference},
                 *(
@@ -661,8 +708,13 @@ def sbom(built, lock):
             "metadata": {
                 "component": {
                     "bom-ref": image_reference,
-                    "hashes": [{"alg": "SHA-256", "content": digest.removeprefix("sha256:")}],
-                    "licenses": [{"expression": labels["org.opencontainers.image.licenses"]}],
+                    "hashes": [{"alg": "SHA-256", "content": index_digest.removeprefix("sha256:")}],
+                    "licenses": [
+                        {
+                            "acknowledgement": "declared",
+                            "expression": labels["org.opencontainers.image.licenses"],
+                        }
+                    ],
                     "manufacturer": {"name": PRODUCER},
                     "name": IMAGE,
                     "purl": image_reference,
@@ -674,6 +726,8 @@ def sbom(built, lock):
                 # The list's author. CycloneDX names an organization here, and tools that check
                 # for an author read `authors`.
                 "authors": [{"name": PRODUCER}],
+                # Anyone may reuse the list itself.
+                "licenses": [{"license": {"id": "CC0-1.0"}}],
                 "manufacturer": {"name": PRODUCER},
                 "supplier": {"name": PRODUCER},
                 "timestamp": labels["org.opencontainers.image.created"],
@@ -694,6 +748,25 @@ def sbom(built, lock):
             "version": 1,
         }
     )
+
+
+def dependency_list(built, packages, source):
+    """`sbom` for the image of the release whose files are in `packages`, which hold the
+    archives of the workspace's own crates, and whose source is the checkout `source`. Cargo
+    reads each crate's license and authors from crates.io."""
+    version = json.loads(built["index"])["annotations"]["org.opencontainers.image.version"]
+    suffix = f"-{version}.crate"
+    archives = {
+        (path.name.removesuffix(suffix), version): digest(path)
+        for path in Path(packages).glob(f"*{suffix}")
+    }
+    metadata = subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--locked"],
+        cwd=source,
+        check=True,
+        stdout=subprocess.PIPE,
+    ).stdout
+    return sbom(built, (Path(source) / "Cargo.lock").read_text(), json.loads(metadata), archives)
 
 
 def _created(epoch):

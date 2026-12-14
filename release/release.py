@@ -472,7 +472,7 @@ if __name__ == "__main__":
     sbom_parser = commands.add_parser(
         "sbom", help="Write the dependency list of a release's container image as CycloneDX"
     )
-    sbom_parser.add_argument("image", type=Path, help="The release's container image archive")
+    sbom_parser.add_argument("packages", type=Path, help="The release's files")
     sbom_parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.command == "build":
@@ -517,13 +517,13 @@ if __name__ == "__main__":
         ):
             print("Qualified a preview: every offline case passed, and no live case ran")
     elif args.command == "sbom":
+        packages = args.packages.resolve()
+        version = read_document(packages / "release-manifest.json")["version"]
+        built = channels.read_oci_archive(
+            (packages / channels.container_archive(version)).read_bytes()
+        )
         with args.out.open("xb") as output:
-            output.write(
-                channels.sbom(
-                    channels.read_oci_archive(args.image.read_bytes()),
-                    (ROOT / "Cargo.lock").read_text(),
-                )
-            )
+            output.write(channels.dependency_list(built, packages, ROOT))
     elif args.command == "qualify":
         packages = args.packages.resolve()
         with release_source(packages, read_document(packages / "release-manifest.json")) as source:

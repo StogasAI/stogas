@@ -313,7 +313,8 @@ def cli(*crates, comment=b"Linker: LLD 21.1.0\0rustc version 1.97.1 (8bab26f4f 2
 
 AMD64_CLI = cli(
     ("toml", "1.1.2+spec-1.1.0", "runtime", "crates.io"),
-    ("curve25519-dalek-derive", "0.1.1", "runtime", "crates.io"),
+    ("subtle", "2.6.1", "runtime", "crates.io"),
+    ("stogas-core", VERSION, "runtime", "local"),
     ("cc", "1.2.0", "build", "crates.io"),
 )
 ARM64_CLI = cli(("toml", "1.1.2+spec-1.1.0", "runtime", "crates.io"))
@@ -329,7 +330,42 @@ def lock(*crates):
     )
 
 
-LOCK = lock(("cc", "1.2.0"), ("curve25519-dalek-derive", "0.1.1"), ("toml", "1.1.2+spec-1.1.0"))
+LOCK = lock(("cc", "1.2.0"), ("subtle", "2.6.1"), ("toml", "1.1.2+spec-1.1.0"))
+
+
+def described(*crates):
+    """What `cargo metadata` prints about each crate, as (name, version, source, license,
+    authors). A workspace crate has no source."""
+    return {
+        "packages": [
+            {"authors": authors, "license": license, "name": name, "source": source, "version": v}
+            for name, v, source, license, authors in crates
+        ]
+    }
+
+
+METADATA = described(
+    ("cc", "1.2.0", channels.CRATES_IO, "MIT OR Apache-2.0", ["Ada Example <ada@example.com>"]),
+    (
+        "subtle",
+        "2.6.1",
+        channels.CRATES_IO,
+        "MIT/Apache-2.0",
+        ["Ada Example <ada@example.com>", "RustCrypto Developers"],
+    ),
+    ("toml", "1.1.2+spec-1.1.0", channels.CRATES_IO, None, []),
+    ("stogas-cli", VERSION, None, "Apache-2.0", []),
+    ("stogas-core", VERSION, None, "Apache-2.0", []),
+)
+# The hashes of the workspace crates' archives in the release.
+ARCHIVES = {
+    (name, VERSION): hashlib.sha256(f"{name} archive".encode()).hexdigest()
+    for name in ("stogas-cli", "stogas-core")
+}
+
+
+def image_list(built, lock=LOCK, metadata=METADATA, archives=ARCHIVES):
+    return channels.sbom(built, lock, metadata, archives)
 
 
 def built_image(version=VERSION, clis=(AMD64_CLI, ARM64_CLI)):
@@ -446,10 +482,10 @@ class ImageTests(unittest.TestCase):
 
 
 class DependencyListTests(unittest.TestCase):
-    def test_the_list_names_every_crate_of_either_platform(self):
+    def test_the_list_names_every_crate_that_either_platform_runs(self):
         built = built_image()
-        document = json.loads(channels.sbom(built, LOCK))
-        self.assertEqual(channels.sbom(built, LOCK), channels.sbom(built_image(), LOCK))
+        document = json.loads(image_list(built))
+        self.assertEqual(image_list(built), image_list(built_image()))
         self.assertEqual((document["bomFormat"], document["specVersion"]), ("CycloneDX", "1.6"))
         digest = hashlib.sha256(built["index"]).hexdigest()
         image = (
@@ -461,7 +497,7 @@ class DependencyListTests(unittest.TestCase):
             document["serialNumber"],
             r"\Aurn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z",
         )
-        other = channels.sbom(built_image(clis=(ARM64_CLI, ARM64_CLI)), LOCK)
+        other = image_list(built_image(clis=(ARM64_CLI, ARM64_CLI)))
         self.assertNotEqual(document["serialNumber"], json.loads(other)["serialNumber"])
         # Who wrote the list, who produced the image, from what and with which tool.
         self.assertEqual(
@@ -471,13 +507,14 @@ class DependencyListTests(unittest.TestCase):
                 "component": {
                     "bom-ref": image,
                     "hashes": [{"alg": "SHA-256", "content": digest}],
-                    "licenses": [{"expression": "Apache-2.0"}],
+                    "licenses": [{"acknowledgement": "declared", "expression": "Apache-2.0"}],
                     "manufacturer": {"name": "Stogas LLC"},
                     "name": "ghcr.io/stogasai/stogas",
                     "purl": image,
                     "type": "container",
                     "version": VERSION,
                 },
+                "licenses": [{"license": {"id": "CC0-1.0"}}],
                 "lifecycles": [{"phase": "post-build"}],
                 "manufacturer": {"name": "Stogas LLC"},
                 "supplier": {"name": "Stogas LLC"},
@@ -495,88 +532,135 @@ class DependencyListTests(unittest.TestCase):
                 },
             },
         )
-        # The list says that it does not name everything in the image.
+
+        def crate(name, version, **fields):
+            reference = f"pkg:cargo/{name}@{version}"
+            return {
+                "bom-ref": reference,
+                "name": name,
+                "purl": reference,
+                "type": "library",
+                "version": version.replace("%2B", "+"),
+                **fields,
+            }
+
+        def sha256(text):
+            return [{"alg": "SHA-256", "content": hashlib.sha256(text.encode()).hexdigest()}]
+
+        def license(expression):
+            return [{"acknowledgement": "declared", "expression": expression}]
+
+        stogas = {"manufacturer": {"name": "Stogas LLC"}, "licenses": license("Apache-2.0")}
+        rust = "pkg:generic/rust@1.97.1"
+        # A crate of one platform is listed, a build crate is not, and a version's `+` is
+        # escaped as package URLs require. The workspace's crates have the hashes of the
+        # release's archives, crates.io's those that Cargo.lock gives, and each has the license
+        # and the authors that its Cargo.toml names. The standard library has the name that the
+        # NVD files its advisories under.
         self.assertEqual(
-            document["compositions"], [{"aggregate": "incomplete", "dependencies": [image]}]
-        )
-        # A crate of one platform is listed, a build-time crate is marked as outside the CLI,
-        # and a version's `+` is escaped as package URLs require.
-        self.assertEqual(
+            document["components"],
             [
-                (item["purl"], item["type"], item["scope"], item["version"])
-                for item in document["components"]
-            ],
-            [
-                ("pkg:cargo/cc@1.2.0", "library", "excluded", "1.2.0"),
-                ("pkg:cargo/curve25519-dalek-derive@0.1.1", "library", "required", "0.1.1"),
-                (f"pkg:cargo/stogas-cli@{VERSION}", "application", "required", VERSION),
-                (
-                    "pkg:cargo/toml@1.1.2%2Bspec-1.1.0",
-                    "library",
-                    "required",
-                    "1.1.2+spec-1.1.0",
+                crate(
+                    "stogas-cli",
+                    VERSION,
+                    type="application",
+                    hashes=sha256("stogas-cli archive"),
+                    **stogas,
                 ),
-                ("pkg:generic/rust@1.97.1", "library", "required", "1.97.1"),
+                crate("stogas-core", VERSION, hashes=sha256("stogas-core archive"), **stogas),
+                crate(
+                    "subtle",
+                    "2.6.1",
+                    authors=[
+                        {"email": "ada@example.com", "name": "Ada Example"},
+                        {"name": "RustCrypto Developers"},
+                    ],
+                    hashes=sha256("subtle 2.6.1"),
+                    licenses=license("MIT OR Apache-2.0"),
+                ),
+                crate("toml", "1.1.2%2Bspec-1.1.0", hashes=sha256("toml 1.1.2+spec-1.1.0")),
+                {
+                    "bom-ref": rust,
+                    "cpe": "cpe:2.3:a:rust-lang:rust:1.97.1:*:*:*:*:*:*:*",
+                    "licenses": license("MIT OR Apache-2.0"),
+                    "manufacturer": {"name": "Rust project"},
+                    "name": "rust",
+                    "purl": rust,
+                    "type": "library",
+                    "version": "1.97.1",
+                },
             ],
         )
-        # The standard library has the name that the NVD files its advisories under.
+        cli_crate, core, subtle, toml = (item["bom-ref"] for item in document["components"][:4])
         self.assertEqual(
-            document["components"][4]["cpe"], "cpe:2.3:a:rust-lang:rust:1.97.1:*:*:*:*:*:*:*"
-        )
-        self.assertEqual(
-            [item.get("properties") for item in document["components"]],
-            [[{"name": "cdx:rustc:dependency_kind", "value": "build"}], None, None, None, None],
-        )
-        # Each crates.io crate has the hash that Cargo.lock gives its archive. The CLI's own
-        # crate and the standard library have none.
-        self.assertEqual(
-            [item.get("hashes") for item in document["components"]],
+            document["dependencies"],
             [
-                [{"alg": "SHA-256", "content": hashlib.sha256(text.encode()).hexdigest()}]
-                if text
-                else None
-                for text in (
-                    "cc 1.2.0",
-                    "curve25519-dalek-derive 0.1.1",
-                    None,
-                    "toml 1.1.2+spec-1.1.0",
-                    None,
-                )
+                {"ref": image, "dependsOn": [cli_crate]},
+                {"ref": cli_crate, "dependsOn": [core, subtle, toml, rust]},
+                {"ref": core, "dependsOn": []},
+                {"ref": subtle, "dependsOn": []},
+                {"ref": toml, "dependsOn": []},
             ],
         )
+        # The CLI also holds the C library and the compiler's runtime, which the list does not
+        # name, and nothing names what the standard library holds.
         self.assertEqual(
-            document["dependencies"][:3],
+            document["compositions"],
             [
-                {"ref": image, "dependsOn": [f"pkg:cargo/stogas-cli@{VERSION}"]},
-                {"ref": "pkg:cargo/cc@1.2.0", "dependsOn": []},
-                {"ref": "pkg:cargo/curve25519-dalek-derive@0.1.1", "dependsOn": []},
-            ],
-        )
-        self.assertEqual(
-            document["dependencies"][3]["dependsOn"],
-            [
-                "pkg:cargo/cc@1.2.0",
-                "pkg:cargo/curve25519-dalek-derive@0.1.1",
-                "pkg:cargo/toml@1.1.2%2Bspec-1.1.0",
-                "pkg:generic/rust@1.97.1",
+                {"aggregate": "complete", "dependencies": [core, subtle, toml, image]},
+                {"aggregate": "incomplete", "dependencies": [cli_crate]},
+                {"aggregate": "unknown", "dependencies": [rust]},
             ],
         )
 
-    def test_a_cli_without_its_crate_list_or_from_another_registry_is_refused(self):
+    def test_the_workspace_crates_have_the_hashes_of_the_releases_archives(self):
+        built = built_image()
+        with tempfile.TemporaryDirectory() as temporary:
+            packages, source = Path(temporary) / "packages", Path(temporary) / "source"
+            packages.mkdir()
+            source.mkdir()
+            (source / "Cargo.lock").write_text(LOCK)
+            archives = {}
+            for name in ("stogas-cli", "stogas-core"):
+                path = packages / f"{name}-{VERSION}.crate"
+                path.write_bytes(f"the {name} archive".encode())
+                archives[name, VERSION] = hashlib.sha256(path.read_bytes()).hexdigest()
+            printed = mock.Mock(stdout=json.dumps(METADATA).encode())
+            with mock.patch.object(channels.subprocess, "run", return_value=printed) as run:
+                listed = channels.dependency_list(built, packages, source)
+        run.assert_called_once_with(
+            ["cargo", "metadata", "--format-version", "1", "--locked"],
+            cwd=source,
+            check=True,
+            stdout=subprocess.PIPE,
+        )
+        self.assertEqual(listed, image_list(built, archives=archives))
+
+    def test_a_crate_that_the_list_cannot_describe_is_refused(self):
         with self.assertRaisesRegex(ValueError, "not a 64-bit little-endian ELF file"):
-            channels.sbom(built_image(clis=(b"not a program", ARM64_CLI)), LOCK)
+            image_list(built_image(clis=(b"not a program", ARM64_CLI)))
         stripped = AMD64_CLI.replace(b".dep-v0", b".dep-v1")
         with self.assertRaisesRegex(ValueError, "has no .dep-v0 section"):
-            channels.sbom(built_image(clis=(stripped, ARM64_CLI)), LOCK)
+            image_list(built_image(clis=(stripped, ARM64_CLI)))
         forked = cli(("toml", "1.1.2", "runtime", "git"))
         with self.assertRaisesRegex(ValueError, "toml comes from git, not crates.io"):
-            channels.sbom(built_image(clis=(forked, ARM64_CLI)), LOCK)
+            image_list(built_image(clis=(forked, ARM64_CLI)))
         unnamed = cli(("toml", "1.1.2+spec-1.1.0", "runtime", "crates.io"), comment=b"GCC: 9.4.0\0")
         with self.assertRaisesRegex(ValueError, "does not name its Rust compiler"):
-            channels.sbom(built_image(clis=(unnamed, ARM64_CLI)), LOCK)
-        without = lock(("curve25519-dalek-derive", "0.1.1"), ("toml", "1.1.2+spec-1.1.0"))
-        with self.assertRaisesRegex(ValueError, "Cargo.lock has no hash of cc 1.2.0"):
-            channels.sbom(built_image(), without)
+            image_list(built_image(clis=(unnamed, ARM64_CLI)))
+        without = lock(("cc", "1.2.0"), ("toml", "1.1.2+spec-1.1.0"))
+        with self.assertRaisesRegex(ValueError, "Cargo.lock has no hash of subtle 2.6.1"):
+            image_list(built_image(), lock=without)
+        undescribed = {"packages": METADATA["packages"][:2] + METADATA["packages"][3:]}
+        with self.assertRaisesRegex(
+            ValueError, "cargo metadata does not describe toml 1.1.2\\+spec-1.1.0"
+        ):
+            image_list(built_image(), metadata=undescribed)
+        unpublished = {("stogas-cli", VERSION): ARCHIVES["stogas-cli", VERSION]}
+        with self.assertRaisesRegex(
+            ValueError, f"The release has no archive of stogas-core {VERSION}"
+        ):
+            image_list(built_image(), archives=unpublished)
 
 
 # The tests of publication replace it, since it asks GitHub.
@@ -603,7 +687,7 @@ def signed(index, version, kind):
     """What release.yml signs for the image: its build proof and its dependency list."""
     listed = None
     if kind == channels.CYCLONEDX:
-        listed = json.loads(channels.sbom(built_image(version), LOCK))
+        listed = json.loads(image_list(built_image(version)))
     return proof_bundle(index, kind, listed)
 
 
@@ -685,13 +769,14 @@ class PublisherTests(unittest.TestCase):
         write_release_image(self.packages, VERSION)
         (self.packages / "release-manifest.json").write_text(json.dumps(manifest()))
         self.releases = [release(f"v{VERSION}")]
-        (self.work / "Cargo.lock").write_text(LOCK)
-        for name, fake in (
-            ("releases", lambda: self.releases),
-            ("release_proof", signed),
-            ("SOURCE", self.work),
+        for target, name, fake in (
+            (publish, "releases", lambda: self.releases),
+            (publish, "release_proof", signed),
+            (publish, "SOURCE", self.work),
+            # Cargo reads the crates' licenses and authors from crates.io.
+            (channels, "dependency_list", lambda built, packages, source: image_list(built)),
         ):
-            patcher = mock.patch.object(publish, name, fake)
+            patcher = mock.patch.object(target, name, fake)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -886,7 +971,7 @@ class PublisherTests(unittest.TestCase):
 
     def test_the_registry_receives_only_the_images_own_dependency_list(self):
         # GitHub serves a signed list that names this image and lists another image's crates.
-        other = json.loads(channels.sbom(built_image(clis=(ARM64_CLI, ARM64_CLI)), LOCK))
+        other = json.loads(image_list(built_image(clis=(ARM64_CLI, ARM64_CLI))))
 
         def fake(index, version, kind):
             return proof_bundle(index, kind, other)
