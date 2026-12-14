@@ -58,6 +58,10 @@ use stogas_core::{
 };
 use tokio::io::AsyncReadExt as _;
 
+/// The heading of the options that every command takes, which help lists apart from a command's
+/// own options.
+const CONNECTION: &str = "Connection";
+
 #[derive(Parser)]
 #[command(name = "stogas", version, about)]
 struct Cli {
@@ -69,6 +73,7 @@ struct Cli {
     #[arg(
         long,
         global = true,
+        help_heading = CONNECTION,
         env = "STOGAS_TOR",
         value_name = "PORT",
         num_args = 0..=1,
@@ -81,17 +86,30 @@ struct Cli {
     /// `http://host:port`, with an optional `username:password@`. Without --tor or --proxy, the
     /// CLI takes `https_proxy`, `HTTPS_PROXY`, `all_proxy` or `ALL_PROXY`, except for the hosts
     /// that `no_proxy` or `NO_PROXY` names.
-    #[arg(long, global = true, env = "STOGAS_PROXY", value_name = "URL")]
+    #[arg(
+        long,
+        global = true,
+        help_heading = CONNECTION,
+        env = "STOGAS_PROXY",
+        value_name = "URL"
+    )]
     proxy: Option<String>,
     /// Reach the gateway and the dashboard at the onion addresses that verified evidence names,
     /// through the proxy, or through the proxy's exit where it names none. --tor turns this on.
-    #[arg(long, global = true, env = "STOGAS_ONION", value_parser = BoolishValueParser::new())]
+    #[arg(
+        long,
+        global = true,
+        help_heading = CONNECTION,
+        env = "STOGAS_ONION",
+        value_parser = BoolishValueParser::new()
+    )]
     onion: bool,
     /// How a command reaches a gateway: `tls` ends TLS inside the attested gateway, and `e2ee`
     /// encrypts each request to it over HTTPS, which passes a proxy that inspects TLS.
     #[arg(
         long,
         global = true,
+        help_heading = CONNECTION,
         env = "STOGAS_SECURITY",
         value_parser = security_parser(),
         default_value = "tls"
@@ -99,12 +117,24 @@ struct Cli {
     security: SecurityMode,
     /// A key exchange of the security mode, when not its default. `mlkem1024-p384` leaves
     /// FrodoKEM-1344 and X448 out of each `e2ee` session setup, which is then 43 KB smaller.
-    #[arg(long, global = true, env = "STOGAS_KEY_EXCHANGE", value_parser = key_exchange_parser())]
+    #[arg(
+        long,
+        global = true,
+        help_heading = CONNECTION,
+        env = "STOGAS_KEY_EXCHANGE",
+        value_parser = key_exchange_parser()
+    )]
     key_exchange: Option<stogas::KeyExchange>,
     /// A JSON file of requirements of your own that every gateway's hardware report must meet,
     /// on top of what signed evidence requires: such as launch measurements, processors or a
     /// firmware minimum.
-    #[arg(long, global = true, env = "STOGAS_REQUIREMENTS", value_name = "FILE")]
+    #[arg(
+        long,
+        global = true,
+        help_heading = CONNECTION,
+        env = "STOGAS_REQUIREMENTS",
+        value_name = "FILE"
+    )]
     requirements: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
