@@ -107,9 +107,17 @@
 	Write-Output "Installed stogas $version in $directory"
 	Write-Output $checked
 
-	$path = [Environment]::GetEnvironmentVariable('Path', 'User')
-	if (($path -split ';') -notcontains $directory) {
-		[Environment]::SetEnvironmentVariable('Path', (@($path, $directory) | Where-Object { $_ }) -join ';', 'User')
+	# The user PATH is read and written as the registry holds it. [Environment] would expand entries
+	# such as %USERPROFILE%\bin and save the result as plain text, so they would stop following
+	# their variables.
+	$environment = 'registry::HKEY_CURRENT_USER\Environment'
+	$entries = @((Get-Item -LiteralPath $environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames') -split ';' | Where-Object { $_ })
+	if ($entries -notcontains $directory) {
+		Set-ItemProperty -LiteralPath $environment -Name Path -Type ExpandString -Value (($entries + $directory) -join ';')
+		# Setting a variable tells running programs, such as Explorer, to read the environment again.
+		$signal = "stogas-install-$([guid]::NewGuid())"
+		[Environment]::SetEnvironmentVariable($signal, '1', 'User')
+		[Environment]::SetEnvironmentVariable($signal, $null, 'User')
 		$env:Path = "$env:Path;$directory"
 		Write-Output "Added $directory to your user PATH. Open a new terminal to run stogas."
 	}
