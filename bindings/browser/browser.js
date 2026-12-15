@@ -11,7 +11,7 @@ import initModule, {
 	stream_response,
 	transport_configuration
 } from '../../pkg/browser/stogas.js';
-import { createTransportClass } from '../shared/transport.js';
+import { createTransportClass, onionHost } from '../shared/transport.js';
 
 let initialization;
 
@@ -37,10 +37,10 @@ export {
 	stream_response
 };
 // A page served from an onion address reaches every origin through Tor, so its transports are
-// proxied unless their options say otherwise. A host name may end with the root's dot.
+// proxied unless their options say otherwise.
 function onOnionAddress() {
 	try {
-		return /\.onion\.?$/.test(globalThis.location?.hostname ?? '');
+		return onionHost(globalThis.location?.hostname);
 	} catch {
 		// Deno throws when a script started without --location reads its location.
 		return false;

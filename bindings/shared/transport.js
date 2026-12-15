@@ -119,6 +119,10 @@ async function decompressed(bytes, coding) {
 	return new Uint8Array(await new Blob(chunks).arrayBuffer());
 }
 
+// Whether a page's host is an onion address. Every request of such a page goes through Tor. A host
+// name may end with the root's dot.
+export const onionHost = (hostname) => /\.onion\.?$/.test(hostname ?? '');
+
 // The same Fetch adapter runs in browsers, Node and Workers. All cryptographic
 // state and trust choices come from the compiled Wasm core. `proxied` is the default of the option
 // of that name, such as true on a page served from an onion address.

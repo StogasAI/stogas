@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createTransportClass, withEncryptionKeys } from '../../bindings/shared/transport.js';
+import {
+	createTransportClass,
+	onionHost,
+	withEncryptionKeys
+} from '../../bindings/shared/transport.js';
 
 // Lifecycle doubles; cryptographic checks use the real Wasm core in browser tests.
 function binding(refresh) {
@@ -112,6 +116,21 @@ test('options are explicit and confidential fetch never falls through to ordinar
 
 // Through a proxy, such as Tor, every time limit is four times as long: here the hedge before the
 // replica starts.
+test('only a page at an onion address is proxied by default', () => {
+	for (const [hostname, onion] of [
+		['stogasappqs2wxofrdhiqbhvgtw47rd7xmcrc3zdmwwxvnlbzstfzhad.onion', true],
+		['app.example.onion.', true],
+		['app.stogas.ai', false],
+		// A clearnet host whose name only holds the word.
+		['onion.example.com', false],
+		['example.onion.to', false],
+		['', false],
+		// A script without a location, such as a Worker's.
+		[undefined, false]
+	])
+		assert.equal(onionHost(hostname), onion, String(hostname));
+});
+
 test('a proxied transport waits four times as long', { timeout: 15_000 }, async () => {
 	for (const [proxied, hedge] of [
 		[false, 1_000],
