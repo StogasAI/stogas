@@ -1176,19 +1176,19 @@ mod tests {
     fn hosts_may_run_uncommitted_firmware_whose_committed_version_meets_the_minimum() {
         let policies = milan_policies();
         let mut facts = milan_facts();
-        facts.current_tcb.microcode = 223;
-        facts.current_version.build = 22;
+        facts.current_tcb.microcode += 1;
+        facts.current_version.build += 1;
         assert!(appraise(&policies, &facts));
         // The host could roll back to committed firmware below the minimum.
-        facts.committed_tcb.microcode = 221;
+        facts.committed_tcb.microcode = policies[0].minimum_tcb.microcode - 1;
         assert!(!appraise(&policies, &facts));
         // Committed firmware is never newer than the firmware that runs.
         let mut facts = milan_facts();
-        facts.committed_version.build = 22;
+        facts.committed_version.build += 1;
         assert!(!appraise(&policies, &facts));
         // A gateway launched before the host met the minimum stays rejected.
         let mut facts = milan_facts();
-        facts.launch_tcb.snp = 28;
+        facts.launch_tcb.snp = policies[0].minimum_tcb.snp - 1;
         assert!(!appraise(&policies, &facts));
     }
 
