@@ -515,7 +515,6 @@ fn policy_checks_and_export_tests_take_the_transport_s_keys() {
     for path in [
         "/v1/policies/validate",
         "/v1/policies/simulate",
-        "/v1/policies/reach",
         "/v1/policies/test-export",
     ] {
         let request = request(&config, &format!("/{}{path}", config.client_capability));
@@ -528,7 +527,6 @@ fn policy_checks_and_export_tests_take_the_transport_s_keys() {
         ("/v1/policies/validate", true),
         ("/v1/policies/test-export", true),
         ("/v1/policies/simulate", false),
-        ("/v1/policies/reach", false),
     ] {
         assert_eq!(opens_encrypted_parts(path), keyed, "{path}");
     }

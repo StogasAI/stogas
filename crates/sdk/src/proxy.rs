@@ -438,7 +438,6 @@ fn route(config: &ServeConfig, request: &Request) -> Result<Route, Failure> {
             | "/v1/messages"
             | "/v1/policies/validate"
             | "/v1/policies/simulate"
-            | "/v1/policies/reach"
             | "/v1/policies/test-export"
     ) {
         Method::POST
