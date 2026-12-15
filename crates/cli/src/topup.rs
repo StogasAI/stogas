@@ -796,6 +796,10 @@ fn describe(payment: &Payment) -> (String, Next) {
             Next::Stop,
         ),
         "refunding" | "refunded" => (format!("{received}. We refunded this payment."), Next::Stop),
+        "partly_refunded" => (
+            format!("{received}. We refunded part of this payment."),
+            Next::Stop,
+        ),
         // `not_credited`, and any state that a newer dashboard adds.
         _ => (format!("{received}. It adds no credit."), Next::Stop),
     }
@@ -1176,6 +1180,13 @@ mod tests {
                 "settled",
                 Value::Null,
                 "Paid $26.62 by card. The credit is pending until the prepaid limits or a restriction allow it.",
+                Next::Stop,
+            ),
+            (
+                "partly_refunded",
+                "settled",
+                Value::Null,
+                "Paid $26.62 by card. We refunded part of this payment.",
                 Next::Stop,
             ),
             // A refund or a lost dispute took the payment back.
