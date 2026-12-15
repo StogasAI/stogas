@@ -12,7 +12,7 @@ from artifacts import unpack
 from gate import attempt
 
 # The image carries the browsers of exactly one Playwright version, the one package-lock.json locks.
-PLAYWRIGHT = "mcr.microsoft.com/playwright:v1.64.1-noble@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f"
+PLAYWRIGHT = "mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe"
 RUST = "rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2"
 BUN = "oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18"
 DENO = "denoland/deno:2.9.9@sha256:e67caa938875cd44bfa65eb1eca61b5a3f8468da63180d0bdbec293523af3458"
@@ -20,10 +20,8 @@ NODE_MINIMUM = "node:20.20.2-bookworm-slim@sha256:2cf067cfed83d5ea958367df9f9661
 
 
 BROWSERS = ("chromium", "firefox", "webkit")
-# Playwright's WebKit sometimes stops a page for good inside JavaScriptCore's collector on four
-# cores; one marking thread avoids it, as in tests/browser/playwright.config.ts.
 RELEASE_CONFIG = """import {defineConfig} from '@playwright/test';
-export default defineConfig({testDir:'.',testMatch:['verifier.spec.ts','live.spec.ts'],forbidOnly:true,retries:0,workers:2,reporter:[['line'],['json',{outputFile:'/work/browser-results.json'}]],projects:['chromium','firefox','webkit'].map(name=>({name,use:{browserName:name,headless:true,...(name==='webkit'?{launchOptions:{env:{...process.env,JSC_numberOfGCMarkers:'1'}}}:{})}}))});
+export default defineConfig({testDir:'.',testMatch:['verifier.spec.ts','live.spec.ts'],forbidOnly:true,retries:0,workers:2,reporter:[['line'],['json',{outputFile:'/work/browser-results.json'}]],projects:['chromium','firefox','webkit'].map(name=>({name,use:{browserName:name,headless:true}}))});
 """
 
 

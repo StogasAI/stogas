@@ -260,7 +260,7 @@ def main(environment):
         (
             js / "tests/browser/live.config.mjs"
         ).write_text("""import {defineConfig} from '@playwright/test';
-export default defineConfig({testDir:'.',testMatch:'live.spec.ts',forbidOnly:true,retries:0,reporter:'line',projects:['chromium','firefox','webkit'].map(name=>({name,use:{browserName:name,headless:true,...(name==='webkit'?{launchOptions:{env:{...process.env,JSC_numberOfGCMarkers:'1'}}}:{})}}))});
+export default defineConfig({testDir:'.',testMatch:'live.spec.ts',forbidOnly:true,retries:0,reporter:'line',projects:['chromium','firefox','webkit'].map(name=>({name,use:{browserName:name,headless:true}}))});
 """)
         run(
             "npx",

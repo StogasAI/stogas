@@ -51,18 +51,8 @@ class BrowserQualificationTests(unittest.TestCase):
             )
         )
 
-    def test_every_generated_config_marks_webkit_garbage_with_one_thread(self):
-        for config in (
-            qualify_portable.RELEASE_CONFIG,
-            (ROOT / "scripts/live-test.py").read_text(),
-        ):
-            self.assertIn(
-                "name==='webkit'?{launchOptions:{env:{...process.env,JSC_numberOfGCMarkers:'1'}}}",
-                config,
-            )
-
     def report(self, statuses):
-        """A Playwright 1.64 JSON report with one release test and one live test per engine."""
+        """A Playwright JSON report with one release test and one live test per engine."""
         specs = [
             {
                 "tags": ["release"],
