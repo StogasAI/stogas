@@ -234,6 +234,8 @@ jobs:
     name: Protocol model and constant-time checks
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      PROVERIF: '2.05'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -241,16 +243,27 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: tests/security/probe
-      - name: Install ProVerif and Valgrind
+      # OCaml only builds ProVerif, and its 137 MB of packages took 11 minutes from a slow mirror,
+      # so CI keeps the built program.
+      - id: proverif
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/bin/proverif
+          key: proverif-${{ env.PROVERIF }}-ubuntu-24.04
+      - name: Build ProVerif
+        if: steps.proverif.outputs.cache-hit != 'true'
         run: |
-          scripts/apt-install.sh ocaml valgrind libc6-dbg
-          curl --fail --location --retry 5 --retry-all-errors https://bblanche.gitlabpages.inria.fr/proverif/proverif2.05.tar.gz -o "$RUNNER_TEMP/proverif.tar.gz"
+          scripts/apt-install.sh ocaml
+          curl --fail --location --retry 5 --retry-all-errors "https://bblanche.gitlabpages.inria.fr/proverif/proverif$PROVERIF.tar.gz" -o "$RUNNER_TEMP/proverif.tar.gz"
           echo "4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4  $RUNNER_TEMP/proverif.tar.gz" | sha256sum --check
           mkdir "$RUNNER_TEMP/proverif"
           tar -xzf "$RUNNER_TEMP/proverif.tar.gz" -C "$RUNNER_TEMP/proverif" --strip-components=1
           (cd "$RUNNER_TEMP/proverif" && ./build -nointeract)
+          install -D "$RUNNER_TEMP/proverif/proverif" ~/.local/bin/proverif
       - name: Prove the protocol model and reject its broken variants
-        run: python3 tests/security/run-models.py "$RUNNER_TEMP/proverif/proverif"
+        run: python3 tests/security/run-models.py ~/.local/bin/proverif
+      - name: Install Valgrind
+        run: scripts/apt-install.sh valgrind libc6-dbg
       - name: Check the primitives for secret-dependent branches and addresses
         run: |
           set -euo pipefail
