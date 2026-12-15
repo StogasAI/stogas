@@ -506,7 +506,7 @@ fn pause(reason: &str) -> String {
         "member_left" => "the member who turned it on no longer manages billing".to_owned(),
         "no_card" => "none of its cards can pay".to_owned(),
         "organization_restricted" => "the organization is restricted".to_owned(),
-        "payment_canceled" => "a card payment was canceled, refunded or disputed".to_owned(),
+        "payment_canceled" => "a payment was canceled, refunded or disputed".to_owned(),
         other => printable(other),
     }
 }
