@@ -42,6 +42,7 @@ if (Environment.GetEnvironmentVariable("STOGAS_LIVE") is { } environment)
     {
         var transport = new Transport(new TransportOptions { Environment = environment, Security = security });
         if (!transport.BaseUrl.IsLoopback || transport.BaseUrl.Scheme != "http") throw new Exception("Wrong local endpoint.");
+        if (transport.AnthropicBaseUrl.AbsoluteUri + "/v1" != transport.BaseUrl.AbsoluteUri) throw new Exception("Wrong Anthropic endpoint.");
         using var body = new StringContent("""{"model":"stogas-status-monitor","messages":[{"role":"user","content":"ping"}]}""", Encoding.UTF8, "application/json");
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{transport.BaseUrl}/chat/completions") { Content = body };
         request.Headers.Add("Authorization", "Bearer stogas-status-monitor-uncredentialed");

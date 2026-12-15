@@ -35,6 +35,7 @@ class TransportTest < Minitest::Test
           transport = opened
           uri = URI("#{opened.base_url}/chat/completions")
           assert_equal '127.0.0.1', uri.host
+          assert_equal opened.base_url, "#{opened.anthropic_base_url}/v1"
           body = '{"model":"stogas-status-monitor","messages":[{"role":"user","content":"ping"}]}'
           headers = {'authorization' => 'Bearer stogas-status-monitor-uncredentialed', 'content-type' => 'application/json'}
           response = Net::HTTP.start(uri.host, uri.port, nil, read_timeout: 30) { |http| http.post(uri.path, body, headers) }

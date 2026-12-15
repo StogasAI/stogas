@@ -44,6 +44,7 @@ final class TransportTests: XCTestCase {
             let transport = try Transport(options: .init(environment: environment, security: security))
             defer { transport.close() }
             XCTAssertEqual(transport.baseURL.host, "127.0.0.1")
+            XCTAssertEqual(transport.anthropicBaseURL.absoluteString + "/v1", transport.baseURL.absoluteString)
             var request = URLRequest(url: transport.baseURL.appendingPathComponent("chat/completions"), timeoutInterval: 30)
             request.httpMethod = "POST"
             request.setValue("Bearer stogas-status-monitor-uncredentialed", forHTTPHeaderField: "Authorization")

@@ -44,6 +44,7 @@ class TransportTest {
             try (var opened = new Transport(Map.of("environment", environment, "security", security))) {
                 transport = opened;
                 assertEquals("127.0.0.1", opened.baseUrl().getHost());
+                assertEquals(opened.baseUrl().toString(), opened.anthropicBaseUrl() + "/v1");
                 var request = HttpRequest.newBuilder(URI.create(opened.baseUrl() + "/chat/completions"))
                     .timeout(Duration.ofSeconds(30))
                     .header("authorization", "Bearer stogas-status-monitor-uncredentialed")
