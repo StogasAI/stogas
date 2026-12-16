@@ -108,6 +108,8 @@ pub enum Command {
     Set(SetArgs),
     /// Send a test record to each export destination of a saved policy or of a file, and print
     /// what each destination answered. It fails unless every destination accepts the record.
+    /// Without --key or --key-file, it opens encrypted export settings with the keys that `stogas
+    /// encryption-key` saved for the organization on this machine.
     TestExport(TestExportArgs),
     /// Print the SHA-512 that names a policy's content, from a file or from what is piped in.
     /// Request records name each policy by this value, and `Stogas-Accept-Policies` takes it.
@@ -211,6 +213,8 @@ pub async fn run(command: Command, network: &Network, gateway: TransportOptions)
 /// Tests the export destinations of the file's policy, or else of the saved one. Each key opens
 /// the values that it encrypted, so the gateway gets them in plain text over its verified
 /// connection, as a check before a save does; values that no key opens stay sealed and untested.
+/// Without keys from the command line, the keys are those that this machine saved for the
+/// organization.
 async fn test_export(
     remote: &impl PolicyApi,
     keys: &[OrganizationKey],
@@ -224,6 +228,13 @@ async fn test_export(
         None => remote.read().await?.config,
     };
     let mut policy = settings(&document);
+    let saved;
+    let keys = if keys.is_empty() {
+        saved = export_test::saved_keys(api, organization, &policy).await?;
+        &saved[..]
+    } else {
+        keys
+    };
     if !keys.is_empty() {
         policy = customer_encryption::open_policy(keys, organization, policy)?.0;
     }
@@ -1552,7 +1563,7 @@ pub mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(lines, ["Destination 1: accepted (200)"]);
+        assert_eq!(lines, ["https://logs.example.com/a: accepted (200)"]);
         assert_eq!(
             accepted.sent.lock().unwrap()[0].1,
             json!({ "policy": plain })
@@ -1599,6 +1610,70 @@ pub mod tests {
         assert_eq!(
             tested.sent.lock().unwrap()[0].1,
             json!({ "policy": { "plugins": { "export": { "destinations": [{ "url": "https://draft.example/" }] } } } })
+        );
+    }
+
+    // Without a key on the command line, an export test opens what the keys that this machine saved
+    // for the organization encrypt, found by the labels that the organization registers.
+    #[tokio::test]
+    async fn an_export_test_opens_settings_with_the_keys_saved_for_the_organization() {
+        struct Labeled(String);
+        impl export_test::TestApi for Labeled {
+            async fn grant(&self, organization: &str) -> Result<zeroize::Zeroizing<String>> {
+                export_test::TestApi::grant(&export_test::tests::Api, organization).await
+            }
+            async fn labels(&self, _: &str) -> Result<Vec<(String, String)>> {
+                Ok(vec![
+                    ("unused".into(), "0".repeat(64)),
+                    ("saved-exports".into(), self.0.clone()),
+                ])
+            }
+        }
+        let key = customer_encryption::generate().unwrap();
+        crate::credentials::save_key(ORGANIZATION, "saved-exports", key.encoded.clone())
+            .await
+            .unwrap();
+        let plain = json!({ "plugins": { "export": { "destinations": [{ "url": "https://logs.example.com/saved" }] } } });
+        let parts = customer_encryption::policy_parts(&plain, &["/plugins/export".into()]).unwrap();
+        let stored =
+            customer_encryption::seal_policy(&key, ORGANIZATION, plain.clone(), &parts, &[])
+                .unwrap();
+        let api = Script::new(vec![saved(stored.clone(), 3)], vec![]);
+        let accepted = export_test::tests::gateway(
+            StatusCode::OK,
+            json!({ "destinations": [{ "index": 0, "status": 202 }], "untested": [] }),
+        );
+        let lines = test_export(
+            &api,
+            &[],
+            &Labeled(key.id.clone()),
+            &accepted,
+            ORGANIZATION,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(lines, ["https://logs.example.com/saved: accepted (202)"]);
+        assert_eq!(
+            accepted.sent.lock().unwrap()[0].1,
+            json!({ "policy": plain })
+        );
+        // A key that the organization registers under a label that this machine has not saved
+        // leaves the settings sealed.
+        let api = Script::new(vec![saved(stored.clone(), 3)], vec![]);
+        let sealed = export_test::tests::gateway(
+            StatusCode::OK,
+            json!({ "destinations": [], "untested": [{}] }),
+        );
+        let other = customer_encryption::generate().unwrap();
+        assert!(
+            test_export(&api, &[], &Labeled(other.id), &sealed, ORGANIZATION, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            sealed.sent.lock().unwrap()[0].1,
+            json!({ "policy": stored })
         );
     }
 
