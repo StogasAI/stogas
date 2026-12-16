@@ -20,6 +20,7 @@ pub fn transport_configuration(environment: &str) -> Result<JsValue, JsError> {
         "environment": environment,
         "evidence_origins": environment.evidence_origins(),
         "api_origin": environment.api_origin(),
+        "app_origin": environment.app_origin(),
         "e2ee_origin": environment.e2ee_origin()
     }))
 }

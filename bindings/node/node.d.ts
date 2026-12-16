@@ -6,7 +6,8 @@ export type {
 	StogasRequestInit,
 	StogasRequestPhase,
 	StogasTransportOptions,
-	StogasVerificationCheck
+	StogasVerificationCheck,
+	StogasWorkloadIdentity
 } from '../browser/browser.js';
 
 export {

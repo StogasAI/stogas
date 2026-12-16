@@ -1,6 +1,7 @@
 import { EvidenceClient } from './evidence-client.js';
 import { SessionTransport } from './session-transport.js';
 import { TransportError } from './http.js';
+import { withAccessToken, Workload, workloadIdentity } from './workload.js';
 
 const PATHS = new Set([
 	'/v1/chat/completions',
@@ -36,7 +37,8 @@ const OPTIONS = new Set([
 	'fetch',
 	'proxied',
 	'encryptionKeys',
-	'requirements'
+	'requirements',
+	'workloadIdentity'
 ]);
 // Through a proxy, such as Tor, each request crosses several relays and may wait for a new circuit,
 // so every time limit is four times as long, as the Rust SDK's are through a proxy.
@@ -124,12 +126,15 @@ export const onionHost = (hostname) => /\.onion\.?$/.test(hostname ?? '');
 
 // The same Fetch adapter runs in browsers, Node and Workers. All cryptographic
 // state and trust choices come from the compiled Wasm core. `proxied` is the default of the option
-// of that name, such as true on a page served from an onion address.
+// of that name, such as true on a page served from an onion address. `platform` reads a workload's
+// token file and environment variables where a runtime has them, as Node, Bun and Deno do. Browsers
+// and Workers have neither, so their workloads give the platform's token through `identityToken`.
 export function createTransportClass({
 	EvidenceVerifier,
 	EncryptedSetup,
 	transport_configuration,
-	proxied: proxiedByDefault = false
+	proxied: proxiedByDefault = false,
+	platform
 }) {
 	// The canonical name of the key exchange that `name` selects, or of the default without one.
 	const keyExchangeName = (name) => {
@@ -154,6 +159,8 @@ export function createTransportClass({
 		#refresh;
 		// The `encryption_keys` member that requests without one receive.
 		#encryptionKeys;
+		// The workload whose access token every request carries in place of the client's API key.
+		#workload;
 		// Snapshots and everything in them are frozen, so every listener shares one.
 		#snapshot = Object.freeze({
 			evidence: null,
@@ -196,6 +203,19 @@ export function createTransportClass({
 			const patience = proxied ? PROXIED_PATIENCE : 1;
 			const config = transport_configuration(options.environment ?? 'prod');
 			this.#baseURL = baseURL(options.baseURL ?? `${config.e2ee_origin}/v1`);
+			if (options.workloadIdentity !== undefined) {
+				const identity = workloadIdentity(options.workloadIdentity);
+				if (!platform && !identity.identityToken)
+					throw new TypeError(
+						'workloadIdentity needs identityToken in browsers and Workers, which have no token file or GitHub Actions variables'
+					);
+				this.#workload = new Workload(identity, {
+					origin: config.app_origin,
+					fetch,
+					patience,
+					platform
+				});
+			}
 			this.#origins = config.evidence_origins;
 			const core = EvidenceVerifier.for_stogas(config.environment);
 			if (options.requirements !== undefined) core.require(options.requirements);
@@ -242,6 +262,8 @@ export function createTransportClass({
 
 		openAIOptions(apiKey) {
 			this.#assertOpen();
+			// OpenAI's client needs a key, which a workload's transport replaces with its access token.
+			if (apiKey === undefined && this.#workload) apiKey = 'unused';
 			if (typeof apiKey !== 'string' || !apiKey) throw new TypeError('apiKey is required');
 			return {
 				apiKey,
@@ -313,17 +335,25 @@ export function createTransportClass({
 				);
 			}
 			const keyed = this.#encryptionKeys && KEYED.has(url.pathname);
+			let token;
+			try {
+				token = await this.#workload?.token();
+			} catch (error) {
+				await request.body?.cancel().catch(() => {});
+				throw error;
+			}
 			const sent =
-				keyed || url.search
-					? await this.#rewritten(request, `${url.origin}${url.pathname}`, keyed)
+				keyed || url.search || token
+					? await this.#rewritten(request, `${url.origin}${url.pathname}`, keyed, token)
 					: request;
 			return this.#sessionsFor(keyExchange).send(sent, init?.onProgress);
 		}
 
 		// The request at `target`, the URL without its query, with the transport's keys when
-		// `keyed`.
-		async #rewritten(request, target, keyed) {
+		// `keyed` and the workload's access token when there is one.
+		async #rewritten(request, target, keyed, token) {
 			const headers = new Headers(request.headers);
+			if (token) withAccessToken(headers, token);
 			if (request.method === 'GET') return new Request(target, { headers, signal: request.signal });
 			const bytes = new Uint8Array(await request.arrayBuffer());
 			const withKeys = keyed

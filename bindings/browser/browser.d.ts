@@ -35,6 +35,27 @@ export interface StogasTransportOptions {
 	 * signed evidence requires: such as launch measurements, processors or a firmware minimum.
 	 */
 	requirements?: Requirements;
+	/**
+	 * The workload to sign in as: every request then carries its access token in place of the
+	 * client's API key.
+	 */
+	workloadIdentity?: StogasWorkloadIdentity;
+}
+
+/** A workload that an API key trusts, which uses the key without its secret. */
+export interface StogasWorkloadIdentity {
+	/** The ID of the API key. */
+	apiKeyId: string;
+	/**
+	 * A file with the platform's token, read again for every exchange. Without it or
+	 * `identityToken`, the transport requests the job's token in GitHub Actions. Node, Bun and Deno
+	 * only.
+	 */
+	identityTokenFile?: string;
+	/** Returns the platform's token, called for every exchange, in place of `identityTokenFile`. */
+	identityToken?: () => string | Promise<string>;
+	/** The audience of the token that the transport requests in GitHub Actions. Default: `stogas`. */
+	audience?: string;
 }
 
 /** Frozen, with everything in it, and shared by every listener. */
@@ -102,7 +123,8 @@ export declare class StogasTransport {
 	readonly evidenceSnapshot: StogasEvidenceSnapshot;
 	readonly evidenceURLs: string[];
 	readonly fetch: (input: RequestInfo | URL, init?: StogasRequestInit) => Promise<Response>;
-	openAIOptions(apiKey: string): StogasOpenAIOptions;
+	/** Options for OpenAI's client. A transport with a workload identity needs no `apiKey`. */
+	openAIOptions(apiKey?: string): StogasOpenAIOptions;
 	refreshEvidence(): Promise<unknown>;
 	subscribe(listener: (snapshot: StogasEvidenceSnapshot) => void): () => void;
 	close(): Promise<void>;

@@ -7,15 +7,21 @@ import { Exchange, record, response } from './channel-fixture.mjs';
 
 // Exercise the real OpenAI client through the shared public Fetch adapter.
 // Crypto is doubled; the same wire and receipt rules have real Rust/Wasm vectors.
-async function fixture(inference, maxRetries = 0) {
+// With `workloadIdentity`, the platform's token file holds `platform-token`.
+async function fixture(inference, maxRetries = 0, workloadIdentity) {
 	let calls = 0;
 	const exchanges = [];
 	const Transport = createTransportClass({
 		transport_configuration: () => ({
 			environment: 'prod',
 			e2ee_origin: 'https://gateway.example',
+			app_origin: 'https://app.example',
 			evidence_origins: ['https://evidence.example/latest.json']
 		}),
+		platform: {
+			readFile: async () => new TextEncoder().encode('platform-token\n'),
+			variable: () => undefined
+		},
 		EvidenceVerifier: class {
 			static for_stogas() {
 				return new this();
@@ -48,8 +54,17 @@ async function fixture(inference, maxRetries = 0) {
 		}
 	});
 	const transport = await Transport.create({
+		workloadIdentity,
 		fetch: async (url, options) => {
 			assert.equal(new Headers(options.headers).has('authorization'), false);
+			if (url === 'https://app.example/api/auth/token') {
+				assert.equal(new URLSearchParams(options.body).get('subject_token'), 'platform-token');
+				return Response.json({
+					access_token: 'stogas_workload_v1.token',
+					token_type: 'Bearer',
+					expires_in: 3600
+				});
+			}
 			if (url.includes('evidence.example')) return Response.json({});
 			if (options.body instanceof Uint8Array)
 				return new Response(new Uint8Array([1]), {
@@ -278,6 +293,31 @@ test('OpenAI request objects use the transport and upstream errors do not retry 
 		} finally {
 			await state.transport.close();
 		}
+	}
+});
+
+test("a workload's access token replaces the key that the client sends", async () => {
+	const state = await fixture(
+		() =>
+			response([
+				record(4),
+				record(4),
+				record(1, '{"status":200,"headers":{"content-type":"application/json"}}'),
+				record(2, '{"choices":[{"message":{"content":"Hello"}}]}'),
+				record(3)
+			]),
+		0,
+		{ apiKeyId: '0190c3f4-5b6a-7c8d-9e0f-a1b2c3d4e5f6', identityTokenFile: '/run/token' }
+	);
+	try {
+		assert.equal(
+			(await state.client.chat.completions.create(request)).choices[0].message.content,
+			'Hello'
+		);
+		const sealed = JSON.parse(new TextDecoder().decode(state.exchanges[0].sealed[0].bytes));
+		assert.equal(sealed.headers.authorization, 'Bearer stogas_workload_v1.token');
+	} finally {
+		await state.transport.close();
 	}
 });
 
