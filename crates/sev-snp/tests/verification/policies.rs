@@ -149,6 +149,35 @@ fn a_policy_names_the_keys_and_cloud_providers_it_trusts() {
 }
 
 #[test]
+fn a_refused_guest_policy_names_the_flags_that_broke_the_rule() {
+    let gcp = verified("gcp-milan-vmpl0");
+    let rule = |guest_policy| Policy {
+        guest_policy,
+        ..Policy::default()
+    };
+    assert_eq!(
+        rule(GuestPolicyRule {
+            forbid: guest_policy::SMT | guest_policy::DEBUG,
+            ..GuestPolicyRule::default()
+        })
+        .check(&gcp)
+        .unwrap_err()
+        .to_string(),
+        "guest policy 0x0000000000030000 sets SMT, which the rule forbids"
+    );
+    assert_eq!(
+        rule(GuestPolicyRule {
+            require: guest_policy::SINGLE_SOCKET | guest_policy::RAPL_DIS,
+            ..GuestPolicyRule::default()
+        })
+        .check(&gcp)
+        .unwrap_err()
+        .to_string(),
+        "guest policy 0x0000000000030000 lacks SINGLE_SOCKET, RAPL_DIS, which the rule requires"
+    );
+}
+
+#[test]
 fn the_guest_policy_rule_requires_and_forbids_flags() {
     // Google Cloud launches with SMT allowed and ABI 0.0.
     let gcp = verified("gcp-milan-vmpl0");
@@ -217,9 +246,17 @@ fn the_guest_policy_rule_requires_and_forbids_flags() {
             exact: Some(0x1_0000),
             ..GuestPolicyRule::default()
         },
-        // The default rule forbids debugging.
+        // The default rule forbids debugging, a migration agent and CXL.
         GuestPolicyRule {
             exact: Some(0x3_0000 | guest_policy::DEBUG),
+            ..GuestPolicyRule::default()
+        },
+        GuestPolicyRule {
+            exact: Some(0x3_0000 | guest_policy::MIGRATE_MA),
+            ..GuestPolicyRule::default()
+        },
+        GuestPolicyRule {
+            exact: Some(0x3_0000 | guest_policy::CXL_ALLOW),
             ..GuestPolicyRule::default()
         },
     ] {

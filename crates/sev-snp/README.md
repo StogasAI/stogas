@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`verify` checks the VCEK or VLEK certificate up to AMD's pinned root, binds it to the report's chip and TCB, checks the report's signature and an optional AMD CRL, and then applies your policy. A policy field that you leave out requires nothing, except that debugging and migration agents stay forbidden.
+`verify` checks the VCEK or VLEK certificate up to AMD's pinned root, binds it to the report's chip and TCB, checks the report's signature and an optional AMD CRL, and then applies your policy. A policy field that you leave out requires nothing, except that debugging, migration agents and CXL memory stay forbidden.
 
 When a host returns no certificate table, `kds` gives the paths of the VCEK and the CRL on AMD's Key Distribution Service.
 

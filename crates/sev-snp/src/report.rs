@@ -37,6 +37,26 @@ pub mod guest_policy {
     /// The flags, without the ABI version.
     pub(crate) const FLAGS: u64 = KNOWN & !0xffff;
 
+    /// The names of the flags in `bits`, for an error that says which flag broke a rule.
+    pub(crate) fn names(bits: u64) -> alloc::string::String {
+        [
+            (SMT, "SMT"),
+            (MIGRATE_MA, "MIGRATE_MA"),
+            (DEBUG, "DEBUG"),
+            (SINGLE_SOCKET, "SINGLE_SOCKET"),
+            (CXL_ALLOW, "CXL_ALLOW"),
+            (MEM_AES_256_XTS, "MEM_AES_256_XTS"),
+            (RAPL_DIS, "RAPL_DIS"),
+            (CIPHERTEXT_HIDING, "CIPHERTEXT_HIDING"),
+            (PAGE_SWAP_DISABLE, "PAGE_SWAP_DISABLE"),
+        ]
+        .into_iter()
+        .filter(|(flag, _)| bits & flag != 0)
+        .map(|(_, name)| name)
+        .collect::<alloc::vec::Vec<_>>()
+        .join(", ")
+    }
+
     /// The oldest firmware ABI version, as `(major, minor)`, on which the guest may launch.
     #[must_use]
     pub const fn abi(policy: u64) -> (u8, u8) {

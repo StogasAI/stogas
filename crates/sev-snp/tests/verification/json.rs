@@ -97,7 +97,7 @@ fn a_policy_reads_from_json() {
 }
 
 #[test]
-fn an_absent_guest_policy_rule_forbids_debugging_and_migration_agents() {
+fn an_absent_guest_policy_rule_forbids_debugging_migration_agents_and_cxl() {
     let empty: Policy = serde_json::from_value(json!({})).unwrap();
     assert_eq!(empty, Policy::default());
     let rule: Policy = serde_json::from_value(json!({ "guest_policy": {} })).unwrap();
@@ -105,7 +105,7 @@ fn an_absent_guest_policy_rule_forbids_debugging_and_migration_agents() {
     assert_eq!(
         serde_json::to_value(Policy::default()).unwrap(),
         json!({
-            "guest_policy": { "require": "0x0000000000000000", "forbid": "0x00000000000c0000" },
+            "guest_policy": { "require": "0x0000000000000000", "forbid": "0x00000000002c0000" },
             "require_crl": false
         })
     );

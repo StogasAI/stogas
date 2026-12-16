@@ -166,7 +166,11 @@ pub struct GuestPolicyRule {
     /// Flags the policy must set.
     #[cfg_attr(feature = "serde", serde(default, with = "crate::hex::serde::mask"))]
     pub require: u64,
-    /// Flags the policy must not set: by default debugging and a migration agent.
+    /// Flags the policy must not set: by default debugging, a migration agent and CXL, each of
+    /// which puts guest memory within reach of the host or of another party. SMT is allowed
+    /// unless the rule forbids it, because the guests of every large cloud launch with it; a
+    /// caller that accepts no shared core forbids [`guest_policy::SMT`] here or
+    /// [`platform_info::SMT_EN`](crate::platform_info::SMT_EN) in a [`PlatformRule`].
     #[cfg_attr(
         feature = "serde",
         serde(default = "default_forbid", with = "crate::hex::serde::mask")
@@ -175,7 +179,7 @@ pub struct GuestPolicyRule {
 }
 
 const fn default_forbid() -> u64 {
-    guest_policy::DEBUG | guest_policy::MIGRATE_MA
+    guest_policy::DEBUG | guest_policy::MIGRATE_MA | guest_policy::CXL_ALLOW
 }
 
 impl Default for GuestPolicyRule {
@@ -444,9 +448,18 @@ impl GuestPolicyRule {
                 "guest policy {policy:#018x} differs from the policy"
             )));
         }
-        if policy & self.require != self.require || policy & self.forbid != 0 {
+        let forbidden = policy & self.forbid;
+        if forbidden != 0 {
             return Err(rejected(format!(
-                "guest policy {policy:#018x} sets or lacks bits that the policy forbids or requires"
+                "guest policy {policy:#018x} sets {}, which the rule forbids",
+                guest_policy::names(forbidden)
+            )));
+        }
+        let missing = self.require & !policy;
+        if missing != 0 {
+            return Err(rejected(format!(
+                "guest policy {policy:#018x} lacks {}, which the rule requires",
+                guest_policy::names(missing)
             )));
         }
         if let Some((major, minor)) = self.minimum_abi
