@@ -302,10 +302,30 @@ fn entra_id(value: &str) -> Option<String> {
     valid.then_some(id)
 }
 
-// The application that gateways sign in to Microsoft Entra ID as. The Azure CLI prints it as
-// `tenant`, `appId` and `password`, and the dashboard asks for it as tenant ID, client ID and
-// client secret. An application with a federated credential has no client secret.
+// How gateways sign in to an Azure resource: with its API key, or as a Microsoft Entra
+// application. The Azure CLI prints an application as `tenant`, `appId` and `password`, and the
+// dashboard asks for it as tenant ID, client ID and client secret. An application with a federated
+// credential has no client secret.
 fn azure(map: &Map<String, Value>) -> Result<Registration> {
+    if map.contains_key("apiKey") {
+        only(map, &["schema", "apiKey"])?;
+        if field(map, "schema")?.is_some_and(|schema| schema != AZURE_SCHEMA) {
+            bail!("schema must be {AZURE_SCHEMA}");
+        }
+        let key = required(map, "apiKey")?;
+        if !printable(key) {
+            bail!("apiKey must be the resource's API key, in printable ASCII without spaces");
+        }
+        // The keys in the order that Control writes them, so the same key encrypts alike.
+        let mut document = Map::new();
+        document.insert("apiKey".into(), key.into());
+        document.insert("schema".into(), AZURE_SCHEMA.into());
+        return Ok(Registration {
+            plaintext: Zeroizing::new(serde_json::to_vec(&document)?),
+            preview: None,
+            target: None,
+        });
+    }
     let [tenant, client, secret] = if map.contains_key("appId") {
         only(map, &["appId", "displayName", "password", "tenant"])?;
         field(map, "displayName")?;
@@ -675,5 +695,29 @@ mod tests {
                 "The credential must be a JSON object"
             );
         }
+    }
+    #[test]
+    fn an_azure_api_key_takes_the_place_of_an_application() {
+        let key = json!({ "apiKey": "3f9c1d2e7b3f4e8a9c1d2e3f4a5b6c7d" });
+        let error = |input: Value| {
+            prepare("byok/azure", input.to_string().as_bytes())
+                .err()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            prepare("byok/azure", key.to_string().as_bytes())
+                .unwrap()
+                .plaintext
+                .as_slice(),
+            br#"{"apiKey":"3f9c1d2e7b3f4e8a9c1d2e3f4a5b6c7d","schema":"stogas.azure-byok.v1"}"#
+        );
+        let mut both = key;
+        both["tenantId"] = "0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0".into();
+        assert_eq!(error(both), "tenantId is not a credential field");
+        assert_eq!(
+            error(json!({ "apiKey": "two words" })),
+            "apiKey must be the resource's API key, in printable ASCII without spaces"
+        );
     }
 }

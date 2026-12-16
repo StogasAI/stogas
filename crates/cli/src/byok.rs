@@ -63,16 +63,6 @@ pub struct Credential {
     pub kind: String,
     pub provider: String,
     pub check_error: Option<String>,
-    pub azure_targets: Option<AzureTargets>,
-}
-
-/// An Azure credential's models as the dashboard counts them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-pub struct AzureTargets {
-    /// The models that a deployment serves.
-    pub serving: u64,
-    /// The models whose deployments, of those that the owner left on, all stopped serving.
-    pub stopped: u64,
 }
 
 /// What the dashboard grants for one check by a gateway.
@@ -92,8 +82,6 @@ pub trait CheckApi: Sync {
     /// credential with the check's result.
     fn check_stored(&self) -> impl Future<Output = Result<Credential>> + Send;
     fn grant(&self) -> impl Future<Output = Result<CheckGrant>> + Send;
-    /// The dashboard page that shows the credential and an Azure credential's targets.
-    fn page(&self) -> String;
 }
 
 /// The gateway's check of a customer-encrypted credential.
@@ -198,7 +186,6 @@ fn prompt_key(label: &str, terminal: bool) -> Result<customer_encryption::Organi
 /// The dashboard's requests for one credential.
 pub struct Remote<'a> {
     dashboard: &'a Dashboard,
-    organization: &'a str,
     base: String,
     id: &'a str,
 }
@@ -207,7 +194,6 @@ impl<'a> Remote<'a> {
     pub fn new(dashboard: &'a Dashboard, organization: &'a str, id: &'a str) -> Self {
         Self {
             dashboard,
-            organization,
             base: format!("/api/{organization}/byok"),
             id,
         }
@@ -249,15 +235,6 @@ impl CheckApi for Remote<'_> {
             )
             .await?;
         serde_json::from_slice(&body).context("the dashboard sent an unexpected response")
-    }
-
-    fn page(&self) -> String {
-        format!(
-            "{}{}/byok?credential={}",
-            self.dashboard.origin(),
-            self.organization,
-            self.id
-        )
     }
 }
 
@@ -337,13 +314,7 @@ pub async fn check(
             usage!("Stogas stores {name}, so its check needs no key; run it without --key-file");
         }
         let checked = api.check_stored().await?;
-        return outcome(
-            provider,
-            &name,
-            checked.check_error,
-            checked.azure_targets,
-            &api.page(),
-        );
+        return outcome(provider, &name, checked.check_error);
     }
     let mut asked = Instant::now();
     let mut grant = api.grant().await?;
@@ -364,13 +335,7 @@ pub async fn check(
     }
     let checked: Checked = serde_json::from_slice(&response.body)
         .context("the gateway sent an unexpected response")?;
-    outcome(
-        provider,
-        &name,
-        checked.check_error,
-        checked.azure_targets,
-        &api.page(),
-    )
+    outcome(provider, &name, checked.check_error)
 }
 
 /// The gateway's record of a check.
@@ -378,39 +343,14 @@ pub async fn check(
 #[serde(rename_all = "camelCase")]
 struct Checked {
     check_error: Option<String>,
-    azure_targets: Option<AzureTargets>,
 }
 
 /// What to print when the provider accepted the credential, or the error that says why it did not.
-/// An Azure credential also counts the models that its deployments serve.
-fn outcome(
-    provider: &str,
-    name: &str,
-    check_error: Option<String>,
-    targets: Option<AzureTargets>,
-    page: &str,
-) -> Result<String> {
-    if let Some(error) = check_error {
-        bail!("{}", printable(&error));
+fn outcome(provider: &str, name: &str, check_error: Option<String>) -> Result<String> {
+    match check_error {
+        Some(error) => bail!("{}", printable(&error)),
+        None => Ok(format!("{provider} accepted {name}.")),
     }
-    let accepted = format!("{provider} accepted {name}.");
-    let Some(targets) = targets else {
-        return Ok(accepted);
-    };
-    if targets.serving == 0 && targets.stopped == 0 {
-        return Ok(format!(
-            "{accepted}\nNo deployment in its account serves a model in the catalog, so requests \
-             can't use it. Deploy one in Microsoft Foundry, or turn one on at {page}"
-        ));
-    }
-    let stopped = match targets.stopped {
-        0 => String::new(),
-        count => format!(", {count} stopped"),
-    };
-    Ok(format!(
-        "{accepted}\nModels: {} served{stopped}.\nSee its targets at {page}",
-        targets.serving
-    ))
 }
 
 fn provider_name(provider: &str) -> &str {
@@ -460,10 +400,6 @@ mod tests {
                 encryption_key_id: self.key_id.clone(),
             })
         }
-
-        fn page(&self) -> String {
-            "https://app.stogas.ai/org/byok?credential=id".into()
-        }
     }
 
     struct Gateway {
@@ -491,7 +427,6 @@ mod tests {
             kind: kind.into(),
             provider: "openai".into(),
             check_error: None,
-            azure_targets: None,
         }
     }
 
@@ -652,10 +587,6 @@ mod tests {
             tokio::time::advance(wait).await;
             grant
         }
-
-        fn page(&self) -> String {
-            self.0.page()
-        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -784,111 +715,6 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.is::<NotFound>());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn shows_an_azure_credentials_targets_after_its_check() {
-        let directory = Directory::new();
-        let (path, _, id) = key_file(directory.path(), 7);
-        let azure = Credential {
-            provider: "azure".into(),
-            name: "stogas-east".into(),
-            ..credential("encrypted")
-        };
-        let api = Fake {
-            credential: Some(azure.clone()),
-            stored_error: None,
-            key_id: id,
-            calls: Mutex::new(Vec::new()),
-        };
-        let checked = |targets: Value| {
-            gateway(
-                StatusCode::OK,
-                json!({ "checkedAt": "2026-11-03T12:00:00Z", "checkError": null, "azureTargets": targets }),
-            )
-        };
-        let keys = Keys::new(KeySource::File(path));
-        let link = "https://app.stogas.ai/org/byok?credential=id";
-        for (targets, expected) in [
-            (
-                json!({ "serving": 3, "stopped": 0 }),
-                format!("Models: 3 served.\nSee its targets at {link}"),
-            ),
-            (
-                json!({ "serving": 3, "stopped": 2 }),
-                format!("Models: 3 served, 2 stopped.\nSee its targets at {link}"),
-            ),
-            (
-                json!({ "serving": 0, "stopped": 1 }),
-                format!("Models: 0 served, 1 stopped.\nSee its targets at {link}"),
-            ),
-            (
-                json!({ "serving": 0, "stopped": 0 }),
-                format!(
-                    "No deployment in its account serves a model in the catalog, so requests \
-                     can't use it. Deploy one in Microsoft Foundry, or turn one on at {link}"
-                ),
-            ),
-        ] {
-            assert_eq!(
-                check(&api, &checked(targets), &keys).await.unwrap(),
-                format!("Azure accepted stogas-east.\n{expected}")
-            );
-        }
-        // A check that failed says why, whatever the targets.
-        let failed = gateway(
-            StatusCode::OK,
-            json!({
-                "checkedAt": "2026-11-03T12:00:00Z",
-                "checkError": "The application has no data role on this account, so requests to its deployments fail. Give it the Foundry User role on the account.",
-                "azureTargets": { "serving": 3, "stopped": 0 },
-            }),
-        );
-        assert!(
-            check(&api, &failed, &keys)
-                .await
-                .unwrap_err()
-                .to_string()
-                .starts_with("The application has no data role")
-        );
-
-        // Stogas checks a stored Azure credential, and the dashboard counts its models alike.
-        let stored = Fake {
-            credential: Some(Credential {
-                kind: "stored".into(),
-                azure_targets: Some(AzureTargets {
-                    serving: 1,
-                    stopped: 1,
-                }),
-                ..azure
-            }),
-            stored_error: None,
-            key_id: String::new(),
-            calls: Mutex::new(Vec::new()),
-        };
-        assert_eq!(
-            check(&stored, &gateway(StatusCode::OK, Value::Null), &unsaved())
-                .await
-                .unwrap(),
-            format!(
-                "Azure accepted stogas-east.\nModels: 1 served, 1 stopped.\nSee its targets at {link}"
-            )
-        );
-    }
-
-    #[test]
-    fn links_to_the_credential_on_the_dashboard() {
-        let dashboard = Dashboard::new(crate::dashboard::ORIGIN, None, Network::direct()).unwrap();
-        let remote = Remote::new(
-            &dashboard,
-            "6f1c7d1e-9a3b-4c2d-8e5f-0a1b2c3d4e5f",
-            "0b9a8c7d-6e5f-4a3b-9c2d-1e0f2a3b4c5d",
-        );
-        assert_eq!(
-            remote.page(),
-            "https://app.stogas.ai/6f1c7d1e-9a3b-4c2d-8e5f-0a1b2c3d4e5f/byok?credential=\
-             0b9a8c7d-6e5f-4a3b-9c2d-1e0f2a3b4c5d"
-        );
     }
 
     #[tokio::test]
