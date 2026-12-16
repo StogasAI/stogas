@@ -312,7 +312,7 @@ test('encrypted setup cannot release a browser session without its own verified 
 		registeredHelloLength: 1704,
 		// The server prefix, a 32-byte confirmation, a 4-byte length and 56 KiB of evidence. The
 		// default's prefix adds the ratchet's X448 key, a FrodoKEM ciphertext and another X448 key.
-		maxResponseBytes: [3376 + 56 + 21_696 + 56 + 32 + 4 + 56 * 1024, 3376 + 32 + 4 + 56 * 1024],
+		maxResponseBytes: [3372 + 56 + 21_696 + 56 + 32 + 4 + 56 * 1024, 3372 + 32 + 4 + 56 * 1024],
 		unknownKeyExchange: true,
 		fresh: true,
 		retainedHello: true,
