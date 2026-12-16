@@ -4,7 +4,7 @@
 use crate::kem::MlKem1024P384;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hpke::{
-    Deserializable as _, OpModeS, Serializable as _, aead::AesGcm256, kdf::HkdfSha384, setup_sender,
+    Deserializable as _, OpModeS, Serializable as _, aead::AesGcm256, kdf::HkdfSha512, setup_sender,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -42,7 +42,7 @@ pub enum Error {
     Authentication,
 }
 
-/// Seal one boot's provisioning with MLKEM1024-P384, HKDF-SHA-384 and AES-256-GCM.
+/// Seal one boot's provisioning with MLKEM1024-P384, HKDF-SHA-512 and AES-256-GCM.
 ///
 /// # Errors
 /// Rejects an invalid public key or an empty or oversized secret, and reports
@@ -62,7 +62,7 @@ pub fn seal_provisioning(
     }
     let public_key = <MlKem1024P384 as hpke::Kem>::PublicKey::from_bytes(public_key)
         .map_err(|_| Error::InvalidInput("invalid provisioning public key"))?;
-    let (encapsulated_key, mut sender) = setup_sender::<AesGcm256, HkdfSha384, MlKem1024P384>(
+    let (encapsulated_key, mut sender) = setup_sender::<AesGcm256, HkdfSha512, MlKem1024P384>(
         &OpModeS::Base,
         &public_key,
         HPKE_INFO,
@@ -102,7 +102,7 @@ pub(crate) fn open_provisioning(
     }
     let encapsulated_key = <MlKem1024P384 as hpke::Kem>::EncappedKey::from_bytes(&encapsulated_key)
         .map_err(|_| Error::InvalidInput("encapsulated key"))?;
-    let mut recipient = setup_receiver::<AesGcm256, HkdfSha384, MlKem1024P384>(
+    let mut recipient = setup_receiver::<AesGcm256, HkdfSha512, MlKem1024P384>(
         &OpModeR::Base,
         private_key,
         &encapsulated_key,
@@ -155,7 +155,7 @@ mod tests {
         .unwrap();
         let ciphertext = URL_SAFE_NO_PAD.decode(&sealed.ciphertext).unwrap();
         let receiver = || {
-            setup_receiver::<AesGcm256, HkdfSha384, MlKem1024P384>(
+            setup_receiver::<AesGcm256, HkdfSha512, MlKem1024P384>(
                 &OpModeR::Base,
                 &private_key,
                 &encapsulated,

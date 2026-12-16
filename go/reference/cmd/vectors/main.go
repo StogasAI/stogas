@@ -556,7 +556,7 @@ func boot(out string) {
 	}
 	bootHash := hx(filled(0x42))
 	aad := `{"boot_sha256":"` + bootHash + `","schema":"stogas.boot-provisioning.v1"}` + "\n"
-	enc, sender, err := hpke.NewSender(recipient.PublicKey(), hpke.HKDFSHA384(), hpke.AES256GCM(), []byte("stogas.secret-release.v1"))
+	enc, sender, err := hpke.NewSender(recipient.PublicKey(), hpke.HKDFSHA512(), hpke.AES256GCM(), []byte("stogas.secret-release.v1"))
 	if err != nil {
 		panic(err)
 	}
@@ -565,7 +565,7 @@ func boot(out string) {
 		panic(err)
 	}
 	write(out, "boot-provisioning-v1.json", map[string]any{
-		"description": "Boot provisioning that Go's HPKE sealed with MLKEM1024-P384, HKDF-SHA384 and AES-256-GCM; public deterministic recipient seed, never service credentials.",
+		"description": "Boot provisioning that Go's HPKE sealed with MLKEM1024-P384, HKDF-SHA512 and AES-256-GCM; public deterministic recipient seed, never service credentials.",
 		"seed_hex":    hx(seed), "plaintext": plaintext,
 		"sealed": map[string]string{"schema": "stogas.boot-provisioning.v1", "boot_sha256": bootHash, "encapsulated_key": b64(enc), "ciphertext": b64(ciphertext)},
 	})

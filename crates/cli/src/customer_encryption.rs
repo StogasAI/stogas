@@ -63,6 +63,15 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// The 32 bytes of an AES-256 key, which HKDF-SHA512 would otherwise give as 64.
+struct ContentKeyLength;
+
+impl hkdf::KeyType for ContentKeyLength {
+    fn len(&self) -> usize {
+        32
+    }
+}
+
 fn key_id(root: &[u8]) -> String {
     let mut hash = Sha256::new();
     hash.update(b"stogas.customer-key.v1\0");
@@ -145,10 +154,10 @@ fn content_key(
     salt: &[u8],
 ) -> Result<(aead::LessSafeKey, String)> {
     let context = ["stogas.customer-content.v1", organization, purpose, id].join("\0");
-    let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, salt).extract(root);
+    let prk = hkdf::Salt::new(hkdf::HKDF_SHA512, salt).extract(root);
     let info = [context.as_bytes()];
     let okm = prk
-        .expand(&info, hkdf::HKDF_SHA256)
+        .expand(&info, ContentKeyLength)
         .map_err(|_| anyhow::anyhow!("Cannot derive encryption key"))?;
     let mut material = Zeroizing::new([0_u8; 32]);
     okm.fill(material.as_mut())
