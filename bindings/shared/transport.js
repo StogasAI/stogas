@@ -132,11 +132,23 @@ export function createTransportClass({
 	transport_configuration,
 	proxied: proxiedByDefault = false
 }) {
+	// The canonical name of the key exchange that `name` selects, or of the default without one.
+	const keyExchangeName = (name) => {
+		if (name !== undefined && typeof name !== 'string')
+			throw new TypeError(
+				'keyExchange must be mlkem1024-p384 or mlkem1024-p384-frodokem-1344-x448'
+			);
+		return EncryptedSetup.keyExchange(name);
+	};
 	return class StogasTransport {
 		#baseURL;
 		#origins;
 		#evidence;
-		#sessions;
+		// The key exchange of requests that name none, by its canonical name.
+		#keyExchange;
+		// What every pool of sessions shares: one per key exchange, all with the same evidence.
+		#sessionOptions;
+		#sessions = new Map();
 		#listeners = new Set();
 		#closed = false;
 		#closing;
@@ -185,14 +197,7 @@ export function createTransportClass({
 				throw new TypeError('encryptionKeys must give a key for each label');
 			if (Object.keys(keys).length)
 				this.#encryptionKeys = `"encryption_keys":${JSON.stringify(keys)}`;
-			if (options.keyExchange !== undefined && typeof options.keyExchange !== 'string')
-				throw new TypeError(
-					'keyExchange must be mlkem1024-p384 or mlkem1024-p384-frodokem-1344-x448'
-				);
-			const keyExchange =
-				options.keyExchange === undefined
-					? undefined
-					: EncryptedSetup.keyExchange(options.keyExchange);
+			this.#keyExchange = keyExchangeName(options.keyExchange);
 			const patience = proxied ? PROXIED_PATIENCE : 1;
 			const config = transport_configuration(options.environment ?? 'prod');
 			this.#baseURL = baseURL(options.baseURL ?? `${config.e2ee_origin}/v1`);
@@ -206,17 +211,17 @@ export function createTransportClass({
 				(snapshot) => this.#publish({ ...snapshot, status: 'ready', error: null, errorCode: null }),
 				patience
 			);
-			this.#sessions = new SessionTransport({
+			this.#sessionOptions = {
 				Setup: EncryptedSetup,
 				evidence: this.#evidence,
 				environment: config.environment,
-				keyExchange,
 				endpoint: `${this.#baseURL}/session`,
 				fetch,
 				maxSessions: maximum,
 				onMetadata: options.onMetadata,
 				patience
-			});
+			};
+			this.#sessionsFor(this.#keyExchange);
 			this.fetch = this.fetch.bind(this);
 		}
 
@@ -294,6 +299,8 @@ export function createTransportClass({
 			this.#assertOpen();
 			if (init?.onProgress !== undefined && typeof init.onProgress !== 'function')
 				throw new TypeError('onProgress must be a function');
+			const keyExchange =
+				init?.keyExchange === undefined ? this.#keyExchange : keyExchangeName(init.keyExchange);
 			const request = new Request(input, init);
 			const url = new URL(request.url);
 			if (
@@ -316,7 +323,7 @@ export function createTransportClass({
 				keyed || url.search
 					? await this.#rewritten(request, `${url.origin}${url.pathname}`, keyed)
 					: request;
-			return this.#sessions.send(sent, init?.onProgress);
+			return this.#sessionsFor(keyExchange).send(sent, init?.onProgress);
 		}
 
 		// The request at `target`, the URL without its query, with the transport's keys when
@@ -347,8 +354,25 @@ export function createTransportClass({
 			this.#closed = true;
 			this.#listeners.clear();
 			// Close exchanges are constructed while current evidence is still owned.
-			this.#closing = this.#sessions.close().finally(() => this.#evidence.close());
+			this.#closing = Promise.allSettled([...this.#sessions.values()].map((pool) => pool.close()))
+				.then((closed) => closed.find(({ status }) => status === 'rejected'))
+				.finally(() => this.#evidence.close())
+				.then((failed) => {
+					if (failed) throw failed.reason;
+				});
 			return this.#closing;
+		}
+
+		// The sessions of one key exchange, which open as its requests need them. A request that
+		// waited for its body while the transport closed opens none.
+		#sessionsFor(keyExchange) {
+			this.#assertOpen();
+			let pool = this.#sessions.get(keyExchange);
+			if (!pool) {
+				pool = new SessionTransport({ ...this.#sessionOptions, keyExchange });
+				this.#sessions.set(keyExchange, pool);
+			}
+			return pool;
 		}
 
 		#assertOpen() {

@@ -26,6 +26,9 @@ async function fixture(inference, maxRetries = 0) {
 			free() {}
 		},
 		EncryptedSetup: class {
+			static keyExchange(name) {
+				return name ?? 'mlkem1024-p384-frodokem-1344-x448';
+			}
 			hello = new Uint8Array([99]);
 			maxResponseBytes = 1024;
 			complete() {

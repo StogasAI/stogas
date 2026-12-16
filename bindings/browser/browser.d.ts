@@ -1,16 +1,21 @@
 export { default } from '../../pkg/browser/stogas.js';
 import type { Requirements } from '../../pkg/browser/stogas.js';
 
+export type StogasKeyExchange = 'mlkem1024-p384' | 'mlkem1024-p384-frodokem-1344-x448';
+
 export interface StogasTransportOptions {
 	baseURL?: string;
 	environment?: 'prod' | 'staging';
 	/**
-	 * The key exchange of each session setup. `mlkem1024-p384-frodokem-1344-x448` adds a second
+	 * The key exchange of requests that name none. `mlkem1024-p384-frodokem-1344-x448` adds a second
 	 * exchange that uses no NIST design, FrodoKEM-1344 with X448, and 43 KB to each setup. Default:
 	 * `mlkem1024-p384-frodokem-1344-x448`.
 	 */
-	keyExchange?: 'mlkem1024-p384' | 'mlkem1024-p384-frodokem-1344-x448';
-	/** One initial session, growing on capacity pressure to this maximum. Default: four. */
+	keyExchange?: StogasKeyExchange;
+	/**
+	 * One initial session for each key exchange, growing on capacity pressure to this maximum.
+	 * Default: four.
+	 */
 	maxConnections?: number;
 	/** Carries every request, evidence included. One that uses a proxy, such as Tor, sends them all through it. */
 	fetch?: typeof globalThis.fetch;
@@ -88,6 +93,8 @@ export interface StogasRequestInit extends RequestInit {
 	 * complete upload or provider acceptance. Observer errors are ignored.
 	 * Use the request's AbortSignal to cancel. */
 	onProgress?: (phase: StogasRequestPhase) => void;
+	/** The key exchange of the session that carries this request, in place of the transport's. */
+	keyExchange?: StogasKeyExchange;
 }
 
 export declare class StogasTransport {

@@ -1,6 +1,7 @@
 export { StogasTransport } from '../browser/browser.js';
 export type {
 	StogasEvidenceSnapshot,
+	StogasKeyExchange,
 	StogasOpenAIOptions,
 	StogasRequestInit,
 	StogasRequestPhase,

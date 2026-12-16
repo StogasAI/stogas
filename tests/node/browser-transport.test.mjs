@@ -7,7 +7,7 @@ import {
 } from '../../bindings/shared/transport.js';
 
 // Lifecycle doubles; cryptographic checks use the real Wasm core in browser tests.
-function binding(refresh) {
+function binding(refresh, setups = []) {
 	let freed = 0;
 	const Transport = createTransportClass({
 		transport_configuration(environment) {
@@ -36,7 +36,19 @@ function binding(refresh) {
 				freed++;
 			}
 		},
-		EncryptedSetup: class {}
+		EncryptedSetup: class {
+			hello = new Uint8Array(1);
+			maxResponseBytes = 1;
+			constructor(environment, keyExchange) {
+				setups.push(keyExchange);
+			}
+			free() {}
+			static keyExchange(name) {
+				if (name === undefined) return 'mlkem1024-p384-frodokem-1344-x448';
+				if (name === 'mlkem1024-p384' || name === 'mlkem1024-p384-frodokem-1344-x448') return name;
+				throw new Error('keyExchange must be mlkem1024-p384 or mlkem1024-p384-frodokem-1344-x448');
+			}
+		}
 	});
 	return {
 		Transport,
@@ -293,4 +305,36 @@ test('a transport adds its encryption keys only to requests that send none', asy
 	for (const encryptionKeys of [[], 'key', { providers: '' }, { providers: 1 }])
 		assert.throws(() => new Transport({ encryptionKeys }), TypeError);
 	new Transport({ encryptionKeys: { providers: 'key-one' } }).close();
+});
+
+test('each request may choose its key exchange, and every session uses the same evidence', async () => {
+	const setups = [];
+	const { Transport } = binding(undefined, setups);
+	const evidence = [];
+	const transport = new Transport({
+		fetch: async (url) => {
+			if (url === 'https://e2ee.example/v1/session') return new Response(null, { status: 503 });
+			evidence.push(url);
+			return new Response('{}');
+		}
+	});
+	const send = (init) =>
+		transport.fetch('https://e2ee.example/v1/chat/completions', {
+			method: 'POST',
+			body: '{}',
+			...init
+		});
+	await assert.rejects(send(), /Encrypted setup failed/);
+	await assert.rejects(send({ keyExchange: 'mlkem1024-p384' }), /Encrypted setup failed/);
+	// Naming the default is the same as naming none.
+	await assert.rejects(
+		send({ keyExchange: 'mlkem1024-p384-frodokem-1344-x448' }),
+		/Encrypted setup failed/
+	);
+	assert.deepEqual([...new Set(setups)], ['mlkem1024-p384-frodokem-1344-x448', 'mlkem1024-p384']);
+	assert.deepEqual(evidence, ['https://r2.example/evidence']);
+	await assert.rejects(send({ keyExchange: 1 }), TypeError);
+	await assert.rejects(send({ keyExchange: 'x25519' }), /keyExchange must be/);
+	await transport.close();
+	await assert.rejects(send({ keyExchange: 'mlkem1024-p384' }), /Transport closed/);
 });
