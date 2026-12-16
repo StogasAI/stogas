@@ -9,9 +9,10 @@ permissions:
   contents: read
 
 # A release needs a passing run for its exact commit, so only the newest push
-# on a ref keeps running.
+# on a ref keeps running. A rerun of a run's failed jobs takes a group of its
+# own, so it neither cancels a newer push's run nor waits for one.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ fromJSON(github.run_attempt) > 1 && format('-rerun-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 env:
@@ -36,6 +37,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Pull Docker Hub images through mirror.gcr.io
+        run: scripts/docker-mirror.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
@@ -221,6 +224,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Pull Docker Hub images through mirror.gcr.io
+        run: scripts/docker-mirror.sh
       # The flake builds the CLI from this source with the Rust that flake.lock's nixpkgs has,
       # which must be at least the workspace's rust-version.
       - name: Build and run the CLI with Nix
@@ -403,6 +408,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - if: runner.os == 'Linux'
+        name: Pull Docker Hub images through mirror.gcr.io
+        run: scripts/docker-mirror.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: 'Rust: workspace tests'
         run: cargo test --locked --workspace --all-targets
