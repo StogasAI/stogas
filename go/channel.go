@@ -9,7 +9,7 @@ typedef struct StogasChannelSession StogasChannelSession;
 typedef struct StogasChannelReader StogasChannelReader;
 typedef struct StogasChannelWriter StogasChannelWriter;
 typedef struct StogasBuffer { uint8_t *data; size_t len; } StogasBuffer;
-uint32_t stogas_channel_setup(uint8_t, uint32_t, const uint8_t *, size_t, const uint8_t *, StogasChannelSession **, uint8_t *, uint8_t *, StogasBuffer *);
+uint32_t stogas_channel_setup(uint8_t, uint32_t, uint32_t, const uint8_t *, size_t, const uint8_t *, StogasChannelSession **, uint8_t *, uint8_t *, StogasBuffer *);
 uint32_t stogas_channel_accept(StogasChannelSession *, uint64_t, uint8_t *, size_t, uint64_t, StogasChannelReader **, StogasChannelWriter **, size_t *, size_t *);
 uint32_t stogas_channel_session_expire(StogasChannelSession *, uint64_t);
 uint32_t stogas_channel_open(StogasChannelReader *, uint8_t *, size_t, uint8_t *, size_t *, size_t *);
@@ -59,15 +59,17 @@ type ChannelSession struct {
 
 // PrepareChannelSetup performs the server exchange without returning private
 // keys or exporter secrets to Go. Environment is 1 (production) or 2 (staging,
-// requiring a staging build).
-func PrepareChannelSetup(environment byte, idleSeconds uint32, bootHash [32]byte, hello []byte) (*ChannelSetup, error) {
+// requiring a staging build). The response announces both limits, and the
+// caller refuses new requests once lifetimeSeconds have passed. bootHash is the
+// boot document's SHA-512 hash.
+func PrepareChannelSetup(environment byte, idleSeconds, lifetimeSeconds uint32, bootHash [64]byte, hello []byte) (*ChannelSetup, error) {
 	if err := checkNativeABI(); err != nil {
 		return nil, err
 	}
 	var result ChannelSetup
 	var handle *C.StogasChannelSession
 	var response C.StogasBuffer
-	if err := channelStatus(C.stogas_channel_setup(C.uint8_t(environment), C.uint32_t(idleSeconds), bytePointer(hello), C.size_t(len(hello)), bytePointer(bootHash[:]), &handle, bytePointer(result.ID[:]), bytePointer(result.Transcript[:]), &response)); err != nil {
+	if err := channelStatus(C.stogas_channel_setup(C.uint8_t(environment), C.uint32_t(idleSeconds), C.uint32_t(lifetimeSeconds), bytePointer(hello), C.size_t(len(hello)), bytePointer(bootHash[:]), &handle, bytePointer(result.ID[:]), bytePointer(result.Transcript[:]), &response)); err != nil {
 		return nil, err
 	}
 	defer C.stogas_buffer_free(response)

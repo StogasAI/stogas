@@ -21,12 +21,12 @@ pub const MAX_REQUEST_WIRE_BYTES: u64 = super::session::REQUEST_PREFIX_BYTES as 
     + MAX_RECORD_PLAINTEXT as u64
     + MAX_REQUEST_RECORDS * RECORD_OVERHEAD as u64
     + 2
-    + super::ratchet::HEADER_BYTES as u64;
+    + super::ratchet::MAX_HEADER_BYTES as u64;
 pub const MAX_RESPONSE_WIRE_BYTES: u64 = MAX_RESPONSE_BODY
     + MAX_RECORD_PLAINTEXT as u64
     + MAX_RECORDS * RECORD_OVERHEAD as u64
     + 2
-    + super::ratchet::HEADER_BYTES as u64;
+    + super::ratchet::MAX_HEADER_BYTES as u64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
@@ -174,7 +174,7 @@ impl<C: Cipher> Records<C> {
                     .try_into()
                     .map_err(|_| Error::Record)?,
             ) as usize;
-            if length != super::ratchet::HEADER_BYTES || encoded.len() < 6 + length + 1 {
+            if !header_size(length) || encoded.len() < 6 + length + 1 {
                 return Err(Error::Record);
             }
             Ok(6 + length)
@@ -358,14 +358,20 @@ pub fn record_size(prefix: &[u8]) -> Result<usize, Error> {
     Ok(value)
 }
 
+// The framing accepts the header size of either suite; the session's ratchet then requires the
+// size of its own suite before it reads the header.
+fn header_size(length: usize) -> bool {
+    super::ratchet::Suite::ALL
+        .iter()
+        .any(|suite| suite.header_bytes() == length)
+}
+
 pub(super) fn start_header(encoded: &[u8]) -> Result<&[u8], Error> {
-    if encoded.len() < 6 + super::ratchet::HEADER_BYTES + 17
-        || record_size(&encoded[..4])? != encoded.len()
-    {
+    if encoded.len() < 6 || record_size(&encoded[..4])? != encoded.len() {
         return Err(Error::Record);
     }
     let length = u16::from_be_bytes([encoded[4], encoded[5]]) as usize;
-    if length != super::ratchet::HEADER_BYTES || encoded.len() < 6 + length + 17 {
+    if !header_size(length) || encoded.len() < 6 + length + 17 {
         return Err(Error::Record);
     }
     Ok(&encoded[6..6 + length])

@@ -8,7 +8,11 @@ mod clients;
 
 #[path = "../../../../tests/support/channel.rs"]
 mod channel_fixture;
-pub use channel_fixture::session;
+
+/// A session of the default key exchange, whose ratchet adds X448 to every turn.
+pub fn session() -> (channel::ClientSession, channel::ServerSession) {
+    channel_fixture::session(stogas_core::channel::setup::KeyExchange::default())
+}
 
 // These tests exercise HTTP carriage against the real server implementation.
 // Independent primitive and wire interoperability lives in the core/Go suites.
@@ -114,21 +118,17 @@ impl Drop for Server {
     }
 }
 
-/// The recorded hardware session: an evidence client holding the fixture's snapshot, and the
-/// session that snapshot appraised. Requests check their session against current evidence.
+/// An evidence client that holds `evidence`, signed under the recorded hardware session's root,
+/// as its snapshot. Its origin answers only this first download.
 #[cfg(feature = "staging")]
-pub async fn hardware_session() -> (
+pub async fn evidence_client(
+    evidence: &Value,
+) -> (
     Arc<crate::evidence_client::EvidenceClient>,
     Arc<stogas_core::evidence::Snapshot>,
-    Arc<stogas_core::evidence::VerifiedSession>,
 ) {
     use axum::routing::get;
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/hardware-session-v1.json"
-    ))
-    .unwrap();
-    let evidence = serde_json::to_vec(&fixture["evidence"]).unwrap();
+    let evidence = serde_json::to_vec(evidence).unwrap();
     let origin = Server::new(Router::new().route(
         "/evidence",
         get(move || {
@@ -138,16 +138,38 @@ pub async fn hardware_session() -> (
     ))
     .await;
     let endpoint = origin.endpoint.join("/evidence").unwrap();
-    let evidence = Arc::new(
+    let client = Arc::new(
         crate::evidence_client::EvidenceClient::from_parts(
             HttpsClient::public(crate::network::Network::direct()).unwrap(),
             [endpoint.clone(), endpoint],
             Environment::Staging,
-            serde_json::from_value(fixture["root"].clone()).unwrap(),
+            serde_json::from_value(hardware_fixture()["root"].clone()).unwrap(),
         )
         .unwrap(),
     );
-    let snapshot = evidence.refresh(deadline()).await.unwrap();
+    let snapshot = client.refresh(deadline()).await.unwrap();
+    (client, snapshot)
+}
+
+#[cfg(feature = "staging")]
+fn hardware_fixture() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/hardware-session-v1.json"
+    ))
+    .unwrap()
+}
+
+/// The recorded hardware session: an evidence client holding the fixture's snapshot, and the
+/// session that snapshot appraised. Requests check their session against current evidence.
+#[cfg(feature = "staging")]
+pub async fn hardware_session() -> (
+    Arc<crate::evidence_client::EvidenceClient>,
+    Arc<stogas_core::evidence::Snapshot>,
+    Arc<stogas_core::evidence::VerifiedSession>,
+) {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    let fixture = hardware_fixture();
+    let (evidence, snapshot) = evidence_client(&fixture["evidence"]).await;
     let session = snapshot
         .verify_native_certificate(
             &URL_SAFE_NO_PAD

@@ -22,18 +22,19 @@ import (
 // MaxQuoteBatchLeaves bounds the channels committed by one SNP report.
 const MaxQuoteBatchLeaves = 1024
 
-// TLSLeaf commits one native TLS handshake: the boot, client challenge and the
-// fresh certificate key. Environment is 1 (production) or 2 (staging).
-func TLSLeaf(environment byte, bootSHA256, challenge, signerSPKISHA256 [32]byte) ([64]byte, error) {
+// TLSLeaf commits one native TLS handshake: the boot document's and the fresh
+// certificate key's SHA-512 hashes, and the client's challenge. Environment is
+// 1 (production) or 2 (staging).
+func TLSLeaf(environment byte, bootSHA512 [64]byte, challenge [32]byte, signerSPKISHA512 [64]byte) ([64]byte, error) {
 	var leaf [64]byte
-	err := gatewayStatus(C.stogas_tls_leaf(C.uint8_t(environment), bytePointer(bootSHA256[:]), bytePointer(challenge[:]), bytePointer(signerSPKISHA256[:]), bytePointer(leaf[:])))
+	err := gatewayStatus(C.stogas_tls_leaf(C.uint8_t(environment), bytePointer(bootSHA512[:]), bytePointer(challenge[:]), bytePointer(signerSPKISHA512[:]), bytePointer(leaf[:])))
 	return leaf, err
 }
 
 // E2EELeaf commits one encrypted session setup transcript.
-func E2EELeaf(environment byte, bootSHA256, transcriptSHA256 [32]byte) ([64]byte, error) {
+func E2EELeaf(environment byte, bootSHA512, transcriptSHA512 [64]byte) ([64]byte, error) {
 	var leaf [64]byte
-	err := gatewayStatus(C.stogas_e2ee_leaf(C.uint8_t(environment), bytePointer(bootSHA256[:]), bytePointer(transcriptSHA256[:]), bytePointer(leaf[:])))
+	err := gatewayStatus(C.stogas_e2ee_leaf(C.uint8_t(environment), bytePointer(bootSHA512[:]), bytePointer(transcriptSHA512[:]), bytePointer(leaf[:])))
 	return leaf, err
 }
 

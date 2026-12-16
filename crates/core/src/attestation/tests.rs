@@ -1,6 +1,6 @@
 use super::*;
 use serde::Deserialize;
-use sha2::Sha256;
+use sha2::Sha512;
 
 #[derive(Deserialize)]
 struct Vector {
@@ -17,20 +17,22 @@ fn vectors() -> Vec<Vector> {
     .unwrap()
 }
 
+// The leaves of the Go reference's generator: even ones bind a native TLS challenge, odd ones an
+// encrypted setup transcript.
 fn binding(index: u16) -> Binding {
-    let challenge = Sha256::digest(index.to_be_bytes()).into();
+    let digest: [u8; 64] = Sha512::digest(index.to_be_bytes()).into();
     if index.is_multiple_of(2) {
         Binding::NativeTls {
             environment: Environment::Production,
-            boot_evidence_sha256: [17; 32],
-            challenge,
-            signer_spki_sha256: [34; 32],
+            boot_evidence_sha512: [17; 64],
+            challenge: digest[..32].try_into().unwrap(),
+            signer_spki_sha512: [34; 64],
         }
     } else {
         Binding::E2eeSession {
             environment: Environment::Production,
-            boot_evidence_sha256: [17; 32],
-            transcript_sha256: challenge,
+            boot_evidence_sha512: [17; 64],
+            transcript_sha512: digest,
         }
     }
 }
@@ -104,26 +106,26 @@ fn native_binding_commits_boot_challenge_and_signer() {
     for field in 0..3 {
         let Binding::NativeTls {
             environment,
-            mut boot_evidence_sha256,
+            mut boot_evidence_sha512,
             mut challenge,
-            mut signer_spki_sha256,
+            mut signer_spki_sha512,
         } = binding(0)
         else {
             unreachable!()
         };
         match field {
-            0 => boot_evidence_sha256[0] ^= 1,
+            0 => boot_evidence_sha512[63] ^= 1,
             1 => challenge[0] ^= 1,
-            _ => signer_spki_sha256[0] ^= 1,
+            _ => signer_spki_sha512[63] ^= 1,
         }
         assert_eq!(
             proof
                 .verify(
                     &Binding::NativeTls {
                         environment,
-                        boot_evidence_sha256,
+                        boot_evidence_sha512,
                         challenge,
-                        signer_spki_sha256
+                        signer_spki_sha512
                     },
                     &report
                 )

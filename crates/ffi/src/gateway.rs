@@ -503,13 +503,14 @@ pub unsafe extern "C" fn stogas_tls_key_free(key: *mut StogasTlsKey) {
 }
 
 /// # Safety
-/// Digests and challenge address 32 readable bytes; the leaf addresses 64 writable bytes.
+/// The SHA-512 digests address 64 readable bytes and the challenge 32; the leaf addresses 64
+/// writable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_tls_leaf(
     environment_id: u8,
-    boot_sha256: *const u8,
+    boot_sha512: *const u8,
     challenge: *const u8,
-    signer_spki_sha256: *const u8,
+    signer_spki_sha512: *const u8,
     leaf: *mut u8,
 ) -> u32 {
     status(|| {
@@ -520,9 +521,9 @@ pub unsafe extern "C" fn stogas_tls_leaf(
         let hash = unsafe {
             gateway::tls_leaf(
                 environment(environment_id)?,
-                array(boot_sha256)?,
+                array(boot_sha512)?,
                 array(challenge)?,
-                array(signer_spki_sha256)?,
+                array(signer_spki_sha512)?,
             )
         };
         // SAFETY: the output addresses 64 writable bytes.
@@ -532,12 +533,12 @@ pub unsafe extern "C" fn stogas_tls_leaf(
 }
 
 /// # Safety
-/// Digests address 32 readable bytes; the leaf addresses 64 writable bytes.
+/// The SHA-512 digests address 64 readable bytes; the leaf addresses 64 writable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_e2ee_leaf(
     environment_id: u8,
-    boot_sha256: *const u8,
-    transcript_sha256: *const u8,
+    boot_sha512: *const u8,
+    transcript_sha512: *const u8,
     leaf: *mut u8,
 ) -> u32 {
     status(|| {
@@ -548,8 +549,8 @@ pub unsafe extern "C" fn stogas_e2ee_leaf(
         let hash = unsafe {
             gateway::e2ee_leaf(
                 environment(environment_id)?,
-                array(boot_sha256)?,
-                array(transcript_sha256)?,
+                array(boot_sha512)?,
+                array(transcript_sha512)?,
             )
         };
         // SAFETY: the output addresses 64 writable bytes.

@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"time"
@@ -47,14 +48,13 @@ func write(dir, name string, value any) {
 func record(secret, id []byte, number uint64, direction byte, sequence uint64, header []byte, kind byte, content []byte) map[string]any {
 	return map[string]any{"kind": kind, "plaintext_hex": hx(content), "encoded_hex": hx(ref.SealRecord(secret, id, number, direction, sequence, header, kind, content))}
 }
-func main() {
-	out := flag.String("out", "../../tests/fixtures", "fixture output directory")
-	flag.Parse()
-	root, id, initial := filled(5), filled(2), ref.KeyPair(filled(3))
+
+// ratchet runs one transcript of alternating turns and one-way bursts. It returns the transcript,
+// the first request and response and the root after the first request.
+func ratchet(suite ref.Suite, root []byte, initial *ref.Keys) (map[string]any, ref.Message, ref.Message, []byte) {
 	peers := []*ref.Peer{ref.New(root, initial, true), ref.New(root, initial, false)}
 	var messages []map[string]any
-	var first ref.Message
-	var firstResponse ref.Message
+	var first, firstResponse ref.Message
 	var rootAfterRequest []byte
 	counter := uint64(0)
 	random := func() []byte {
@@ -86,7 +86,20 @@ func main() {
 			}
 		}
 	}
-	write(*out, "channel-ratchet.json", map[string]any{"description": "Independent Go standard-library P-384 + full ML-KEM-1024 PQ2HE transcript; Stogas KDF and header encoding.", "root_hex": hx(root), "initial_seed_hex": hx(filled(3)), "initial_public_hex": hx(initial.Public[:]), "messages": messages})
+	name := "p384-mlkem1024"
+	if suite == ref.P384X448MLKEM1024 {
+		name = "p384-x448-mlkem1024"
+	}
+	return map[string]any{"suite": name, "root_hex": hx(root), "initial_seed_hex": hx(filled(3)), "initial_public_hex": hx(initial.Public), "messages": messages}, first, firstResponse, rootAfterRequest
+}
+
+func main() {
+	out := flag.String("out", "../../tests/fixtures", "fixture output directory")
+	flag.Parse()
+	root, id, initial := filled(5), filled(2), ref.P384MLKEM1024.KeyPair(filled(3))
+	transcript, first, firstResponse, rootAfterRequest := ratchet(ref.P384MLKEM1024, root, initial)
+	x448Transcript, _, _, _ := ratchet(ref.P384X448MLKEM1024, root, ref.P384X448MLKEM1024.KeyPair(filled(3)))
+	write(*out, "channel-ratchet.json", map[string]any{"description": "Independent Go transcripts of both ratchet suites: P-384 and full ML-KEM-1024 from the standard library, and X448 written from RFC 7748's pseudocode; Stogas KDF, key binding and header encoding.", "transcripts": []map[string]any{transcript, x448Transcript}})
 	request := []map[string]any{
 		record(first.Secret, id, 0, 1, 0, first.Header, 1, []byte("credentials")),
 		record(first.Secret, id, 0, 1, 1, nil, 2, []byte("request body")),
@@ -105,6 +118,64 @@ func main() {
 	frodoSetup(*out)
 	boot(*out)
 	certificate(*out)
+	batches(*out)
+}
+
+// treeHash is RFC 9162's Merkle tree hash over leaf hashes, with SHA-512.
+func treeHash(leaves [][64]byte) [64]byte {
+	if len(leaves) == 1 {
+		return leaves[0]
+	}
+	split := 1 << (bits.Len(uint(len(leaves)-1)) - 1)
+	left, right := treeHash(leaves[:split]), treeHash(leaves[split:])
+	return sha512.Sum512(append(append([]byte{1}, left[:]...), right[:]...))
+}
+
+// inclusionPath is RFC 9162's audit path of one leaf, from the leaf up.
+func inclusionPath(index int, leaves [][64]byte) []byte {
+	if len(leaves) == 1 {
+		return nil
+	}
+	split := 1 << (bits.Len(uint(len(leaves)-1)) - 1)
+	if index < split {
+		sibling := treeHash(leaves[split:])
+		return append(inclusionPath(index, leaves[:split]), sibling[:]...)
+	}
+	sibling := treeHash(leaves[:split])
+	return append(inclusionPath(index-split, leaves[split:]), sibling[:]...)
+}
+
+// Quote batches of up to 1,024 leaves, which alternate native TLS and encrypted setup bindings.
+func batches(out string) {
+	boot, signer := [64]byte(bytes.Repeat([]byte{17}, 64)), [64]byte(bytes.Repeat([]byte{34}, 64))
+	leaf := func(index uint16) [64]byte {
+		digest := sha512.Sum512(binary.BigEndian.AppendUint16(nil, index))
+		if index%2 == 0 {
+			return ref.TLSLeaf(1, boot, [32]byte(digest[:32]), signer)
+		}
+		return ref.E2EELeaf(1, boot, digest)
+	}
+	var vectors []map[string]any
+	for _, count := range []uint16{1, 2, 3, 63, 64, 65, 1023, 1024} {
+		leaves := make([][64]byte, count)
+		for i := range leaves {
+			leaves[i] = leaf(uint16(i))
+		}
+		root := treeHash(leaves)
+		data := sha512.Sum512(append([]byte("stogas.quote-batch.v1\x00"+string([]byte{byte(count >> 8), byte(count)})), root[:]...))
+		for index := range count {
+			if index != 0 && index != count/2 && index != count-1 {
+				continue
+			}
+			proof := binary.BigEndian.AppendUint16(binary.BigEndian.AppendUint16(nil, count), index)
+			proof = append(proof, inclusionPath(int(index), leaves)...)
+			if ref.VerifyBatchProof(leaves[index], proof, data) != nil {
+				panic("reference disagreement")
+			}
+			vectors = append(vectors, map[string]any{"count": count, "index": index, "proof": hx(proof), "report_data": hx(data[:])})
+		}
+	}
+	write(out, "attestation-batch-v1.json", vectors)
 }
 
 // deterministic makes the certificate the same on every run.
@@ -137,8 +208,8 @@ func certificate(out string) {
 		panic(err)
 	}
 	boot, inclusion := `{"schema":"synthetic.boot.test"}`, `{"synthetic":true,"not_a_trusted_log_proof":true}`
-	signerHash := sha256.Sum256(spki)
-	leaf := ref.TLSLeaf(1, sha256.Sum256([]byte(boot)), [32]byte{1}, signerHash)
+	signerHash := sha512.Sum512(spki)
+	leaf := ref.TLSLeaf(1, sha512.Sum512([]byte(boot)), [32]byte{1}, signerHash)
 	batch := sha512.New()
 	batch.Write([]byte("stogas.quote-batch.v1\x00"))
 	batch.Write([]byte{0, 1})
@@ -168,7 +239,7 @@ func certificate(out string) {
 		panic(err)
 	}
 	b64 := base64.RawURLEncoding.EncodeToString
-	write(out, "native-certificate-v1.json", map[string]any{"boot_document": boot, "boot_inclusion": inclusion, "certificate": b64(der), "extension": b64(extension), "signer_spki_sha256": hx(signerHash[:])})
+	write(out, "native-certificate-v1.json", map[string]any{"boot_document": boot, "boot_inclusion": inclusion, "certificate": b64(der), "extension": b64(extension), "signer_spki_sha512": hx(signerHash[:])})
 }
 func codec(out string, header []byte) {
 	root, id := make([]byte, 32), make([]byte, 32)
@@ -199,33 +270,36 @@ func codec(out string, header []byte) {
 	}{{1, 1, nil}, {1, 2, nil}, {1, 4, nil}, {1, 3, nil}, {2, 1, nil}, {2, 4, []byte{0}}} {
 		invalid = append(invalid, map[string]any{"direction": c.dir, "encoded_hex": hx(ref.SealRecord(root, id, 0, c.dir, 0, header, c.kind, c.body))})
 	}
-	write(out, "channel-records.json", map[string]any{"description": "Independent Go HKDF-Expand-SHA256 one-way per-record chains and AES-256-GCM vectors with a fixed encrypted ratchet header; root_hex is the supplied message secret.", "root_hex": hx(root), "session_id_hex": hx(id), "header_hex": hx(header), "streams": streams, "invalid_firsts": invalid})
+	write(out, "channel-records.json", map[string]any{"description": "Independent Go HKDF-SHA512 one-way per-record chains and AES-256-GCM vectors with a fixed encrypted ratchet header; root_hex is the supplied message secret.", "root_hex": hx(root), "session_id_hex": hx(id), "header_hex": hx(header), "streams": streams, "invalid_firsts": invalid})
 }
 func setup(out string, initial *ref.Keys) {
-	seed, challenge := make([]byte, 32), make([]byte, 32)
+	seed := make([]byte, 32)
 	for i := range seed {
 		seed[i] = byte(i)
-		challenge[i] = byte(i + 64)
+	}
+	client, err := ref.NewSetup(1, seed)
+	if err != nil {
+		panic(err)
 	}
 	private, err := hpke.MLKEM1024P384().NewPrivateKey(seed)
 	if err != nil {
 		panic(err)
 	}
-	hello := append([]byte("STGS\x01\x01\x01"), challenge...)
-	hello = append(hello, private.PublicKey().Bytes()...)
-	hh := sha256.Sum256(hello)
-	enc, sender, err := hpke.NewSender(private.PublicKey(), hpke.HKDFSHA384(), hpke.ExportOnly(), append([]byte("stogas.e2ee.setup.v1\x00"), hh[:]...))
+	hello := client.Hello
+	hh := sha512.Sum512(hello)
+	enc, sender, err := hpke.NewSender(private.PublicKey(), hpke.HKDFSHA512(), hpke.ExportOnly(), append([]byte("stogas.e2ee.setup.v1\x00"), hh[:]...))
 	if err != nil {
 		panic(err)
 	}
 	prefix := append([]byte("STGS\x01\x02"), filled(2)...)
 	prefix = binary.BigEndian.AppendUint32(prefix, 600)
+	prefix = binary.BigEndian.AppendUint32(prefix, 120)
 	prefix = append(prefix, enc...)
-	prefix = append(prefix, initial.Public[:]...)
+	prefix = append(prefix, initial.Public...)
 	boot := []byte(`{"fixture":"synthetic boot record"}`)
 	inclusion := []byte(`{"fixture":"synthetic inclusion"}`)
-	bh := sha256.Sum256(boot)
-	transcript := sha256.New()
+	bh := sha512.Sum512(boot)
+	transcript := sha512.New()
 	transcript.Write([]byte("stogas.e2ee.transcript.v1\x00"))
 	transcript.Write(hello)
 	transcript.Write(prefix)
@@ -239,15 +313,15 @@ func setup(out string, initial *ref.Keys) {
 	if err != nil {
 		panic(err)
 	}
-	evidence := sessionEvidence(boot, inclusion, bh, [32]byte(th))
+	evidence := sessionEvidence(boot, inclusion, bh, [64]byte(th))
 	response := append(prefix, confirmation...)
 	response = append(response, evidence...)
-	write(out, "channel-setup.json", map[string]any{"description": "Go HPKE MLKEM1024-P384 setup with a synthetic, unsigned SNP report and a placeholder boot signature for transcript framing tests only.", "seed_hex": hx(seed), "hello_hex": hx(hello), "response_hex": hx(response), "root_hex": hx(root), "initial_private_hex": hx(filled(3)), "initial_public_hex": hx(initial.Public[:])})
+	write(out, "channel-setup.json", map[string]any{"description": "Go HPKE MLKEM1024-P384 setup with a synthetic, unsigned SNP report and a placeholder boot signature for transcript framing tests only.", "seed_hex": hx(seed), "hello_hex": hx(hello), "response_hex": hx(response), "root_hex": hx(root), "initial_private_hex": hx(filled(3)), "initial_public_hex": hx(initial.Public)})
 }
 
 // Length-prefixed session evidence with a synthetic, unsigned SNP report and a placeholder boot
 // signature.
-func sessionEvidence(boot, inclusion []byte, bootHash, transcript [32]byte) []byte {
+func sessionEvidence(boot, inclusion []byte, bootHash, transcript [64]byte) []byte {
 	leaf := ref.E2EELeaf(1, bootHash, transcript)
 	batch := sha512.New()
 	batch.Write([]byte("stogas.quote-batch.v1\x00"))
@@ -266,21 +340,21 @@ func sessionEvidence(boot, inclusion []byte, bootHash, transcript [32]byte) []by
 	return append(binary.BigEndian.AppendUint32(nil, uint32(len(evidence))), evidence...)
 }
 
-// An HPKE context with HKDF-SHA384 and no AEAD, by RFC 9180's key schedule. Go's HPKE has
+// An HPKE context with HKDF-SHA512 and no AEAD, by RFC 9180's key schedule. Go's HPKE has
 // the base mode only, so the FrodoKEM setup derives its pre-shared key mode here.
 type exporter []byte
 
-const hpkeSuite = "HPKE\x00\x51\x00\x02\xff\xff"
+const hpkeSuite = "HPKE\x00\x51\x00\x03\xff\xff"
 
 func labeledExtract(salt []byte, label string, input []byte) []byte {
-	prk, err := hkdf.Extract(sha512.New384, append([]byte("HPKE-v1"+hpkeSuite+label), input...), salt)
+	prk, err := hkdf.Extract(sha512.New, append([]byte("HPKE-v1"+hpkeSuite+label), input...), salt)
 	if err != nil {
 		panic(err)
 	}
 	return prk
 }
 func labeledExpand(prk []byte, label string, info []byte, length int) []byte {
-	out, err := hkdf.Expand(sha512.New384, prk, string(binary.BigEndian.AppendUint16(nil, uint16(length)))+"HPKE-v1"+hpkeSuite+label+string(info), length)
+	out, err := hkdf.Expand(sha512.New, prk, string(binary.BigEndian.AppendUint16(nil, uint16(length)))+"HPKE-v1"+hpkeSuite+label+string(info), length)
 	if err != nil {
 		panic(err)
 	}
@@ -289,7 +363,7 @@ func labeledExpand(prk []byte, label string, info []byte, length int) []byte {
 func schedule(mode byte, shared, info, psk, pskID []byte) exporter {
 	context := append([]byte{mode}, labeledExtract(nil, "psk_id_hash", pskID)...)
 	context = append(context, labeledExtract(nil, "info_hash", info)...)
-	return labeledExpand(labeledExtract(shared, "secret", psk), "exp", context, 48)
+	return labeledExpand(labeledExtract(shared, "secret", psk), "exp", context, 64)
 }
 func (e exporter) export(context string) []byte {
 	return labeledExpand(e, "sec", []byte(context), 32)
@@ -350,42 +424,44 @@ func frodoSetup(out string) {
 		combined.Write(part)
 	}
 	shared := combined.Sum(nil)
-	hh := sha256.Sum256(hello)
+	hh := sha512.Sum512(hello)
 	info := append([]byte("stogas.e2ee.setup.v1\x00"), hh[:]...)
 	// Go's own HPKE confirms the hand-made key exchange and key schedule in the base mode.
-	base, err := hpke.NewRecipient(enc, private, hpke.HKDFSHA384(), hpke.ExportOnly(), info)
+	base, err := hpke.NewRecipient(enc, private, hpke.HKDFSHA512(), hpke.ExportOnly(), info)
 	if err != nil {
 		panic(err)
 	}
 	if expected, err := base.Export("check", 32); err != nil || !bytes.Equal(expected, schedule(0, shared, info, nil, nil).export("check")) {
 		panic("the hand-made HPKE differs from Go's")
 	}
-	// What the server sends for the second exchange names the pre-shared key, and SHA3-256 over
-	// both of that exchange's secrets, the client's X448 key and what the server sent is the key.
+	// What the server sends for the second exchange names the pre-shared key, and HKDF-SHA512's
+	// extract step, salted with a domain label, over both of that exchange's secrets, the client's
+	// X448 key and what the server sent is the key.
 	sent := append(bytes.Clone(ciphertext), serverDH...)
-	pskID := sha256.Sum256(append([]byte("stogas.e2ee.psk-id.v1\x00"), sent...))
-	psk := sha3.New256()
-	for _, part := range [][]byte{[]byte("stogas.e2ee.psk.v1\x00"), secret, dhSecret, clientDH, sent} {
-		psk.Write(part)
+	pskID := sha512.Sum512(append([]byte("stogas.e2ee.psk-id.v1\x00"), sent...))
+	psk, err := hkdf.Extract(sha512.New, bytes.Join([][]byte{secret, dhSecret, clientDH, sent}, nil), []byte("stogas.e2ee.psk.v1\x00"))
+	if err != nil {
+		panic(err)
 	}
-	context := schedule(1, shared, info, psk.Sum(nil), pskID[:])
-	initial := ref.KeyPair(field("initial_private_hex"))
+	context := schedule(1, shared, info, psk, pskID[:])
+	initial := ref.P384X448MLKEM1024.KeyPair(field("initial_private_hex"))
 	prefix := append([]byte("STGS\x02\x02"), filled(2)...)
 	prefix = binary.BigEndian.AppendUint32(prefix, 600)
+	prefix = binary.BigEndian.AppendUint32(prefix, 120)
 	prefix = append(prefix, enc...)
-	prefix = append(prefix, initial.Public[:]...)
+	prefix = append(prefix, initial.Public...)
 	prefix = append(prefix, sent...)
 	boot, inclusion := []byte(`{"fixture":"synthetic boot record"}`), []byte(`{"fixture":"synthetic inclusion"}`)
-	bh := sha256.Sum256(boot)
-	transcript := sha256.New()
+	bh := sha512.Sum512(boot)
+	transcript := sha512.New()
 	transcript.Write([]byte("stogas.e2ee.transcript.v1\x00"))
 	transcript.Write(hello)
 	transcript.Write(prefix)
 	transcript.Write(bh[:])
-	th := [32]byte(transcript.Sum(nil))
+	th := [64]byte(transcript.Sum(nil))
 	response := append(prefix, context.export("stogas.e2ee.confirmation.v1\x00"+string(th[:]))...)
 	response = append(response, sessionEvidence(boot, inclusion, bh, th)...)
-	fixture["description"] = "Setup of key exchange 2 (MLKEM1024-P384 with FrodoKEM-1344-AES and X448) with a synthetic, unsigned SNP report. The FrodoKEM key pair, ciphertext and shared secret are vector 0 of the FrodoKEM team's PQCkemKAT_43088.rsp (github.com/microsoft/PQCrypto-LWEKE, commit 6f92cb7bb5e1a060c8b40913a003ed0aa63bd080), and the X448 keys and shared secret are those of RFC 7748, section 6.2, with Alice as the client: the hello ends with the FrodoKEM public key and the client's X448 key, and the server prefix with the FrodoKEM ciphertext and the server's X448 key. Go's standard library derives the pre-shared key, the root and the confirmation from RFC 9180's pre-shared key mode."
+	fixture["description"] = "Setup of key exchange 2 (MLKEM1024-P384 with FrodoKEM-1344-AES and X448) with a synthetic, unsigned SNP report. The FrodoKEM key pair, ciphertext and shared secret are vector 0 of the FrodoKEM team's PQCkemKAT_43088.rsp (github.com/microsoft/PQCrypto-LWEKE, commit 6f92cb7bb5e1a060c8b40913a003ed0aa63bd080), and the X448 keys and shared secret are those of RFC 7748, section 6.2, with Alice as the client: the hello ends with the FrodoKEM public key and the client's X448 key, and the server prefix with the FrodoKEM ciphertext and the server's X448 key. Go's standard library derives the pre-shared key, the root and the confirmation from RFC 9180's pre-shared key mode with HKDF-SHA512, and the ratchet key adds X448 to every turn."
 	fixture["hello_hex"], fixture["response_hex"] = hx(hello), hx(response)
 	fixture["root_hex"] = hx(context.export("stogas.e2ee.root.v1\x00" + string(th[:])))
 	write(out, "channel-setup-frodokem-x448.json", fixture)

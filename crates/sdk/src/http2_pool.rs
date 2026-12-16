@@ -510,6 +510,12 @@ impl<M: Send + Sync + 'static> Permit<M> {
         self.lease.context = context;
     }
 
+    /// Assign no new streams to this permit's connection. Its open streams finish.
+    pub fn retire(&self) {
+        self.lease.activity.retired.store(true, Ordering::Release);
+        self.lease.activity.changed.notify_waiters();
+    }
+
     /// Submit once. Disconnects, resets and GOAWAY races never cause automatic replay; the
     /// caller decides whether to resend a request the peer refused before processing it.
     /// The deadline covers response headers; the consumer owns the response body's deadline.

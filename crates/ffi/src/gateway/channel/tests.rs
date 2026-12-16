@@ -1,6 +1,6 @@
 use super::*;
 use crate::gateway::stogas_buffer_free;
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha512};
 use stogas_core::{
     authority::Environment,
     channel::{
@@ -21,9 +21,9 @@ fn bytes(value: &serde_json::Value, field: &str) -> Vec<u8> {
 fn established(exchange: KeyExchange) -> (ClientSession, *mut StogasChannelSession) {
     let mut pending = PendingSetup::new(Environment::Production, exchange).unwrap();
     let boot = br#"{"fixture":"C ABI setup"}"#;
-    let boot_hash: [u8; 32] = Sha256::digest(boot).into();
+    let boot_hash: [u8; 64] = Sha512::digest(boot).into();
     let mut session = ptr::null_mut();
-    let (mut id, mut transcript) = ([0; 32], [0; 32]);
+    let (mut id, mut transcript) = ([0; 32], [0; 64]);
     let mut prefix = StogasBuffer::EMPTY;
     // SAFETY: inputs are live for the call; outputs are disjoint writable storage.
     let mut response = unsafe {
@@ -31,6 +31,7 @@ fn established(exchange: KeyExchange) -> (ClientSession, *mut StogasChannelSessi
             stogas_channel_setup(
                 1,
                 600,
+                120,
                 pending.hello().as_ptr(),
                 pending.hello().len(),
                 boot_hash.as_ptr(),
@@ -48,6 +49,10 @@ fn established(exchange: KeyExchange) -> (ClientSession, *mut StogasChannelSessi
     response.extend_from_slice(&evidence::framed(boot, &transcript));
     let client = pending.complete(&response, |_| Ok(())).unwrap();
     assert_eq!(*client.id(), id);
+    assert_eq!(
+        (client.idle_seconds(), client.lifetime_seconds()),
+        (600, 120)
+    );
     (client, session)
 }
 
@@ -58,19 +63,27 @@ fn setup_abi_rejects_bad_inputs_without_publishing_owners() {
     ))
     .unwrap();
     let hello = bytes(&fixture, "hello_hex");
-    let boot_hash = [0; 32];
-    for (environment, idle, input, len, boot) in [
-        (0, 600, hello.as_ptr(), hello.len(), boot_hash.as_ptr()),
-        (2, 600, hello.as_ptr(), hello.len(), boot_hash.as_ptr()),
-        (1, 0, hello.as_ptr(), hello.len(), boot_hash.as_ptr()),
-        (1, 600, ptr::null(), hello.len(), boot_hash.as_ptr()),
-        (1, 600, hello.as_ptr(), hello.len() - 1, boot_hash.as_ptr()),
-        (1, 600, hello.as_ptr(), usize::MAX, boot_hash.as_ptr()),
-        (1, 600, hello.as_ptr(), hello.len(), ptr::null()),
+    let boot_hash = [0; 64];
+    for (environment, idle, lifetime, input, len, boot) in [
+        (0, 600, 120, hello.as_ptr(), hello.len(), boot_hash.as_ptr()),
+        (2, 600, 120, hello.as_ptr(), hello.len(), boot_hash.as_ptr()),
+        (1, 0, 120, hello.as_ptr(), hello.len(), boot_hash.as_ptr()),
+        (1, 600, 0, hello.as_ptr(), hello.len(), boot_hash.as_ptr()),
+        (1, 600, 120, ptr::null(), hello.len(), boot_hash.as_ptr()),
+        (
+            1,
+            600,
+            120,
+            hello.as_ptr(),
+            hello.len() - 1,
+            boot_hash.as_ptr(),
+        ),
+        (1, 600, 120, hello.as_ptr(), usize::MAX, boot_hash.as_ptr()),
+        (1, 600, 120, hello.as_ptr(), hello.len(), ptr::null()),
     ] {
         let mut session = ptr::null_mut();
         let mut id = [255; 32];
-        let mut transcript = [255; 32];
+        let mut transcript = [255; 64];
         let mut response = StogasBuffer {
             data: ptr::null_mut(),
             len: usize::MAX,
@@ -81,6 +94,7 @@ fn setup_abi_rejects_bad_inputs_without_publishing_owners() {
             stogas_channel_setup(
                 environment,
                 idle,
+                lifetime,
                 input,
                 len,
                 boot,
@@ -94,7 +108,7 @@ fn setup_abi_rejects_bad_inputs_without_publishing_owners() {
         assert!(session.is_null() && response.data.is_null());
         assert_eq!(response.len, 0);
         assert_eq!(id, [0; 32]);
-        assert_eq!(transcript, [0; 32]);
+        assert_eq!(transcript, [0; 64]);
     }
     // SAFETY: no input may be accessed when output storage is absent.
     assert_eq!(
@@ -102,6 +116,7 @@ fn setup_abi_rejects_bad_inputs_without_publishing_owners() {
             stogas_channel_setup(
                 1,
                 600,
+                120,
                 ptr::null(),
                 0,
                 ptr::null(),

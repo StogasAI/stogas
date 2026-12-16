@@ -39,15 +39,16 @@ const unsafe fn record<'a>(data: *mut u8, len: usize) -> Result<&'a mut [u8], Er
 }
 
 /// # Safety
-/// Hello contains `hello_len` readable bytes; boot hash contains 32. All outputs
-/// are writable and disjoint, with 32 bytes each for ID and transcript. Environment
-/// is 1 (production) or 2 (staging). Quote the returned transcript with that
+/// Hello contains `hello_len` readable bytes; the boot document's SHA-512 hash contains 64. All
+/// outputs are writable and disjoint, with 32 bytes for the ID and 64 for the transcript.
+/// Environment is 1 (production) or 2 (staging). Quote the returned transcript with that
 /// environment and boot hash before publishing the response/session. Free both
 /// successful outputs if quoting or publication fails. No input is retained.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_channel_setup(
     environment: u8,
     idle_seconds: u32,
+    lifetime_seconds: u32,
     hello: *const u8,
     hello_len: usize,
     boot_hash: *const u8,
@@ -64,7 +65,7 @@ pub unsafe extern "C" fn stogas_channel_setup(
         unsafe {
             session.write(ptr::null_mut());
             id.write_bytes(0, 32);
-            transcript.write_bytes(0, 32);
+            transcript.write_bytes(0, 64);
             response.write(StogasBuffer::EMPTY);
         }
         if hello.is_null()
@@ -83,15 +84,21 @@ pub unsafe extern "C" fn stogas_channel_setup(
         };
         // SAFETY: non-null inputs have the readable sizes specified by the ABI.
         let hello = unsafe { slice::from_raw_parts(hello, hello_len) };
-        let boot_hash = unsafe { &*boot_hash.cast::<[u8; 32]>() };
-        let prepared = prepare_server_setup(environment, hello, idle_seconds, boot_hash)?;
+        let boot_hash = unsafe { &*boot_hash.cast::<[u8; 64]>() };
+        let prepared = prepare_server_setup(
+            environment,
+            hello,
+            idle_seconds,
+            lifetime_seconds,
+            boot_hash,
+        )?;
         let owner = Box::new(StogasChannelSession(prepared.session));
         let prefix = StogasBuffer::owned(prepared.response_prefix);
         // SAFETY: all allocations are complete, outputs are disjoint and writable.
         // Only public bytes and an opaque secret owner cross this boundary.
         unsafe {
             id.copy_from_nonoverlapping(prepared.session_id.as_ptr(), 32);
-            transcript.copy_from_nonoverlapping(prepared.transcript.as_ptr(), 32);
+            transcript.copy_from_nonoverlapping(prepared.transcript.as_ptr(), 64);
             response.write(prefix);
             session.write(Box::into_raw(owner));
         }

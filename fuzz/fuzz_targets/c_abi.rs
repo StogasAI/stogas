@@ -33,13 +33,14 @@ fuzz_target!(|data: &[u8]| {
             data: std::ptr::null_mut(),
             len: 0,
         };
-        let (mut id, mut transcript) = ([0; 32], [0; 32]);
+        let (mut id, mut transcript) = ([0; 32], [0; 64]);
         let status = stogas_channel_setup(
             1,
             600,
+            120,
             data.as_ptr(),
             data.len(),
-            [0; 32].as_ptr(),
+            [0; 64].as_ptr(),
             &raw mut session,
             id.as_mut_ptr(),
             transcript.as_mut_ptr(),

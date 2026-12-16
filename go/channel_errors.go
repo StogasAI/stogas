@@ -23,6 +23,6 @@ var (
 type ChannelSetup struct {
 	Session        *ChannelSession
 	ID             [32]byte
-	Transcript     [32]byte
+	Transcript     [64]byte
 	ResponsePrefix []byte
 }

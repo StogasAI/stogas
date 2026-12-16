@@ -160,3 +160,23 @@ async fn the_refusal_stands_when_no_new_connection_opens() {
         "the resend tries one new connection and sends nothing"
     );
 }
+
+// Evidence that omits the key which signed this gateway's boot proof refuses every connection to
+// it. No download answers the recovery, as when both origins still serve that evidence.
+#[tokio::test]
+async fn a_connection_that_current_evidence_refuses_takes_no_later_request() {
+    let (mut client, arrivals, attempts) = client(vec![Answer::Admit, Answer::Admit]).await;
+    let pruned: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/key-omission-v1.json"
+    ))
+    .unwrap();
+    client.evidence = crate::encrypted_http::tests::evidence_client(&pruned["evidence"])
+        .await
+        .0;
+    for opened in [1, 2] {
+        let error = client.send(request(), deadline()).await.unwrap_err();
+        assert!(error.refuses_gateway(), "{error}");
+        assert_eq!(attempts.load(Ordering::SeqCst), opened);
+    }
+    assert!(arrivals.lock().unwrap().is_empty());
+}

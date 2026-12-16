@@ -3,6 +3,7 @@
 package reference
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
@@ -10,50 +11,75 @@ import (
 	"crypto/hkdf"
 	"crypto/mlkem"
 	"crypto/mlkem/mlkemtest"
-	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/binary"
 	"errors"
 	"math/big"
 )
 
-const Protocol = "stogas.e2ee.pqdr.v1_P384_MLKEM1024_HKDFSHA512_AES256GCM"
+// Suite names the exchanges of each ratchet turn: key exchange 1 has P-384 and ML-KEM-1024, and
+// key exchange 2 adds X448.
+type Suite bool
 
-// An uncompressed P-384 point, then an ML-KEM-1024 key.
-const PublicBytes = pointBytes + 1568
+const (
+	P384MLKEM1024     Suite = false
+	P384X448MLKEM1024 Suite = true
+)
+
+func (s Suite) Protocol() string {
+	if s {
+		return "stogas.e2ee.pqdr.v1_P384_X448_MLKEM1024_HKDFSHA512_AES256GCM"
+	}
+	return "stogas.e2ee.pqdr.v1_P384_MLKEM1024_HKDFSHA512_AES256GCM"
+}
+
+// PublicBytes is an uncompressed P-384 point, an ML-KEM-1024 key, then key exchange 2's X448 key.
+func (s Suite) PublicBytes() int {
+	if s {
+		return pointBytes + 1568 + x448Bytes
+	}
+	return pointBytes + 1568
+}
+func (s Suite) HeaderBytes() int { return s.PublicBytes() + ciphertextBytes + 16 + 16 }
+
 const ciphertextBytes = 1568
-const HeaderBytes = PublicBytes + ciphertextBytes + 16 + 16
+const x448Bytes = 56
 
 type Keys struct {
 	DH     *ecdh.PrivateKey
+	X448   []byte
 	KEM    *mlkem.DecapsulationKey1024
-	Public [PublicBytes]byte
+	Public []byte
 }
 
-func KDF(salt, input []byte, label string, length int) []byte {
-	out, err := hkdf.Key(sha512.New, input, salt, Protocol+label, length)
+func (s Suite) KDF(salt, input []byte, label string, length int) []byte {
+	out, err := hkdf.Key(sha512.New, input, salt, s.Protocol()+label, length)
 	if err != nil {
 		panic(err)
 	}
 	return out
 }
-func KeyPair(seed []byte) *Keys {
-	material := KDF(nil, seed, ":KeyGeneration", 112)
+func (s Suite) KeyPair(seed []byte) *Keys {
+	material := s.KDF(nil, seed, ":KeyGeneration", 48+64+x448Bytes)
 	// The first 48 bytes become the scalar, reduced by the order of the curve.
 	scalar := new(big.Int).Mod(new(big.Int).SetBytes(material[:48]), elliptic.P384().Params().N)
 	dh, err := ecdh.P384().NewPrivateKey(scalar.FillBytes(make([]byte, 48)))
 	if err != nil {
 		panic(err)
 	}
-	kem, err := mlkem.NewDecapsulationKey1024(material[48:])
+	kem, err := mlkem.NewDecapsulationKey1024(material[48:112])
 	if err != nil {
 		panic(err)
 	}
-	key := &Keys{DH: dh, KEM: kem}
-	copy(key.Public[:pointBytes], dh.PublicKey().Bytes())
-	copy(key.Public[pointBytes:], kem.EncapsulationKey().Bytes())
+	key := &Keys{DH: dh, KEM: kem, Public: append(dh.PublicKey().Bytes(), kem.EncapsulationKey().Bytes()...)}
+	if s {
+		key.X448 = material[112:]
+		key.Public = append(key.Public, X448(key.X448, X448BasePoint)...)
+	}
 	return key
 }
+
+// Agree returns the P-384 secret, then key exchange 2's X448 secret.
 func (k *Keys) Agree(public []byte) []byte {
 	remote, err := ecdh.P384().NewPublicKey(public[:pointBytes])
 	if err != nil {
@@ -63,10 +89,17 @@ func (k *Keys) Agree(public []byte) []byte {
 	if err != nil {
 		panic(err)
 	}
+	if k.X448 != nil {
+		secret := X448(k.X448, public[pointBytes+1568:])
+		if bytes.Equal(secret, make([]byte, x448Bytes)) {
+			panic("X448 key of low order")
+		}
+		shared = append(shared, secret...)
+	}
 	return shared
 }
 func Encap(public, seed []byte) (ciphertext, shared []byte) {
-	key, err := mlkem.NewEncapsulationKey1024(public[pointBytes:])
+	key, err := mlkem.NewEncapsulationKey1024(public[pointBytes : pointBytes+1568])
 	if err != nil {
 		panic(err)
 	}
@@ -106,6 +139,7 @@ type Message struct {
 	Request        uint64
 }
 type Peer struct {
+	Suite                                            Suite
 	Root, SendChain, ReceiveChain                    []byte
 	SendHeader, ReceiveHeader, NextSend, NextReceive []byte
 	Local                                            *Keys
@@ -113,77 +147,84 @@ type Peer struct {
 	Sent, Previous, Received                         uint64
 }
 
+// New starts a peer of the suite whose public keys the initial key has.
 func New(root []byte, initial *Keys, client bool) *Peer {
-	material := KDF(nil, root, ":Initialization", 96)
-	p := &Peer{Root: material[:32], NextSend: material[32:64], NextReceive: material[64:]}
+	suite := Suite(len(initial.Public) == P384X448MLKEM1024.PublicBytes())
+	material := suite.KDF(nil, root, ":Initialization", 96)
+	p := &Peer{Suite: suite, Root: material[:32], NextSend: material[32:64], NextReceive: material[64:]}
 	if client {
-		p.Remote = append([]byte(nil), initial.Public[:]...)
+		p.Remote = append([]byte(nil), initial.Public...)
 	} else {
 		p.NextSend, p.NextReceive = p.NextReceive, p.NextSend
 		p.Local = initial
 	}
 	return p
 }
-func (p *Peer) advance(dh, kem []byte) (chain, nextHeader []byte) {
-	material := KDF(p.Root, append(dh, kem...), ":Root", 96)
+
+// advance mixes the turn's secrets, both sides' public keys and the ciphertext into the root.
+func (p *Peer) advance(curves, kem, sender, receiver, ciphertext []byte) (chain, nextHeader []byte) {
+	input := bytes.Join([][]byte{curves, kem, sender, receiver, ciphertext}, nil)
+	material := p.Suite.KDF(p.Root, input, ":Root", 96)
 	p.Root = material[:32]
 	return material[32:64], material[64:]
 }
-func Chain(chain []byte) (next, secret []byte) {
-	material := KDF(nil, chain, ":Chain", 64)
+func (s Suite) Chain(chain []byte) (next, secret []byte) {
+	material := s.KDF(nil, chain, ":Chain", 64)
 	return material[:32], material[32:]
 }
 func (p *Peer) Send(request uint64, seed, randomness []byte) Message {
 	if p.SendChain == nil {
-		p.Local = KeyPair(seed)
+		p.Local = p.Suite.KeyPair(seed)
 		ciphertext, shared := Encap(p.Remote, randomness)
 		p.Ciphertext = ciphertext
 		p.SendHeader = p.NextSend
-		p.SendChain, p.NextSend = p.advance(p.Local.Agree(p.Remote), shared)
+		p.SendChain, p.NextSend = p.advance(p.Local.Agree(p.Remote), shared, p.Local.Public, p.Remote, ciphertext)
 		p.Sent = 0
 	}
-	header := append([]byte(nil), p.Local.Public[:]...)
+	header := append([]byte(nil), p.Local.Public...)
 	header = append(header, p.Ciphertext...)
 	header = binary.BigEndian.AppendUint64(header, p.Previous)
 	header = binary.BigEndian.AppendUint64(header, p.Sent)
-	next, secret := Chain(p.SendChain)
+	next, secret := p.Suite.Chain(p.SendChain)
 	p.SendChain = next
 	p.Sent++
-	return Message{GCM(p.SendHeader).Seal(nil, Nonce(request), header, []byte(Protocol)), secret, request}
+	return Message{GCM(p.SendHeader).Seal(nil, Nonce(request), header, []byte(p.Suite.Protocol())), secret, request}
 }
-func OpenHeader(key, encoded []byte, request uint64) ([]byte, error) {
-	if len(encoded) != HeaderBytes {
+func (s Suite) OpenHeader(key, encoded []byte, request uint64) ([]byte, error) {
+	if len(encoded) != s.HeaderBytes() {
 		return nil, errors.New("header length")
 	}
-	return GCM(key).Open(nil, Nonce(request), encoded, []byte(Protocol))
+	return GCM(key).Open(nil, Nonce(request), encoded, []byte(s.Protocol()))
 }
 func (p *Peer) Receive(message Message) []byte {
 	var header []byte
 	var err error
+	keys := p.Suite.PublicBytes()
 	if p.ReceiveHeader != nil {
-		header, err = OpenHeader(p.ReceiveHeader, message.Header, message.Request)
+		header, err = p.Suite.OpenHeader(p.ReceiveHeader, message.Header, message.Request)
 	}
 	if header == nil || err != nil {
-		header, err = OpenHeader(p.NextReceive, message.Header, message.Request)
+		header, err = p.Suite.OpenHeader(p.NextReceive, message.Header, message.Request)
 		if err != nil {
 			panic(err)
 		}
-		p.Remote = append([]byte(nil), header[:PublicBytes]...)
+		p.Remote = append([]byte(nil), header[:keys]...)
+		ciphertext := header[keys : keys+ciphertextBytes]
 		p.ReceiveHeader = p.NextReceive
-		p.ReceiveChain, p.NextReceive = p.advance(p.Local.Agree(p.Remote), p.Local.Decap(header[PublicBytes:PublicBytes+ciphertextBytes]))
+		p.ReceiveChain, p.NextReceive = p.advance(p.Local.Agree(p.Remote), p.Local.Decap(ciphertext), p.Remote, p.Local.Public, ciphertext)
 		p.Previous = p.Sent
 		p.SendChain = nil
 		p.Received = 0
 	}
-	number := binary.BigEndian.Uint64(header[PublicBytes+ciphertextBytes+8:])
+	number := binary.BigEndian.Uint64(header[keys+ciphertextBytes+8:])
 	if number < p.Received || number-p.Received > 1<<20 {
 		panic("reference counter is out of bounds")
 	}
 	for p.Received < number {
-		p.ReceiveChain, _ = Chain(p.ReceiveChain)
+		p.ReceiveChain, _ = p.Suite.Chain(p.ReceiveChain)
 		p.Received++
 	}
-	next, secret := Chain(p.ReceiveChain)
+	next, secret := p.Suite.Chain(p.ReceiveChain)
 	p.ReceiveChain = next
 	p.Received++
 	return secret
@@ -200,7 +241,7 @@ func NewRecordKeys(secret, id []byte, number uint64, direction byte) *RecordKeys
 	info := append([]byte("stogas.e2ee.record.v1\x00"), id...)
 	info = binary.BigEndian.AppendUint64(info, number)
 	info = append(info, direction)
-	chain, err := hkdf.Expand(sha256.New, secret, string(info), 32)
+	chain, err := hkdf.Key(sha512.New, secret, nil, string(info), 64)
 	if err != nil {
 		panic(err)
 	}
@@ -208,14 +249,14 @@ func NewRecordKeys(secret, id []byte, number uint64, direction byte) *RecordKeys
 }
 func (keys *RecordKeys) Next() (cipher.AEAD, [12]byte) {
 	info := binary.BigEndian.AppendUint64([]byte("stogas.e2ee.record-key.v1\x00"), keys.sequence)
-	material, err := hkdf.Expand(sha256.New, keys.chain, string(info), 64)
+	material, err := hkdf.Expand(sha512.New, keys.chain, string(info), 96)
 	if err != nil {
 		panic(err)
 	}
 	clear(keys.chain)
-	keys.chain = material[:32]
-	aead := GCM(material[32:])
-	clear(material[32:])
+	keys.chain = material[:64]
+	aead := GCM(material[64:])
+	clear(material[64:])
 	nonce := [12]byte(Nonce(keys.sequence))
 	keys.sequence++
 	return aead, nonce

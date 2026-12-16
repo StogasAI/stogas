@@ -343,6 +343,93 @@ async fn pool_respects_acknowledgement_capacity_idle_hints_and_setup_cancellatio
 }
 
 #[tokio::test]
+async fn a_session_that_carries_a_full_window_leaves_the_next_request_to_a_new_session() {
+    let (client, owner, _, context) = fixture(2).await;
+    // The gateway acknowledged every start, so the ratchet's window is empty.
+    owner.state.lock().unwrap().active = SESSION_REQUESTS - 1;
+    let last = ready(&client);
+    assert!(Arc::ptr_eq(&last.0.owner, &owner));
+    let Selection::Opening(opening) = client.select().unwrap() else {
+        panic!("a full session took a request below the maximum")
+    };
+    // One setup runs at a time, and no request waits for it while a session has room.
+    let during = ready(&client);
+    assert!(Arc::ptr_eq(&during.0.owner, &owner));
+    drop(opening);
+    let (second, _) = add_owner(&client, &context, "second");
+    // The emptier session takes each request.
+    second.state.lock().unwrap().active = SESSION_REQUESTS;
+    let next = ready(&client);
+    assert!(Arc::ptr_eq(&next.0.owner, &second));
+    // At the maximum, the least busy session takes more than a full window.
+    let more = ready(&client);
+    assert_eq!(
+        more.0.owner.state.lock().unwrap().active,
+        SESSION_REQUESTS + 2
+    );
+}
+
+#[tokio::test]
+async fn sessions_that_only_finish_their_responses_do_not_hold_back_a_new_session() {
+    let (client, first, _, context) = fixture(1).await;
+    let streaming = ready(&client);
+    first.retire();
+    let Selection::Opening(opening) = client.select().unwrap() else {
+        panic!("one retired session held back its replacement")
+    };
+    drop(opening);
+    let (second, _) = add_owner(&client, &context, "second");
+    let also_streaming = ready(&client);
+    assert!(Arc::ptr_eq(&also_streaming.0.owner, &second));
+    second.retire();
+    // Two retired sessions still stream, and the pool's maximum is one.
+    assert_eq!(client.inner.state.lock().unwrap().owners.len(), 2);
+    assert!(matches!(client.select().unwrap(), Selection::Opening(_)));
+    drop((streaming, also_streaming));
+    assert!(matches!(client.select().unwrap(), Selection::Opening(_)));
+    assert!(client.inner.state.lock().unwrap().owners.is_empty());
+}
+
+#[tokio::test]
+async fn a_session_takes_no_request_once_its_lifetime_has_passed_since_setup_began() {
+    let (client, owner, server, _) = fixture(1).await;
+    let lifetime = Duration::from_secs(u64::from(
+        owner.state.lock().unwrap().core.lifetime_seconds(),
+    ));
+    // Steady use renews the idle time, never the lifetime.
+    owner.state.lock().unwrap().opened = SystemTime::now() - lifetime + Duration::from_secs(5);
+    let (lease, mut request) = ready(&client);
+    let mut peer = Records::new(&server, 0);
+    peer.open(&request.seal(Kind::Metadata, b"{}").unwrap());
+    request
+        .open(&mut peer.seal(Kind::Keepalive, &[]), 0)
+        .unwrap();
+    owner.state.lock().unwrap().opened = SystemTime::now() - lifetime;
+    let Selection::Opening(opening) = client.select().unwrap() else {
+        panic!("a session past its lifetime took a request")
+    };
+    let state = owner.state.lock().unwrap();
+    assert!(state.retired);
+    assert!(state.dispatched.elapsed().unwrap() < Duration::from_secs(1));
+    // The admitted request keeps its session until its response ends.
+    assert_eq!(state.active, 1);
+    drop(state);
+    assert_eq!(client.inner.state.lock().unwrap().owners.len(), 1);
+    drop(opening);
+    drop((lease, request));
+    assert!(matches!(client.select().unwrap(), Selection::Opening(_)));
+    assert!(client.inner.state.lock().unwrap().owners.is_empty());
+}
+
+#[tokio::test]
+async fn a_session_opened_after_the_current_wall_time_is_not_reused() {
+    let (client, owner, _, _) = fixture(1).await;
+    owner.state.lock().unwrap().opened = SystemTime::now() + Duration::from_mins(1);
+    assert!(matches!(client.select().unwrap(), Selection::Opening(_)));
+    assert!(owner.state.lock().unwrap().retired);
+}
+
+#[tokio::test]
 async fn a_session_dispatched_after_the_current_wall_time_is_not_reused() {
     let (client, owner, _, _) = fixture(1).await;
     owner.state.lock().unwrap().dispatched = SystemTime::now() + Duration::from_mins(1);

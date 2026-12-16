@@ -68,27 +68,35 @@ pub struct PrivateKey {
 
 impl Clone for PrivateKey {
     fn clone(&self) -> Self {
-        Self::from_seed(self.seed.clone())
+        Self {
+            seed: self.seed.clone(),
+            mlkem: MlKemPrivateKey(self.mlkem.0.clone()),
+            scalar: self.scalar,
+            public: self.public.clone(),
+        }
     }
 }
 
 impl PrivateKey {
-    pub(crate) fn from_seed(seed: Zeroizing<[u8; 32]>) -> Self {
+    /// # Errors
+    /// Fails when the seed's 48 bytes for P-384 are zero or not below the group order. The
+    /// specification's `RandomScalar` raises an exception then, which has a chance below 2^-192.
+    pub(crate) fn from_seed(seed: Zeroizing<[u8; 32]>) -> Result<Self, HpkeError> {
         // expandDecapsKeyG: SHAKE-256 gives ML-KEM's 64-byte seed, then the scalar's 48.
         let expanded = Zeroizing::new(libcrux_sha3::shake256::<112>(seed.as_ref()));
+        let scalar = scalar(&expanded[64..]).ok_or(HpkeError::ValidationError)?;
         let mut mlkem_seed = Zeroizing::new([0; 64]);
         mlkem_seed.copy_from_slice(&expanded[..64]);
         let (private, mlkem_public) = mlkem::generate_key_pair(*mlkem_seed).into_parts();
-        let scalar = scalar(&expanded[64..]).expect("a uniform P-384 scalar is in range");
         let mut public = PublicKey([0; PUBLIC_KEY_BYTES]);
         public.0[..MLKEM_PUBLIC_KEY_BYTES].copy_from_slice(mlkem_public.as_slice());
         public.0[MLKEM_PUBLIC_KEY_BYTES..].copy_from_slice(&encode_point(&scalar));
-        Self {
+        Ok(Self {
             seed,
             mlkem: MlKemPrivateKey(private),
             scalar,
             public,
-        }
+        })
     }
 }
 
@@ -101,9 +109,9 @@ impl Serializable for PrivateKey {
 
 impl Deserializable for PrivateKey {
     fn from_bytes(input: &[u8]) -> Result<Self, HpkeError> {
-        Ok(Self::from_seed(Zeroizing::new(
+        Self::from_seed(Zeroizing::new(
             input.try_into().map_err(|_| HpkeError::ValidationError)?,
-        )))
+        ))
     }
 }
 
@@ -197,7 +205,10 @@ impl Kem for MlKem1024P384 {
         let mut labeled = Zeroizing::new(Vec::with_capacity(ikm.len() + SUFFIX.len()));
         labeled.extend_from_slice(ikm);
         labeled.extend_from_slice(SUFFIX);
-        let private = PrivateKey::from_seed(Zeroizing::new(libcrux_sha3::shake256(&labeled)));
+        // The hpke crate's interface cannot fail here. The core never calls it: setup draws a
+        // random seed and parses it as a private key, which returns the error.
+        let private = PrivateKey::from_seed(Zeroizing::new(libcrux_sha3::shake256(&labeled)))
+            .expect("a uniform P-384 scalar is in range");
         let public = Self::sk_to_pk(&private);
         (private, public)
     }

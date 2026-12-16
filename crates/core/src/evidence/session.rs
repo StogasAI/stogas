@@ -90,7 +90,7 @@ impl Snapshot {
             .verify_channel_binding(
                 self.evidence.document().environment,
                 challenge,
-                parsed.signer_spki_sha256,
+                parsed.signer_spki_sha512,
             )
             .map_err(invalid)?;
         self.verify_session_identity(&parsed.evidence, now_unix_ms)

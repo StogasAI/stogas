@@ -7,7 +7,7 @@ use serde::Deserialize;
 struct Vector {
     certificate: String,
     extension: String,
-    signer_spki_sha256: String,
+    signer_spki_sha512: String,
     boot_document: String,
     boot_inclusion: String,
 }
@@ -24,7 +24,7 @@ fn go_certificate_decodes_and_binds_challenge_key_and_immutable_boot() {
     let v = vector();
     let der = URL_SAFE_NO_PAD.decode(v.certificate).unwrap();
     let parsed = ParsedNativeCertificate::parse(&der).unwrap();
-    assert_eq!(hex::encode(parsed.signer_spki_sha256), v.signer_spki_sha256);
+    assert_eq!(hex::encode(parsed.signer_spki_sha512), v.signer_spki_sha512);
     assert_eq!(parsed.evidence.boot_document, v.boot_document.as_bytes());
     assert_eq!(parsed.evidence.boot_inclusion, v.boot_inclusion.as_bytes());
     assert!(parsed.valid_at(parsed.not_before_unix_ms).is_ok());
@@ -38,7 +38,7 @@ fn go_certificate_decodes_and_binds_challenge_key_and_immutable_boot() {
         .verify_channel_binding(
             Environment::Production,
             challenge,
-            parsed.signer_spki_sha256,
+            parsed.signer_spki_sha512,
         )
         .unwrap();
     challenge[0] ^= 1;
@@ -48,13 +48,13 @@ fn go_certificate_decodes_and_binds_challenge_key_and_immutable_boot() {
             .verify_channel_binding(
                 Environment::Production,
                 challenge,
-                parsed.signer_spki_sha256
+                parsed.signer_spki_sha512
             )
             .is_err()
     );
     challenge[0] ^= 1;
-    let mut other_key = parsed.signer_spki_sha256;
-    other_key[0] ^= 1;
+    let mut other_key = parsed.signer_spki_sha512;
+    other_key[63] ^= 1;
     assert!(
         parsed
             .evidence
@@ -107,7 +107,7 @@ fn framing_rejects_all_truncations_trailing_bytes_and_length_overflows() {
 #[test]
 fn altered_boot_and_report_are_not_valid_channel_bindings() {
     let extension = URL_SAFE_NO_PAD.decode(vector().extension).unwrap();
-    let key: [u8; 32] = hex::decode(vector().signer_spki_sha256)
+    let key: [u8; 64] = hex::decode(vector().signer_spki_sha512)
         .unwrap()
         .try_into()
         .unwrap();

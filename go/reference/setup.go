@@ -4,17 +4,19 @@ import (
 	"crypto/hmac"
 	"crypto/hpke"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/binary"
 	"errors"
 )
 
-// SetupPrefixBytes is the server setup prefix before its possession confirmation.
-const SetupPrefixBytes = 6 + 32 + 4 + encapsulationBytes + PublicBytes
+// SetupPrefixBytes is the key exchange 1 server setup prefix before its possession
+// confirmation: the header, session ID, idle and lifetime seconds, encapsulation and ratchet key.
+var SetupPrefixBytes = 6 + 32 + 4 + 4 + encapsulationBytes + P384MLKEM1024.PublicBytes()
 
 // One ML-KEM-1024 ciphertext, then an uncompressed P-384 point.
 const encapsulationBytes = 1568 + 97
 
-// Setup is an independent client hello. Go HPKE derives the session root that
+// Setup is an independent client hello of key exchange 1. Go HPKE derives the session root that
 // the Rust server keeps private; no test needs a server-side key export.
 type Setup struct {
 	Hello []byte
@@ -34,30 +36,38 @@ func NewSetup(environment byte, seed []byte) (*Setup, error) {
 
 // Session is one completed setup. Client returns a fresh reference initiator.
 type Session struct {
-	ID          [32]byte
-	IdleSeconds uint32
-	Transcript  [32]byte
-	Root        [32]byte
-	Initial     [PublicBytes]byte
+	ID              [32]byte
+	IdleSeconds     uint32
+	LifetimeSeconds uint32
+	Transcript      [64]byte
+	Root            [32]byte
+	Initial         []byte
 }
 
 func (s *Session) Client() *Peer {
 	return New(s.Root[:], &Keys{Public: s.Initial}, true)
 }
 
-// Complete checks the transcript and possession confirmation of a server prefix.
-func (s *Setup) Complete(prefix []byte, bootHash [32]byte) (*Session, error) {
+// Complete checks the transcript and possession confirmation of a server prefix. bootHash is the
+// boot document's SHA-512 hash.
+func (s *Setup) Complete(prefix []byte, bootHash [64]byte) (*Session, error) {
 	if len(prefix) != SetupPrefixBytes+32 || string(prefix[:6]) != "STGS\x01\x02" {
 		return nil, errors.New("invalid setup prefix")
 	}
-	transcript := sha256.New()
+	transcript := sha512.New()
 	transcript.Write([]byte("stogas.e2ee.transcript.v1\x00"))
 	transcript.Write(s.Hello)
 	transcript.Write(prefix[:SetupPrefixBytes])
 	transcript.Write(bootHash[:])
-	session := &Session{ID: [32]byte(prefix[6:38]), IdleSeconds: binary.BigEndian.Uint32(prefix[38:42]), Transcript: [32]byte(transcript.Sum(nil)), Initial: [PublicBytes]byte(prefix[SetupPrefixBytes-PublicBytes : SetupPrefixBytes])}
-	info := sha256.Sum256(s.Hello)
-	recipient, err := hpke.NewRecipient(prefix[42:42+encapsulationBytes], s.key, hpke.HKDFSHA384(), hpke.ExportOnly(), append([]byte("stogas.e2ee.setup.v1\x00"), info[:]...))
+	session := &Session{
+		ID:              [32]byte(prefix[6:38]),
+		IdleSeconds:     binary.BigEndian.Uint32(prefix[38:42]),
+		LifetimeSeconds: binary.BigEndian.Uint32(prefix[42:46]),
+		Transcript:      [64]byte(transcript.Sum(nil)),
+		Initial:         append([]byte(nil), prefix[46+encapsulationBytes:SetupPrefixBytes]...),
+	}
+	info := sha512.Sum512(s.Hello)
+	recipient, err := hpke.NewRecipient(prefix[46:46+encapsulationBytes], s.key, hpke.HKDFSHA512(), hpke.ExportOnly(), append([]byte("stogas.e2ee.setup.v1\x00"), info[:]...))
 	if err != nil {
 		return nil, err
 	}

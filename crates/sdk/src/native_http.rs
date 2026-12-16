@@ -41,6 +41,15 @@ pub enum Error {
 }
 
 impl Error {
+    /// Whether current evidence refused the connection's or session's gateway, so that the next
+    /// request must reach another one. A failed download or a deadline says nothing about it.
+    pub(crate) const fn refuses_gateway(&self) -> bool {
+        matches!(
+            self,
+            Self::Recovery { .. } | Self::Evidence(evidence_client::Error::Verification(_))
+        )
+    }
+
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
@@ -191,7 +200,12 @@ impl Client {
         let context = permit
             .metadata
             .prepare(&self.evidence, deadline, wall_clock_ms)
-            .await?;
+            .await
+            .inspect_err(|error| {
+                if error.refuses_gateway() {
+                    permit.retire();
+                }
+            })?;
         permit.retain_context(Arc::clone(&context));
         Ok((permit, context))
     }

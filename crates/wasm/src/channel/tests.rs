@@ -53,7 +53,8 @@ pub struct TestChannel {
 impl TestChannel {
     #[wasm_bindgen(constructor)]
     pub fn create() -> Self {
-        let (client, server) = channel_fixture::session();
+        let (client, server) =
+            channel_fixture::session(stogas_core::channel::setup::KeyExchange::default());
         let (snapshot, appraisal) = appraisal();
         Self {
             client,

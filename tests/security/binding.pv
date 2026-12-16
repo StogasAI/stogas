@@ -1,0 +1,51 @@
+(* Each turn's root binds the public keys and the ciphertext that it was made
+   from (ratchet/peer.rs). A P-384 exchange gives the same secret for a point
+   and for the same point with the opposite Y, and a turn's secrets do not
+   depend on the sender's new ML-KEM key at all, so the secrets alone leave
+   both open. The record cipher also authenticates the header as associated
+   data; this model leaves that out, so the root alone has to make both sides
+   agree on the keys. Hybrid primitives, HKDF and AEAD are ideal. *)
+free net:channel.
+type sk.
+type pk.
+type coins.
+fun public(sk):pk.
+(* A point on the wire with the sign of its Y, which anyone can change. *)
+fun wire(pk,bitstring):pk.
+reduc forall p:pk,s:bitstring; point(wire(p,s)) = p.
+free plus,minus:bitstring.
+fun dh(sk,pk):bitstring.
+equation forall a:sk,b:sk; dh(a,public(b)) = dh(b,public(a)).
+fun encaps(pk,coins):bitstring.
+fun shared(pk,coins):bitstring.
+reduc forall s:sk,r:coins; decaps(encaps(public(s),r),s) = shared(public(s),r).
+fun bound(pk,pk,pk,pk,bitstring):bitstring.
+free unbound:bitstring.
+fun nextroot(bitstring,bitstring,bitstring,bitstring):bitstring.
+fun seal(bitstring,bitstring):bitstring.
+reduc forall m:bitstring,k:bitstring; open(seal(m,k),k) = m.
+free payload:bitstring.
+event sent(bitstring,pk,pk).
+event accepted(bitstring,pk,pk).
+query root:bitstring,point:pk,kem:pk; event(accepted(root,point,kem)) ==> event(sent(root,point,kem)).
+
+let client(root:bitstring,serverpoint:pk,serverkem:pk) =
+  new clientdh:sk; new clientkem:sk; new r:coins;
+  let sentpoint = wire(public(clientdh),plus) in
+  let ct = encaps(serverkem,r) in
+  let next = nextroot(root,dh(clientdh,point(serverpoint)),shared(serverkem,r),
+    bound(sentpoint,public(clientkem),serverpoint,serverkem,ct)) in
+  event sent(next,sentpoint,public(clientkem));
+  out(net,(sentpoint,public(clientkem),ct,seal(payload,next))).
+
+let server(root:bitstring,serverdh:sk,serverkemkey:sk) =
+  in(net,(clientpoint:pk,clientkem:pk,ct:bitstring,sealed:bitstring));
+  let next = nextroot(root,dh(serverdh,point(clientpoint)),decaps(ct,serverkemkey),
+    bound(clientpoint,clientkem,wire(public(serverdh),plus),public(serverkemkey),ct)) in
+  if open(sealed,next) = payload then
+  event accepted(next,clientpoint,clientkem).
+
+process
+  new root:bitstring; new serverdh:sk; new serverkemkey:sk;
+  out(net,(wire(public(serverdh),plus),public(serverkemkey)));
+  (client(root,wire(public(serverdh),plus),public(serverkemkey)) | server(root,serverdh,serverkemkey))

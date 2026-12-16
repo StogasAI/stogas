@@ -4,7 +4,7 @@ use der::{
     Decode as _, Encode as _, Sequence,
     asn1::{AnyRef, BitStringRef, ObjectIdentifier, OctetStringRef},
 };
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha512};
 use thiserror::Error;
 use x509_cert::time::Validity;
 
@@ -113,15 +113,15 @@ impl<'a> SessionEvidence<'a> {
         &self,
         environment: Environment,
         challenge: [u8; 32],
-        signer_spki_sha256: [u8; 32],
+        signer_spki_sha512: [u8; 64],
     ) -> Result<(), Error> {
         let report_data = self.report.get(0x50..0x90).ok_or(Error::Framing)?;
         self.proof.verify(
             &Binding::NativeTls {
                 environment,
                 challenge,
-                signer_spki_sha256,
-                boot_evidence_sha256: Sha256::digest(self.boot_document).into(),
+                signer_spki_sha512,
+                boot_evidence_sha512: Sha512::digest(self.boot_document).into(),
             },
             report_data.try_into().map_err(|_| Error::Framing)?,
         )?;
@@ -167,7 +167,7 @@ struct Extension<'a> {
 #[derive(Debug)]
 pub struct ParsedNativeCertificate<'a> {
     pub evidence: SessionEvidence<'a>,
-    pub signer_spki_sha256: [u8; 32],
+    pub signer_spki_sha512: [u8; 64],
     not_before_unix_ms: i64,
     not_after_unix_ms: i64,
 }
@@ -204,7 +204,7 @@ impl<'a> ParsedNativeCertificate<'a> {
         };
         Ok(Self {
             evidence: SessionEvidence::from_extension(extension.value.as_bytes())?,
-            signer_spki_sha256: Sha256::digest(&key).into(),
+            signer_spki_sha512: Sha512::digest(&key).into(),
             not_before_unix_ms: unix_ms(certificate.validity.not_before)?,
             not_after_unix_ms: unix_ms(certificate.validity.not_after)?,
         })

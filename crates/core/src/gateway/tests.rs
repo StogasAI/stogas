@@ -2,7 +2,7 @@ use super::*;
 use crate::attestation::certificate::ParsedNativeCertificate;
 use serde::Deserialize;
 use serde_json::json;
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha256, Sha512};
 
 fn node_keys() -> NodeKeys {
     let (mut mldsa, mut ecdsa, mut provisioning) = ([0; 32], [0; 48], [0; 32]);
@@ -20,13 +20,19 @@ struct BatchVector {
     report_data: String,
 }
 
-// The committed vectors were produced by the former independent Go encoder.
+// The leaves of the Go reference's vector generator, which built the committed batches with
+// RFC 9162's recursive tree hash and audit path.
 fn leaf(index: u16) -> [u8; 64] {
-    let challenge = Sha256::digest(index.to_be_bytes()).into();
+    let digest: [u8; 64] = Sha512::digest(index.to_be_bytes()).into();
     if index.is_multiple_of(2) {
-        tls_leaf(Environment::Production, &[17; 32], &challenge, &[34; 32])
+        tls_leaf(
+            Environment::Production,
+            &[17; 64],
+            &digest[..32].try_into().unwrap(),
+            &[34; 64],
+        )
     } else {
-        e2ee_leaf(Environment::Production, &[17; 32], &challenge)
+        e2ee_leaf(Environment::Production, &[17; 64], &digest)
     }
 }
 

@@ -41,6 +41,7 @@ function fixture({
 				freed: false,
 				node_id: nodeID(cores.length),
 				idle_seconds: 10,
+				lifetime_seconds: 120,
 				request(snapshot) {
 					assert.equal(this.closed, false);
 					request(snapshot, this);
@@ -216,6 +217,34 @@ test('a session takes requests for one idle hint after the last one began; open 
 	}
 });
 
+test('a session takes no request once its lifetime has passed since its setup began, however busy it is', async () => {
+	const originalNow = Date.now;
+	let now = 100_000;
+	Date.now = () => now;
+	try {
+		const state = fixture();
+		const open = await state.send();
+		// Requests 9 seconds apart keep the idle hint fresh but never extend the lifetime.
+		for (let elapsed = 9_000; elapsed < 120_000; elapsed += 9_000) {
+			now = 100_000 + elapsed;
+			await (await state.send()).text();
+		}
+		assert.equal(state.setups, 1);
+		now = 220_000;
+		const next = await state.send();
+		assert.equal(state.setups, 2);
+		assert.equal(state.cores[0].closed, true);
+		// The admitted stream finishes on the retired session.
+		assert.equal(state.cores[0].freed, false);
+		assert.deepEqual(await open.json(), { ok: true });
+		assert.equal(state.cores[0].freed, true);
+		await next.text();
+		await state.transport.close();
+	} finally {
+		Date.now = originalNow;
+	}
+});
+
 const pending = () =>
 	Object.assign(new Error('pending'), { name: 'EncryptedChannelError', code: 'pending' });
 const refusal = () =>
@@ -318,6 +347,27 @@ test('a request is resent at most once and never after an ordinary 503', async (
 	await busy.transport.close();
 });
 
+test('evidence that refuses a gateway ends its session; a failed download or a cancelled request keeps it', async () => {
+	let failure;
+	const state = fixture({
+		request() {
+			if (failure) throw failure;
+		}
+	});
+	await (await state.send()).text();
+	// The evidence download fails, so nothing is known about the gateway.
+	failure = new Error('evidence origin unavailable');
+	await assert.rejects(state.send(), { submission: 'not_sent' });
+	assert.equal(state.cores[0].closed, false);
+	failure = Object.assign(new Error('release withdrawn'), { name: 'EvidenceVerificationError' });
+	await assert.rejects(state.send(), { submission: 'not_sent' });
+	assert.equal(state.cores[0].closed, true);
+	failure = undefined;
+	await (await state.send()).text();
+	assert.equal(state.setups, 2);
+	await state.transport.close();
+});
+
 test('evidence recovery verifies the same setup before any application credentials leave', async () => {
 	let verified = 0;
 	const state = fixture({
@@ -414,6 +464,83 @@ test('session growth follows actual replay-window pressure and honors the caller
 	assert.equal(state.setups, 2);
 	pending.clear();
 	await state.transport.close();
+});
+
+// Responses that stay open until the test ends them, so their requests stay active.
+function openStreams() {
+	const controllers = [];
+	return {
+		fetchResponse: () =>
+			new Response(
+				new ReadableStream({
+					start(controller) {
+						controllers.push(controller);
+						controller.enqueue(record(1, '{"status":200,"headers":{}}'));
+					}
+				}),
+				{ headers: { 'content-type': SESSION_CONTENT_TYPE } }
+			),
+		end() {
+			for (const controller of controllers.splice(0)) {
+				controller.enqueue(record(3));
+				controller.close();
+			}
+		}
+	};
+}
+
+test('a session that carries 256 requests leaves the next one to a new session, and takes it at the maximum', async () => {
+	for (const maxSessions of [1, 2]) {
+		const streams = openStreams();
+		const state = fixture({ maxSessions, fetchResponse: streams.fetchResponse });
+		const open = await Promise.all(Array.from({ length: 256 }, () => state.send()));
+		assert.equal(state.setups, 1);
+		open.push(await state.send());
+		assert.equal(state.setups, maxSessions);
+		assert.equal(state.nodes.at(-1), `node-${maxSessions - 1}`);
+		// The next request goes to the session that carries fewer.
+		open.push(await state.send());
+		assert.equal(state.setups, maxSessions);
+		assert.equal(state.nodes.at(-1), `node-${maxSessions - 1}`);
+		streams.end();
+		await Promise.all(open.map((response) => response.text()));
+		await state.transport.close();
+	}
+});
+
+test('sessions that only finish their responses do not hold back a new session', async () => {
+	const originalNow = Date.now;
+	let now = 100_000;
+	Date.now = () => now;
+	try {
+		const streams = openStreams();
+		const state = fixture({ fetchResponse: streams.fetchResponse });
+		const open = [];
+		// Each request arrives an idle hint after the one before it, while that one still streams.
+		for (let setups = 1; setups <= 4; setups++) {
+			open.push(await state.send());
+			assert.equal(state.setups, setups);
+			now += 10_000;
+		}
+		assert.deepEqual(
+			state.cores.map((core) => [core.closed, core.freed]),
+			[
+				[true, false],
+				[true, false],
+				[true, false],
+				[false, false]
+			]
+		);
+		streams.end();
+		await Promise.all(open.map((response) => response.text()));
+		assert.deepEqual(
+			state.cores.map((core) => core.freed),
+			[true, true, true, false]
+		);
+		await state.transport.close();
+	} finally {
+		Date.now = originalNow;
+	}
 });
 
 test('an authenticated ACK releases pool capacity before provider headers or body completion', async () => {

@@ -1,7 +1,7 @@
 use super::*;
 
 fn records(direction: Direction) -> Records {
-    let mut header = vec![0; crate::channel::ratchet::HEADER_BYTES];
+    let mut header = vec![0; crate::channel::ratchet::Suite::P384MlKem1024.header_bytes()];
     header[48 + 15] = 1;
     header[48 + 23] = 1;
     Records::new(&[1; 32], &[2; 32], 42, direction, header).unwrap()
@@ -216,11 +216,19 @@ fn every_key_context_component_is_required_and_first_header_has_one_encoding() {
         let mut decoder = Records::new(&key, &id, number, direction, header.clone()).unwrap();
         assert_eq!(decoder.open(&mut wire.clone()), Err(Error::Authentication));
     }
+    // The wire carries a header of key exchange 1. Each length is either no suite's header size
+    // or the other suite's, which moves the boundary of the authenticated prefix.
+    let sizes =
+        super::super::ratchet::Suite::ALL.map(|suite| u16::try_from(suite.header_bytes()).unwrap());
     for length in [
         0,
         24,
         26,
-        u16::try_from(super::super::ratchet::HEADER_BYTES).unwrap() + 1,
+        sizes[0] - 1,
+        sizes[0] + 1,
+        sizes[1] - 1,
+        sizes[1],
+        sizes[1] + 1,
         u16::MAX,
     ] {
         let mut changed = wire.clone();

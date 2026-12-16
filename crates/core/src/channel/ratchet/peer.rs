@@ -1,8 +1,8 @@
 use super::{
-    Error, HeapSecret, MAX_CHAIN_MESSAGES, MAX_SKIPPED_KEYS, Retention, Secret, expand,
-    header::{HEADER_BYTES, Header, HeaderCipher},
+    Error, HeapSecret, MAX_CHAIN_MESSAGES, MAX_SKIPPED_KEYS, Retention, Secret, Suite, expand,
+    header::{Header, HeaderCipher},
     heap_secret,
-    keys::{Agreement, KeyPair, PUBLIC_KEY_BYTES, PublicKeys},
+    keys::{Agreement, CIPHERTEXT_BYTES, KeyPair, PublicKeys},
     secret,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -12,28 +12,29 @@ use zeroize::Zeroizing;
 /// private key never leaves this owner.
 pub struct InitialKey {
     keys: Arc<KeyPair>,
+    suite: Suite,
 }
 
 impl InitialKey {
     /// # Errors
     /// Rejects unavailable secure randomness.
-    pub fn generate() -> Result<Self, Error> {
+    pub fn generate(suite: Suite) -> Result<Self, Error> {
         let mut seed = Zeroizing::new([0; 32]);
         getrandom::fill(seed.as_mut()).map_err(|_| Error::Crypto)?;
-        Ok(Self::from_bytes(seed))
+        Ok(Self::from_bytes(suite, seed))
     }
 
     #[must_use]
-    pub fn from_bytes(seed: Secret) -> Self {
-        let keys = Arc::new(KeyPair::from_seed(&seed));
+    pub fn from_bytes(suite: Suite, seed: Secret) -> Self {
+        let keys = Arc::new(KeyPair::from_seed(suite, &seed));
         // Taking ownership erases the caller's seed once the key pair exists.
         drop(seed);
-        Self { keys }
+        Self { keys, suite }
     }
 
     #[must_use]
-    pub fn public_key(&self) -> &[u8; PUBLIC_KEY_BYTES] {
-        &self.keys.public.0
+    pub fn public_key(&self) -> &[u8] {
+        self.keys.public.as_bytes()
     }
 }
 
@@ -44,6 +45,7 @@ pub struct SendKey {
 
 #[derive(Clone)]
 struct Chain {
+    suite: Suite,
     secret: Secret,
     count: u64,
 }
@@ -53,7 +55,7 @@ impl Chain {
         if self.count >= MAX_CHAIN_MESSAGES {
             return Err(Error::Limit);
         }
-        let material = expand::<64>(None, self.secret.as_ref(), b":Chain");
+        let material = expand::<64>(self.suite, None, self.secret.as_ref(), b":Chain");
         self.secret.copy_from_slice(&material[..32]);
         self.count += 1;
         Ok(secret(&material[32..]))
@@ -69,7 +71,7 @@ struct Sending {
 
 struct ReceiveHeader {
     cipher: Arc<HeaderCipher>,
-    turn: [u8; 32],
+    turn: [u8; 64],
 }
 
 #[derive(Clone)]
@@ -81,6 +83,7 @@ struct Receiving {
 
 #[derive(Clone)]
 struct Active {
+    suite: Suite,
     root: Secret,
     local: Option<Arc<KeyPair>>,
     remote: Option<PublicKeys>,
@@ -119,17 +122,41 @@ impl Active {
         Ok(count)
     }
 
-    fn advance(&mut self, dh: &Agreement, kem: &Secret) -> (Chain, Arc<HeaderCipher>) {
-        let mut input = Zeroizing::new([0; 80]);
-        input[..48].copy_from_slice(dh.as_ref());
-        input[48..].copy_from_slice(kem.as_ref());
-        let material = expand::<96>(Some(self.root.as_ref()), input.as_ref(), b":Root");
+    /// Mix one turn into the root. Beside the shared secrets, the input holds the public keys of
+    /// both sides and the ciphertext, ordered by role so that both ends read the same bytes, as
+    /// the IETF's hybrid KEM combiners do: a curve secret does not name the keys it came from,
+    /// and an ML-KEM secret does not commit to its ciphertext.
+    fn advance(
+        &mut self,
+        curves: &Agreement,
+        kem: &Secret,
+        sender: &PublicKeys,
+        receiver: &PublicKeys,
+        ciphertext: &[u8; CIPHERTEXT_BYTES],
+    ) -> (Chain, Arc<HeaderCipher>) {
+        let parts = [
+            curves.p384.as_slice(),
+            curves.x448.as_ref().map_or(&[], |x448| x448.as_slice()),
+            kem.as_slice(),
+            sender.as_bytes(),
+            receiver.as_bytes(),
+            ciphertext,
+        ];
+        // The exact capacity keeps the secrets in one allocation that is erased on drop.
+        let mut input = Zeroizing::new(Vec::with_capacity(
+            parts.iter().map(|part| part.len()).sum(),
+        ));
+        for part in parts {
+            input.extend_from_slice(part);
+        }
+        let material = expand::<96>(self.suite, Some(self.root.as_ref()), &input, b":Root");
         self.root.copy_from_slice(&material[..32]);
         let chain = Chain {
+            suite: self.suite,
             secret: secret(&material[32..64]),
             count: 0,
         };
-        let header = Arc::new(HeaderCipher::new(&secret(&material[64..])));
+        let header = Arc::new(HeaderCipher::new(self.suite, &secret(&material[64..])));
         (chain, header)
     }
 
@@ -175,9 +202,15 @@ impl Active {
             header.public.validate()?;
             self.skip(header.previous, pending)?;
             let local = self.local.take().ok_or(Error::Record)?;
-            let dh = local.agree(&header.public)?;
+            let curves = local.agree(&header.public)?;
             let kem = local.decapsulate(&header.ciphertext);
-            let (chain, next_header) = self.advance(&dh, &kem);
+            let (chain, next_header) = self.advance(
+                &curves,
+                &kem,
+                &header.public,
+                &local.public,
+                &header.ciphertext,
+            );
             let epoch = self
                 .receive
                 .as_ref()
@@ -228,30 +261,32 @@ pub struct Peer {
 
 impl Peer {
     /// # Errors
-    /// Rejects an invalid initial ML-KEM public key.
-    pub fn initiator(root: &[u8; 32], responder: &[u8; PUBLIC_KEY_BYTES]) -> Result<Self, Error> {
-        let remote = PublicKeys(*responder);
+    /// Rejects responder keys of another suite's size or that fail validation.
+    pub fn initiator(suite: Suite, root: &[u8; 32], responder: &[u8]) -> Result<Self, Error> {
+        let remote = PublicKeys::new(suite, responder)?;
         remote.validate()?;
-        Ok(Self::new(root, None, Some(remote), true))
+        Ok(Self::new(suite, root, None, Some(remote), true))
     }
 
     #[must_use]
     pub fn responder(root: &[u8; 32], initial: InitialKey) -> Self {
-        Self::new(root, Some(initial.keys), None, false)
+        Self::new(initial.suite, root, Some(initial.keys), None, false)
     }
 
     fn new(
+        suite: Suite,
         root: &[u8; 32],
         local: Option<Arc<KeyPair>>,
         remote: Option<PublicKeys>,
         client: bool,
     ) -> Self {
-        let material = expand::<96>(None, root, b":Initialization");
-        let alice = Arc::new(HeaderCipher::new(&secret(&material[32..64])));
-        let bob = Arc::new(HeaderCipher::new(&secret(&material[64..])));
+        let material = expand::<96>(suite, None, root, b":Initialization");
+        let alice = Arc::new(HeaderCipher::new(suite, &secret(&material[32..64])));
+        let bob = Arc::new(HeaderCipher::new(suite, &secret(&material[64..])));
         let (next_send, next_receive) = if client { (alice, bob) } else { (bob, alice) };
         Self {
             active: Active {
+                suite,
                 root: secret(&material[..32]),
                 local,
                 remote,
@@ -295,12 +330,14 @@ impl Peer {
             let remote = active.remote.as_ref().ok_or(Error::Pending)?;
             let mut seed = Zeroizing::new([0; 32]);
             random(seed.as_mut())?;
-            let local = Arc::new(KeyPair::from_seed(&seed));
+            let local = Arc::new(KeyPair::from_seed(active.suite, &seed));
             let mut randomness = Zeroizing::new([0; 32]);
             random(randomness.as_mut())?;
             let (ciphertext, kem) = remote.encapsulate(*randomness)?;
-            let dh = local.agree(remote)?;
-            let (chain, next_header) = active.advance(&dh, &kem);
+            let curves = local.agree(remote)?;
+            let remote = remote.clone();
+            let (chain, next_header) =
+                active.advance(&curves, &kem, &local.public, &remote, &ciphertext);
             active.send = Some(Sending {
                 chain,
                 cipher: Arc::clone(&active.next_send),
@@ -322,8 +359,14 @@ impl Peer {
         Ok(SendKey { header, secret })
     }
 
+    /// The size of every header in this session.
+    #[must_use]
+    pub const fn header_bytes(&self) -> usize {
+        self.active.suite.header_bytes()
+    }
+
     fn open_header(&self, bytes: &[u8], request: u64) -> Result<Opened, Error> {
-        if bytes.len() != HEADER_BYTES {
+        if bytes.len() != self.header_bytes() {
             return Err(Error::Record);
         }
         if let Some(receive) = &self.active.receive

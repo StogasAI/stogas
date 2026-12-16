@@ -1,6 +1,6 @@
 use super::{
     ClientSession, Error, ServerSession,
-    ratchet::{InitialKey, PUBLIC_KEY_BYTES},
+    ratchet::{InitialKey, Suite, x448},
 };
 use crate::{
     attestation::{
@@ -12,11 +12,12 @@ use crate::{
 };
 use frodo_kem::Algorithm;
 use getrandom::SysRng;
+use hkdf::Hkdf;
 use hpke::{
     Deserializable as _, Kem as _, OpModeR, OpModeS, PskBundle, Serializable as _,
-    aead::ExportOnlyAead, kdf::HkdfSha384, rand_core::UnwrapErr, setup_receiver, setup_sender,
+    aead::ExportOnlyAead, kdf::HkdfSha512, rand_core::UnwrapErr, setup_receiver, setup_sender,
 };
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha512};
 use std::str::FromStr;
 use subtle::ConstantTimeEq as _;
 use thiserror::Error as ThisError;
@@ -27,11 +28,12 @@ const HEADER_BYTES: usize = 6;
 const CLIENT_MESSAGE: u8 = 1;
 const SERVER_MESSAGE: u8 = 2;
 // Every hello starts with the header, environment, challenge and hybrid public key. Every server
-// prefix starts with the header, session ID, idle seconds, hybrid encapsulation and ratchet key.
-// Key exchange 2 appends the public keys of its second exchange to the hello, and that exchange's
-// FrodoKEM ciphertext and X448 public key to the server prefix.
+// prefix starts with the header, session ID, idle and lifetime seconds, and hybrid encapsulation,
+// followed by the ratchet key of the key exchange's suite. Key exchange 2 appends the public keys
+// of its second exchange to the hello, and that exchange's FrodoKEM ciphertext and X448 public key
+// to the server prefix.
 const HELLO_BYTES: usize = HEADER_BYTES + 1 + 32 + kem::PUBLIC_KEY_BYTES;
-const PREFIX_BYTES: usize = HEADER_BYTES + 32 + 4 + kem::ENCAPSULATION_BYTES + PUBLIC_KEY_BYTES;
+const PREFIX_START_BYTES: usize = HEADER_BYTES + 32 + 4 + 4 + kem::ENCAPSULATION_BYTES;
 const FRODO: Algorithm = Algorithm::FrodoKem1344Aes;
 const FRODO_PUBLIC_KEY_BYTES: usize = 21_520;
 const FRODO_CIPHERTEXT_BYTES: usize = 21_696;
@@ -79,6 +81,19 @@ impl KeyExchange {
         matches!(self, Self::MlKem1024P384FrodoKem1344X448)
     }
 
+    /// The ratchet's suite: key exchange 2 adds X448 to every turn, as to its setup.
+    #[must_use]
+    pub const fn suite(self) -> Suite {
+        match self {
+            Self::MlKem1024P384 => Suite::P384MlKem1024,
+            Self::MlKem1024P384FrodoKem1344X448 => Suite::P384X448MlKem1024,
+        }
+    }
+
+    const fn ratchet_key_end(self) -> usize {
+        PREFIX_START_BYTES + self.suite().public_key_bytes()
+    }
+
     const fn header(self, message: u8) -> [u8; HEADER_BYTES] {
         let version = match self {
             Self::MlKem1024P384 => 1,
@@ -98,7 +113,7 @@ impl KeyExchange {
     }
 
     const fn server_prefix_bytes(self) -> usize {
-        PREFIX_BYTES
+        self.ratchet_key_end()
             + if self.second() {
                 FRODO_CIPHERTEXT_BYTES + X448_BYTES
             } else {
@@ -135,35 +150,24 @@ impl FromStr for KeyExchange {
 /// Names the pre-shared key by what the server sent for the second exchange, its `FrodoKEM`
 /// ciphertext and X448 public key, so HPKE's key schedule holds that whole exchange: the hello in
 /// `info` holds the client's two public keys.
-fn psk_id(sent: &[u8]) -> [u8; 32] {
-    let mut hash = Sha256::new();
+fn psk_id(sent: &[u8]) -> [u8; 64] {
+    let mut hash = Sha512::new();
     hash.update(PSK_ID_DOMAIN);
     hash.update(sent);
     hash.finalize().into()
 }
 
-/// The pre-shared key of key exchange 2: SHA3-256 over both secrets of the second exchange, the
-/// client's X448 public key and what the server sent. Every part has a fixed length. It stays
-/// secret while `FrodoKEM` or X448 holds, as the combiner of MLKEM1024-P384 does for its two parts.
-fn psk(frodo: &[u8], x448: &[u8], client: &[u8], sent: &[u8]) -> Zeroizing<[u8; 32]> {
-    let mut input = Zeroizing::new(Vec::with_capacity(
-        PSK_DOMAIN.len() + 32 + 2 * X448_BYTES + sent.len(),
-    ));
-    for part in [PSK_DOMAIN, frodo, x448, client, sent] {
+/// The pre-shared key of key exchange 2: HKDF-SHA512's extract step, salted with a domain label,
+/// over both secrets of the second exchange, the client's X448 public key and what the server
+/// sent. Every part has a fixed length. It stays secret while `FrodoKEM` or X448 holds, as TLS
+/// 1.3's hybrid key exchange keeps its concatenated secrets.
+fn psk(frodo: &[u8], x448: &[u8], client: &[u8], sent: &[u8]) -> Zeroizing<[u8; 64]> {
+    let mut input = Zeroizing::new(Vec::with_capacity(32 + 2 * X448_BYTES + sent.len()));
+    for part in [frodo, x448, client, sent] {
         input.extend_from_slice(part);
     }
-    Zeroizing::new(libcrux_sha3::sha256(&input))
-}
-
-/// X448 with a peer's public key. An all-zero result means a point of low order, which would
-/// let the peer fix this part of the pre-shared key.
-fn x448(secret: &X448Secret, public: &[u8]) -> Result<Zeroizing<[u8; X448_BYTES]>, Error> {
-    let public = X448PublicKey::from_bytes(public).ok_or(Error::Record)?;
-    let shared = Zeroizing::new(*secret.diffie_hellman(&public).as_bytes());
-    if bool::from(shared.ct_eq(&[0; X448_BYTES])) {
-        return Err(Error::Authentication);
-    }
-    Ok(shared)
+    let (key, _) = Hkdf::<Sha512>::extract(Some(PSK_DOMAIN), &input);
+    Zeroizing::new(key.into())
 }
 
 fn x448_secret() -> Result<X448Secret, Error> {
@@ -179,7 +183,7 @@ fn x448_secret() -> Result<X448Secret, Error> {
 pub struct PreparedServerSetup {
     pub session: ServerSession,
     pub session_id: [u8; 32],
-    pub transcript: [u8; 32],
+    pub transcript: [u8; 64],
     /// Server prefix and possession confirmation, before the evidence length/body.
     pub response_prefix: Vec<u8>,
 }
@@ -187,17 +191,23 @@ pub struct PreparedServerSetup {
 /// Prepare the server's HPKE exchange without exporting secrets to an embedding
 /// runtime. This performs no attestation or I/O; the caller owns those steps.
 ///
+/// `lifetime_seconds` bounds how long the session admits requests: the gateway refuses new ones
+/// after it, and the client opens another session before it.
+///
 /// # Errors
-/// Rejects a malformed hello, mismatched environment, zero idle lifetime, or
+/// Rejects a malformed hello, mismatched environment, a zero idle time or lifetime, or
 /// failure of the random generator or cryptographic operations.
 pub fn prepare_server_setup(
     environment: Environment,
     hello: &[u8],
     idle_seconds: u32,
-    boot_hash: &[u8; 32],
+    lifetime_seconds: u32,
+    boot_hash: &[u8; 64],
 ) -> Result<PreparedServerSetup, Error> {
     let exchange = KeyExchange::of_hello(hello).ok_or(Error::Record)?;
-    if hello[HEADER_BYTES] != crate::attestation::environment_byte(environment) || idle_seconds == 0
+    if hello[HEADER_BYTES] != crate::attestation::environment_byte(environment)
+        || idle_seconds == 0
+        || lifetime_seconds == 0
     {
         return Err(Error::Record);
     }
@@ -240,17 +250,18 @@ pub fn prepare_server_setup(
     };
     // Info can bind only the client hello: including enc would be circular.
     // Both exports and the quote also bind the complete server prefix.
-    let info = [INFO_DOMAIN, &Sha256::digest(hello)].concat();
+    let info = [INFO_DOMAIN, &Sha512::digest(hello)].concat();
     let (enc, sender) =
-        setup_sender::<ExportOnlyAead, HkdfSha384, MlKem1024P384>(&mode, &public_key, &info)
+        setup_sender::<ExportOnlyAead, HkdfSha512, MlKem1024P384>(&mode, &public_key, &info)
             .map_err(|_| Error::Crypto)?;
     let mut session_id = [0; 32];
     getrandom::fill(&mut session_id).map_err(|_| Error::Crypto)?;
-    let initial = InitialKey::generate()?;
+    let initial = InitialKey::generate(exchange.suite())?;
     let mut response_prefix = Vec::with_capacity(exchange.server_prefix_bytes() + 32);
     response_prefix.extend_from_slice(&exchange.header(SERVER_MESSAGE));
     response_prefix.extend_from_slice(&session_id);
     response_prefix.extend_from_slice(&idle_seconds.to_be_bytes());
+    response_prefix.extend_from_slice(&lifetime_seconds.to_be_bytes());
     response_prefix.extend_from_slice(&enc.to_bytes());
     response_prefix.extend_from_slice(initial.public_key());
     if let Some((sent, _)) = &second {
@@ -277,8 +288,8 @@ pub fn prepare_server_setup(
     })
 }
 
-fn transcript_hash(hello: &[u8], prefix: &[u8], boot_hash: &[u8; 32]) -> [u8; 32] {
-    let mut hash = Sha256::new();
+fn transcript_hash(hello: &[u8], prefix: &[u8], boot_hash: &[u8; 64]) -> [u8; 64] {
+    let mut hash = Sha512::new();
     hash.update(TRANSCRIPT_DOMAIN);
     hash.update(hello);
     hash.update(prefix);
@@ -363,8 +374,8 @@ impl PendingSetup {
         parsed.evidence.proof.verify(
             &Binding::E2eeSession {
                 environment: self.environment,
-                boot_evidence_sha256: Sha256::digest(parsed.evidence.boot_document).into(),
-                transcript_sha256: transcript,
+                boot_evidence_sha512: Sha512::digest(parsed.evidence.boot_document).into(),
+                transcript_sha512: transcript,
             },
             parsed.evidence.report[0x50..0x90]
                 .try_into()
@@ -436,15 +447,15 @@ impl PendingSetup {
     }
 
     fn finish(&mut self, parsed: &SetupEvidence<'_>) -> Result<ClientSession, SetupError> {
-        let mut info = Vec::with_capacity(INFO_DOMAIN.len() + 32);
+        let mut info = Vec::with_capacity(INFO_DOMAIN.len() + 64);
         info.extend_from_slice(INFO_DOMAIN);
-        info.extend_from_slice(&Sha256::digest(&self.hello));
+        info.extend_from_slice(&Sha512::digest(&self.hello));
         let enc = <MlKem1024P384 as hpke::Kem>::EncappedKey::from_bytes(parsed.enc)
             .map_err(|_| Error::Crypto)?;
         let private_key = self.private_key.take().ok_or(Error::Closed)?;
         // A changed ciphertext or X448 key yields another secret, which the confirmation below
         // refuses.
-        let key = match (self.second.take(), parsed.second) {
+        let second = match (self.second.take(), parsed.second) {
             (Some((frodo, secret)), Some(sent)) => {
                 let (ciphertext, server) = sent.split_at(FRODO_CIPHERTEXT_BYTES);
                 let ciphertext = FRODO
@@ -456,23 +467,25 @@ impl PendingSetup {
                 drop(Zeroizing::new(message));
                 let frodo = Zeroizing::new(frodo);
                 let client = &self.hello[self.hello.len() - X448_BYTES..];
-                Some(psk(
+                let key = psk(
                     frodo.value(),
                     x448(&secret, server)?.as_slice(),
                     client,
                     sent,
-                ))
+                );
+                Some((key, psk_id(sent)))
             }
-            _ => None,
+            (None, None) => None,
+            // The response was parsed by this hello's key exchange, so both sides agree.
+            _ => return Err(Error::Record.into()),
         };
-        let psk_id = parsed.second.map(psk_id);
-        let mode = match (&key, &psk_id) {
-            (Some(key), Some(id)) => {
+        let mode = match &second {
+            Some((key, id)) => {
                 OpModeR::Psk(PskBundle::new(key.as_ref(), id).map_err(|_| Error::Crypto)?)
             }
-            _ => OpModeR::Base,
+            None => OpModeR::Base,
         };
-        let recipient = setup_receiver::<ExportOnlyAead, HkdfSha384, MlKem1024P384>(
+        let recipient = setup_receiver::<ExportOnlyAead, HkdfSha512, MlKem1024P384>(
             &mode,
             &private_key,
             &enc,
@@ -499,15 +512,17 @@ impl PendingSetup {
             root,
             parsed.session_id,
             parsed.idle_seconds,
+            parsed.lifetime_seconds,
+            self.exchange.suite(),
             parsed.ratchet_key,
         )?)
     }
 
-    fn transcript(&self, parsed: &SetupEvidence<'_>) -> [u8; 32] {
+    fn transcript(&self, parsed: &SetupEvidence<'_>) -> [u8; 64] {
         transcript_hash(
             &self.hello,
             parsed.prefix,
-            &Sha256::digest(parsed.evidence.boot_document).into(),
+            &Sha512::digest(parsed.evidence.boot_document).into(),
         )
     }
 }
@@ -517,9 +532,10 @@ pub struct SetupEvidence<'a> {
     enc: &'a [u8],
     second: Option<&'a [u8]>,
     confirmation: &'a [u8],
-    ratchet_key: &'a [u8; PUBLIC_KEY_BYTES],
+    ratchet_key: &'a [u8],
     pub session_id: [u8; 32],
     pub idle_seconds: u32,
+    pub lifetime_seconds: u32,
     pub evidence: SessionEvidence<'a>,
 }
 
@@ -536,12 +552,15 @@ impl<'a> SetupEvidence<'a> {
         let session_id = response[start..start + 32]
             .try_into()
             .map_err(|_| Error::Record)?;
-        let idle_seconds = u32::from_be_bytes(
-            response[start + 32..start + 36]
+        let seconds = |offset: usize| {
+            response[offset..offset + 4]
                 .try_into()
-                .map_err(|_| Error::Record)?,
-        );
-        if idle_seconds == 0 {
+                .map(u32::from_be_bytes)
+                .map_err(|_| Error::Record)
+        };
+        let idle_seconds = seconds(start + 32)?;
+        let lifetime_seconds = seconds(start + 36)?;
+        if idle_seconds == 0 || lifetime_seconds == 0 {
             return Err(Error::Record.into());
         }
         let length = u32::from_be_bytes(
@@ -553,16 +572,18 @@ impl<'a> SetupEvidence<'a> {
         if length != payload.len() {
             return Err(Error::Record.into());
         }
+        let ratchet_key_end = exchange.ratchet_key_end();
         Ok(Self {
             prefix: &response[..prefix],
-            enc: &response[start + 36..PREFIX_BYTES - PUBLIC_KEY_BYTES],
-            second: exchange.second().then(|| &response[PREFIX_BYTES..prefix]),
-            ratchet_key: response[PREFIX_BYTES - PUBLIC_KEY_BYTES..PREFIX_BYTES]
-                .try_into()
-                .map_err(|_| Error::Record)?,
+            enc: &response[start + 40..PREFIX_START_BYTES],
+            second: exchange
+                .second()
+                .then(|| &response[ratchet_key_end..prefix]),
+            ratchet_key: &response[PREFIX_START_BYTES..ratchet_key_end],
             confirmation: &response[prefix..prefix + 32],
             session_id,
             idle_seconds,
+            lifetime_seconds,
             evidence: SessionEvidence::from_bytes(payload)?,
         })
     }

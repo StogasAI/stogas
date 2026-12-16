@@ -2,7 +2,10 @@
 mod async_tests;
 
 use super::{
-    Direction, Error, Kind, ratchet::InitialKey, record::Records, record_size,
+    Direction, Error, Kind,
+    ratchet::{InitialKey, Suite},
+    record::Records,
+    record_size,
     session::ClientSession,
 };
 use serde::Deserialize;
@@ -48,9 +51,19 @@ fn header() -> Vec<u8> {
     hex::decode(fixture().header_hex).unwrap()
 }
 
+// Sessions of the default key exchange's suite.
 fn sessions(root: [u8; 32], id: [u8; 32]) -> (ClientSession, super::ServerSession) {
-    let initial = InitialKey::from_bytes(Zeroizing::new([3; 32]));
-    let client = ClientSession::new(Zeroizing::new(root), id, 600, initial.public_key()).unwrap();
+    let suite = Suite::P384X448MlKem1024;
+    let initial = InitialKey::from_bytes(suite, Zeroizing::new([3; 32]));
+    let client = ClientSession::new(
+        Zeroizing::new(root),
+        id,
+        600,
+        120,
+        suite,
+        initial.public_key(),
+    )
+    .unwrap();
     let server = super::ServerSession::new(Zeroizing::new(root), id, initial);
     (client, server)
 }

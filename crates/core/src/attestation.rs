@@ -19,15 +19,15 @@ const E2EE_DOMAIN: &[u8] = b"stogas.e2ee-session.v1\0";
 pub enum Binding {
     NativeTls {
         environment: Environment,
-        boot_evidence_sha256: [u8; 32],
+        boot_evidence_sha512: [u8; 64],
         challenge: [u8; 32],
-        signer_spki_sha256: [u8; 32],
+        signer_spki_sha512: [u8; 64],
     },
     E2eeSession {
         environment: Environment,
-        boot_evidence_sha256: [u8; 32],
-        /// Complete setup transcript: challenge, recipient, session/node, suite and expiry hints.
-        transcript_sha256: [u8; 32],
+        boot_evidence_sha512: [u8; 64],
+        /// Complete setup transcript: challenge, recipient, session/node, suite, idle and lifetime.
+        transcript_sha512: [u8; 64],
     },
 }
 
@@ -38,25 +38,25 @@ impl Binding {
         match self {
             Self::NativeTls {
                 environment,
-                boot_evidence_sha256,
+                boot_evidence_sha512,
                 challenge,
-                signer_spki_sha256,
+                signer_spki_sha512,
             } => {
                 hash.update(TLS_DOMAIN);
                 hash.update([environment_byte(*environment)]);
-                hash.update(boot_evidence_sha256);
+                hash.update(boot_evidence_sha512);
                 hash.update(challenge);
-                hash.update(signer_spki_sha256);
+                hash.update(signer_spki_sha512);
             }
             Self::E2eeSession {
                 environment,
-                boot_evidence_sha256,
-                transcript_sha256,
+                boot_evidence_sha512,
+                transcript_sha512,
             } => {
                 hash.update(E2EE_DOMAIN);
                 hash.update([environment_byte(*environment)]);
-                hash.update(boot_evidence_sha256);
-                hash.update(transcript_sha256);
+                hash.update(boot_evidence_sha512);
+                hash.update(transcript_sha512);
             }
         }
         hash.finalize().into()

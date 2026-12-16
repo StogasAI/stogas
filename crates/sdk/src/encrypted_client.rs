@@ -27,6 +27,11 @@ use tokio::{
 };
 use url::Url;
 
+/// Below the pool's maximum, a session that carries this many requests leaves new ones to another
+/// session, as an HTTP/2 client opens another connection once each carries its server's stream
+/// limit. It equals the start window of a session's ratchet. At the maximum, sessions take more.
+const SESSION_REQUESTS: usize = 256;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("encrypted transport is closed; request was not sent")]
@@ -107,6 +112,9 @@ struct Owner {
 struct SessionState {
     core: ClientSession,
     active: usize,
+    // The setup start, before the hello was sent. The gateway counts the session's
+    // lifetime from when the hello arrived, so the client stops first.
+    opened: SystemTime,
     // The last request selection, or the setup start. The gateway counts the idle
     // hint from later points, so it keeps the session at least as long. Wall time
     // also counts while this device sleeps and the gateway keeps counting.
@@ -158,6 +166,7 @@ impl Owner {
             state: Mutex::new(SessionState {
                 core: connection.session,
                 active: 0,
+                opened: started,
                 dispatched: started,
                 retired: false,
                 forced: false,
@@ -202,7 +211,8 @@ impl Drop for Inner {
 }
 
 impl Client {
-    /// Open the first session on demand and grow only when its pending-start window is full.
+    /// Open the first session on demand, and another while each open session carries
+    /// `SESSION_REQUESTS` requests or has no start left in its window, up to `maximum`.
     /// The fixed evidence client supplies the credential-free outer HTTP configuration.
     pub fn new(
         evidence: Arc<EvidenceClient>,
@@ -337,7 +347,10 @@ impl Client {
                         let context = lease.owner.channel.prepare(&self.inner.evidence, setup_deadline, wall_clock_ms).await;
                         let context = match context {
                             Ok(context) => context,
-                            Err(error) => { lease.owner.retire(); return Err(error.into()); }
+                            Err(error) => {
+                                if error.refuses_gateway() { lease.owner.retire(); }
+                                return Err(error.into());
+                            }
                         };
                         if self.inner.state.lock().map_err(|_| Error::State)?.closed { return Err(Error::Closed); }
                         return Ok((lease, exchange, context));
@@ -372,10 +385,15 @@ impl Client {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             // A clock that moved back cannot show the session is still fresh.
             let idle = Duration::from_secs(u64::from(session.core.idle_seconds()));
+            let lifetime = Duration::from_secs(u64::from(session.core.lifetime_seconds()));
             if !session
                 .dispatched
                 .elapsed()
                 .is_ok_and(|elapsed| elapsed < idle)
+                || !session
+                    .opened
+                    .elapsed()
+                    .is_ok_and(|elapsed| elapsed < lifetime)
             {
                 session.retired = true;
                 session.core.close();
@@ -389,10 +407,27 @@ impl Client {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .active
         });
+        let serving = |owners: &[Arc<Owner>]| {
+            owners
+                .iter()
+                .filter(|owner| {
+                    !owner
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .retired
+                })
+                .count()
+        };
+        let can_open = !state.opening && serving(&state.owners) < self.inner.maximum.get();
         for owner in &state.owners {
             let mut session = owner.state.lock().map_err(|_| Error::State)?;
             if session.retired {
                 continue;
+            }
+            // The owners are sorted, so every later session is at least as busy.
+            if can_open && session.active >= SESSION_REQUESTS {
+                break;
             }
             session
                 .core
@@ -417,21 +452,8 @@ impl Client {
                 Err(error) => return Err(error.into()),
             }
         }
-        let serving = state
-            .owners
-            .iter()
-            .filter(|owner| {
-                !owner
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .retired
-            })
-            .count();
-        let opening = if !state.opening
-            && serving < self.inner.maximum.get()
-            && state.owners.len() <= self.inner.maximum.get()
-        {
+        // Retired sessions only finish their responses, so they never hold back a new session.
+        let opening = if !state.opening && serving(&state.owners) < self.inner.maximum.get() {
             state.opening = true;
             drop(state);
             Selection::Opening(Opening {

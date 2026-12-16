@@ -61,13 +61,15 @@ impl NodeKeys {
     /// The caller erases its copies.
     ///
     /// # Errors
-    /// Rejects a P-384 scalar that is zero or not below the order.
+    /// Rejects a P-384 scalar that is zero or not below the order, from the signing secret or
+    /// from the provisioning seed's expansion.
     pub fn from_secrets(
         mldsa_seed: &[u8; signing::SEED_BYTES],
         ecdsa_secret: &[u8; signing::ECDSA_SECRET_BYTES],
         provisioning: &[u8; 32],
     ) -> Result<Self, Error> {
-        let recipient = PrivateKey::from_seed(Zeroizing::new(*provisioning));
+        let recipient = PrivateKey::from_seed(Zeroizing::new(*provisioning))
+            .map_err(|_| Error::Input("provisioning seed"))?;
         Ok(Self {
             signing: SigningKey::from_secrets(mldsa_seed, ecdsa_secret)?,
             recipient_public: URL_SAFE_NO_PAD
@@ -337,15 +339,15 @@ impl TlsKey {
 #[must_use]
 pub fn tls_leaf(
     environment: Environment,
-    boot_sha256: &[u8; 32],
+    boot_sha512: &[u8; 64],
     challenge: &[u8; 32],
-    signer_spki_sha256: &[u8; 32],
+    signer_spki_sha512: &[u8; 64],
 ) -> [u8; 64] {
     Binding::NativeTls {
         environment,
-        boot_evidence_sha256: *boot_sha256,
+        boot_evidence_sha512: *boot_sha512,
         challenge: *challenge,
-        signer_spki_sha256: *signer_spki_sha256,
+        signer_spki_sha512: *signer_spki_sha512,
     }
     .leaf_hash()
 }
@@ -354,13 +356,13 @@ pub fn tls_leaf(
 #[must_use]
 pub fn e2ee_leaf(
     environment: Environment,
-    boot_sha256: &[u8; 32],
-    transcript_sha256: &[u8; 32],
+    boot_sha512: &[u8; 64],
+    transcript_sha512: &[u8; 64],
 ) -> [u8; 64] {
     Binding::E2eeSession {
         environment,
-        boot_evidence_sha256: *boot_sha256,
-        transcript_sha256: *transcript_sha256,
+        boot_evidence_sha512: *boot_sha512,
+        transcript_sha512: *transcript_sha512,
     }
     .leaf_hash()
 }

@@ -17,6 +17,7 @@ records = (base / "records.pv").read_text()
 native_tls = (base / "native_tls.pv").read_text()
 registration = (base / "registration.pv").read_text()
 receipts = (base / "receipts.pv").read_text()
+binding = (base / "binding.pv").read_text()
 BREAK_MLKEM, BREAK_FRODOKEM = "(* BREAK_MLKEM *)", "(* BREAK_FRODOKEM *)"
 BREAK_HARDWARE, BREAK_BOOT_KEY = "(* BREAK_HARDWARE *)", "(* BREAK_BOOT_KEY *)"
 BOOT_KEY_CHECK = "  if check(signed,bootkey) = t then\n"
@@ -35,6 +36,28 @@ MEASUREMENT_CHECK = "  if measurement = approved then\n"
 assert registration.count(MEASUREMENT_CHECK) == 2
 SALT = "commit(request,salt1)"
 assert receipts.count(SALT) == 1
+RECOVERY_LEAKS = {
+    "P384": "out(net,clientdh);",
+    "X448": "out(net,clientx);",
+    "PQ": "out(net,clientkem);",
+}
+
+
+def recovery_without(*exchanges):
+    """The recovery model with the reply's named exchanges disclosed."""
+    source = recovery
+    for exchange in exchanges:
+        marker = f"(* BREAK_{exchange} *)"
+        assert source.count(marker) == 1
+        source = source.replace(marker, RECOVERY_LEAKS[exchange])
+    return source
+
+
+BOUND = [
+    "bound(sentpoint,public(clientkem),serverpoint,serverkem,ct)",
+    "bound(clientpoint,clientkem,wire(public(serverdh),plus),public(serverkemkey),ct)",
+]
+assert all(binding.count(keys) == 1 for keys in BOUND)
 variants = {
     "records-live-chain-capture": (records, [True, False, False]),
     "records-initial-retained": (
@@ -151,19 +174,29 @@ variants = {
         [True, False],
     ),
     "recovery": (recovery, [False, True, True]),
-    "recovery-classical-broken": (
-        recovery.replace("(* BREAK_CLASSICAL *)", "out(net,clientdh);"),
-        [False, True, True],
-    ),
-    "recovery-pq-broken": (
-        recovery.replace("(* BREAK_PQ *)", "out(net,clientkem);"),
-        [False, True, True],
-    ),
-    "recovery-both-broken": (
-        recovery.replace("(* BREAK_CLASSICAL *)", "out(net,clientdh);").replace(
-            "(* BREAK_PQ *)", "out(net,clientkem);"
-        ),
-        [False, False, False],
+    # A reply heals the session while one of its three exchanges holds. Key exchange 1 has no
+    # X448 exchange, which is every variant here that breaks X448.
+    **{
+        f"recovery-{'-'.join(broken).lower()}-broken": (
+            recovery_without(*broken),
+            [False, held, held],
+        )
+        for broken, held in [
+            (["P384"], True),
+            (["X448"], True),
+            (["PQ"], True),
+            (["P384", "X448"], True),
+            (["P384", "PQ"], True),
+            (["X448", "PQ"], True),
+            (["P384", "X448", "PQ"], False),
+        ]
+    },
+    # A root that binds only the secrets lets the network change the sign of a P-384 point, or
+    # the sender's next ML-KEM key, without changing the root.
+    "binding": (binding, [True]),
+    "binding-secrets-only": (
+        binding.replace(BOUND[0], "unbound").replace(BOUND[1], "unbound"),
+        [False],
     ),
     "recovery-old-message-retained": (
         recovery.replace("out(net,nextchain(chain2))", "out(net,chain2)"),

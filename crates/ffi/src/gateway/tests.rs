@@ -284,9 +284,9 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
     let leaves: Vec<[u8; 64]> = (0..3u8)
         .map(|index| {
             let mut leaf = [0; 64];
-            // SAFETY: inputs address 32 bytes; the leaf output addresses 64.
+            // SAFETY: both inputs and the leaf output address 64 bytes.
             let status = unsafe {
-                stogas_e2ee_leaf(1, [index; 32].as_ptr(), [7; 32].as_ptr(), leaf.as_mut_ptr())
+                stogas_e2ee_leaf(1, [index; 64].as_ptr(), [7; 64].as_ptr(), leaf.as_mut_ptr())
             };
             assert_eq!(status, 0);
             leaf
@@ -355,8 +355,8 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
         assert_eq!(parsed.proof.to_bytes(), proof);
         let binding = Binding::E2eeSession {
             environment: Environment::Production,
-            boot_evidence_sha256: [index; 32],
-            transcript_sha256: [7; 32],
+            boot_evidence_sha512: [index; 64],
+            transcript_sha512: [7; 64],
         };
         assert!(
             BatchProof::from_bytes(proof)

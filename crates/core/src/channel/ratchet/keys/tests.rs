@@ -33,8 +33,8 @@ fn full_mlkem_matches_independent_rustcrypto_and_every_ciphertext_mutation() {
     for counter in 0..32u8 {
         let seed = Zeroizing::new([counter; 32]);
         let coins = [counter.wrapping_add(1); 32];
-        let key = KeyPair::from_seed(&seed);
-        let material = expand::<112>(None, seed.as_ref(), b":KeyGeneration");
+        let key = KeyPair::from_seed(Suite::P384MlKem1024, &seed);
+        let material = expand::<112>(Suite::P384MlKem1024, None, seed.as_ref(), b":KeyGeneration");
         let kem_seed: [u8; 64] = material[48..].try_into().unwrap();
         let reference = ml_kem::DecapsulationKey::<MlKem1024>::from_seed(kem_seed.into());
         assert_eq!(
@@ -65,7 +65,7 @@ fn full_mlkem_matches_independent_rustcrypto_and_every_ciphertext_mutation() {
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn wycheproof_full_mlkem_seed_encapsulation_decapsulation_and_implicit_rejection() {
-    let valid_dh = KeyPair::from_seed(&Zeroizing::new([3; 32])).public;
+    let valid_dh = KeyPair::from_seed(Suite::P384MlKem1024, &Zeroizing::new([3; 32])).public;
     for case in cases("keygen") {
         let pair = kem::generate_key_pair(bytes(&case, "seed").try_into().unwrap());
         assert_eq!(pair.sk().as_slice(), bytes(&case, "dk"), "{}", case["tcId"]);
@@ -100,7 +100,7 @@ fn wycheproof_full_mlkem_seed_encapsulation_decapsulation_and_implicit_rejection
             continue;
         };
         let (private, _) = kem::generate_key_pair(seed).into_parts();
-        let mut pair = KeyPair::from_seed(&Zeroizing::new([3; 32]));
+        let mut pair = KeyPair::from_seed(Suite::P384MlKem1024, &Zeroizing::new([3; 32]));
         pair.kem = PrivateKem(private);
         let actual = pair.decapsulate(&ct);
         if case["result"] == "invalid" {
@@ -114,7 +114,7 @@ fn wycheproof_full_mlkem_seed_encapsulation_decapsulation_and_implicit_rejection
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn wycheproof_p384_agreement_and_refused_points() {
-    let mut key = KeyPair::from_seed(&Zeroizing::new([3; 32]));
+    let mut key = KeyPair::from_seed(Suite::P384MlKem1024, &Zeroizing::new([3; 32]));
     let (mut agreed, mut refused) = (0, 0);
     for case in cases("ecdh") {
         // Wycheproof writes the private key as an integer, at times with a sign byte or
@@ -145,7 +145,7 @@ fn wycheproof_p384_agreement_and_refused_points() {
         } else {
             remote.validate().unwrap();
             assert_eq!(
-                result.unwrap().as_slice(),
+                result.unwrap().p384.as_slice(),
                 bytes(&case, "shared"),
                 "{}",
                 case["tcId"]
@@ -155,4 +155,79 @@ fn wycheproof_p384_agreement_and_refused_points() {
     }
     assert_eq!(agreed + refused, 790);
     assert!(agreed > 700 && refused >= 18);
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn x448_turn_keys_agree_and_refuse_small_subgroup_points() {
+    let suite = Suite::P384X448MlKem1024;
+    let one = KeyPair::from_seed(suite, &Zeroizing::new([3; 32]));
+    let other = KeyPair::from_seed(suite, &Zeroizing::new([4; 32]));
+    assert_eq!(one.public.as_bytes().len(), suite.public_key_bytes());
+    // The X448 secret is the expansion's last 56 bytes, clamped by RFC 7748.
+    let material = expand::<KEY_GENERATION_BYTES>(suite, None, &[3; 32], b":KeyGeneration");
+    let scalar: [u8; X448_BYTES] = material[112..].try_into().unwrap();
+    assert_eq!(
+        one.public.x448().unwrap(),
+        X448PublicKey::from(&X448Secret::from(scalar)).as_bytes()
+    );
+    one.public.validate().unwrap();
+    let (forward, backward) = (
+        one.agree(&other.public).unwrap(),
+        other.agree(&one.public).unwrap(),
+    );
+    assert_eq!(forward.p384, backward.p384);
+    assert_eq!(forward.x448.as_deref(), backward.x448.as_deref());
+    assert!(forward.x448.is_some());
+    // The registered suite's keys are the same as before X448 existed: its expansion is a prefix.
+    assert!(
+        KeyPair::from_seed(Suite::P384MlKem1024, &Zeroizing::new([3; 32]))
+            .agree(&KeyPair::from_seed(Suite::P384MlKem1024, &Zeroizing::new([4; 32])).public)
+            .unwrap()
+            .x448
+            .is_none()
+    );
+    // The points of small order are 0, 1 and p - 1, and p and p + 1 encode the first two again.
+    let mut p_minus_one = [0xff; X448_BYTES];
+    p_minus_one[0] = 0xfe;
+    p_minus_one[28] = 0xfe;
+    let mut p = [0xff; X448_BYTES];
+    p[28] = 0xfe;
+    let mut p_plus_one = [0xff; X448_BYTES];
+    p_plus_one[..28].fill(0);
+    let mut one_point = [0; X448_BYTES];
+    one_point[0] = 1;
+    for small in [[0; X448_BYTES], one_point, p_minus_one, p, p_plus_one] {
+        let mut remote = other.public.clone();
+        remote.0[POINT_BYTES + MLKEM_PUBLIC_KEY_BYTES..].copy_from_slice(&small);
+        assert!(matches!(remote.validate(), Err(Error::Authentication)));
+        assert!(matches!(one.agree(&remote), Err(Error::Authentication)));
+    }
+    // Keys of the other suite's size never parse, and parsed keys never mix suites.
+    assert!(
+        PublicKeys::new(
+            suite,
+            &one.public.as_bytes()[..suite.public_key_bytes() - 1]
+        )
+        .is_err()
+    );
+    assert!(PublicKeys::new(Suite::P384MlKem1024, one.public.as_bytes()).is_err());
+    let registered = KeyPair::from_seed(Suite::P384MlKem1024, &Zeroizing::new([5; 32]));
+    assert!(matches!(one.agree(&registered.public), Err(Error::Record)));
+    assert!(matches!(registered.agree(&one.public), Err(Error::Record)));
+}
+
+#[test]
+fn only_canonical_x448_coordinates_pass() {
+    let mut p = [0xff; X448_BYTES];
+    p[28] = 0xfe;
+    let mut below = p;
+    below[0] = 0xfe;
+    assert!(canonical(&below));
+    assert!(canonical(&[0; X448_BYTES]));
+    assert!(!canonical(&p));
+    assert!(!canonical(&[0xff; X448_BYTES]));
+    let mut high = [0; X448_BYTES];
+    high[55] = 0xff;
+    assert!(canonical(&high));
 }

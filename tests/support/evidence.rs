@@ -1,11 +1,11 @@
 //! Synthetic, unsigned session evidence for transport tests. The report has no
 //! hardware signature and the boot signature is a placeholder, so every genuine appraisal path
 //! rejects it.
-use sha2::{Digest as _, Sha256, Sha512};
+use sha2::{Digest as _, Sha512};
 
 /// The length-prefixed evidence that follows a production E2EE setup prefix.
 pub fn framed(boot: &[u8], transcript: &[u8]) -> Vec<u8> {
-    let boot_digest = Sha256::digest(boot);
+    let boot_digest = Sha512::digest(boot);
     let leaf = Sha512::digest(
         [
             b"\x00stogas.e2ee-session.v1\0\x01".as_slice(),

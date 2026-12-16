@@ -152,14 +152,21 @@ impl ServerWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::channel::ClientSession;
+    use crate::channel::{ClientSession, ratchet::Suite};
 
     #[test]
     fn authentication_budget_survives_failure_and_erases_only_session_owners() {
         let root = Zeroizing::new([1; 32]);
-        let initial = InitialKey::from_bytes(Zeroizing::new([3; 32]));
-        let mut client =
-            ClientSession::new(root.clone(), [2; 32], 600, initial.public_key()).unwrap();
+        let initial = InitialKey::from_bytes(Suite::P384X448MlKem1024, Zeroizing::new([3; 32]));
+        let mut client = ClientSession::new(
+            root.clone(),
+            [2; 32],
+            600,
+            120,
+            Suite::P384X448MlKem1024,
+            initial.public_key(),
+        )
+        .unwrap();
         let mut server = ServerSession::new(root, [2; 32], initial);
         let mut request = client.request().unwrap();
         let mut original = request.seal(Kind::Metadata, b"metadata").unwrap();
@@ -208,9 +215,16 @@ mod tests {
     #[test]
     fn final_failed_authentication_closes_without_committing_the_candidate() {
         let root = Zeroizing::new([1; 32]);
-        let initial = InitialKey::from_bytes(Zeroizing::new([3; 32]));
-        let mut client =
-            ClientSession::new(root.clone(), [2; 32], 600, initial.public_key()).unwrap();
+        let initial = InitialKey::from_bytes(Suite::P384X448MlKem1024, Zeroizing::new([3; 32]));
+        let mut client = ClientSession::new(
+            root.clone(),
+            [2; 32],
+            600,
+            120,
+            Suite::P384X448MlKem1024,
+            initial.public_key(),
+        )
+        .unwrap();
         let mut server = ServerSession::new(root, [2; 32], initial);
         let mut request = client.request().unwrap();
         let mut encoded = request.seal(Kind::Metadata, b"metadata").unwrap();
@@ -240,38 +254,50 @@ mod tests {
         // Iwata/Ohashi/Minematsu, CRYPTO 2012, Theorems 1/2 with 96-bit nonces:
         // https://www.iacr.org/archive/crypto2012/74170032/74170032.pdf
         // Unique request numbers give each header key unique nonces. A header
-        // has 204 ciphertext and 4 AAD blocks: 205 block-cipher calls to seal,
-        // and a 209-block tag polynomial. Honest allocation bounds sends by
-        // admitted starts + 256, and each key's sends by its chain cap. Every
-        // start tries each of the 258 possible keys at most once. Squared terms
-        // are summed over keys through max(x) * sum(x). This is the ideal-cipher
-        // header component, excluding AES/HKDF advantage.
+        // of n ciphertext blocks with 4 AAD blocks takes n + 1 block-cipher
+        // calls to seal and an (n + 5)-block tag polynomial, where n is 204 in
+        // key exchange 1 and 207 in key exchange 2. Honest allocation bounds
+        // sends by admitted starts + 256, and each key's sends by its chain cap.
+        // Every start tries each of the 258 possible keys at most once. Squared
+        // terms are summed over keys through max(x) * sum(x). This is the
+        // ideal-cipher header component, excluding AES/HKDF advantage.
         let retained = f64::from(u32::try_from(MAX_SKIPPED_KEYS).unwrap());
         let chain = super::super::ratchet::MAX_CHAIN_MESSAGES as f64;
-        let bound = |starts: u32| {
-            let starts = f64::from(starts);
-            let sends = starts + retained;
-            let trials = (retained + 2.0) * starts;
-            let denominator = 2_f64.powi(128);
-            let privacy = (205.0 * sends.min(chain) + 1.0) * (206.0 * sends) / (2.0 * denominator);
-            let largest = 205.0 * sends.min(chain) + starts + 1.0;
-            let integrity = largest * (206.0 * sends + trials) / (2.0 * denominator)
-                + trials * 209.0 / denominator;
-            2.0 * (privacy + integrity)
-        };
-        // The next power of two exceeds the 2^-57 TLS/QUIC integrity benchmark.
-        assert!(bound(MAX_SESSION_STARTS) < 2_f64.powi(-57));
-        assert!(bound(MAX_SESSION_STARTS * 2) > 2_f64.powi(-57));
-        assert_eq!((super::super::ratchet::HEADER_BYTES - 16).div_ceil(16), 204);
-        assert_eq!(super::super::ratchet::PROTOCOL.len().div_ceil(16), 4);
+        for (suite, blocks) in [(Suite::P384MlKem1024, 204), (Suite::P384X448MlKem1024, 207)] {
+            assert_eq!((suite.header_bytes() - 16).div_ceil(16), blocks);
+            assert_eq!(suite.protocol().len().div_ceil(16), 4);
+            let calls = f64::from(u32::try_from(blocks).unwrap() + 1);
+            let bound = |starts: u32| {
+                let starts = f64::from(starts);
+                let sends = starts + retained;
+                let trials = (retained + 2.0) * starts;
+                let denominator = 2_f64.powi(128);
+                let privacy = (calls * sends.min(chain) + 1.0) * ((calls + 1.0) * sends)
+                    / (2.0 * denominator);
+                let largest = calls * sends.min(chain) + starts + 1.0;
+                let integrity = largest * ((calls + 1.0) * sends + trials) / (2.0 * denominator)
+                    + trials * (calls + 4.0) / denominator;
+                2.0 * (privacy + integrity)
+            };
+            // The next power of two exceeds the 2^-57 TLS/QUIC integrity benchmark.
+            assert!(bound(MAX_SESSION_STARTS) < 2_f64.powi(-57), "{suite:?}");
+            assert!(bound(MAX_SESSION_STARTS * 2) > 2_f64.powi(-57), "{suite:?}");
+        }
     }
 
     #[test]
     fn admission_rejects_forgery_and_replay_and_streams_outlive_the_session() {
         let root = Zeroizing::new([1; 32]);
-        let initial = InitialKey::from_bytes(Zeroizing::new([3; 32]));
-        let mut client =
-            ClientSession::new(root.clone(), [2; 32], 600, initial.public_key()).unwrap();
+        let initial = InitialKey::from_bytes(Suite::P384X448MlKem1024, Zeroizing::new([3; 32]));
+        let mut client = ClientSession::new(
+            root.clone(),
+            [2; 32],
+            600,
+            120,
+            Suite::P384X448MlKem1024,
+            initial.public_key(),
+        )
+        .unwrap();
         let mut server = ServerSession::new(root, [2; 32], initial);
         let mut delayed = client.request().unwrap();
         let mut request = client.request().unwrap();
@@ -335,15 +361,22 @@ mod tests {
 #[cfg(test)]
 mod exchange_tests {
     use super::*;
-    use crate::channel::ClientSession;
+    use crate::channel::{ClientSession, ratchet::Suite};
 
     #[test]
     fn concurrent_streams_authenticate_across_recovery_epochs_and_session_close() {
         {
             let root = Zeroizing::new([31; 32]);
-            let initial = InitialKey::from_bytes(Zeroizing::new([3; 32]));
-            let mut client =
-                ClientSession::new(root.clone(), [32; 32], 600, initial.public_key()).unwrap();
+            let initial = InitialKey::from_bytes(Suite::P384X448MlKem1024, Zeroizing::new([3; 32]));
+            let mut client = ClientSession::new(
+                root.clone(),
+                [32; 32],
+                600,
+                120,
+                Suite::P384X448MlKem1024,
+                initial.public_key(),
+            )
+            .unwrap();
             let mut server = ServerSession::new(root, [32; 32], initial);
             for round in 0..100 {
                 let mut pending = Vec::new();

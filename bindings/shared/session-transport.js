@@ -5,6 +5,10 @@ import { wantsReceipt } from './receipt-response.js';
 
 // The gateway's refusal is a fixed error object of about 100 bytes.
 const MAX_REFUSAL_BYTES = 1024;
+// Below the pool's maximum, a session that carries this many requests leaves new ones to another
+// session, as an HTTP/2 client opens another connection once each carries its server's stream
+// limit. It equals the start window of a session's ratchet. At the maximum, sessions take more.
+const SESSION_REQUESTS = 256;
 
 // The injected setup constructor is the fixed Rust verification implementation.
 // This module only schedules requests and owns HTTP/session lifetimes.
@@ -136,16 +140,24 @@ export class SessionTransport {
 				const eligible = this.#sessions
 					.filter((owner) => !owner.retired)
 					.sort((a, b) => a.active - b.active);
+				const canOpen = !this.#opening && eligible.length < this.#maximum;
 				for (const owner of eligible) {
-					// The gateway counts the idle hint from the end of each request,
-					// so a session stops taking requests an idle hint after the last one began.
+					// The gateway counts the idle hint from the end of each request, and the
+					// lifetime from the hello's arrival, so a session stops taking requests an idle
+					// hint after the last one began or a lifetime after its setup began. A clock that
+					// moved back cannot show that the session is still fresh: the last start never
+					// precedes the setup start, so it shows the move for both.
+					const now = Date.now();
 					if (
-						Date.now() < owner.dispatched ||
-						Date.now() - owner.dispatched >= owner.core.idle_seconds * 1_000
+						now < owner.dispatched ||
+						now - owner.dispatched >= owner.core.idle_seconds * 1_000 ||
+						now - owner.opened >= owner.core.lifetime_seconds * 1_000
 					) {
 						this.#retire(owner);
 						continue;
 					}
+					// The sessions are sorted, so every later one is at least as busy.
+					if (canOpen && owner.active >= SESSION_REQUESTS) break;
 					try {
 						const allocate = (snapshot) => owner.core.request(snapshot, receipt);
 						let exchange;
@@ -160,26 +172,27 @@ export class SessionTransport {
 							throw new Error('Transport closed during setup');
 						}
 						owner.active++;
-						owner.dispatched = Date.now();
+						owner.dispatched = now;
 						this.#notify();
 						return { owner, exchange };
 					} catch (error) {
 						if (error.name === 'EncryptedChannelError' && error.code === 'pending') {
 							continue;
 						}
-						this.#retire(owner);
-						if (error.name !== 'EncryptedChannelError' || !['closed', 'limit'].includes(error.code))
-							throw error;
+						// A session ends when it is used up or when current evidence refuses its
+						// gateway. A failed download or a cancelled request says nothing about it.
+						const ended =
+							error.name === 'EncryptedChannelError' && ['closed', 'limit'].includes(error.code);
+						if (ended || error.name === 'EvidenceVerificationError') this.#retire(owner);
+						if (!ended) throw error;
 					}
 				}
 				if (this.#opening) {
 					await waitWithSignal(this.#opening, deadline.signal);
 					continue;
 				}
-				if (
-					this.#sessions.filter((owner) => !owner.retired).length >= this.#maximum ||
-					this.#sessions.length >= this.#maximum + 1
-				) {
+				// Retired sessions only finish their responses, so they never hold back a new session.
+				if (this.#sessions.filter((owner) => !owner.retired).length >= this.#maximum) {
 					await this.#wait(changed, deadline.signal);
 					continue;
 				}
@@ -242,7 +255,13 @@ export class SessionTransport {
 				signal.throwIfAborted();
 				throw new Error('Transport closed');
 			}
-			this.#sessions.push({ core, active: 0, retired: false, dispatched: started });
+			this.#sessions.push({
+				core,
+				active: 0,
+				retired: false,
+				opened: started,
+				dispatched: started
+			});
 		} finally {
 			setup.free();
 		}

@@ -26,25 +26,26 @@ const (
 	interiorPrefix       = 1
 )
 
-func leaf(domain string, environment byte, fields ...[32]byte) [64]byte {
+func leaf(domain string, environment byte, fields ...[]byte) [64]byte {
 	h := sha512.New()
 	h.Write([]byte{leafPrefix})
 	h.Write([]byte(domain))
 	h.Write([]byte{environment})
 	for _, field := range fields {
-		h.Write(field[:])
+		h.Write(field)
 	}
 	return [64]byte(h.Sum(nil))
 }
 
-// TLSLeaf binds a boot, the client's challenge and the certificate key.
-func TLSLeaf(environment byte, boot, challenge, signerSPKI [32]byte) [64]byte {
-	return leaf(tlsLeafDomain, environment, boot, challenge, signerSPKI)
+// TLSLeaf binds a boot, the client's challenge and the certificate key, by the SHA-512 hashes of
+// the boot document and the key.
+func TLSLeaf(environment byte, boot [64]byte, challenge [32]byte, signerSPKI [64]byte) [64]byte {
+	return leaf(tlsLeafDomain, environment, boot[:], challenge[:], signerSPKI[:])
 }
 
-// E2EELeaf binds a boot and an encrypted setup transcript.
-func E2EELeaf(environment byte, boot, transcript [32]byte) [64]byte {
-	return leaf(e2eeLeafDomain, environment, boot, transcript)
+// E2EELeaf binds a boot and an encrypted setup transcript, both as SHA-512 hashes.
+func E2EELeaf(environment byte, boot, transcript [64]byte) [64]byte {
+	return leaf(e2eeLeafDomain, environment, boot[:], transcript[:])
 }
 
 func parent(left, right [64]byte) [64]byte {
