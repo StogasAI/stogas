@@ -285,20 +285,14 @@ fn version_notice(reply: &Reply) -> Result<Option<String>> {
     if reply.status == StatusCode::BAD_REQUEST
         && api_error(reply.status, &reply.body).code.as_deref() == Some("INVALID_API_VERSION")
     {
-        bail!(
-            "API version {API_VERSION}, which this CLI uses, has ended; install a newer CLI: {INSTALL}"
-        );
+        bail!("API version {API_VERSION} has ended. Update your CLI: {INSTALL}");
     }
     Ok(reply
         .headers
         .get("sunset")
         .and_then(|value| httpdate::parse_http_date(value.to_str().ok()?).ok())
         .and_then(day)
-        .map(|end| {
-            format!(
-                "API version {API_VERSION}, which this CLI uses, ends on {end}. Install a newer CLI: {INSTALL}"
-            )
-        }))
+        .map(|end| format!("API version {API_VERSION} ends on {end}. Update your CLI: {INSTALL}")))
 }
 
 /// A time's day in UTC, such as December 1, 2028.
@@ -465,7 +459,7 @@ mod tests {
             .unwrap()
             .unwrap(),
             format!(
-                "API version {API_VERSION}, which this CLI uses, ends on December 1, 2028. Install a newer CLI: https://stogas.ai/docs/cli#install"
+                "API version {API_VERSION} ends on December 1, 2028. Update your CLI: https://stogas.ai/docs/cli#install"
             )
         );
         // A value that is no date names nothing, so no server text reaches the terminal.
@@ -483,7 +477,7 @@ mod tests {
         assert_eq!(
             retired.to_string(),
             format!(
-                "API version {API_VERSION}, which this CLI uses, has ended; install a newer CLI: https://stogas.ai/docs/cli#install"
+                "API version {API_VERSION} has ended. Update your CLI: https://stogas.ai/docs/cli#install"
             )
         );
         // Another refusal stays the caller's to read.
