@@ -503,10 +503,13 @@ fn listing(state: &State) -> Vec<String> {
 fn pause(reason: &str) -> String {
     match reason {
         "billing_details" => "billing details are incomplete".to_owned(),
-        "member_left" => "the member who turned it on no longer manages billing".to_owned(),
-        "no_card" => "none of its cards can pay".to_owned(),
+        "member_left" => {
+            "the member who turned automatic reload on no longer manages billing".to_owned()
+        }
+        "no_card" => "no selected card could be charged".to_owned(),
         "organization_restricted" => "the organization is restricted".to_owned(),
-        "payment_canceled" => "a payment was canceled, refunded or disputed".to_owned(),
+        "payment_canceled" => "a payment was canceled, refunded, disputed or reversed".to_owned(),
+        "price_changed" => "the price of credit by card rose".to_owned(),
         other => printable(other),
     }
 }
@@ -628,7 +631,7 @@ mod tests {
                 "Visa ending in 4242, expires 03/2031  a",
                 "Mastercard ending in 4444, expires 03/2031 (declined)  b",
                 "Card ending in 0005  c",
-                "Automatic reload: paused (none of its cards can pay). Adds $1,000 when the \
+                "Automatic reload: paused (no selected card could be charged). Adds $1,000 when the \
                  balance falls below $5, with Mastercard ending in 4444, then Visa ending in 4242.",
             ]
         );
