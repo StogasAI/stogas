@@ -1,6 +1,8 @@
 //! The account, top-up and policy requests against a live dashboard. A harness that can reach a
-//! test dashboard sets `STOGAS_CLI_TEST_ORIGIN`, runs these with `--ignored`, answers the billing
-//! location questions on standard input, and pays the deposit address that the test prints.
+//! test dashboard sets `STOGAS_CLI_TEST_ORIGIN` and `STOGAS_CLI_TEST_TOKEN`, an access token of a
+//! new account without a billing location, since signing in takes a person in a browser. It runs
+//! these with `--ignored`, answers the billing location questions on standard input, and pays the
+//! deposit address that the test prints.
 
 use crate::{
     account,
@@ -12,23 +14,17 @@ use http::{Method, StatusCode};
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::Mutex};
 use stogas::network::Network;
+use zeroize::Zeroizing;
 
 #[tokio::test]
 #[ignore = "needs a test dashboard and a payer"]
 async fn signs_up_tops_up_and_signs_out() {
     let origin = std::env::var("STOGAS_CLI_TEST_ORIGIN").unwrap();
     let guest = Dashboard::new(&origin, None, Network::direct()).unwrap();
-    let account = account::register(&guest, "live-test").await.unwrap();
-    assert_eq!(account.password.len(), 64);
-    let token = account.token.token;
+    // Sign-up gives the password alone, which signs in on the dashboard.
+    assert_eq!(account::register(&guest).await.unwrap().len(), 64);
+    let token = Zeroizing::new(std::env::var("STOGAS_CLI_TEST_TOKEN").unwrap());
     assert!(token.starts_with("pat_stogas_v1_"));
-    // A registration's token lasts a week.
-    assert!(
-        account
-            .token
-            .expires_in
-            .is_some_and(|left| left <= 7 * 86_400)
-    );
     let dashboard = Dashboard::new(&origin, Some(token.clone()), Network::direct()).unwrap();
     // Sign-up creates an organization in which the account is the only member.
     let organization = account::default_organization(&dashboard).await.unwrap();

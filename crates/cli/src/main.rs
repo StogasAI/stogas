@@ -207,7 +207,7 @@ fn method_parser() -> impl TypedValueParser<Value = Method> {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Create an account and sign this machine in.
+    /// Create an account and print its password, which `stogas login` signs in with.
     Register,
     /// Sign this machine in: approve it in your browser, or with a code on any device.
     Login {

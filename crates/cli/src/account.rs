@@ -1,4 +1,5 @@
-//! Sign-up, sign-in and sign-out. Each saves or deletes this machine's access token.
+//! Sign-up, sign-in and sign-out. Sign-in and sign-out save or delete this machine's access
+//! token.
 
 use crate::{
     altcha,
@@ -14,10 +15,8 @@ use serde_json::json;
 use std::{
     env,
     io::{self, BufRead as _},
-    time::SystemTime,
 };
 use stogas::network::Network;
-use stogas_sigstore::rfc3339;
 use zeroize::Zeroizing;
 
 /// The dashboard client with this machine's access token.
@@ -60,19 +59,16 @@ fn named_organization(value: Option<&str>) -> Result<Option<String>> {
     }
 }
 
+/// Creates an account and prints its password. As on the dashboard, signing in takes the password
+/// afterwards, so `stogas login` makes this machine's access token.
 pub async fn register_account(network: &Network) -> Result<()> {
-    refuse_environment_token()?;
-    let dashboard = Dashboard::open(None, network).await?;
-    let previous = credentials::stored(ORIGIN).await?;
-    let account = register(&dashboard, &Machine::this().name).await?;
-    // The password comes first, so a failed save below cannot lose the account.
+    let password = register(&Dashboard::open(None, network).await?).await?;
     eprintln!("Account created. Save this password now; it cannot be recovered:");
     // Unlike other output, a password that nobody read is an error, so this keeps no I/O error
     // that would let the command end quietly.
-    out!("{}", account.password.as_str())
+    out!("{}", password.as_str())
         .map_err(|error| anyhow::anyhow!("could not print the password: {error}"))?;
-    save(account.token, previous, &dashboard).await?;
-    eprintln!("Run `stogas login` to choose how long this machine stays signed in.");
+    eprintln!("Run `stogas login` and sign in with this password.");
     Ok(())
 }
 
@@ -125,59 +121,17 @@ fn refuse_environment_token() -> Result<()> {
     Ok(())
 }
 
-/// A new account's password and the access token that the dashboard made for this machine.
-pub struct Registration {
-    pub password: Zeroizing<String>,
-    pub token: Token,
-}
-
-/// Creates an account and an access token for this machine. The token expires after a week; a
-/// later `stogas login` makes the one that the person chooses in the browser.
-pub async fn register(dashboard: &Dashboard, machine_name: &str) -> Result<Registration> {
+/// Creates an account and returns its password.
+pub async fn register(dashboard: &Dashboard) -> Result<Zeroizing<String>> {
     #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
     struct Account {
         token: String,
-        access_token: Created,
-    }
-    #[derive(Deserialize)]
-    struct Created {
-        token: String,
-        record: Record,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Record {
-        expires_at: Option<String>,
     }
     let altcha = altcha::proof_of_work(dashboard).await?;
     let account: Account = dashboard
-        .post(
-            "/api/auth/register",
-            &json!({ "altcha": altcha, "accessToken": { "machineName": machine_name } }),
-        )
+        .post("/api/auth/register", &json!({ "altcha": altcha }))
         .await?;
-    let expires_in = account
-        .access_token
-        .record
-        .expires_at
-        .as_deref()
-        .map(seconds_until)
-        .transpose()?;
-    Ok(Registration {
-        password: Zeroizing::new(account.token),
-        token: Token {
-            token: Zeroizing::new(account.access_token.token),
-            expires_in,
-        },
-    })
-}
-
-/// Seconds from now until an RFC 3339 time, or zero when it has passed.
-fn seconds_until(time: &str) -> Result<u64> {
-    let time = rfc3339::unix_time(time).context("the dashboard sent an unexpected expiry date")?;
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?;
-    Ok(time.saturating_sub(now).as_secs())
+    Ok(Zeroizing::new(account.token))
 }
 
 /// How long a token works, in whole days as the dashboard offers them, or hours under a day.
@@ -264,20 +218,5 @@ mod tests {
         assert_eq!(lifetime(5 * 3_600), "5 hours");
         assert_eq!(lifetime(59), "1 hour");
         assert_eq!(lifetime(0), "1 hour");
-    }
-
-    #[test]
-    fn counts_the_time_left_until_an_expiry() {
-        let now = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap();
-        let later = stogas_core::log_batch::timestamp(
-            i64::try_from(now.as_millis()).unwrap() + 7 * 86_400_000,
-        )
-        .unwrap();
-        let left = seconds_until(&later).unwrap();
-        assert!((7 * 86_400 - 5..=7 * 86_400).contains(&left), "{left}");
-        assert_eq!(seconds_until("2020-01-01T00:00:00.000Z").unwrap(), 0);
-        assert!(seconds_until("next week").is_err());
     }
 }
