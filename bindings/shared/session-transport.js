@@ -20,7 +20,6 @@ export class SessionTransport {
 	#endpoint;
 	#fetch;
 	#maximum;
-	#onMetadata;
 	#setupTimeout;
 	#sessions = [];
 	#opening;
@@ -38,7 +37,6 @@ export class SessionTransport {
 		endpoint,
 		fetch,
 		maxSessions = 1,
-		onMetadata,
 		patience = 1
 	}) {
 		if (!Number.isSafeInteger(maxSessions) || maxSessions <= 0)
@@ -51,7 +49,6 @@ export class SessionTransport {
 		this.#endpoint = endpoint;
 		this.#fetch = fetch;
 		this.#maximum = maxSessions;
-		this.#onMetadata = onMetadata;
 		this.#setupTimeout = SETUP_TIMEOUT_MS * patience;
 	}
 
@@ -121,8 +118,7 @@ export class SessionTransport {
 			onProgress: (phase) => {
 				if (phase === 'acknowledged') this.#notify();
 				notifyRequestProgress(onProgress, phase);
-			},
-			onMetadata: this.#onMetadata
+			}
 		});
 		return { response, refused };
 	}

@@ -6,41 +6,35 @@ import { verifyReceiptResponse, wantsReceipt } from '../../bindings/shared/recei
 // framing, retained hardware evidence and every fragmentation boundary.
 function context() {
 	let freed = 0;
+	let verified = 0;
 	return {
 		get freed() {
 			return freed;
+		},
+		get verified() {
+			return verified;
 		},
 		free() {
 			freed++;
 		},
 		finish_buffered(bytes) {
 			assert.equal(new TextDecoder().decode(bytes), 'body');
-			return { metadata: { receipt: true } };
+			verified++;
 		},
 		push_sse(bytes) {
 			return [bytes];
 		},
-		finish_sse() {
-			return { metadata: { receipt: true } };
-		}
+		finish_sse() {}
 	};
 }
 
 test('unary verification owns its context once and failed HTTP responses do not require receipts', async () => {
 	for (const status of [200, 400]) {
 		const receipt = context();
-		let metadata;
-		const response = await verifyReceiptResponse(
-			new Response('body', { status }),
-			receipt,
-			undefined,
-			(value) => {
-				metadata = value;
-			}
-		);
+		const response = await verifyReceiptResponse(new Response('body', { status }), receipt);
+		assert.equal(receipt.verified, status === 200 ? 1 : 0);
 		assert.equal(await response.text(), 'body');
 		assert.equal(receipt.freed, 1);
-		assert.equal(metadata?.receipt, status === 200 ? true : undefined);
 	}
 });
 
@@ -51,7 +45,6 @@ test('stream completion waits for original receipt verification and reports post
 		receipt.finish_sse = () => {
 			verified++;
 			if (!valid) throw new Error('altered content');
-			return { metadata: { receipt: true } };
 		};
 		const response = await verifyReceiptResponse(
 			new Response('data: complete', { headers: { 'content-type': 'text/event-stream' } }),

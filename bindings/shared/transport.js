@@ -34,7 +34,6 @@ const OPTIONS = new Set([
 	'baseURL',
 	'maxConnections',
 	'fetch',
-	'onMetadata',
 	'proxied',
 	'encryptionKeys',
 	'requirements'
@@ -180,11 +179,7 @@ export function createTransportClass({
 			if (!Number.isSafeInteger(maximum) || maximum < 1)
 				throw new RangeError('maxConnections must be a positive safe integer');
 			const fetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
-			if (
-				typeof fetch !== 'function' ||
-				(options.onMetadata !== undefined && typeof options.onMetadata !== 'function')
-			)
-				throw new TypeError('fetch and onMetadata must be functions');
+			if (typeof fetch !== 'function') throw new TypeError('fetch must be a function');
 			const proxied = options.proxied ?? proxiedByDefault;
 			if (typeof proxied !== 'boolean') throw new TypeError('proxied must be a boolean');
 			const keys = options.encryptionKeys ?? {};
@@ -218,7 +213,6 @@ export function createTransportClass({
 				endpoint: `${this.#baseURL}/session`,
 				fetch,
 				maxSessions: maximum,
-				onMetadata: options.onMetadata,
 				patience
 			};
 			this.#sessionsFor(this.#keyExchange);

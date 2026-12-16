@@ -145,8 +145,7 @@ export async function sendSessionRequest({
 	release = () => {},
 	retire = () => {},
 	refuse = () => {},
-	onProgress,
-	onMetadata = () => {}
+	onProgress
 }) {
 	let submitted = false;
 	let acknowledged = false;
@@ -321,7 +320,7 @@ export async function sendSessionRequest({
 		if (!receipt) return response;
 		const ownedReceipt = receipt;
 		receipt = undefined;
-		return await verifyReceiptResponse(response, ownedReceipt, signal, onMetadata);
+		return await verifyReceiptResponse(response, ownedReceipt, signal);
 	} catch (error) {
 		receipt?.free();
 		await reader?.cancel(error);

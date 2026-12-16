@@ -26,6 +26,27 @@ export class Exchange {
 			free() {}
 		};
 	}
+	// Whether the receipt passes the check. Rust vectors check real receipts.
+	receiptValid = true;
+	response_receipt() {
+		const check = () => {
+			if (!this.receiptValid) throw new Error('altered content');
+		};
+		let tail = new Uint8Array();
+		return {
+			finish_buffered: check,
+			push_sse(bytes) {
+				const all = new Uint8Array([...tail, ...bytes]);
+				tail = all.slice(-2);
+				return [all.slice(0, -2)];
+			},
+			finish_sse() {
+				assert.deepEqual([...tail], [10, 10]);
+				check();
+			},
+			free() {}
+		};
+	}
 	seal(kind, bytes) {
 		this.sealed.push({ kind, bytes: bytes.slice() });
 		return new Uint8Array([kind]);

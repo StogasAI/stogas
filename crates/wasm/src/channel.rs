@@ -257,7 +257,7 @@ impl ResponseReceipt {
     ///
     /// # Errors
     /// Rejects missing receipts, changed content, truncation and invalid signatures.
-    pub fn finish_sse(&mut self) -> Result<JsValue, JsError> {
+    pub fn finish_sse(&mut self) -> Result<(), JsError> {
         if self.finished {
             return Err(JsError::new("receipt verifier is closed"));
         }
@@ -266,20 +266,19 @@ impl ResponseReceipt {
             .stream
             .take()
             .ok_or_else(|| JsError::new("empty receipt stream"))?;
-        let result = stream.finish(self.appraisal.boot())?;
-        super::to_js_value(&result)
+        stream.finish(self.appraisal.boot())?;
+        Ok(())
     }
 
     /// # Errors
     /// Rejects malformed responses or receipts not bound to this request and boot.
-    pub fn finish_buffered(&mut self, response: &[u8]) -> Result<JsValue, JsError> {
+    pub fn finish_buffered(&mut self, response: &[u8]) -> Result<(), JsError> {
         if self.finished || self.stream.is_some() {
             return Err(JsError::new("receipt verifier is closed"));
         }
         self.finished = true;
-        let result =
-            stogas_core::receipt::verify_buffered(self.appraisal.boot(), &self.request, response)?;
-        super::to_js_value(&result)
+        stogas_core::receipt::verify_buffered(self.appraisal.boot(), &self.request, response)?;
+        Ok(())
     }
 }
 

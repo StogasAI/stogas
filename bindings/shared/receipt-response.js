@@ -15,7 +15,7 @@ const TERMINAL_DELIMITER = new Uint8Array([10, 10]);
 
 // This only verifies the already-executed response. It never sends a request or
 // consults a newer catalog in place of the original request's boot appraisal.
-export async function verifyReceiptResponse(response, receipt, signal, onMetadata = () => {}) {
+export async function verifyReceiptResponse(response, receipt, signal) {
 	let freed = false;
 	const dispose = () => {
 		if (freed) return;
@@ -32,8 +32,7 @@ export async function verifyReceiptResponse(response, receipt, signal, onMetadat
 	if (type !== 'text/event-stream') {
 		try {
 			const bytes = await readBoundedBody(response, MAX_BUFFERED_RESPONSE, signal);
-			const verified = receipt.finish_buffered(bytes);
-			onMetadata(verified.metadata);
+			receipt.finish_buffered(bytes);
 			return new Response(bytes, { status: response.status, headers: response.headers });
 		} catch (error) {
 			throw fail(error);
@@ -68,8 +67,7 @@ export async function verifyReceiptResponse(response, receipt, signal, onMetadat
 						for (;;) {
 							const next = await reader.read();
 							if (next.done) {
-								const verified = receipt.finish_sse();
-								onMetadata(verified.metadata);
+								receipt.finish_sse();
 								controller.enqueue(TERMINAL_DELIMITER);
 								controller.close();
 								cleanup();

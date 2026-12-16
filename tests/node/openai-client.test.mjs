@@ -385,3 +385,75 @@ test('OpenAI DONE stays pending until record completion; a missing final record 
 		}
 	}
 });
+
+test('OpenAI results keep the stogas object, and a failed receipt check throws', async () => {
+	const stogas = { request_id: 'request-1', receipt: { schema: 'stogas.receipt.v1' } };
+	const completion = {
+		id: 'chat-1',
+		object: 'chat.completion',
+		model: request.model,
+		choices: [
+			{ index: 0, message: { role: 'assistant', content: 'Hello' }, finish_reason: 'stop' }
+		],
+		stogas
+	};
+	const chunks = [
+		{
+			id: 'chat-1',
+			object: 'chat.completion.chunk',
+			model: request.model,
+			choices: [{ index: 0, delta: { content: 'Hello' }, finish_reason: 'stop' }]
+		},
+		{ id: 'chat-1', object: 'chat.completion.chunk', model: request.model, choices: [], stogas }
+	];
+	const answer = (stream) =>
+		response([
+			record(4),
+			record(
+				1,
+				JSON.stringify({
+					status: 200,
+					headers: { 'content-type': stream ? 'text/event-stream' : 'application/json' }
+				})
+			),
+			record(
+				2,
+				stream
+					? `${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('')}data: [DONE]\n\n`
+					: JSON.stringify(completion)
+			),
+			record(3)
+		]);
+	const headers = { 'Stogas-Metadata': 'v1' };
+	for (const valid of [true, false]) {
+		const state = await fixture(() => {
+			state.exchanges.at(-1).receiptValid = valid;
+			return answer(state.calls() === 2);
+		});
+		try {
+			const buffered = state.client.chat.completions.create(request, { headers });
+			if (valid) assert.deepEqual((await buffered).stogas, stogas);
+			else
+				await assert.rejects(buffered, (error) => {
+					assert.equal(error.cause?.submission, 'execution_unknown');
+					return true;
+				});
+
+			const stream = await state.client.chat.completions.create(
+				{ ...request, stream: true },
+				{ headers }
+			);
+			const received = [];
+			const read = (async () => {
+				for await (const chunk of stream) received.push(chunk);
+			})();
+			if (valid) {
+				await read;
+				assert.deepEqual(received.at(-1).stogas, stogas);
+			} else await assert.rejects(read, { submission: 'execution_unknown' });
+			assert.equal(state.calls(), 2);
+		} finally {
+			await state.transport.close();
+		}
+	}
+});

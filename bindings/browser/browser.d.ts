@@ -25,8 +25,6 @@ export interface StogasTransportOptions {
 	 * served from an onion address, otherwise false.
 	 */
 	proxied?: boolean;
-	/** Delivered only after the requested terminal content receipt verifies. */
-	onMetadata?: (metadata: unknown) => void;
 	/**
 	 * Organization keys by registered label, sent as `encryption_keys` with each request that sends
 	 * none.
