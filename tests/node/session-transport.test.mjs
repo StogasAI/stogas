@@ -41,7 +41,6 @@ function fixture({
 				freed: false,
 				node_id: nodeID(cores.length),
 				idle_seconds: 10,
-				lifetime_seconds: 120,
 				request(snapshot) {
 					assert.equal(this.closed, false);
 					request(snapshot, this);
@@ -217,28 +216,18 @@ test('a session takes requests for one idle hint after the last one began; open 
 	}
 });
 
-test('a session takes no request once its lifetime has passed since its setup began, however busy it is', async () => {
+test('a session in steady use takes requests however long it has been open', async () => {
 	const originalNow = Date.now;
 	let now = 100_000;
 	Date.now = () => now;
 	try {
 		const state = fixture();
-		const open = await state.send();
-		// Requests 9 seconds apart keep the idle hint fresh but never extend the lifetime.
-		for (let elapsed = 9_000; elapsed < 120_000; elapsed += 9_000) {
+		// Requests 9 seconds apart for an hour never reach the idle hint.
+		for (let elapsed = 0; elapsed <= 3_600_000; elapsed += 9_000) {
 			now = 100_000 + elapsed;
 			await (await state.send()).text();
 		}
 		assert.equal(state.setups, 1);
-		now = 220_000;
-		const next = await state.send();
-		assert.equal(state.setups, 2);
-		assert.equal(state.cores[0].closed, true);
-		// The admitted stream finishes on the retired session.
-		assert.equal(state.cores[0].freed, false);
-		assert.deepEqual(await open.json(), { ok: true });
-		assert.equal(state.cores[0].freed, true);
-		await next.text();
 		await state.transport.close();
 	} finally {
 		Date.now = originalNow;
@@ -366,6 +355,37 @@ test('evidence that refuses a gateway ends its session; a failed download or a c
 	await (await state.send()).text();
 	assert.equal(state.setups, 2);
 	await state.transport.close();
+});
+
+test('a session that retires while a request waits for evidence leaves that request to a new session', async () => {
+	const originalNow = Date.now;
+	let now = 100_000;
+	Date.now = () => now;
+	try {
+		let stale = false;
+		const state = fixture({
+			request() {
+				if (stale) {
+					stale = false;
+					throw new Error('evidence needs a refresh');
+				}
+			}
+		});
+		await (await state.send()).text();
+		// The first request waits for evidence on the idle session. The second one finds the
+		// session past its idle hint and retires it before the first one continues.
+		stale = true;
+		const waiting = state.send();
+		now += 10_000;
+		const next = state.send();
+		assert.deepEqual(await (await waiting).json(), { ok: true });
+		assert.deepEqual(await (await next).json(), { ok: true });
+		assert.equal(state.setups, 2);
+		assert.equal(state.cores[0].freed, true);
+		await state.transport.close();
+	} finally {
+		Date.now = originalNow;
+	}
 });
 
 test('evidence recovery verifies the same setup before any application credentials leave', async () => {

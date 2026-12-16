@@ -35,7 +35,6 @@ async function fixture(inference, maxRetries = 0) {
 				return {
 					node_id: 'example-node',
 					idle_seconds: 60,
-					lifetime_seconds: 120,
 					request() {
 						const exchange = new Exchange();
 						exchanges.push(exchange);

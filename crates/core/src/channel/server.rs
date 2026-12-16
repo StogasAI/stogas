@@ -162,7 +162,6 @@ mod tests {
             root.clone(),
             [2; 32],
             600,
-            120,
             Suite::P384X448MlKem1024,
             initial.public_key(),
         )
@@ -220,7 +219,6 @@ mod tests {
             root.clone(),
             [2; 32],
             600,
-            120,
             Suite::P384X448MlKem1024,
             initial.public_key(),
         )
@@ -293,7 +291,6 @@ mod tests {
             root.clone(),
             [2; 32],
             600,
-            120,
             Suite::P384X448MlKem1024,
             initial.public_key(),
         )
@@ -372,7 +369,6 @@ mod exchange_tests {
                 root.clone(),
                 [32; 32],
                 600,
-                120,
                 Suite::P384X448MlKem1024,
                 initial.public_key(),
             )

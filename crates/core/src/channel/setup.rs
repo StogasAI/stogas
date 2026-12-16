@@ -28,12 +28,12 @@ const HEADER_BYTES: usize = 6;
 const CLIENT_MESSAGE: u8 = 1;
 const SERVER_MESSAGE: u8 = 2;
 // Every hello starts with the header, environment, challenge and hybrid public key. Every server
-// prefix starts with the header, session ID, idle and lifetime seconds, and hybrid encapsulation,
-// followed by the ratchet key of the key exchange's suite. Key exchange 2 appends the public keys
-// of its second exchange to the hello, and that exchange's FrodoKEM ciphertext and X448 public key
-// to the server prefix.
+// prefix starts with the header, session ID, idle seconds and hybrid encapsulation, followed by the
+// ratchet key of the key exchange's suite. Key exchange 2 appends the public keys of its second
+// exchange to the hello, and that exchange's FrodoKEM ciphertext and X448 public key to the server
+// prefix.
 const HELLO_BYTES: usize = HEADER_BYTES + 1 + 32 + kem::PUBLIC_KEY_BYTES;
-const PREFIX_START_BYTES: usize = HEADER_BYTES + 32 + 4 + 4 + kem::ENCAPSULATION_BYTES;
+const PREFIX_START_BYTES: usize = HEADER_BYTES + 32 + 4 + kem::ENCAPSULATION_BYTES;
 const FRODO: Algorithm = Algorithm::FrodoKem1344Aes;
 const FRODO_PUBLIC_KEY_BYTES: usize = 21_520;
 const FRODO_CIPHERTEXT_BYTES: usize = 21_696;
@@ -191,23 +191,17 @@ pub struct PreparedServerSetup {
 /// Prepare the server's HPKE exchange without exporting secrets to an embedding
 /// runtime. This performs no attestation or I/O; the caller owns those steps.
 ///
-/// `lifetime_seconds` bounds how long the session admits requests: the gateway refuses new ones
-/// after it, and the client opens another session before it.
-///
 /// # Errors
-/// Rejects a malformed hello, mismatched environment, a zero idle time or lifetime, or
-/// failure of the random generator or cryptographic operations.
+/// Rejects a malformed hello, mismatched environment, a zero idle time, or failure of the
+/// random generator or cryptographic operations.
 pub fn prepare_server_setup(
     environment: Environment,
     hello: &[u8],
     idle_seconds: u32,
-    lifetime_seconds: u32,
     boot_hash: &[u8; 64],
 ) -> Result<PreparedServerSetup, Error> {
     let exchange = KeyExchange::of_hello(hello).ok_or(Error::Record)?;
-    if hello[HEADER_BYTES] != crate::attestation::environment_byte(environment)
-        || idle_seconds == 0
-        || lifetime_seconds == 0
+    if hello[HEADER_BYTES] != crate::attestation::environment_byte(environment) || idle_seconds == 0
     {
         return Err(Error::Record);
     }
@@ -261,7 +255,6 @@ pub fn prepare_server_setup(
     response_prefix.extend_from_slice(&exchange.header(SERVER_MESSAGE));
     response_prefix.extend_from_slice(&session_id);
     response_prefix.extend_from_slice(&idle_seconds.to_be_bytes());
-    response_prefix.extend_from_slice(&lifetime_seconds.to_be_bytes());
     response_prefix.extend_from_slice(&enc.to_bytes());
     response_prefix.extend_from_slice(initial.public_key());
     if let Some((sent, _)) = &second {
@@ -512,7 +505,6 @@ impl PendingSetup {
             root,
             parsed.session_id,
             parsed.idle_seconds,
-            parsed.lifetime_seconds,
             self.exchange.suite(),
             parsed.ratchet_key,
         )?)
@@ -535,7 +527,6 @@ pub struct SetupEvidence<'a> {
     ratchet_key: &'a [u8],
     pub session_id: [u8; 32],
     pub idle_seconds: u32,
-    pub lifetime_seconds: u32,
     pub evidence: SessionEvidence<'a>,
 }
 
@@ -552,15 +543,12 @@ impl<'a> SetupEvidence<'a> {
         let session_id = response[start..start + 32]
             .try_into()
             .map_err(|_| Error::Record)?;
-        let seconds = |offset: usize| {
-            response[offset..offset + 4]
+        let idle_seconds = u32::from_be_bytes(
+            response[start + 32..start + 36]
                 .try_into()
-                .map(u32::from_be_bytes)
-                .map_err(|_| Error::Record)
-        };
-        let idle_seconds = seconds(start + 32)?;
-        let lifetime_seconds = seconds(start + 36)?;
-        if idle_seconds == 0 || lifetime_seconds == 0 {
+                .map_err(|_| Error::Record)?,
+        );
+        if idle_seconds == 0 {
             return Err(Error::Record.into());
         }
         let length = u32::from_be_bytes(
@@ -575,7 +563,7 @@ impl<'a> SetupEvidence<'a> {
         let ratchet_key_end = exchange.ratchet_key_end();
         Ok(Self {
             prefix: &response[..prefix],
-            enc: &response[start + 40..PREFIX_START_BYTES],
+            enc: &response[start + 36..PREFIX_START_BYTES],
             second: exchange
                 .second()
                 .then(|| &response[ratchet_key_end..prefix]),
@@ -583,7 +571,6 @@ impl<'a> SetupEvidence<'a> {
             confirmation: &response[prefix..prefix + 32],
             session_id,
             idle_seconds,
-            lifetime_seconds,
             evidence: SessionEvidence::from_bytes(payload)?,
         })
     }

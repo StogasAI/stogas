@@ -92,7 +92,6 @@ export async function runLoad(
 			return {
 				node_id: node,
 				idle_seconds: 600,
-				lifetime_seconds: 120,
 				request: () => channel.request(),
 				close: () => channel.close(),
 				free() {

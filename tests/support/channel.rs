@@ -20,7 +20,6 @@ pub fn session(exchange: KeyExchange) -> (ClientSession, ServerSession) {
         Environment::Production,
         pending.hello(),
         600,
-        120,
         &Sha512::digest(boot).into(),
     )
     .unwrap();

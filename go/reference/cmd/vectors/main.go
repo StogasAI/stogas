@@ -293,7 +293,6 @@ func setup(out string, initial *ref.Keys) {
 	}
 	prefix := append([]byte("STGS\x01\x02"), filled(2)...)
 	prefix = binary.BigEndian.AppendUint32(prefix, 600)
-	prefix = binary.BigEndian.AppendUint32(prefix, 120)
 	prefix = append(prefix, enc...)
 	prefix = append(prefix, initial.Public...)
 	boot := []byte(`{"fixture":"synthetic boot record"}`)
@@ -447,7 +446,6 @@ func frodoSetup(out string) {
 	initial := ref.P384X448MLKEM1024.KeyPair(field("initial_private_hex"))
 	prefix := append([]byte("STGS\x02\x02"), filled(2)...)
 	prefix = binary.BigEndian.AppendUint32(prefix, 600)
-	prefix = binary.BigEndian.AppendUint32(prefix, 120)
 	prefix = append(prefix, enc...)
 	prefix = append(prefix, initial.Public...)
 	prefix = append(prefix, sent...)

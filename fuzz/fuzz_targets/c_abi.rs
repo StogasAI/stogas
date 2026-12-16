@@ -37,7 +37,6 @@ fuzz_target!(|data: &[u8]| {
         let status = stogas_channel_setup(
             1,
             600,
-            120,
             data.as_ptr(),
             data.len(),
             [0; 64].as_ptr(),

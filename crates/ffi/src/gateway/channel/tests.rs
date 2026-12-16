@@ -31,7 +31,6 @@ fn established(exchange: KeyExchange) -> (ClientSession, *mut StogasChannelSessi
             stogas_channel_setup(
                 1,
                 600,
-                120,
                 pending.hello().as_ptr(),
                 pending.hello().len(),
                 boot_hash.as_ptr(),
@@ -49,10 +48,7 @@ fn established(exchange: KeyExchange) -> (ClientSession, *mut StogasChannelSessi
     response.extend_from_slice(&evidence::framed(boot, &transcript));
     let client = pending.complete(&response, |_| Ok(())).unwrap();
     assert_eq!(*client.id(), id);
-    assert_eq!(
-        (client.idle_seconds(), client.lifetime_seconds()),
-        (600, 120)
-    );
+    assert_eq!(client.idle_seconds(), 600);
     (client, session)
 }
 
@@ -64,22 +60,14 @@ fn setup_abi_rejects_bad_inputs_without_publishing_owners() {
     .unwrap();
     let hello = bytes(&fixture, "hello_hex");
     let boot_hash = [0; 64];
-    for (environment, idle, lifetime, input, len, boot) in [
-        (0, 600, 120, hello.as_ptr(), hello.len(), boot_hash.as_ptr()),
-        (2, 600, 120, hello.as_ptr(), hello.len(), boot_hash.as_ptr()),
-        (1, 0, 120, hello.as_ptr(), hello.len(), boot_hash.as_ptr()),
-        (1, 600, 0, hello.as_ptr(), hello.len(), boot_hash.as_ptr()),
-        (1, 600, 120, ptr::null(), hello.len(), boot_hash.as_ptr()),
-        (
-            1,
-            600,
-            120,
-            hello.as_ptr(),
-            hello.len() - 1,
-            boot_hash.as_ptr(),
-        ),
-        (1, 600, 120, hello.as_ptr(), usize::MAX, boot_hash.as_ptr()),
-        (1, 600, 120, hello.as_ptr(), hello.len(), ptr::null()),
+    for (environment, idle, input, len, boot) in [
+        (0, 600, hello.as_ptr(), hello.len(), boot_hash.as_ptr()),
+        (2, 600, hello.as_ptr(), hello.len(), boot_hash.as_ptr()),
+        (1, 0, hello.as_ptr(), hello.len(), boot_hash.as_ptr()),
+        (1, 600, ptr::null(), hello.len(), boot_hash.as_ptr()),
+        (1, 600, hello.as_ptr(), hello.len() - 1, boot_hash.as_ptr()),
+        (1, 600, hello.as_ptr(), usize::MAX, boot_hash.as_ptr()),
+        (1, 600, hello.as_ptr(), hello.len(), ptr::null()),
     ] {
         let mut session = ptr::null_mut();
         let mut id = [255; 32];
@@ -94,7 +82,6 @@ fn setup_abi_rejects_bad_inputs_without_publishing_owners() {
             stogas_channel_setup(
                 environment,
                 idle,
-                lifetime,
                 input,
                 len,
                 boot,
@@ -116,7 +103,6 @@ fn setup_abi_rejects_bad_inputs_without_publishing_owners() {
             stogas_channel_setup(
                 1,
                 600,
-                120,
                 ptr::null(),
                 0,
                 ptr::null(),

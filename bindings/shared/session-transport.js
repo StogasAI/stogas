@@ -133,25 +133,19 @@ export class SessionTransport {
 				const changed = this.#changed;
 				deadline.signal.throwIfAborted();
 				if (this.#closed) throw new Error('Transport closed');
+				// The gateway counts the idle hint from the end of each request, so a session
+				// stops taking requests an idle hint after the last one began. A clock that
+				// moved back cannot show that the session is still fresh.
+				const now = Date.now();
+				for (const owner of this.#sessions.filter((owner) => !owner.retired)) {
+					if (now < owner.dispatched || now - owner.dispatched >= owner.core.idle_seconds * 1_000)
+						this.#retire(owner);
+				}
 				const eligible = this.#sessions
 					.filter((owner) => !owner.retired)
 					.sort((a, b) => a.active - b.active);
 				const canOpen = !this.#opening && eligible.length < this.#maximum;
 				for (const owner of eligible) {
-					// The gateway counts the idle hint from the end of each request, and the
-					// lifetime from the hello's arrival, so a session stops taking requests an idle
-					// hint after the last one began or a lifetime after its setup began. A clock that
-					// moved back cannot show that the session is still fresh: the last start never
-					// precedes the setup start, so it shows the move for both.
-					const now = Date.now();
-					if (
-						now < owner.dispatched ||
-						now - owner.dispatched >= owner.core.idle_seconds * 1_000 ||
-						now - owner.opened >= owner.core.lifetime_seconds * 1_000
-					) {
-						this.#retire(owner);
-						continue;
-					}
 					// The sessions are sorted, so every later one is at least as busy.
 					if (canOpen && owner.active >= SESSION_REQUESTS) break;
 					try {
@@ -159,15 +153,25 @@ export class SessionTransport {
 						let exchange;
 						try {
 							exchange = this.#evidence.check(allocate);
+							owner.active++;
 						} catch (error) {
 							if (error.name === 'EncryptedChannelError') throw error;
-							exchange = await this.#evidence.acquire(deadline.signal, allocate);
+							// The request holds the session while evidence loads, so a session that
+							// retires in that time is not freed under it.
+							owner.active++;
+							try {
+								exchange = await this.#evidence.acquire(deadline.signal, allocate);
+							} catch (error) {
+								this.#release(owner);
+								throw error;
+							}
+							if (this.#closed || owner.retired) {
+								exchange.free();
+								this.#release(owner);
+								if (this.#closed) throw new Error('Transport closed during setup');
+								continue;
+							}
 						}
-						if (this.#closed || owner.retired) {
-							exchange.free();
-							throw new Error('Transport closed during setup');
-						}
-						owner.active++;
 						owner.dispatched = now;
 						this.#notify();
 						return { owner, exchange };
@@ -251,13 +255,7 @@ export class SessionTransport {
 				signal.throwIfAborted();
 				throw new Error('Transport closed');
 			}
-			this.#sessions.push({
-				core,
-				active: 0,
-				retired: false,
-				opened: started,
-				dispatched: started
-			});
+			this.#sessions.push({ core, active: 0, retired: false, dispatched: started });
 		} finally {
 			setup.free();
 		}

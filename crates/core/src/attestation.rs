@@ -26,7 +26,7 @@ pub enum Binding {
     E2eeSession {
         environment: Environment,
         boot_evidence_sha512: [u8; 64],
-        /// Complete setup transcript: challenge, recipient, session/node, suite, idle and lifetime.
+        /// Complete setup transcript: challenge, recipient, session/node, suite and idle time.
         transcript_sha512: [u8; 64],
     },
 }

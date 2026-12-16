@@ -112,9 +112,6 @@ struct Owner {
 struct SessionState {
     core: ClientSession,
     active: usize,
-    // The setup start, before the hello was sent. The gateway counts the session's
-    // lifetime from when the hello arrived, so the client stops first.
-    opened: SystemTime,
     // The last request selection, or the setup start. The gateway counts the idle
     // hint from later points, so it keeps the session at least as long. Wall time
     // also counts while this device sleeps and the gateway keeps counting.
@@ -124,6 +121,8 @@ struct SessionState {
 }
 struct Lease {
     owner: Arc<Owner>,
+    // The session's last dispatch before this selection.
+    previous: SystemTime,
 }
 enum Selection {
     Ready(Box<(Lease, ClientRequest)>),
@@ -166,7 +165,6 @@ impl Owner {
             state: Mutex::new(SessionState {
                 core: connection.session,
                 active: 0,
-                opened: started,
                 dispatched: started,
                 retired: false,
                 forced: false,
@@ -348,7 +346,13 @@ impl Client {
                         let context = match context {
                             Ok(context) => context,
                             Err(error) => {
-                                if error.refuses_gateway() { lease.owner.retire(); }
+                                if error.refuses_gateway() {
+                                    lease.owner.retire();
+                                } else {
+                                    // Nothing was sent, so the gateway's idle count did not start again.
+                                    let mut session = lease.owner.state.lock().map_err(|_| Error::State)?;
+                                    session.dispatched = session.dispatched.min(lease.previous);
+                                }
                                 return Err(error.into());
                             }
                         };
@@ -385,15 +389,10 @@ impl Client {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             // A clock that moved back cannot show the session is still fresh.
             let idle = Duration::from_secs(u64::from(session.core.idle_seconds()));
-            let lifetime = Duration::from_secs(u64::from(session.core.lifetime_seconds()));
             if !session
                 .dispatched
                 .elapsed()
                 .is_ok_and(|elapsed| elapsed < idle)
-                || !session
-                    .opened
-                    .elapsed()
-                    .is_ok_and(|elapsed| elapsed < lifetime)
             {
                 session.retired = true;
                 session.core.close();
@@ -436,10 +435,11 @@ impl Client {
             match session.core.request() {
                 Ok(request) => {
                     session.active += 1;
-                    session.dispatched = SystemTime::now();
+                    let previous = std::mem::replace(&mut session.dispatched, SystemTime::now());
                     return Ok(Selection::Ready(Box::new((
                         Lease {
                             owner: Arc::clone(owner),
+                            previous,
                         },
                         request,
                     ))));

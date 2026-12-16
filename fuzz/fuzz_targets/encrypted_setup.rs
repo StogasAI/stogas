@@ -18,6 +18,6 @@ fuzz_target!(|data: &[u8]| {
     for setup in setups {
         let _ = setup.inspect(data);
     }
-    let _ = prepare_server_setup(Environment::Staging, data, 600, 120, &[0; 64]);
+    let _ = prepare_server_setup(Environment::Staging, data, 600, &[0; 64]);
     let _ = record_size(data);
 });

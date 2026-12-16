@@ -55,15 +55,8 @@ fn header() -> Vec<u8> {
 fn sessions(root: [u8; 32], id: [u8; 32]) -> (ClientSession, super::ServerSession) {
     let suite = Suite::P384X448MlKem1024;
     let initial = InitialKey::from_bytes(suite, Zeroizing::new([3; 32]));
-    let client = ClientSession::new(
-        Zeroizing::new(root),
-        id,
-        600,
-        120,
-        suite,
-        initial.public_key(),
-    )
-    .unwrap();
+    let client =
+        ClientSession::new(Zeroizing::new(root), id, 600, suite, initial.public_key()).unwrap();
     let server = super::ServerSession::new(Zeroizing::new(root), id, initial);
     (client, server)
 }

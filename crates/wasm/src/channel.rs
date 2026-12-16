@@ -128,17 +128,6 @@ impl EncryptedSession {
         self.core.idle_seconds()
     }
 
-    /// How long the session admits requests, counted from setup. Start no request once it
-    /// has passed since before the hello was sent.
-    #[wasm_bindgen(getter)]
-    #[allow(
-        clippy::missing_const_for_fn,
-        reason = "wasm-bindgen exports cannot be const"
-    )]
-    pub fn lifetime_seconds(&self) -> u32 {
-        self.core.lifetime_seconds()
-    }
-
     /// # Errors
     /// Rejects learned revocations, invalid current evidence and exhausted or
     /// closed sessions before application bytes are encrypted or submitted.

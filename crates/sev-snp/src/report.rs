@@ -41,6 +41,7 @@ pub mod guest_policy {
     pub(crate) fn names(bits: u64) -> alloc::string::String {
         [
             (SMT, "SMT"),
+            (RESERVED_ONE, "RESERVED_ONE"),
             (MIGRATE_MA, "MIGRATE_MA"),
             (DEBUG, "DEBUG"),
             (SINGLE_SOCKET, "SINGLE_SOCKET"),

@@ -93,7 +93,6 @@ pub struct ClientSession {
     shared: Option<Arc<Mutex<Shared>>>,
     id: [u8; 32],
     idle_seconds: u32,
-    lifetime_seconds: u32,
 }
 
 impl ClientSession {
@@ -102,7 +101,6 @@ impl ClientSession {
         root: Zeroizing<[u8; 32]>,
         id: [u8; 32],
         idle_seconds: u32,
-        lifetime_seconds: u32,
         suite: Suite,
         responder: &[u8],
     ) -> Result<Self, Error> {
@@ -115,7 +113,6 @@ impl ClientSession {
             }))),
             id,
             idle_seconds,
-            lifetime_seconds,
         })
     }
 
@@ -129,14 +126,6 @@ impl ClientSession {
     #[must_use]
     pub const fn idle_seconds(&self) -> u32 {
         self.idle_seconds
-    }
-
-    /// Authenticated server limit on how long the session admits requests, counted from setup.
-    /// The transport starts no request on the session once it has passed, measured from before
-    /// it sent the hello, so the gateway's later count never refuses one in flight.
-    #[must_use]
-    pub const fn lifetime_seconds(&self) -> u32 {
-        self.lifetime_seconds
     }
 
     /// Reserve a new unique request number. Abandoned numbers are never reused.

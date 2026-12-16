@@ -67,7 +67,7 @@ fn setup_recipient_policy_matches_wycheproof_p384_points() {
                 continue;
             }
             hello[CLIENT_SETUP_BYTES - kem::POINT_BYTES..].copy_from_slice(&public);
-            let result = prepare_server_setup(Environment::Production, &hello, 600, 120, &[0; 64]);
+            let result = prepare_server_setup(Environment::Production, &hello, 600, &[0; 64]);
             if case["result"] == "invalid" {
                 assert!(matches!(result, Err(Error::Record)), "{}", case["tcId"]);
                 refused += 1;
@@ -99,7 +99,7 @@ fn setup_recipient_policy_matches_wycheproof_mlkem_encapsulation_keys() {
             .concat();
             // Exercise setup's parsing/encapsulation boundary separately from
             // the ratchet, including coefficient overflow and bad lengths.
-            let result = prepare_server_setup(Environment::Production, &hello, 600, 120, &[0; 64]);
+            let result = prepare_server_setup(Environment::Production, &hello, 600, &[0; 64]);
             if case["result"] == "invalid" {
                 assert!(matches!(result, Err(Error::Record)), "{}", case["tcId"]);
             } else {
@@ -169,7 +169,7 @@ fn go_setup_matches_rust_exporter_and_session_keys() {
     let mut setup = pending(&vector);
     let parsed = setup.inspect(&response).unwrap();
     let id = parsed.session_id;
-    assert_eq!((parsed.idle_seconds, parsed.lifetime_seconds), (600, 120));
+    assert_eq!(parsed.idle_seconds, 600);
     let checks = Cell::new(0);
     let mut session = setup
         .complete(&response, |evidence| {
@@ -190,7 +190,6 @@ fn go_setup_matches_rust_exporter_and_session_keys() {
     assert_eq!(checks.get(), 1);
     assert_eq!(*session.id(), id);
     assert_eq!(session.idle_seconds(), 600);
-    assert_eq!(session.lifetime_seconds(), 120);
     let root: [u8; 32] = hex::decode(vector.root).unwrap().try_into().unwrap();
     let mut request = session.request().unwrap();
     let mut expected_prefix = b"STGS\x01\x03".to_vec();
@@ -221,8 +220,8 @@ fn setup_checks_binding_possession_and_policy_before_session_release() {
     let vector = fixture();
     let response = hex::decode(&vector.response).unwrap();
     // Each server field that affects the exchange is authenticated by the quote: the header, the
-    // session ID, the idle time, the lifetime, the encapsulation and the ratchet key.
-    for index in [0, 4, 5, 6, 37, 38, 41, 42, 45, 46, PREFIX_START_BYTES - 1]
+    // session ID, the idle time, the encapsulation and the ratchet key.
+    for index in [0, 4, 5, 6, 37, 38, 41, 42, PREFIX_START_BYTES - 1]
         .into_iter()
         .chain(SERVER_PREFIX_BYTES - 32..SERVER_PREFIX_BYTES)
     {
@@ -327,7 +326,6 @@ fn exchanged(exchange: KeyExchange) -> (PendingSetup, PreparedServerSetup, Vec<u
         Environment::Production,
         pending.hello(),
         600,
-        120,
         &Sha512::digest(boot).into(),
     )
     .unwrap();
@@ -347,10 +345,7 @@ fn every_key_exchange_establishes_a_session_that_carries_a_request() {
         );
         assert_eq!(exchange.name().parse(), Ok(exchange));
         let mut client = pending.complete(&response, |_| Ok(())).unwrap();
-        assert_eq!(
-            (client.idle_seconds(), client.lifetime_seconds()),
-            (600, 120)
-        );
+        assert_eq!(client.idle_seconds(), 600);
         let mut request = client.request().unwrap();
         let mut start = request.seal(Kind::Metadata, b"metadata").unwrap();
         // The request carries a ratchet header of the key exchange's suite.
@@ -421,7 +416,7 @@ fn an_x448_key_of_low_order_or_not_below_the_prime_is_refused_by_both_sides() {
         let end = hello.len();
         hello[end - X448_BYTES..].copy_from_slice(&point);
         assert!(matches!(
-            prepare_server_setup(Environment::Production, &hello, 600, 120, &[0; 64]),
+            prepare_server_setup(Environment::Production, &hello, 600, &[0; 64]),
             Err(Error::Record | Error::Authentication)
         ));
         let prefix = exchange.server_prefix_bytes();
@@ -445,7 +440,7 @@ fn a_message_of_one_key_exchange_is_refused_as_another() {
         let mut renamed = hello.to_vec();
         renamed[4] = other;
         assert!(matches!(
-            prepare_server_setup(Environment::Production, &renamed, 600, 120, &[0; 64]),
+            prepare_server_setup(Environment::Production, &renamed, 600, &[0; 64]),
             Err(Error::Record)
         ));
     }
@@ -453,8 +448,7 @@ fn a_message_of_one_key_exchange_is_refused_as_another() {
     // number.
     let mut stripped = second.hello()[..KeyExchange::MlKem1024P384.client_setup_bytes()].to_vec();
     stripped[4] = 1;
-    let prepared =
-        prepare_server_setup(Environment::Production, &stripped, 600, 120, &[0; 64]).unwrap();
+    let prepared = prepare_server_setup(Environment::Production, &stripped, 600, &[0; 64]).unwrap();
     let mut response = prepared.response_prefix.clone();
     response.extend_from_slice(&evidence::framed(b"", &prepared.transcript));
     assert!(second.inspect(&response).is_err());
@@ -542,29 +536,19 @@ fn second_exchange_setup_matches_the_official_vectors_and_an_independent_root() 
     }
 }
 
-// A session that admits no request, or that is idle from the start, is a broken server, and
-// the client stops at setup instead of failing at its first request.
+// A session that is idle from the start is a broken server, and the client stops at setup
+// instead of failing at its first request.
 #[test]
-fn a_zero_idle_time_or_lifetime_is_refused_by_both_sides() {
+fn a_zero_idle_time_is_refused_by_both_sides() {
     for exchange in KeyExchange::ALL {
         let (pending, _, response) = exchanged(exchange);
-        for (idle, lifetime) in [(0, 120), (600, 0)] {
-            assert!(matches!(
-                prepare_server_setup(
-                    Environment::Production,
-                    pending.hello(),
-                    idle,
-                    lifetime,
-                    &[0; 64]
-                ),
-                Err(Error::Record)
-            ));
-        }
-        for field in [38, 42] {
-            let mut changed = response.clone();
-            changed[field..field + 4].fill(0);
-            assert!(SetupEvidence::parse(&changed, exchange).is_err());
-        }
+        assert!(matches!(
+            prepare_server_setup(Environment::Production, pending.hello(), 0, &[0; 64]),
+            Err(Error::Record)
+        ));
+        let mut changed = response.clone();
+        changed[38..42].fill(0);
+        assert!(SetupEvidence::parse(&changed, exchange).is_err());
         assert!(SetupEvidence::parse(&response, exchange).is_ok());
     }
 }
