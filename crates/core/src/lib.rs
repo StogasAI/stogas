@@ -1172,6 +1172,56 @@ mod tests {
         }
     }
 
+    /// A fleet of two processor generations at two providers: each chip answers only to the group
+    /// that lists it, with that group's processor, minimum TCB and platform bits.
+    #[test]
+    fn a_mixed_fleet_holds_each_chip_to_its_own_group() {
+        let milan = milan_policies().remove(0);
+        let milan_chip: [u8; 64] = hex::decode(&milan.chip_ids[0]).unwrap().try_into().unwrap();
+        let turin_chip = [0x11; 64];
+        let mut turin = milan.clone();
+        turin.chip_ids = vec![hex::encode(turin_chip)];
+        turin.provider = "Hetzner".into();
+        turin.region = "DE-BY".into();
+        (turin.cpuid_family, turin.cpuid_model, turin.cpuid_stepping) = (26, 2, 1);
+        turin.minimum_tcb.fmc = Some(1);
+        turin.minimum_tcb.microcode = 80;
+        turin.required_platform_info_mask = "0x0000000000000034".into();
+        let mut policies = vec![milan, turin];
+        policies
+            .sort_by_key(|policy| canonical_json(&serde_json::to_value(policy).unwrap()).unwrap());
+        let rules = validate_hardware_policies(&policies).unwrap();
+
+        let milan_facts = milan_facts();
+        let mut turin_facts = milan_facts;
+        turin_facts.cpuid = Some([26, 2, 1]);
+        turin_facts.platform_info = 0x34;
+        for tcb in [
+            &mut turin_facts.current_tcb,
+            &mut turin_facts.reported_tcb,
+            &mut turin_facts.committed_tcb,
+            &mut turin_facts.launch_tcb,
+        ] {
+            tcb.fmc = Some(1);
+            tcb.microcode = 80;
+        }
+        let admits = |product, chip: &[u8; 64], facts: &PlatformFacts| {
+            PlatformRule::find(&rules, product, chip, facts).is_ok()
+        };
+        assert!(admits(Product::Milan, &milan_chip, &milan_facts));
+        assert!(admits(Product::Turin, &turin_chip, &turin_facts));
+        // Neither chip passes as the other group's processor.
+        assert!(!admits(Product::Turin, &milan_chip, &turin_facts));
+        assert!(!admits(Product::Milan, &turin_chip, &milan_facts));
+        // The Turin chip does not get Milan's lower microcode minimum or its platform bits.
+        let mut old = turin_facts;
+        old.committed_tcb.microcode = 79;
+        assert!(!admits(Product::Turin, &turin_chip, &old));
+        let mut bits = turin_facts;
+        bits.platform_info = 0x24;
+        assert!(!admits(Product::Turin, &turin_chip, &bits));
+    }
+
     #[test]
     fn hosts_may_run_uncommitted_firmware_whose_committed_version_meets_the_minimum() {
         let policies = milan_policies();
