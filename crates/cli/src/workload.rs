@@ -17,8 +17,10 @@ pub struct Options {
     /// The ID of the API key that trusts this workload.
     #[arg(long, env = "STOGAS_API_KEY_ID", value_name = "KEY_ID")]
     pub api_key_id: Option<String>,
-    /// A file with the platform's token, read again for every exchange because platforms replace
-    /// it. In GitHub Actions the CLI requests the job's token itself without one.
+    /// A file with the platform's token.
+    ///
+    /// The CLI reads it again for every exchange, because platforms replace it. In GitHub Actions
+    /// the CLI requests the job's token itself without one.
     #[arg(
         long,
         env = "STOGAS_IDENTITY_TOKEN_FILE",

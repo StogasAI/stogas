@@ -17,9 +17,10 @@ pub enum Command {
     /// Send it with requests as `Stogas-Proof-Key`, or give its file to `stogas serve
     /// --proof-key-file`. Keep it for as long as you may need to prove a request.
     Create {
-        /// A new file for the key, readable only by you, or `-` for a pipe. The CLI never
-        /// overwrites a file. With `-`, the key goes to the program that standard output is piped
-        /// to, such as your secret manager, and never to a terminal.
+        /// A new file for the key, readable only by you, or `-` for a pipe.
+        ///
+        /// The CLI never overwrites a file. With `-`, the key goes to the program that standard
+        /// output is piped to, such as your secret manager, and never to a terminal.
         #[arg(long)]
         output: PathBuf,
     },

@@ -24,19 +24,25 @@ const ORGANIZATION: &str = "{org}";
     reason = "each flag of `gh api` is its own switch"
 )]
 pub struct Args {
-    /// A path under /api/, such as /api/account or {org}/keys. The method can come first, as in
-    /// `stogas api POST {org}/keys`.
+    /// A path under /api/, such as /api/account or {org}/keys.
+    ///
+    /// The method can come first, as in `stogas api POST {org}/keys`.
     #[arg(value_name = "[METHOD] PATH", num_args = 1..=2, required = true)]
     request: Vec<String>,
-    /// GET, POST, PUT, PATCH or DELETE. Without it, GET, or POST when fields or --input add a body.
+    /// The request method.
+    ///
+    /// Without it, GET, or POST when fields or --input add a body.
     #[arg(short = 'X', long, value_parser = crate::method_parser(), ignore_case = true)]
     method: Option<Method>,
-    /// A string field, as key=value. A key can nest, as in key[name]=value, and key[]=value adds
-    /// to a list.
+    /// A string field, as key=value.
+    ///
+    /// A key can nest, as in key[name]=value, and key[]=value adds to a list.
     #[arg(short = 'f', long = "raw-field", value_name = "KEY=VALUE")]
     raw_field: Vec<String>,
-    /// A typed field, as key=value: true, false, null and integers such as 42 or -7 become JSON
-    /// values, @file reads a file (@- standard input), and {org} becomes the organization's ID.
+    /// A typed field, as key=value.
+    ///
+    /// true, false, null and integers such as 42 or -7 become JSON values, @file reads a file
+    /// (@- standard input), and {org} becomes the organization's ID.
     #[arg(short = 'F', long, value_name = "KEY=VALUE")]
     field: Vec<String>,
     /// A request header, as "Name: value".
@@ -45,7 +51,9 @@ pub struct Args {
     /// Print the response status and headers before the body.
     #[arg(short = 'i', long)]
     include: bool,
-    /// A file with the JSON request body, or `-` for standard input. Fields then go in the query.
+    /// A file with the JSON request body, or `-` for standard input.
+    ///
+    /// Fields then go in the query.
     #[arg(long)]
     input: Option<PathBuf>,
     /// Get every page of a list, following each response's next cursor.
@@ -57,8 +65,9 @@ pub struct Args {
     /// Print no response body.
     #[arg(long)]
     silent: bool,
-    /// The organization that {org} names. Without it, the one that `STOGAS_ORG` names, or else
-    /// the first organization you joined.
+    /// The organization that {org} names.
+    ///
+    /// Without it, the one that `STOGAS_ORG` names, or else the first organization you joined.
     #[arg(long, value_parser = topup::parse_organization)]
     organization: Option<String>,
 }

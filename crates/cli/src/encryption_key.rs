@@ -99,12 +99,16 @@ pub struct EncryptArgs {
     /// The organization that registers the key. Only its requests can use the result.
     #[arg(long, value_parser = parse_organization)]
     organization: String,
-    /// A policy file to encrypt parts of. The CLI writes the policy with each part encrypted in
+    /// A policy file to encrypt parts of.
+    ///
+    /// The CLI writes the policy with each part encrypted in
     /// place, after the gateway checks the plugins that hold them, which needs you signed in.
     #[arg(long)]
     policy: Option<PathBuf>,
-    /// The JSON Pointer of a part of the policy to encrypt, such as /plugins/export or
-    /// /plugins/export/destinations/0/url. Repeat it for more parts. A path at or above a plugin
+    /// The JSON Pointer of a part of the policy to encrypt.
+    ///
+    /// For example /plugins/export or /plugins/export/destinations/0/url. Repeat it for more
+    /// parts. A path at or above a plugin
     /// encrypts each export and redaction plugin under it, and without a path the CLI encrypts
     /// every one in the policy.
     #[arg(long, requires = "policy")]
@@ -112,13 +116,17 @@ pub struct EncryptArgs {
     /// The provider of a credential to encrypt.
     #[arg(long, value_parser = ["anthropic", "aws", "azure", "chutes", "google-cloud", "openai"])]
     credential: Option<String>,
-    /// The credential to encrypt: an API key, AWS or Google Cloud's credential document, or the
-    /// Azure application that `az ad sp create-for-rbac` prints. Without it, the CLI reads what is
+    /// The file with the credential to encrypt.
+    ///
+    /// An API key, AWS or Google Cloud's credential document, or the Azure application that
+    /// `az ad sp create-for-rbac` prints. Without it, the CLI reads what is
     /// piped in, or asks for an API key without showing it.
     #[arg(long, requires = "credential")]
     input: Option<PathBuf>,
-    /// A new file for the result: the policy with its parts encrypted, or the credential to
-    /// register. Without it, the CLI prints that. The CLI never overwrites a file.
+    /// A new file for the result.
+    ///
+    /// The result is the policy with its parts encrypted, or the credential to register. Without
+    /// it, the CLI prints that. The CLI never overwrites a file.
     #[arg(long)]
     output: Option<PathBuf>,
 }

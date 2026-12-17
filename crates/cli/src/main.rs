@@ -65,11 +65,12 @@ const CONNECTION: &str = "Connection";
 #[derive(Parser)]
 #[command(name = "stogas", version, about)]
 struct Cli {
-    /// Connect through Tor: the tor service on port 9050, or else Tor Browser on 9150, or the
-    /// port or address given, as --tor=9150. Each run gets its own Tor circuits, and reaches the
-    /// gateway and the dashboard at the onion addresses that verified evidence names. Evidence
-    /// that names none leaves connections to a Tor exit, as Tor Browser reaches a site without
-    /// one.
+    /// Connect through Tor.
+    ///
+    /// --tor finds the tor service on port 9050, or else Tor Browser on 9150, and --tor=9150 takes
+    /// a port or address. Each run gets its own Tor circuits, and reaches the gateway and the
+    /// dashboard at the onion addresses that verified evidence names. Evidence that names none
+    /// leaves connections to a Tor exit, as Tor Browser reaches a site without one.
     #[arg(
         long,
         global = true,
@@ -82,10 +83,12 @@ struct Cli {
         value_parser = route::parse_tor
     )]
     tor: Option<route::Tor>,
-    /// A proxy for every connection: SOCKS5 as `socks5h://host:port`, or HTTP as
-    /// `http://host:port`, with an optional `username:password@`. Without --tor or --proxy, the
-    /// CLI takes `https_proxy`, `HTTPS_PROXY`, `all_proxy` or `ALL_PROXY`, except for the hosts
-    /// that `no_proxy` or `NO_PROXY` names.
+    /// A proxy for every connection.
+    ///
+    /// Give SOCKS5 as `socks5h://host:port`, or HTTP as `http://host:port`, with an optional
+    /// `username:password@`. Without --tor or --proxy, the CLI takes `https_proxy`,
+    /// `HTTPS_PROXY`, `all_proxy` or `ALL_PROXY`, except for the hosts that `no_proxy` or
+    /// `NO_PROXY` names.
     #[arg(
         long,
         global = true,
@@ -94,8 +97,10 @@ struct Cli {
         value_name = "URL"
     )]
     proxy: Option<String>,
-    /// Reach the gateway and the dashboard at the onion addresses that verified evidence names,
-    /// through the proxy, or through the proxy's exit where it names none. --tor turns this on.
+    /// Reach the gateway and the dashboard at their onion addresses.
+    ///
+    /// Connections go through the proxy to the onion addresses that verified evidence names, or
+    /// through the proxy's exit where evidence names none. --tor turns this on.
     #[arg(
         long,
         global = true,
@@ -104,8 +109,10 @@ struct Cli {
         value_parser = BoolishValueParser::new()
     )]
     onion: bool,
-    /// How a command reaches a gateway: `tls` ends TLS inside the attested gateway, and `e2ee`
-    /// encrypts each request to it over HTTPS, which passes a proxy that inspects TLS.
+    /// How a command reaches a gateway.
+    ///
+    /// `tls` ends TLS inside the attested gateway, and `e2ee` encrypts each request to it over
+    /// HTTPS, which passes a proxy that inspects TLS.
     #[arg(
         long,
         global = true,
@@ -115,8 +122,10 @@ struct Cli {
         default_value = "tls"
     )]
     security: SecurityMode,
-    /// A key exchange of the security mode, when not its default. `mlkem1024-p384` leaves
-    /// FrodoKEM-1344 and X448 out of each `e2ee` session setup, which is then 43 KB smaller.
+    /// A key exchange of the security mode, when not its default.
+    ///
+    /// `mlkem1024-p384` leaves FrodoKEM-1344 and X448 out of each `e2ee` session setup, which is
+    /// then 43 KB smaller.
     #[arg(
         long,
         global = true,
@@ -125,9 +134,10 @@ struct Cli {
         value_parser = key_exchange_parser()
     )]
     key_exchange: Option<stogas::KeyExchange>,
-    /// A JSON file of requirements of your own that every gateway's hardware report must meet,
-    /// on top of what signed evidence requires: such as launch measurements, processors or a
-    /// firmware minimum.
+    /// A JSON file of your own requirements for every gateway's hardware report.
+    ///
+    /// They apply on top of what signed evidence requires, such as launch measurements,
+    /// processors or a firmware minimum.
     #[arg(
         long,
         global = true,
@@ -207,9 +217,13 @@ fn method_parser() -> impl TypedValueParser<Value = Method> {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Create an account and print its password, which `stogas login` signs in with.
+    /// Create an account and print its password.
+    ///
+    /// `stogas login` signs in with the password.
     Register,
-    /// Sign this machine in: approve it in your browser, or with a code on any device.
+    /// Sign this machine in.
+    ///
+    /// Approve it in your browser, or with a code on any device.
     Login {
         /// Print a code to approve on any device instead of opening a browser here, as login
         /// does anyway over SSH, through Tor, or without a display.
@@ -218,7 +232,9 @@ enum Command {
     },
     /// Sign this machine out and delete its access token.
     Logout,
-    /// Print an access token for an API key that trusts this workload's platform token.
+    /// Print an access token for this workload.
+    ///
+    /// The API key that --api-key-id names must trust the workload's platform token.
     Token(workload::Args),
     /// Send a request to the dashboard API and print the response.
     Api(api::Args),
@@ -239,17 +255,23 @@ enum Command {
         #[command(subcommand)]
         command: ByokCommand,
     },
-    /// Verify downloaded SDK release artifacts, build provenance and the Stogas signature.
+    /// Verify downloaded SDK release files.
+    ///
+    /// The command checks the build proofs of GitHub and GitLab and the Stogas signature.
     /// Sigstore's keys come from current production evidence, or from saved evidence.
     VerifyRelease {
-        /// A directory with the files to check and the release's manifest, qualification,
-        /// attestation and signature files, and nothing else.
+        /// The directory with the downloaded files.
+        ///
+        /// It holds the files to check and the release's manifest, qualification, attestation
+        /// and signature files, and nothing else.
         directory: PathBuf,
         /// Saved evidence/latest.json to take Sigstore's keys from without a network request.
         #[arg(long)]
         evidence: Option<PathBuf>,
     },
-    /// Check fresh session verification and gateway admission without a provider call.
+    /// Verify a gateway without a provider call.
+    ///
+    /// The command checks fresh session verification and gateway admission.
     Probe {
         /// The Stogas environment whose signed evidence to trust.
         #[cfg_attr(
@@ -266,19 +288,24 @@ enum Command {
         #[arg(long)]
         timeout_ms: Option<u32>,
     },
-    /// Create organization encryption keys, and keep them in files or this system's keychain.
+    /// Manage organization encryption keys.
+    ///
+    /// Keep them in files or this system's keychain.
     EncryptionKey {
         #[command(subcommand)]
         command: encryption_key::Command,
     },
-    /// Encrypt parts of a policy, or a provider credential, on this machine.
+    /// Encrypt parts of a policy or a provider credential.
     ///
-    /// A policy's parts are encrypted only after the gateway checks the plugins that hold them,
-    /// which needs you signed in. Only the gateway sees them, over a verified connection.
+    /// Encryption runs on this machine. A policy's parts are encrypted only after the gateway
+    /// checks the plugins that hold them, which needs you signed in. Only the gateway sees them,
+    /// over a verified connection.
     Encrypt(encryption_key::EncryptArgs),
     /// Verify saved evidence without network access.
     Verify(VerifyArgs),
-    /// Save the archived boot and evidence that a receipt names, for checks without network access.
+    /// Save the evidence that a receipt names.
+    ///
+    /// The command saves the archived boot and evidence, for checks without network access.
     DownloadEvidence {
         /// The receipt's `boot_sha256`.
         #[arg(long)]
@@ -294,29 +321,35 @@ enum Command {
         #[arg(long, default_value = ".")]
         output: PathBuf,
     },
-    /// Create a key that requests send as `Stogas-Proof-Key`, so that their records prove their
-    /// content without receipts.
+    /// Create a proof key for request records.
+    ///
+    /// Requests send it as `Stogas-Proof-Key`, so that their records prove their content without
+    /// receipts.
     ProofKey {
         #[command(subcommand)]
         command: proof_key::Command,
     },
-    /// Verify a receipt or a request record against the archived evidence of the boot that
-    /// signed it, and write a proof for others with only the sides you choose.
+    /// Verify a receipt or a request record.
+    ///
+    /// The command checks it against the archived evidence of the boot that signed it. With
+    /// --share, it writes a proof for others with only the sides you choose.
     Proof(ProofArgs),
     /// Run the verified loopback proxy.
     Serve(ServeArgs),
-    /// Print the completion script of a shell, which completes commands and options on Tab.
+    /// Print a shell's completion script.
     ///
-    /// Load it when the shell starts, such as `source <(stogas completion bash)` in ~/.bashrc,
-    /// `source <(stogas completion zsh)` in ~/.zshrc or
-    /// `stogas completion fish > ~/.config/fish/completions/stogas.fish`.
+    /// The script completes commands and options on Tab. Load it when the shell starts, such as
+    /// `source <(stogas completion bash)` in ~/.bashrc, `source <(stogas completion zsh)` in
+    /// ~/.zshrc or `stogas completion fish > ~/.config/fish/completions/stogas.fish`.
     Completion { shell: clap_complete::Shell },
 }
 
 #[derive(Subcommand)]
 enum ByokCommand {
-    /// Check a credential with its provider, as Check on the dashboard does. The gateway, which
-    /// alone can open a customer-encrypted credential, checks it with the key that you give.
+    /// Check a credential with its provider, as Check on the dashboard does.
+    ///
+    /// The gateway, which alone can open a customer-encrypted credential, checks it with the key
+    /// that you give.
     Check(byok::CheckArgs),
 }
 
@@ -342,14 +375,16 @@ struct VerifyArgs {
 #[derive(Args)]
 struct ProofArgs {
     /// The final Stogas metadata on its own, as --share writes it, or a request record's proof.
+    ///
     /// With metadata, --response holds the response JSON, with or without it, and may be left
     /// out to check only the rest. A record's proof stands alone, or checks --request and
     /// --response with --proof-key-file or --salts.
     #[arg(long)]
     proof: Option<PathBuf>,
-    /// The ID of a request that you can read in Analytics. The command reads the proof of its
-    /// record from the dashboard API, which needs `stogas login`, and verifies it. With --share,
-    /// it also saves the proof for others to check.
+    /// The ID of a request that you can read in Analytics.
+    ///
+    /// The command reads the proof of its record from the dashboard API, which needs `stogas
+    /// login`, and verifies it. With --share, it also saves the proof for others to check.
     #[arg(long, value_parser = parse_request_id, conflicts_with = "proof")]
     request_id: Option<String>,
     /// The organization of --request-id; without it, the one that `STOGAS_ORG` names, or else
@@ -363,13 +398,16 @@ struct ProofArgs {
         conflicts_with_all = ["proof", "record"]
     )]
     organization: Option<String>,
-    /// The file with the proof key that the request sent as `Stogas-Proof-Key`. With
-    /// --request-id or a record's proof, the command checks --request and --response against the
-    /// commitments in the record, under the salts that the key gives the request.
+    /// The file with the proof key that the request sent as `Stogas-Proof-Key`.
+    ///
+    /// With --request-id or a record's proof, the command checks --request and --response against
+    /// the commitments in the record, under the salts that the key gives the request.
     #[arg(long, value_name = "FILE", conflicts_with = "salts")]
     proof_key_file: Option<PathBuf>,
-    /// The salts that a shared record's proof comes with, as --share writes them. The command
-    /// checks --request and --response against the commitments in the record under them.
+    /// The salts that a shared record's proof comes with, as --share writes them.
+    ///
+    /// The command checks --request and --response against the commitments in the record under
+    /// them.
     #[arg(long, value_name = "FILE")]
     salts: Option<PathBuf>,
     /// Read --response as a complete SSE stream, including its metadata and terminal event.
@@ -383,21 +421,27 @@ struct ProofArgs {
     /// JSON alone.
     #[arg(long, required_unless_present_any = ["proof", "request_id"])]
     response: Option<PathBuf>,
-    /// After verifying, write metadata.json and each side it proves into this directory, or with
-    /// --request-id the record's proof, and with --proof-key-file the salts and each side it
-    /// checks. Anyone can check them with the command this prints.
+    /// After verifying, write a proof for others into this directory.
+    ///
+    /// The directory gets metadata.json and each side it proves, or with --request-id the
+    /// record's proof, and with --proof-key-file the salts and each side it checks. Anyone can
+    /// check them with the command this prints.
     #[arg(long)]
     share: Option<PathBuf>,
     /// Leave this side out of the shared proof. Its commitment then reveals nothing about it.
     #[arg(long, value_enum, requires = "share")]
     hide: Vec<ProofSide>,
-    /// The proof of the request's record, as --request-id with --share saves it. The command
-    /// checks it after the receipt, and requires that it is the record of the receipt's request.
+    /// The proof of the request's record, as --request-id with --share saves it.
+    ///
+    /// The command checks it after the receipt, and requires that it is the record of the receipt's
+    /// request.
     #[arg(long, value_name = "FILE", conflicts_with = "request_id")]
     record: Option<PathBuf>,
-    /// A policy file that the record must name among the policies that applied, once for each
-    /// file. A record names a policy by a hash of its content, so the check fails unless a policy
-    /// of the request had exactly the file's settings. `stogas policy get` prints a saved policy.
+    /// A policy file that the record must name among the policies that applied.
+    ///
+    /// Repeat it for each file. A record names a policy by a hash of its content, so the check
+    /// fails unless a policy of the request had exactly the file's settings. `stogas policy get`
+    /// prints a saved policy.
     #[arg(
         long,
         value_name = "FILE",
@@ -480,7 +524,9 @@ struct ServeArgs {
     /// Optional HTTPS API origin; the environment's evidence roots remain fixed.
     #[arg(long)]
     upstream: Option<String>,
-    /// The loopback address and port to listen on; port 0 takes any free port.
+    /// The loopback address and port to listen on.
+    ///
+    /// Port 0 takes any free port.
     #[arg(long, default_value = "127.0.0.1:8787")]
     listen: String,
     /// Maximum reusable channels, opened lazily.
@@ -498,16 +544,21 @@ struct ServeArgs {
     /// The organization whose saved keys --encryption-key names.
     #[arg(long, value_parser = topup::parse_organization, requires = "encryption_key")]
     organization: Option<String>,
-    /// Send the key that `stogas encryption-key` saved under this label with each request that
-    /// sends no `encryption_keys`. Repeat it for more keys.
+    /// Send the key saved under this label with each request.
+    ///
+    /// `stogas encryption-key` saves keys. A request that sends its own `encryption_keys` keeps
+    /// them. Repeat it for more keys.
     #[arg(long, value_name = "LABEL", value_parser = encryption_key::parse_label, requires = "organization")]
     encryption_key: Vec<String>,
-    /// Send the key in this file under this label, as --encryption-key does for a saved key.
-    /// Repeat it for more keys.
+    /// Send the key in this file under this label with each request.
+    ///
+    /// It works as --encryption-key does for a saved key. Repeat it for more keys.
     #[arg(long, value_name = "LABEL=FILE", value_parser = encryption_key::parse_label_file)]
     encryption_key_file: Vec<(String, PathBuf)>,
-    /// Send the proof key in this file as `Stogas-Proof-Key` with each inference request that
-    /// sends none, so that the request's record proves its content without its receipt.
+    /// Send the proof key in this file with each inference request.
+    ///
+    /// It goes as `Stogas-Proof-Key` with each request that sends none, so that the request's
+    /// record proves its content without its receipt.
     #[arg(long, value_name = "FILE")]
     proof_key_file: Option<PathBuf>,
     /// With --api-key-id, send a workload's access token with every request in place of the

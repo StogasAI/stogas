@@ -36,17 +36,21 @@ const GRANT_FRESH_FOR: Duration = Duration::from_mins(1);
 
 #[derive(clap::Args)]
 pub struct CheckArgs {
-    /// The credentials' IDs, which Copy ID in a credential's menu on the dashboard copies.
+    /// The credentials' IDs.
+    ///
+    /// Copy ID in a credential's menu on the dashboard copies one.
     #[arg(required = true, value_parser = parse_id)]
     credentials: Vec<String>,
-    /// The organization that holds the credentials. Without it, the one that `STOGAS_ORG` names,
-    /// or else the first organization you joined.
+    /// The organization that holds the credentials.
+    ///
+    /// Without it, the one that `STOGAS_ORG` names, or else the first organization you joined.
     #[arg(long, value_parser = parse_organization)]
     organization: Option<String>,
-    /// The file with the key that encrypted the credentials, as `stogas encryption-key` wrote it.
-    /// Without it, the CLI uses the key that `stogas encryption-key` saved under the label that the
-    /// organization registered, or asks for each key once on the terminal. A stored credential
-    /// needs no key.
+    /// The file with the key that encrypted the credentials.
+    ///
+    /// `stogas encryption-key` writes such a file. Without it, the CLI uses the key that `stogas
+    /// encryption-key` saved under the label that the organization registered, or asks for each key
+    /// once on the terminal. A stored credential needs no key.
     #[arg(long)]
     key_file: Option<PathBuf>,
 }

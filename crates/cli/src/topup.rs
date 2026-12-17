@@ -42,12 +42,13 @@ pub struct Args {
     /// organization you joined.
     #[arg(long, value_parser = parse_organization)]
     organization: Option<String>,
-    /// Print JSON lines for a program in place of text and the code: first `instructions`, the
-    /// dashboard API's answer with the address or the payment page, then a `payment` from the
-    /// payments list each time its state changes. It asks no questions, so a request that needs
-    /// the billing country, state and ZIP code fails until the billing details hold them. A saved
-    /// card needs a person to read its price and agreement, so a program adds credit with
-    /// automatic reload instead.
+    /// Print JSON lines for a program in place of text and the code.
+    ///
+    /// First comes `instructions`, the dashboard API's answer with the address or the payment
+    /// page, then a `payment` from the payments list each time its state changes. The command
+    /// asks no questions, so a request that needs the billing country, state and ZIP code fails
+    /// until the billing details hold them. A saved card needs a person to read its price and
+    /// agreement, so a program adds credit with automatic reload instead.
     #[arg(long, conflicts_with = "saved")]
     json: bool,
     /// Exit after the address or the payment page instead of waiting for the payment.

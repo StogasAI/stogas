@@ -50,15 +50,18 @@ pub struct Target {
     /// What holds the policy.
     #[arg(value_parser = SCOPES)]
     scope: String,
-    /// Its ID, from Copy ID in its menu on the dashboard or from `stogas api`. The organization
-    /// scope needs none.
+    /// Its ID, from Copy ID in its menu on the dashboard or from `stogas api`.
+    ///
+    /// The organization scope needs none.
     #[arg(value_parser = parse_id)]
     id: Option<String>,
     /// The organization's ID; without it, the one that `STOGAS_ORG` names, or else the first
     /// organization you joined.
     #[arg(long, value_parser = parse_organization)]
     organization: Option<String>,
-    /// The file with your organization key. Each value that the key encrypts then reads in plain
+    /// The file with your organization key.
+    ///
+    /// Each value that the key encrypts then reads in plain
     /// text as {"encrypt": value}, and saving encrypts every value of an export or redaction
     /// plugin that is written so, after the gateway checks those plugins. To change keys, give
     /// the new key first and then the old one: saving encrypts what the old key opened with the
@@ -78,9 +81,10 @@ pub struct SetArgs {
     /// The file with the policy. Without it, the CLI reads what is piped in.
     #[arg(long)]
     file: Option<PathBuf>,
-    /// The revision that the policy was written from, as `stogas policy get` reports it. The
-    /// save fails when the policy has another revision. Without it, the policy replaces whichever
-    /// revision is saved.
+    /// The revision that the policy was written from, as `stogas policy get` reports it.
+    ///
+    /// The save fails when the policy has another revision. Without it, the policy replaces
+    /// whichever revision is saved.
     #[arg(long)]
     revision: Option<u64>,
     /// Report what saving would encrypt, and save nothing.
@@ -106,14 +110,18 @@ pub enum Command {
     Get(Target),
     /// Save a policy from a file or from what is piped in, without an editor or a question.
     Set(SetArgs),
-    /// Send a test record to each export destination of a saved policy or of a file, and print
-    /// what each destination answered. It fails unless every destination accepts the record.
-    /// Without --key or --key-file, it opens encrypted export settings with the keys that `stogas
-    /// encryption-key` saved for the organization on this machine.
+    /// Send a test record to each export destination of a policy.
+    ///
+    /// The policy is a saved one or a file. The command prints what each destination answered,
+    /// and fails unless every destination accepts the record. Without --key or --key-file, it
+    /// opens encrypted export settings with the keys that `stogas encryption-key` saved for the
+    /// organization on this machine.
     TestExport(TestExportArgs),
-    /// Print the SHA-512 that names a policy's content, from a file or from what is piped in.
-    /// Request records name each policy by this value, and `Stogas-Accept-Policies` takes it.
-    /// The command needs no account and sends nothing.
+    /// Print the SHA-512 that names a policy's content.
+    ///
+    /// The command reads a file or what is piped in. Request records name each policy by this
+    /// value, and `Stogas-Accept-Policies` takes it. The command needs no account and sends
+    /// nothing.
     Hash(HashArgs),
 }
 
