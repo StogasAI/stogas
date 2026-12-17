@@ -516,17 +516,20 @@ fn policy_checks_and_export_tests_take_the_transport_s_keys() {
         "/v1/policies/validate",
         "/v1/policies/simulate",
         "/v1/policies/test-export",
+        "/v1/key/deployments",
     ] {
         let request = request(&config, &format!("/{}{path}", config.client_capability));
         assert!(
             matches!(route(&config, &request).unwrap(), Route::Gateway(value) if value == path)
         );
     }
-    // A routing simulation names keys by their labels and opens nothing.
+    // A routing simulation names keys by their labels and opens nothing, and the list of a key's
+    // deployments takes an empty object.
     for (path, keyed) in [
         ("/v1/policies/validate", true),
         ("/v1/policies/test-export", true),
         ("/v1/policies/simulate", false),
+        ("/v1/key/deployments", false),
     ] {
         assert_eq!(opens_encrypted_parts(path), keyed, "{path}");
     }

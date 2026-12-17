@@ -115,6 +115,29 @@ test('options are explicit and confidential fetch never falls through to ordinar
 			(error) => error.submission === 'not_sent'
 		);
 	assert.equal(calls, 0);
+	// A path that the transport carries asks for evidence before anything else.
+	for (const path of [
+		'/v1/chat/completions',
+		'/v1/responses',
+		'/v1/messages',
+		'/v1/policies/validate',
+		'/v1/policies/simulate',
+		'/v1/policies/test-export',
+		'/v1/key/deployments'
+	]) {
+		let asked = 0;
+		const carrying = new Transport({
+			fetch: async () => {
+				asked++;
+				throw new Error('offline');
+			}
+		});
+		await assert.rejects(
+			carrying.fetch(`https://e2ee.example${path}`, { method: 'POST', body: '{}' })
+		);
+		assert.ok(asked > 0, path);
+		await carrying.close();
+	}
 	const options = transport.openAIOptions('secret');
 	assert.equal(options.baseURL, 'https://e2ee.example/v1');
 	assert.equal('maxRetries' in options, false);

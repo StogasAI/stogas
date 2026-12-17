@@ -9,7 +9,8 @@ const PATHS = new Set([
 	'/v1/messages',
 	'/v1/policies/validate',
 	'/v1/policies/simulate',
-	'/v1/policies/test-export'
+	'/v1/policies/test-export',
+	'/v1/key/deployments'
 ]);
 /** The paths whose requests open encrypted parts with the keys. Routing simulation takes labels. */
 const KEYED = new Set([
