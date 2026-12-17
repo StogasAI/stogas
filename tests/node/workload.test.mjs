@@ -230,8 +230,21 @@ test('requests without a token share one exchange', async () => {
 	assert.equal(exchanges.length, 1);
 });
 
-test('a renewal runs beside the requests that the held token serves', async (t) => {
-	t.mock.timers.enable({ apis: ['Date'], now: 0 });
+/**
+ * A test whose clock starts at 0. Deno, unlike Node and Bun, keeps mocked timers after a test ends,
+ * so each test resets them.
+ */
+const timed = (name, body) =>
+	test(name, async (t) => {
+		t.mock.timers.enable({ apis: ['Date'], now: 0 });
+		try {
+			await body(t);
+		} finally {
+			t.mock.timers.reset();
+		}
+	});
+
+timed('a renewal runs beside the requests that the held token serves', async (t) => {
 	const { workload: renewing, exchanges, state } = workload();
 	assert.equal(await renewing.token(), 'first');
 	state.answer = granted('second', 3600);
@@ -249,8 +262,7 @@ test('a renewal runs beside the requests that the held token serves', async (t) 
 	assert.equal(exchanges.length, 2);
 });
 
-test('a failed renewal keeps the token until it is stale and then pauses', async (t) => {
-	t.mock.timers.enable({ apis: ['Date'], now: 0 });
+timed('a failed renewal keeps the token until it is stale and then pauses', async (t) => {
 	const { workload: renewing, exchanges, state } = workload();
 	assert.equal(await renewing.token(), 'first');
 	state.answer = {
@@ -290,8 +302,7 @@ test('a failed renewal keeps the token until it is stale and then pauses', async
 	assert.equal(exchanges.length, 4);
 });
 
-test('a short token renews in its last fifth and serves until its last tenth', async (t) => {
-	t.mock.timers.enable({ apis: ['Date'], now: 0 });
+timed('a short token renews in its last fifth and serves until its last tenth', async (t) => {
 	const { workload: renewing, exchanges, state } = workload(granted('short', 100));
 	assert.equal(await renewing.token(), 'short');
 	state.answer = { status: 503, body: null };
