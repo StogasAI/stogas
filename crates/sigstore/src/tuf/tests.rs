@@ -252,3 +252,124 @@ fn canonical_form_escapes_only_quotes_and_backslashes() {
     );
     assert!(write_canonical(&json!(1.5), &mut Vec::new()).is_err());
 }
+
+/// Targets metadata that lists `listing`, signed by `signers`.
+fn targets_file(listing: &Value, signers: &[(&str, &SigningKey)]) -> Vec<u8> {
+    signed_file(
+        &json!({
+            "_type": "targets", "spec_version": "1.0", "version": 1,
+            "expires": "2030-01-01T00:00:00Z", "targets": listing
+        }),
+        signers,
+    )
+}
+
+fn trusted_root_listing() -> Value {
+    json!({"trusted_root.json": {
+        "length": TRUSTED_ROOT.len(),
+        "hashes": {"sha256": hex::encode(Sha256::digest(TRUSTED_ROOT))}
+    }})
+}
+
+// After a rotation, only the newest root's keys sign the targets, as the TUF specification and
+// its conformance suite require.
+#[test]
+fn targets_need_the_keys_of_the_newest_root() {
+    let (a, c) = (key(1), key(3));
+    let first = trusted(&root_file(1, &[("a", &a)], 1, &[("a", &a)]));
+    let rotated = root_file(2, &[("c", &c)], 1, &[("a", &a), ("c", &c)]);
+    let newest = newest_root(&first, &[&rotated]).unwrap();
+    let signed_by = |keyid, key| targets_file(&trusted_root_listing(), &[(keyid, key)]);
+    assert!(verify_targets(&newest, &signed_by("c", &c), TRUSTED_ROOT).is_ok());
+    assert!(verify_targets(&newest, &signed_by("a", &a), TRUSTED_ROOT).is_err());
+    assert!(verify_targets(&first, &signed_by("c", &c), TRUSTED_ROOT).is_err());
+}
+
+// A signature from a key that the role does not list counts for nothing and harms nothing, an
+// invalid one counts for nothing, and a key of a type that cannot sign here never meets a threshold.
+#[test]
+fn only_valid_signatures_of_listed_supported_keys_count() {
+    let (a, b, outsider) = (key(1), key(2), key(9));
+    let root = trusted(&root_file(
+        1,
+        &[("a", &a), ("b", &b)],
+        2,
+        &[("a", &a), ("b", &b)],
+    ));
+    let listing = trusted_root_listing();
+    let extra = targets_file(&listing, &[("a", &a), ("b", &b), ("x", &outsider)]);
+    assert!(verify_targets(&root, &extra, TRUSTED_ROOT).is_ok());
+    let wrong = targets_file(&listing, &[("a", &a), ("b", &outsider)]);
+    assert!(verify_targets(&root, &wrong, TRUSTED_ROOT).is_err());
+
+    let with_ed25519 = edited(&root_file(1, &[("a", &a)], 1, &[]), |root| {
+        root["signed"]["keys"]["e"] = json!({
+            "keytype": "ed25519", "scheme": "ed25519", "keyval": {"public": hex::encode([7; 32])}
+        });
+        for role in ["root", "targets", "snapshot", "timestamp"] {
+            root["signed"]["roles"][role] = json!({"keyids": ["a", "e"], "threshold": 2});
+        }
+    });
+    let signed: Value = serde_json::from_slice(&with_ed25519).unwrap();
+    let file = signed_file(&signed["signed"], &[("a", &a)]);
+    let metadata = Metadata::parse(&file, "root").unwrap();
+    let parsed = Root::parse(&metadata).unwrap();
+    assert!(parsed.verify(&metadata).is_err());
+}
+
+#[test]
+fn a_root_names_every_role_with_a_threshold_and_distinct_key_ids() {
+    let a = key(1);
+    let first = trusted(&root_file(1, &[("a", &a)], 1, &[("a", &a)]));
+    let next = |change: fn(&mut Value)| {
+        let mut signed: Value =
+            serde_json::from_slice(&root_file(2, &[("a", &a)], 1, &[])).unwrap();
+        change(&mut signed["signed"]);
+        newest_root(&first, &[&signed_file(&signed["signed"], &[("a", &a)])])
+            .map(|root| root.version)
+    };
+    assert_eq!(next(|_| {}), Ok(2));
+    assert!(next(|root| drop(root["roles"].as_object_mut().unwrap().remove("timestamp"))).is_err());
+    assert!(next(|root| root["roles"]["targets"]["threshold"] = json!(0)).is_err());
+    assert!(next(|root| root["roles"]["root"]["keyids"] = json!(["a", "a"])).is_err());
+    assert!(next(|root| root["spec_version"] = json!("2.0")).is_err());
+}
+
+// The top-level targets must list the trusted root with its length and SHA-256, and every
+// digest that the listing names must match in an algorithm the verifier knows.
+#[test]
+fn the_trusted_root_comes_only_from_a_complete_top_level_listing() {
+    let a = key(1);
+    let root = trusted(&root_file(1, &[("a", &a)], 1, &[("a", &a)]));
+    let check = |listing: Value| {
+        verify_targets(&root, &targets_file(&listing, &[("a", &a)]), TRUSTED_ROOT).map(|_| ())
+    };
+    assert!(check(trusted_root_listing()).is_ok());
+    assert!(check(json!({})).is_err());
+    let mut sha512 = trusted_root_listing();
+    sha512["trusted_root.json"]["hashes"]["sha512"] = json!(hex::encode(Sha512::digest(b"other")));
+    assert!(check(sha512).is_err());
+    let mut unknown = trusted_root_listing();
+    unknown["trusted_root.json"]["hashes"]["md5"] = json!("00");
+    assert!(check(unknown).is_err());
+    let mut no_length = trusted_root_listing();
+    no_length["trusted_root.json"]
+        .as_object_mut()
+        .unwrap()
+        .remove("length");
+    assert!(check(no_length).is_err());
+}
+
+// Signatures cover TUF's canonical form, so whitespace and key order in the file change
+// nothing, while a repeated JSON key is refused instead of read one way or the other.
+#[test]
+fn signatures_cover_the_canonical_form_of_strict_json() {
+    let fifteen = trusted(COMPILED);
+    let compact = serde_json::to_vec(&serde_json::from_slice::<Value>(TARGETS).unwrap()).unwrap();
+    assert_ne!(compact, TARGETS);
+    assert!(verify_targets(&fifteen, &compact, TRUSTED_ROOT).is_ok());
+    let text = std::str::from_utf8(TARGETS).unwrap();
+    let repeated = text.replacen("\"version\":", "\"version\": 1, \"version\":", 1);
+    assert_ne!(repeated, text);
+    assert!(verify_targets(&fifteen, repeated.as_bytes(), TRUSTED_ROOT).is_err());
+}

@@ -27,6 +27,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "tuf"
+path = "fuzz_targets/tuf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "current_evidence"
 path = "fuzz_targets/current_evidence.rs"
 test = false
