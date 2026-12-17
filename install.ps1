@@ -8,9 +8,12 @@
 #
 # The archive must match the SHA-256 that the release manifest lists for it, which catches a
 # damaged download. The manifest comes from the release, so it does not show who built the archive.
-# The release's build proof does: where GitHub's CLI (gh) is installed, the archive must also be
-# one that this repository's release workflow built from the version's tag.
-# $env:STOGAS_PROOF = 'require' stops without gh, and 'skip' leaves the check out.
+# The release's build proofs do: GitHub and GitLab each build a release from its tag, and each
+# signs a proof of the files that it built. An installed stogas checks both proofs and our signature
+# of a full release itself, so every update is checked by the version before it. Otherwise GitHub's
+# CLI (gh) checks GitHub's proof and cosign checks GitLab's, where they are installed.
+# $env:STOGAS_PROOF = 'require' stops unless every proof of the release was checked, and 'skip'
+# leaves the checks out.
 & {
 	$ErrorActionPreference = 'Stop'
 	$ProgressPreference = 'SilentlyContinue'
@@ -19,13 +22,26 @@
 
 	$proof = "$env:STOGAS_PROOF"
 	if ($proof -notin @('', 'require', 'skip')) { throw 'STOGAS_PROOF takes require or skip' }
-	# Whether gh accepts the arguments. Windows PowerShell stops at a native command's error output
-	# while errors stop the script, so the call runs without that.
-	$gh = {
-		if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { return $false }
+	# Whether a program, such as gh, accepts the arguments. Windows PowerShell stops at a native
+	# command's error output while errors stop the script, so the call runs without that.
+	$succeeds = {
+		param($program)
+		if (-not (Get-Command $program -ErrorAction SilentlyContinue)) { return $false }
 		$ErrorActionPreference = 'Continue'
-		& gh @args *> $null
+		& $program @args *> $null
 		$LASTEXITCODE -eq 0
+	}
+	# GitLab's proofs are in Rekor's second log, which cosign reads from version 3 on.
+	$hasCosign = {
+		if (-not (Get-Command cosign -ErrorAction SilentlyContinue)) { return $false }
+		$ErrorActionPreference = 'Continue'
+		((& cosign version 2>$null) -join "`n") -match '(?m)^GitVersion:\s*v?(\d+)\.' -and [int]$Matches[1] -ge 3
+	}
+	# The stogas that this install replaces, or else the one on the PATH, if it checks releases.
+	$checker = {
+		foreach ($candidate in @((Join-Path $directory 'stogas.exe'), (Get-Command stogas -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source)) {
+			if ($candidate -and (Test-Path $candidate) -and (& $succeeds $candidate verify-release --help)) { return $candidate }
+		}
 	}
 
 	$work = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
@@ -65,28 +81,77 @@
 		$name = "stogas-cli-v$version-windows-$architecture"
 		$base = "https://github.com/$repository/releases/download/v$version"
 		$directory = if ($env:STOGAS_INSTALL_DIR) { $env:STOGAS_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\stogas' }
-		Invoke-WebRequest "$base/$name.zip" -OutFile (Join-Path $work "$name.zip") -UseBasicParsing
-		Invoke-WebRequest "$base/release-manifest.json" -OutFile (Join-Path $work 'release-manifest.json') -UseBasicParsing
-		$manifest = Get-Content -Raw (Join-Path $work 'release-manifest.json') | ConvertFrom-Json
+		# The release's files, which `stogas verify-release` reads as a directory with nothing else in it.
+		$release = Join-Path $work 'release'
+		New-Item -ItemType Directory -Path $release | Out-Null
+		$archive = Join-Path $release "$name.zip"
+		$download = { param($file) Invoke-WebRequest "$base/$file" -OutFile (Join-Path $release $file) -UseBasicParsing }
+		& $download "$name.zip"
+		& $download 'release-manifest.json'
+		$manifest = Get-Content -Raw (Join-Path $release 'release-manifest.json') | ConvertFrom-Json
 		$expected = ($manifest.artifacts | Where-Object { $_.name -eq "$name.zip" }).sha256
 		if (-not $expected) { throw "The manifest of release v$version lists no $name.zip" }
-		if ((Get-FileHash -Algorithm SHA256 (Join-Path $work "$name.zip")).Hash -ne $expected) {
+		if ((Get-FileHash -Algorithm SHA256 $archive).Hash -ne $expected) {
 			throw "$name.zip does not match its SHA-256 in the release manifest"
 		}
-		$checked = "Its build proof was not checked, which needs GitHub's CLI (gh)."
+		# A full release carries our signature, GitLab's proof and the test report beside GitHub's
+		# proof. A preview has GitHub's proof, and GitLab's only when GitLab built it too.
+		$full = $version -notmatch '-'
+		$current = if ($full -and $proof -ne 'skip') { & $checker }
 		if ($proof -eq 'skip') {
-			$checked = 'Its build proof was not checked.'
-		} elseif (& $gh attestation verify --help) {
-			# gh checks the proof against Sigstore's keys, which it fetches itself, so a replaced
-			# release cannot pass. It needs no GitHub sign-in.
-			Invoke-WebRequest "$base/github-attestation.jsonl" -OutFile (Join-Path $work 'github-attestation.jsonl') -UseBasicParsing
-			$proven = & $gh attestation verify (Join-Path $work "$name.zip") --bundle (Join-Path $work 'github-attestation.jsonl') --repo $repository --signer-workflow "$repository/.github/workflows/release.yml" --source-ref "refs/tags/v$version" --deny-self-hosted-runners
-			if (-not $proven) { throw "$name.zip does not match the build proof of release v$version" }
-			$checked = "The release workflow of $repository built it from tag v$version."
-		} elseif ($proof -eq 'require') {
-			throw "Checking the build proof needs GitHub's CLI (gh) 2.49 or later"
+			$checked = 'Its build proofs were not checked.'
+		} elseif ($current) {
+			foreach ($file in 'github-attestation.jsonl', 'gitlab-attestation.jsonl', 'qualification.json', 'stogas-signature.json') {
+				try { & $download $file } catch { throw "Cannot download $file of release v$version" }
+			}
+			$verified = & {
+				$ErrorActionPreference = 'Continue'
+				$output = (& $current verify-release $release 2>&1) -join "`n"
+				@{ Passed = $LASTEXITCODE -eq 0; Output = $output }
+			}
+			if (-not $verified.Passed) { throw "$current refused release v${version}: $($verified.Output)" }
+			$checked = 'The installed stogas checked the build proofs of GitHub and GitLab and our signature.'
+		} else {
+			try { & $download 'github-attestation.jsonl' } catch { throw "Cannot download GitHub's build proof of release v$version" }
+			$gitlab = $true
+			try {
+				& $download 'gitlab-attestation.jsonl'
+			} catch {
+				if ($full) { throw "Cannot download GitLab's build proof of release v$version" }
+				$gitlab = $false
+			}
+			$built = @()
+			$unchecked = @()
+			# gh and cosign check the proofs against Sigstore's keys, which they fetch themselves, so a
+			# replaced release cannot pass. Neither needs a sign-in.
+			if (& $succeeds gh attestation verify --help) {
+				if (-not (& $succeeds gh attestation verify $archive --bundle (Join-Path $release 'github-attestation.jsonl') --repo $repository --signer-workflow "$repository/.github/workflows/release.yml" --source-ref "refs/tags/v$version" --deny-self-hosted-runners)) {
+					throw "$name.zip does not match GitHub's build proof of release v$version"
+				}
+				$built += 'GitHub'
+			} elseif ($proof -eq 'require') {
+				throw "Checking GitHub's build proof needs GitHub's CLI (gh) 2.49 or later"
+			} else {
+				$unchecked += "GitHub's build proof was not checked, which needs GitHub's CLI (gh) 2.49 or later."
+			}
+			if ($gitlab) {
+				if (& $hasCosign) {
+					if (-not (& $succeeds cosign verify-blob-attestation $archive --bundle (Join-Path $release 'gitlab-attestation.jsonl') --type https://slsa.dev/provenance/v1 --certificate-oidc-issuer https://gitlab.com --certificate-identity "https://gitlab.com/stogasai/stogas//.gitlab-ci.yml@refs/tags/v$version")) {
+						throw "$name.zip does not match GitLab's build proof of release v$version"
+					}
+					$built += 'GitLab'
+				} elseif ($proof -eq 'require') {
+					throw "Checking GitLab's build proof needs cosign 3 or later"
+				} else {
+					$unchecked += "GitLab's build proof was not checked, which needs cosign 3 or later."
+				}
+			}
+			$checked = @(
+				if ($built.Count -eq 2) { "GitHub and GitLab each built it from tag v$version." }
+				elseif ($built.Count -eq 1) { "$($built[0]) built it from tag v$version." }
+			) + $unchecked
 		}
-		Expand-Archive (Join-Path $work "$name.zip") -DestinationPath $work
+		Expand-Archive $archive -DestinationPath $work
 		New-Item -ItemType Directory -Force -Path $directory | Out-Null
 		# Windows refuses to overwrite a program while it runs, such as `stogas serve`, and lets it be
 		# renamed, so the running one keeps its file until it ends.
