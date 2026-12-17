@@ -101,6 +101,8 @@ struct Card {
     exp_month: Option<u32>,
     exp_year: Option<u32>,
     problem: Option<String>,
+    /// When banks declined the card as often as card networks allow, the time it can pay again.
+    retry_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -459,12 +461,17 @@ fn listing(state: &State) -> Vec<String> {
                 (Some(month), Some(year)) => format!(", expires {month:02}/{year}"),
                 _ => String::new(),
             };
-            let problem = match card.problem.as_deref() {
-                None => "",
-                Some("authentication_required") => " (confirmation needed)",
-                Some("card_expired") => " (expired)",
-                Some("payment_failed") => " (failed)",
-                Some(_) => " (declined)",
+            let replace = matches!(
+                card.problem.as_deref(),
+                Some("card_expired" | "card_unusable")
+            );
+            let problem = match (card.problem.as_deref(), card.retry_at.as_deref()) {
+                (_, Some(at)) if !replace => format!(" (declined until {})", minute(at)),
+                (None, _) => String::new(),
+                (Some("authentication_required"), _) => " (confirmation needed)".to_owned(),
+                (Some("card_expired"), _) => " (expired)".to_owned(),
+                (Some("payment_failed"), _) => " (failed)".to_owned(),
+                (Some(_), _) => " (declined)".to_owned(),
             };
             format!("{}{expires}{problem}  {}", name(card), printable(&card.id))
         })
@@ -509,8 +516,15 @@ fn pause(reason: &str) -> String {
         "no_card" => "no selected card could be charged".to_owned(),
         "organization_restricted" => "the organization is restricted".to_owned(),
         "payment_canceled" => "a payment was canceled, refunded, disputed or reversed".to_owned(),
-        "price_changed" => "the price of credit by card rose".to_owned(),
         other => printable(other),
+    }
+}
+
+/// A time that the dashboard states in ISO 8601, to the minute in UTC, such as 2026-12-18 10:04 UTC.
+fn minute(at: &str) -> String {
+    match (at.get(..10), at.get(10..11), at.get(11..16)) {
+        (Some(day), Some("T"), Some(time)) => printable(&format!("{day} {time} UTC")),
+        _ => printable(at),
     }
 }
 
@@ -556,6 +570,7 @@ mod tests {
             exp_month: Some(3),
             exp_year: Some(2031),
             problem: None,
+            retry_at: None,
         }
     }
 
@@ -612,9 +627,16 @@ mod tests {
             card("a", "visa", "4242"),
             card("b", "mastercard", "4444"),
             card("c", "unknown", "0005"),
+            card("d", "amex", "0005"),
+            card("e", "visa", "1881"),
         ];
         cards[1].problem = Some("card_declined".to_owned());
         cards[2].exp_month = None;
+        // A card that banks declined too often states when it can pay again, unless it needs
+        // replacing, whatever declined it.
+        cards[3].retry_at = Some("2026-12-18T10:04:31.123Z".to_owned());
+        cards[4].problem = Some("card_expired".to_owned());
+        cards[4].retry_at = Some("2026-12-18T10:04:31.123Z".to_owned());
         let state = State {
             cards,
             reload: Some(Reload {
@@ -631,6 +653,8 @@ mod tests {
                 "Visa ending in 4242, expires 03/2031  a",
                 "Mastercard ending in 4444, expires 03/2031 (declined)  b",
                 "Card ending in 0005  c",
+                "American Express ending in 0005, expires 03/2031 (declined until 2026-12-18 10:04 UTC)  d",
+                "Visa ending in 1881, expires 03/2031 (expired)  e",
                 "Automatic reload: paused (no selected card could be charged). Adds $1,000 when the \
                  balance falls below $5, with Mastercard ending in 4444, then Visa ending in 4242.",
             ]
