@@ -194,8 +194,16 @@ impl TrustedRoot {
         })
     }
 
-    pub(crate) fn fulcio_certificates_at(&self, time: i64) -> Result<Vec<Vec<u8>>, String> {
-        certificates_at(&self.fulcio, time)
+    pub(crate) fn fulcio_authorities_at(&self, time: i64) -> Result<Vec<&Authority>, String> {
+        let authorities: Vec<_> = self
+            .fulcio
+            .iter()
+            .filter(|authority| authority.validity.contains(time))
+            .collect();
+        if authorities.is_empty() {
+            return Err("no certificate authority was valid for the authenticated time".into());
+        }
+        Ok(authorities)
     }
 
     pub(crate) fn rekor_key_at(&self, id: &[u8], time: i64) -> Result<&LogKey, String> {
@@ -295,18 +303,6 @@ fn key_at<'a>(keys: &'a [LogKey], id: &[u8], time: i64, label: &str) -> Result<&
         .ok_or_else(|| format!("no {label} key was valid for the authenticated time"))
 }
 
-fn certificates_at(authorities: &[Authority], time: i64) -> Result<Vec<Vec<u8>>, String> {
-    let certificates: Vec<_> = authorities
-        .iter()
-        .filter(|authority| authority.validity.contains(time))
-        .flat_map(|authority| authority.certificates.iter().cloned())
-        .collect();
-    if certificates.is_empty() {
-        return Err("no certificate authority was valid for the authenticated time".into());
-    }
-    Ok(certificates)
-}
-
 fn decode(value: &str, label: &str) -> Result<Vec<u8>, String> {
     STANDARD
         .decode(value)
@@ -372,12 +368,17 @@ mod tests {
         assert!(root.rekor_key_at(&[1; 32], change).is_ok());
         assert!(root.rekor_key_at(&[2; 32], change).is_ok());
 
-        assert_eq!(root.fulcio_certificates_at(before).unwrap(), [vec![1; 4]]);
-        assert_eq!(root.fulcio_certificates_at(after).unwrap(), [vec![2; 4]]);
-        assert!(
-            root.fulcio_certificates_at(parse_time("2020-01-01T00:00:00Z").unwrap())
-                .is_err()
-        );
+        let fulcio = |time| {
+            root.fulcio_authorities_at(time).map(|authorities| {
+                authorities
+                    .iter()
+                    .map(|authority| authority.certificates.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(fulcio(before).unwrap(), [[vec![1; 4]]]);
+        assert_eq!(fulcio(after).unwrap(), [[vec![2; 4]]]);
+        assert!(fulcio(parse_time("2020-01-01T00:00:00Z").unwrap()).is_err());
     }
 
     // Released verifiers read whatever trusted root current evidence carries.

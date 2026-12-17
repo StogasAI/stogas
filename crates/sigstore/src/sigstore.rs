@@ -6,7 +6,10 @@ use crate::{
     trust_root::TrustedRoot,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use const_oid::{ObjectIdentifier, db::rfc5912::ID_KP_CODE_SIGNING};
+use const_oid::{
+    ObjectIdentifier,
+    db::rfc5912::{ANY_EXTENDED_KEY_USAGE, ID_KP_CODE_SIGNING},
+};
 use rustls_pki_types::{CertificateDer, UnixTime};
 use serde::Deserialize;
 use sha2::Digest as _;
@@ -15,7 +18,7 @@ use webpki::{EndEntityCert, KeyUsage, anchor_from_trusted_cert};
 use x509_cert::{
     Certificate,
     der::{Any, Decode as _, Encode as _, Tag},
-    ext::pkix::{SubjectAltName, name::GeneralName},
+    ext::pkix::{ExtendedKeyUsage, SubjectAltName, name::GeneralName},
 };
 
 const FULCIO_ISSUER_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.4.1.57264.1.1");
@@ -387,16 +390,31 @@ fn verify_certificate_chain(
     validation_time: i64,
     root: &TrustedRoot,
 ) -> Result<Vec<u8>, String> {
-    let anchors = root
-        .fulcio_certificates_at(validation_time)?
-        .into_iter()
-        .map(CertificateDer::from)
-        .map(|certificate| {
-            anchor_from_trusted_cert(&certificate)
+    // The trusted root lists each chain from its leaf-most certificate to its root, so only the
+    // root anchors trust and an intermediate meets every check of a certificate authority, its
+    // validity and extended key usage included, as in sigstore-go. A root whose extended key
+    // usage leaves out code signing cannot issue Fulcio certificates either, as Go's chain
+    // check also requires.
+    let mut anchors = Vec::new();
+    let mut intermediates = Vec::new();
+    for authority in root.fulcio_authorities_at(validation_time)? {
+        let (anchor, rest) = authority
+            .certificates
+            .split_last()
+            .ok_or("Fulcio authority contains no certificates")?;
+        if !allows_code_signing(anchor)? {
+            continue;
+        }
+        anchors.push(
+            anchor_from_trusted_cert(&CertificateDer::from(anchor.as_slice()))
                 .map(|anchor| anchor.to_owned())
-                .map_err(|error| format!("invalid Fulcio anchor: {error}"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+                .map_err(|error| format!("invalid Fulcio anchor: {error}"))?,
+        );
+        intermediates.extend(
+            rest.iter()
+                .map(|certificate| CertificateDer::from(certificate.as_slice())),
+        );
+    }
     let certificate_der = CertificateDer::from(certificate_der);
     let certificate = EndEntityCert::try_from(&certificate_der)
         .map_err(|error| format!("invalid Fulcio end-entity certificate: {error}"))?;
@@ -406,7 +424,7 @@ fn verify_certificate_chain(
         .verify_for_usage(
             WEBPKI_ALGORITHMS,
             &anchors,
-            &[],
+            &intermediates,
             UnixTime::since_unix_epoch(Duration::from_secs(seconds)),
             KeyUsage::required(ID_KP_CODE_SIGNING.as_bytes()),
             None,
@@ -424,6 +442,23 @@ fn verify_certificate_chain(
         },
         |issuer| Ok(issuer.subject_public_key_info().as_ref().to_vec()),
     )
+}
+
+/// Whether a certificate authority may sign code: it names no extended key usage, or names code
+/// signing or any usage.
+fn allows_code_signing(der: &[u8]) -> Result<bool, String> {
+    let certificate = Certificate::from_der(der)
+        .map_err(|error| format!("invalid Fulcio certificate authority: {error}"))?;
+    let usage: Option<(bool, ExtendedKeyUsage)> = certificate
+        .tbs_certificate()
+        .get_extension()
+        .map_err(|error| format!("could not parse Fulcio certificate authority EKU: {error}"))?;
+    Ok(usage.is_none_or(|(_, usage)| {
+        usage
+            .0
+            .iter()
+            .any(|oid| *oid == ID_KP_CODE_SIGNING || *oid == ANY_EXTENDED_KEY_USAGE)
+    }))
 }
 
 fn verify_dsse_signature(envelope: &DsseEnvelope, spki: &[u8]) -> Result<(), String> {
@@ -449,3 +484,6 @@ fn pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
     encoded.extend_from_slice(payload);
     encoded
 }
+
+#[cfg(test)]
+mod tests;
