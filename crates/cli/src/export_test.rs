@@ -175,6 +175,7 @@ fn outcome(destination: &Destination) -> (String, bool) {
         (None, Some("address")) => ("host address is not public".into(), false),
         (None, Some("tls")) => ("TLS handshake failed".into(), false),
         (None, Some("timeout")) => ("no answer within 10 seconds".into(), false),
+        (None, Some("credentials")) => ("AWS refused the role".into(), false),
         (None, _) => ("connection failed".into(), false),
     }
 }
@@ -356,6 +357,7 @@ pub mod tests {
         assert_eq!(at(None, Some("dns")).0, "host not found");
         assert_eq!(at(None, Some("address")).0, "host address is not public");
         assert_eq!(at(None, Some("connection")).0, "connection failed");
+        assert_eq!(at(None, Some("credentials")).0, "AWS refused the role");
         // A class that a later gateway adds still reads as a failure.
         assert_eq!(at(None, Some("new")), ("connection failed".into(), false));
         // A URL leaves out the parts that often hold a credential.
