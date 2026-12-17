@@ -140,7 +140,7 @@ impl RekorV2Scope {
             return Ok(position.index >= *first);
         }
         let opened_from = utc_seconds(&self.opened_from, "Rekor v2 opening time")? / 1000;
-        Ok(position.log_start.is_some_and(|start| start >= opened_from))
+        Ok(position.log_start >= opened_from)
     }
 
     fn validate(&self) -> Result<(), Error> {

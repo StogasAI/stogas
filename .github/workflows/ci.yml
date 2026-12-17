@@ -296,8 +296,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: sigstore/sigstore-conformance
-          # sigstore-conformance v0.0.29
-          ref: 21533cde107c734ebc153c3e3a24d75fc9811a36
+          # sigstore-conformance v0.0.30
+          ref: 63382bb64ff1050926b7d86b859be95f61995938
           path: sigstore-conformance
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -323,17 +323,20 @@ jobs:
           default_issuer="https://token.actions.githubusercontent.com"
           production_root="$GITHUB_WORKSPACE/tests/fixtures/sigstore-tuf/trusted_root.json"
           cases=0
-          # The verifier accepts only v0.3 bundles that carry SLSA provenance in DSSE. A case
-          # without its own trusted root uses Sigstore's production root as TUF delivered it.
+          # The verifier accepts only v0.3 bundles that carry SLSA provenance in DSSE, and must
+          # refuse every other case. A case without its own trusted root uses Sigstore's
+          # production root as TUF delivered it.
+          supported() {
+            [ ! -f "$1/key.pub" ] || return 1
+            jq -e '.mediaType == "application/vnd.dev.sigstore.bundle.v0.3+json" and has("dsseEnvelope")' "$1/bundle.sigstore.json" >/dev/null 2>&1 || return 1
+            jq -r '.dsseEnvelope.payload' "$1/bundle.sigstore.json" | base64 -d > "$RUNNER_TEMP/statement.json" || return 1
+            jq -e '._type == "https://in-toto.io/Statement/v1" and .predicateType == "https://slsa.dev/provenance/v1"' "$RUNNER_TEMP/statement.json" >/dev/null 2>&1
+          }
           for case_dir in "$assets"/*; do
             bundle="$case_dir/bundle.sigstore.json"
             [ -f "$bundle" ] || continue
-            [ ! -f "$case_dir/key.pub" ] || continue
             root="$production_root"
             [ ! -f "$case_dir/trusted_root.json" ] || root="$case_dir/trusted_root.json"
-            jq -e '.mediaType == "application/vnd.dev.sigstore.bundle.v0.3+json" and has("dsseEnvelope")' "$bundle" >/dev/null || continue
-            jq -r '.dsseEnvelope.payload' "$bundle" | base64 -d > "$RUNNER_TEMP/statement.json"
-            jq -e '._type == "https://in-toto.io/Statement/v1" and .predicateType == "https://slsa.dev/provenance/v1"' "$RUNNER_TEMP/statement.json" >/dev/null || continue
             case_name="$(basename "$case_dir")"
             identity="$default_identity"
             issuer="$default_issuer"
@@ -341,14 +344,19 @@ jobs:
             [ ! -f "$case_dir/identity" ] || identity="$(tr -d '\r\n' < "$case_dir/identity")"
             [ ! -f "$case_dir/issuer" ] || issuer="$(tr -d '\r\n' < "$case_dir/issuer")"
             [ ! -f "$case_dir/artifact" ] || artifact="$case_dir/artifact"
-            cases=$((cases + 1))
-            if "$client" verify-bundle --bundle "$bundle" --trusted-root "$root" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$artifact"; then
-              if [[ "$case_name" == *_fail ]]; then
-                echo "Official negative conformance case was accepted: $case_name" >&2
-                exit 1
-              fi
-            elif [[ "$case_name" != *_fail ]]; then
-              echo "Official supported conformance case was rejected: $case_name" >&2
+            expected=accepted
+            if ! supported "$case_dir"; then
+              expected=refused
+            elif [[ "$case_name" == *_fail ]]; then
+              cases=$((cases + 1))
+              expected=refused
+            else
+              cases=$((cases + 1))
+            fi
+            actual=refused
+            ! "$client" verify-bundle --bundle "$bundle" --trusted-root "$root" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$artifact" || actual=accepted
+            if [ "$actual" != "$expected" ]; then
+              echo "Official conformance case $case_name was $actual, expected $expected" >&2
               exit 1
             fi
           done

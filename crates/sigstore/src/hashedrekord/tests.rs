@@ -396,7 +396,7 @@ fn proves_rekor_v2_publication_at_the_timestamp_authority_time() {
             origin: V2_LOG.into(),
             index: index as u64,
             // v2_trust's log key opens on 2026-01-01.
-            log_start: Some(1_767_225_600),
+            log_start: 1_767_225_600,
         },
     };
     // Every position in trees of every shape, including each tree's right edge.
@@ -426,12 +426,11 @@ fn proves_rekor_v2_publication_at_the_timestamp_authority_time() {
     // The timestamp selects the log key, and both ends of a key's validity are inclusive. The
     // entry names when its log key's validity starts, which decides whether a log counts.
     for (validity, start) in [
-        (json!({"start": TIMESTAMPED}), Some(Some(time))),
+        (json!({"start": TIMESTAMPED}), Some(time)),
         (
             json!({"start": "2025-09-23T00:00:00Z", "end": TIMESTAMPED}),
-            Some(Some(1_758_585_600)),
+            Some(1_758_585_600),
         ),
-        (json!({}), Some(None)),
         (json!({"start": "2026-11-23T20:07:00Z"}), None),
         (
             json!({"start": "2025-09-23T00:00:00Z", "end": "2026-11-23T20:06:58Z"}),
@@ -447,13 +446,20 @@ fn proves_rekor_v2_publication_at_the_timestamp_authority_time() {
             "{validity}"
         );
     }
+    // A validity period without its start makes the root malformed, not the key timeless.
+    for validity in [json!({}), json!({"end": TIMESTAMPED}), Value::Null] {
+        assert!(
+            TrustedRoot::from_json(&v2_root(&validity).to_string()).is_err(),
+            "{validity}"
+        );
+    }
     // The log's name is its base URL's host.
     for base_url in [
         json!("https://other.example"),
         json!("log.example"),
         Value::Null,
     ] {
-        let mut root = v2_root(&json!({}));
+        let mut root = v2_root(&json!({"start": "2026-01-01T00:00:00Z"}));
         match base_url {
             Value::Null => drop(root["tlogs"][0].as_object_mut().unwrap().remove("baseUrl")),
             url => root["tlogs"][0]["baseUrl"] = url,

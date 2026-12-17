@@ -258,7 +258,7 @@ fn scope(first_index: u64, opened_from: &str) -> RekorV2Scope {
     }
 }
 
-fn v2(origin: &str, index: u64, log_start: Option<i64>) -> DocumentEntry {
+fn v2(origin: &str, index: u64, log_start: i64) -> DocumentEntry {
     DocumentEntry {
         time: OPENED_FROM,
         position: LogPosition {
@@ -277,26 +277,22 @@ fn entries_count_only_where_the_watcher_reads_every_entry() {
     let scope = scope(1000, "2026-10-31T00:00:00Z");
     for (entry, counts) in [
         // A listed log counts from its first index on, whenever it opened.
-        (v2(V2_LOG, 1000, Some(1_758_585_600)), true),
-        (v2(V2_LOG, u64::MAX, None), true),
-        (v2(V2_LOG, 999, Some(OPENED_FROM)), false),
-        (v2(V2_LOG, 0, Some(OPENED_FROM + 1)), false),
+        (v2(V2_LOG, 1000, 1_758_585_600), true),
+        (v2(V2_LOG, u64::MAX, 0), true),
+        (v2(V2_LOG, 999, OPENED_FROM), false),
+        (v2(V2_LOG, 0, OPENED_FROM + 1), false),
         // Another log counts whole if it opened at or after the scope's time.
+        (v2("log2026-1.rekor.sigstore.dev", 0, OPENED_FROM), true),
+        (v2("log2027-1.rekor.sigstore.dev", 7, OPENED_FROM + 1), true),
         (
-            v2("log2026-1.rekor.sigstore.dev", 0, Some(OPENED_FROM)),
-            true,
-        ),
-        (
-            v2("log2027-1.rekor.sigstore.dev", 7, Some(OPENED_FROM + 1)),
-            true,
-        ),
-        (
-            v2("log2026-1.rekor.sigstore.dev", 0, Some(OPENED_FROM - 1)),
+            v2("log2026-1.rekor.sigstore.dev", 0, OPENED_FROM - 1),
             false,
         ),
-        (v2("log2026-1.rekor.sigstore.dev", 0, None), false),
         // Origins match exactly.
-        (v2("LOG2025-1.rekor.sigstore.dev", 1000, None), false),
+        (
+            v2("LOG2025-1.rekor.sigstore.dev", 1000, 1_758_585_600),
+            false,
+        ),
     ] {
         assert_eq!(scope.admits(&entry), Ok(counts), "{entry:?}");
     }

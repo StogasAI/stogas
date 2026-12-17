@@ -185,7 +185,6 @@ fn rekor_v2_logs_are_named_keyed_and_dated_by_the_trusted_root() {
     // The timestamp authority dated the signature at 2026-05-13T19:23:33Z, and both ends of a
     // log key's validity are inclusive.
     for (validity, valid) in [
-        (json!({}), true),
         (json!({"start": "2026-05-13T19:23:33Z"}), true),
         (
             json!({"start": "2025-09-22T00:00:00Z", "end": "2026-05-13T19:23:33Z"}),
@@ -196,6 +195,10 @@ fn rekor_v2_logs_are_named_keyed_and_dated_by_the_trusted_root() {
             json!({"start": "2025-09-22T00:00:00Z", "end": "2026-05-13T19:23:32Z"}),
             false,
         ),
+        // The official `trust-root-tlog-missing-validity-start_fail` case: a period without
+        // its required start is a malformed root.
+        (json!({}), false),
+        (json!({"end": "2026-05-13T19:23:33Z"}), false),
     ] {
         let mut root = original.clone();
         set(

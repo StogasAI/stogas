@@ -132,8 +132,8 @@ pub struct LogPosition {
     pub origin: String,
     /// The entry's index, which its inclusion proof binds.
     pub index: u64,
-    /// When the trusted root starts the log key's validity, in Unix seconds, if it names one.
-    pub log_start: Option<i64>,
+    /// When the trusted root starts the log key's validity, in Unix seconds.
+    pub log_start: i64,
 }
 
 /// Verify that the designated submitter logged exact artifact bytes through Rekor v2's

@@ -83,11 +83,33 @@ struct Validity {
     end: Option<String>,
 }
 
-impl Validity {
-    fn contains_seconds(&self, time: i64) -> Result<bool, String> {
-        let start = self.start.as_deref().map(parse_time).transpose()?;
-        let end = self.end.as_deref().map(parse_time).transpose()?;
-        Ok(start.is_none_or(|start| time >= start) && end.is_none_or(|end| time <= end))
+/// When a key or an authority counts, in Unix seconds; both ends are inclusive.
+#[derive(Clone, Copy, Debug)]
+struct Window {
+    start: i64,
+    end: Option<i64>,
+}
+
+impl Window {
+    /// Sigstore requires the start of every validity period, so a period without one is a
+    /// malformed root, not a key that was always valid.
+    fn parse(validity: Option<Validity>, label: &str) -> Result<Self, String> {
+        let validity = validity.unwrap_or(Validity {
+            start: None,
+            end: None,
+        });
+        let start = validity
+            .start
+            .as_deref()
+            .map(parse_time)
+            .transpose()?
+            .ok_or_else(|| format!("{label} validity has no start"))?;
+        let end = validity.end.as_deref().map(parse_time).transpose()?;
+        Ok(Self { start, end })
+    }
+
+    fn contains(self, time: i64) -> bool {
+        time >= self.start && self.end.is_none_or(|end| time <= end)
     }
 }
 
@@ -98,24 +120,20 @@ pub struct LogKey {
     /// The host of the log's base URL: the name that signs its checkpoints, and a Rekor v2
     /// checkpoint's origin.
     pub origin: String,
-    validity: Option<Validity>,
+    validity: Window,
 }
 
 impl LogKey {
-    /// When the trusted root starts this key's validity, in Unix seconds, if it names a start.
-    pub(crate) fn start(&self) -> Result<Option<i64>, String> {
-        self.validity
-            .as_ref()
-            .and_then(|validity| validity.start.as_deref())
-            .map(parse_time)
-            .transpose()
+    /// When the trusted root starts this key's validity, in Unix seconds.
+    pub(crate) const fn start(&self) -> i64 {
+        self.validity.start
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct Authority {
     pub certificates: Vec<Vec<u8>>,
-    validity: Option<Validity>,
+    validity: Window,
 }
 
 /// Sigstore's Fulcio, Rekor, CT and timestamp keys with their validity periods.
@@ -188,21 +206,10 @@ impl TrustedRoot {
         key_at(&self.ct, id, time, "CT")
     }
 
-    pub(crate) fn tsa_authorities_at(&self, time: i64) -> Result<Vec<&Authority>, String> {
+    pub(crate) fn tsa_authorities_at(&self, time: i64) -> Vec<&Authority> {
         self.tsa
             .iter()
-            .filter_map(|authority| {
-                authority
-                    .validity
-                    .as_ref()
-                    .map_or(Some(Ok(authority)), |validity| {
-                        match validity.contains_seconds(time) {
-                            Ok(true) => Some(Ok(authority)),
-                            Ok(false) => None,
-                            Err(error) => Some(Err(error)),
-                        }
-                    })
-            })
+            .filter(|authority| authority.validity.contains(time))
             .collect()
     }
 }
@@ -231,7 +238,7 @@ fn parse_authorities(
             }
             Ok(Authority {
                 certificates,
-                validity: authority.valid_for,
+                validity: Window::parse(authority.valid_for, label)?,
             })
         })
         .collect()
@@ -257,7 +264,7 @@ fn parse_logs(logs: Vec<TransparencyLog>, label: &str) -> Result<Vec<LogKey>, St
                 id,
                 spki,
                 origin: host(&log.base_url),
-                validity: log.public_key.valid_for,
+                validity: Window::parse(log.public_key.valid_for, label)?,
             })
         })
         .collect()
@@ -283,31 +290,17 @@ fn host(base_url: &str) -> String {
 }
 
 fn key_at<'a>(keys: &'a [LogKey], id: &[u8], time: i64, label: &str) -> Result<&'a LogKey, String> {
-    for key in keys.iter().filter(|key| key.id == id) {
-        if key
-            .validity
-            .as_ref()
-            .map_or(Ok(true), |validity| validity.contains_seconds(time))?
-        {
-            return Ok(key);
-        }
-    }
-    Err(format!(
-        "no {label} key was valid for the authenticated time"
-    ))
+    keys.iter()
+        .find(|key| key.id == id && key.validity.contains(time))
+        .ok_or_else(|| format!("no {label} key was valid for the authenticated time"))
 }
 
 fn certificates_at(authorities: &[Authority], time: i64) -> Result<Vec<Vec<u8>>, String> {
-    let mut certificates = Vec::new();
-    for authority in authorities {
-        if authority
-            .validity
-            .as_ref()
-            .map_or(Ok(true), |validity| validity.contains_seconds(time))?
-        {
-            certificates.extend(authority.certificates.iter().cloned());
-        }
-    }
+    let certificates: Vec<_> = authorities
+        .iter()
+        .filter(|authority| authority.validity.contains(time))
+        .flat_map(|authority| authority.certificates.iter().cloned())
+        .collect();
     if certificates.is_empty() {
         return Err("no certificate authority was valid for the authenticated time".into());
     }
@@ -392,23 +385,60 @@ mod tests {
     fn later_fields_and_unsupported_logs_do_not_reject_the_root() {
         let mut p384 = log(3, &json!({}));
         p384["publicKey"]["keyDetails"] = json!("PKIX_ECDSA_P384_SHA_384");
-        let mut extended = log(1, &json!({}));
+        let always = json!({"start": "1970-01-01T00:00:00Z"});
+        let mut extended = log(1, &always);
         extended["operator"] = json!("sigstore.dev");
         extended["checkpointKeyId"] = json!({"keyId": STANDARD.encode([1; 32])});
         let root = TrustedRoot::complete(
             &json!({
-                "mediaType": MEDIA_TYPES[0], "tlogs": [extended, p384], "ctlogs": [log(2, &json!({}))],
-                "certificateAuthorities": [authority(1, &json!({}))], "signingConfig": {}
+                "mediaType": MEDIA_TYPES[0], "tlogs": [extended, p384], "ctlogs": [log(2, &always)],
+                "certificateAuthorities": [authority(1, &always)], "signingConfig": {}
             })
             .to_string(),
         )
         .unwrap();
         assert!(root.rekor_key_at(&[1; 32], 0).is_ok());
         assert!(root.rekor_key_at(&[3; 32], 0).is_err());
-        assert!(root.tsa_authorities_at(0).unwrap().is_empty());
+        assert!(root.tsa_authorities_at(0).is_empty());
         let other =
             json!({"mediaType": "application/vnd.dev.sigstore.trustedroot+json;version=0.2"});
         assert!(TrustedRoot::complete(&other.to_string()).is_err());
+    }
+
+    // The official suite's `trust-root-tlog-missing-validity-start_fail`: a period without its
+    // start is no period, for every kind of key that a proof can use.
+    #[test]
+    fn every_supported_key_and_authority_needs_a_validity_start() {
+        let always = json!({"start": "1970-01-01T00:00:00Z"});
+        let root = |field: &str, entry: serde_json::Value| {
+            let mut root = json!({
+                "mediaType": MEDIA_TYPES[0], "tlogs": [log(1, &always)], "ctlogs": [log(2, &always)],
+                "certificateAuthorities": [authority(1, &always)],
+                "timestampAuthorities": [authority(2, &always)]
+            });
+            root[field].as_array_mut().unwrap().push(entry);
+            TrustedRoot::from_json(&root.to_string())
+        };
+        for validity in [json!({}), json!({"end": CHANGE}), json!({"start": "2026"})] {
+            for (field, entry) in [
+                ("tlogs", log(3, &validity)),
+                ("ctlogs", log(3, &validity)),
+                ("certificateAuthorities", authority(3, &validity)),
+                ("timestampAuthorities", authority(3, &validity)),
+            ] {
+                assert!(root(field, entry).is_err(), "{field}: {validity}");
+            }
+        }
+        let mut missing = log(3, &always);
+        missing["publicKey"]
+            .as_object_mut()
+            .unwrap()
+            .remove("validFor");
+        assert!(root("tlogs", missing.clone()).is_err());
+        // A log that no proof can use is skipped whole, as before.
+        missing["publicKey"]["keyDetails"] = json!("PKIX_ECDSA_P384_SHA_384");
+        assert!(root("tlogs", missing).is_ok());
+        assert!(root("tlogs", log(3, &always)).is_ok());
     }
 
     // Sigstore requires new trusted roots to use v0.2, which only adds fields.
@@ -416,7 +446,8 @@ mod tests {
     fn accepts_each_published_media_type() {
         let root = |media_type: &str| {
             TrustedRoot::from_json(
-                &json!({"mediaType": media_type, "tlogs": [log(1, &json!({}))]}).to_string(),
+                &json!({"mediaType": media_type, "tlogs": [log(1, &json!({"start": CHANGE}))]})
+                    .to_string(),
             )
         };
         for media_type in MEDIA_TYPES {

@@ -79,7 +79,7 @@ pub fn verify_v2(
     Ok(crate::LogPosition {
         origin: log_key.origin.clone(),
         index: parse_u64(&entry.log_index, "log index")?,
-        log_start: log_key.start()?,
+        log_start: log_key.start(),
     })
 }
 
