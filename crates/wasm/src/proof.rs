@@ -11,12 +11,12 @@ use crate::evidence::{EvidenceVerifier, coded_error, verification_error};
 
 #[wasm_bindgen(typescript_custom_section)]
 const SAVED_STREAM: &str = r"
-/** A saved stream's parts, as its receipt signs them. */
+/** A saved stream's parts, as a receipt signs them and a request record commits them. */
 export interface SavedStream {
     /** The response that the stream adds up to, as JSON. */
     response: Uint8Array;
-    /** The stream's `stogas` object, as JSON. */
-    stogas: Uint8Array;
+    /** The stream's `stogas` object, as JSON, when its last event carries one. */
+    stogas?: Uint8Array;
 }
 ";
 
@@ -142,18 +142,28 @@ pub fn response_digest(body: &[u8]) -> Result<Vec<u8>, JsValue> {
         .map_err(|error| content_error(error.into()))
 }
 
-/// The response that a complete saved stream adds up to, and the stream's `stogas` object. Pass
-/// the response to `response_digest`.
+/// The response that a complete saved stream adds up to, and the stream's `stogas` object when it
+/// carries one. Pass the response to `response_digest`.
 ///
 /// # Errors
 /// Rejects incomplete or malformed streams.
 #[wasm_bindgen(unchecked_return_type = "SavedStream")]
 pub fn stream_response(stream: &[u8]) -> Result<JsValue, JsValue> {
-    let (response, stogas) = receipt::stream_response(stream).map_err(content_error)?;
+    let (response, stogas) = match receipt::stream_response(stream) {
+        Ok((response, stogas)) => (response, Some(stogas)),
+        // A request record can commit the response of a stream without a receipt.
+        Err(error) => (
+            receipt::stream_content(stream).map_err(|_| content_error(error))?,
+            None,
+        ),
+    };
     let response =
         serde_json::to_vec(&response).map_err(|_| content_error(receipt::Error::Invalid))?;
     let saved = js_sys::Object::new();
-    for (name, bytes) in [("response", response), ("stogas", stogas)] {
+    for (name, bytes) in [("response", Some(response)), ("stogas", stogas)]
+        .into_iter()
+        .filter_map(|(name, bytes)| Some((name, bytes?)))
+    {
         // Fixed own properties on a newly constructed object.
         let _ = js_sys::Reflect::set(
             &saved,

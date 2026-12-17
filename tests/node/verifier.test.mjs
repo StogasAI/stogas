@@ -56,4 +56,31 @@ assert.equal(hex(response_digest(bytes(sample.response))), sample.response_diges
 const carried = { ...JSON.parse(sample.response), stogas: { receipt: sample.receipt } };
 assert.equal(hex(response_digest(bytes(JSON.stringify(carried)))), sample.response_digest);
 assert.throws(() => request_digest(bytes('[]')), { code: 'invalid_content' });
-assert.throws(() => stream_response(bytes('data: {"id":"cut"}\n\n')), { code: 'invalid_receipt' });
+// A saved stream gives the response that its chunks add up to, and its `stogas` object when it
+// carries one.
+const chunk = (fields) =>
+	`data: ${JSON.stringify({ id: 'chatcmpl-1', object: 'chat.completion.chunk', created: 1, model: 'm', ...fields })}\n\n`;
+const chunks = [
+	chunk({
+		choices: [{ index: 0, delta: { role: 'assistant', content: 'Hello' }, finish_reason: null }]
+	}),
+	chunk({ choices: [{ index: 0, delta: { content: ' there' }, finish_reason: 'stop' }] })
+];
+const saved = (...events) => {
+	const { response, stogas } = stream_response(bytes([...events, 'data: [DONE]\n\n'].join('')));
+	return [response, stogas].map((part) => part && JSON.parse(new TextDecoder().decode(part)));
+};
+const completion = {
+	id: 'chatcmpl-1',
+	object: 'chat.completion',
+	created: 1,
+	model: 'm',
+	choices: [
+		{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'Hello there' } }
+	]
+};
+const { stogas } = carried;
+assert.deepEqual(saved(...chunks, chunk({ choices: [], stogas })), [completion, stogas]);
+assert.deepEqual(saved(...chunks), [completion, undefined]);
+// One that was cut off before its end has no response to check.
+assert.throws(() => stream_response(bytes(chunks.join(''))), { code: 'invalid_receipt' });
