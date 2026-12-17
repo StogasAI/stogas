@@ -356,8 +356,8 @@ fn write_content_receipt_sample() {
         "cache_read_savings_usd": "0.002",
         "cache_write_overhead_usd": null,
         "meters": {
-            "cached_input_tokens": {"quantity": "200", "rateKey": "per_mill_tokens", "rateUsd": "0", "usd": "0"},
-            "input_tokens": {"quantity": "1000", "rateKey": "per_mill_tokens", "rateUsd": "10", "usd": "0.01"},
+            "cached_input_tokens": {"quantity": "200", "rate_key": "per_mill_tokens", "rate_usd": "0", "usd": "0"},
+            "input_tokens": {"quantity": "1000", "rate_key": "per_mill_tokens", "rate_usd": "10", "usd": "0.01"},
             "total_tokens": {"quantity": "1200"},
         },
         "provider": {"detail": {"label": "<🌍>", "score": 1.5, "verified": true}, "instance": "chutes-fixture"},
