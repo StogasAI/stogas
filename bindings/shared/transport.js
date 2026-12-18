@@ -9,7 +9,7 @@ const PATHS = new Set([
 	'/v1/messages',
 	'/v1/policies/validate',
 	'/v1/policies/simulate',
-	'/v1/policies/test-export',
+	'/v1/policies/test-plugins',
 	'/v1/key/deployments'
 ]);
 /** The paths whose requests open encrypted parts with the keys. Routing simulation takes labels. */
@@ -18,7 +18,7 @@ const KEYED = new Set([
 	'/v1/responses',
 	'/v1/messages',
 	'/v1/policies/validate',
-	'/v1/policies/test-export'
+	'/v1/policies/test-plugins'
 ]);
 /** Whether a GET of the path reads the public catalog: the root, the model list or one part. */
 const isCatalogRead = (path) =>

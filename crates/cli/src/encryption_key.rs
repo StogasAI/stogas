@@ -109,8 +109,8 @@ pub struct EncryptArgs {
     ///
     /// For example /plugins/export or /plugins/export/destinations/0/url. Repeat it for more
     /// parts. A path at or above a plugin
-    /// encrypts each export and redaction plugin under it, and without a path the CLI encrypts
-    /// every one in the policy.
+    /// encrypts each export, redaction and screening plugin under it, and without a path the CLI
+    /// encrypts every one in the policy.
     #[arg(long, requires = "policy")]
     path: Vec<String>,
     /// The provider of a credential to encrypt.

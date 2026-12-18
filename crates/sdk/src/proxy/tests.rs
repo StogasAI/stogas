@@ -510,12 +510,12 @@ fn a_proof_key_goes_only_with_inference_requests_that_send_none() {
 }
 
 #[test]
-fn policy_checks_and_export_tests_take_the_transport_s_keys() {
+fn policy_checks_and_plugin_tests_take_the_transport_s_keys() {
     let config = config(None);
     for path in [
         "/v1/policies/validate",
         "/v1/policies/simulate",
-        "/v1/policies/test-export",
+        "/v1/policies/test-plugins",
         "/v1/key/deployments",
     ] {
         let request = request(&config, &format!("/{}{path}", config.client_capability));
@@ -527,7 +527,7 @@ fn policy_checks_and_export_tests_take_the_transport_s_keys() {
     // deployments takes an empty object.
     for (path, keyed) in [
         ("/v1/policies/validate", true),
-        ("/v1/policies/test-export", true),
+        ("/v1/policies/test-plugins", true),
         ("/v1/policies/simulate", false),
         ("/v1/key/deployments", false),
     ] {

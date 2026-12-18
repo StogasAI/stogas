@@ -127,11 +127,15 @@ pub fn write_key(path: &Path, key: &OrganizationKey) -> Result<()> {
 }
 
 /// The plugins whose values a customer key can encrypt: the whole plugin or any value inside it.
-const ENCRYPTABLE_PLUGINS: [&str; 2] = ["export", "redaction"];
+const ENCRYPTABLE_PLUGINS: [&str; 3] = ["export", "redaction", "screening"];
 
-/// The purpose of a destination's headers, which the gateway opens only with the URL they go to:
-/// an encrypted header map beside a readable URL could be copied beside another URL.
-const EXPORT_HEADERS: &str = "plugins/export/destinations/headers";
+/// The purposes of the headers that go to an address the policy chooses, which the gateway opens
+/// only with their URL: an encrypted header map beside a readable URL could be copied beside
+/// another URL.
+const RECEIVER_HEADERS: [&str; 2] = [
+    "plugins/export/destinations/headers",
+    "plugins/screening/services/headers",
+];
 
 /// The largest policy file that the CLI reads: a policy holds at most 256 KiB of settings, and its
 /// file can add whitespace.
@@ -289,9 +293,9 @@ impl Opened {
     }
 }
 
-/// The IDs of the keys that encrypt values of the policy's export plugins, in the policy and in its
-/// rules, which a test of its export destinations needs.
-pub fn export_key_ids(policy: &serde_json::Value) -> std::collections::BTreeSet<String> {
+/// The IDs of the keys that encrypt values of the policy's export and screening plugins, in the
+/// policy and in its rules, which a test of the addresses that they send to needs.
+pub fn tested_plugin_key_ids(policy: &serde_json::Value) -> std::collections::BTreeSet<String> {
     fn visit(value: &serde_json::Value, ids: &mut std::collections::BTreeSet<String>) {
         if is_sealed(value) {
             if let Some(id) = value["encrypted"]["keyId"].as_str() {
@@ -308,10 +312,13 @@ pub fn export_key_ids(policy: &serde_json::Value) -> std::collections::BTreeSet<
         }
     }
     let mut ids = std::collections::BTreeSet::new();
-    for mut tokens in plugin_sections(policy) {
-        tokens.extend(["plugins".into(), "export".into()]);
-        if let Some(plugin) = policy.pointer(&pointer(&tokens)) {
-            visit(plugin, &mut ids);
+    for section in plugin_sections(policy) {
+        for plugin in ["export", "screening"] {
+            let mut tokens = section.clone();
+            tokens.extend(["plugins".into(), plugin.into()]);
+            if let Some(settings) = policy.pointer(&pointer(&tokens)) {
+                visit(settings, &mut ids);
+            }
         }
     }
     ids
@@ -396,9 +403,9 @@ pub fn open_policy(
     Ok((policy, opened))
 }
 
-/// The parts that an edited policy marks `{"encrypt": value}` in its export and redaction plugins,
-/// and the policy with each value in its mark's place, as the gateway checks it. A header named
-/// `encrypt` holds text, so only an object there is a mark.
+/// The parts that an edited policy marks `{"encrypt": value}` in its export, redaction and
+/// screening plugins, and the policy with each value in its mark's place, as the gateway checks
+/// it. A header named `encrypt` holds text, so only an object there is a mark.
 pub fn marked_parts(mut policy: serde_json::Value) -> Result<(serde_json::Value, Vec<PolicyPart>)> {
     fn visit(
         value: &mut serde_json::Value,
@@ -410,7 +417,7 @@ pub fn marked_parts(mut policy: serde_json::Value) -> Result<(serde_json::Value,
             .as_object_mut()
             .filter(|object| {
                 object.len() == 1
-                    && (purpose != EXPORT_HEADERS
+                    && (!RECEIVER_HEADERS.contains(&purpose)
                         || object.get(MARK).is_some_and(serde_json::Value::is_object))
             })
             .and_then(|object| object.remove(MARK));
@@ -507,9 +514,9 @@ pub struct PolicyPart {
     purpose: String,
 }
 
-/// The parts of the policy that the paths name. A path at or above a plugin names each export and
-/// redaction plugin under it, and no path names every one in the policy. A part inside another part
-/// is left to the outer one.
+/// The parts of the policy that the paths name. A path at or above a plugin names each export,
+/// redaction and screening plugin under it, and no path names every one in the policy. A part
+/// inside another part is left to the outer one.
 pub fn policy_parts(policy: &serde_json::Value, paths: &[String]) -> Result<Vec<PolicyPart>> {
     let all = [String::new()];
     let mut parts: Vec<PolicyPart> = Vec::new();
@@ -544,7 +551,7 @@ pub fn policy_parts(policy: &serde_json::Value, paths: &[String]) -> Result<Vec<
             }
             if plugins.is_empty() {
                 bail!(
-                    "The policy has no export or redaction plugin at {}",
+                    "The policy has no export, redaction or screening plugin at {}",
                     if path.is_empty() { "/" } else { path }
                 );
             }
@@ -585,14 +592,14 @@ fn rule_names(policy: &serde_json::Value) -> impl Iterator<Item = String> + '_ {
         .flat_map(|rules| rules.keys().cloned())
 }
 
-/// The part at tokens, which must lie in an export or redaction plugin.
+/// The part at tokens, which must lie in an export, redaction or screening plugin.
 fn policy_part(policy: &serde_json::Value, tokens: &[String]) -> Result<PolicyPart> {
     let at = pointer(tokens);
     let start = match tokens.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["plugins", plugin, ..] if ENCRYPTABLE_PLUGINS.contains(&plugin) => 1,
         ["rules", _, "plugins", plugin, ..] if ENCRYPTABLE_PLUGINS.contains(&plugin) => 3,
         _ => bail!(
-            "Encrypt only an export or redaction plugin or a value inside one, such as /plugins/export or /rules/night/plugins/redaction, not {at}"
+            "Encrypt only an export, redaction or screening plugin or a value inside one, such as /plugins/export or /rules/night/plugins/redaction, not {at}"
         ),
     };
     let mut purpose = String::from("plugins");
@@ -612,14 +619,17 @@ fn policy_part(policy: &serde_json::Value, tokens: &[String]) -> Result<PolicyPa
         }
         .with_context(|| format!("The policy has nothing at {at}"))?;
     }
-    if purpose == EXPORT_HEADERS || purpose.starts_with(&format!("{EXPORT_HEADERS}/")) {
-        let destination = tokens
+    if RECEIVER_HEADERS
+        .iter()
+        .any(|headers| purpose == *headers || purpose.starts_with(&format!("{headers}/")))
+    {
+        let receiver = tokens
             .iter()
             .position(|token| token == "headers")
             .unwrap_or(tokens.len());
         bail!(
-            "Encrypt a destination's headers together with its URL: encrypt {}",
-            pointer(&tokens[..destination])
+            "Encrypt headers together with the URL that they go to: encrypt {}",
+            pointer(&tokens[..receiver])
         );
     }
     if is_sealed(value) {
@@ -856,7 +866,10 @@ mod tests {
                     { "url": "https://logs.example.com/a", "headers": { "Authorization": "Bearer s" } },
                     { "url": "https://audit.example.com/b?token=t", "content": false }
                 ] },
-                "redaction": { "presets": ["email_address"], "literals": [{ "values": ["Falcon"] }] }
+                "redaction": { "presets": ["email_address"], "literals": [{ "values": ["Falcon"] }] },
+                "screening": { "services": [
+                    { "url": "https://check.example.com/", "headers": { "Authorization": "Bearer c" } }
+                ] }
             },
             "rules": { "eu/west": { "plugins": { "export": { "destinations": [] } } } }
         })
@@ -878,12 +891,14 @@ mod tests {
                 .map(|(a, b)| ((*a).into(), (*b).into()))
                 .collect()
         };
-        // Without a path, every export and redaction plugin, in the policy and its rules.
+        // Without a path, every export, redaction and screening plugin, in the policy and its
+        // rules.
         assert_eq!(
             named(&policy, &[]).unwrap(),
             pairs(&[
                 ("/plugins/export", "plugins/export"),
                 ("/plugins/redaction", "plugins/redaction"),
+                ("/plugins/screening", "plugins/screening"),
                 ("/rules/eu~1west/plugins/export", "plugins/export"),
             ])
         );
@@ -894,7 +909,8 @@ mod tests {
                 &[
                     "/plugins/export/destinations/1/url",
                     "/plugins/redaction/literals/0",
-                    "/plugins/redaction/literals/0/values"
+                    "/plugins/redaction/literals/0/values",
+                    "/plugins/screening/services/0/url"
                 ]
             )
             .unwrap(),
@@ -907,6 +923,10 @@ mod tests {
                     "/plugins/redaction/literals/0",
                     "plugins/redaction/literals"
                 ),
+                (
+                    "/plugins/screening/services/0/url",
+                    "plugins/screening/services/url"
+                ),
             ])
         );
         assert_eq!(
@@ -914,10 +934,13 @@ mod tests {
             pairs(&[("/rules/eu~1west/plugins/export", "plugins/export")])
         );
         for (path, message) in [
-            ("/routing", "Encrypt only an export or redaction plugin"),
+            (
+                "/routing",
+                "Encrypt only an export, redaction or screening plugin",
+            ),
             (
                 "/plugins/textExtraction",
-                "Encrypt only an export or redaction plugin",
+                "Encrypt only an export, redaction or screening plugin",
             ),
             (
                 "/plugins/export/destinations/0/headers",
@@ -926,6 +949,14 @@ mod tests {
             (
                 "/plugins/export/destinations/0/headers/Authorization",
                 "encrypt /plugins/export/destinations/0",
+            ),
+            (
+                "/plugins/screening/services/0/headers",
+                "encrypt /plugins/screening/services/0",
+            ),
+            (
+                "/plugins/screening/services/0/headers/Authorization",
+                "encrypt /plugins/screening/services/0",
             ),
             ("/plugins/export/destinations/7", "nothing at"),
             ("plugins/export", "JSON Pointer"),
@@ -1021,12 +1052,17 @@ mod tests {
         moved["plugins"]["export"]["destinations"][0] =
             sealed["plugins"]["export"]["destinations"][1]["url"].clone();
         assert!(open_policy(&keys, "org", moved).is_err());
-        // A header named `encrypt` is a header, a mark outside the two plugins is left to the
+        // A header named `encrypt` is a header, a mark outside these plugins is left to the
         // dashboard, and a mark inside headers, inside another mark or beside another key's
         // values is refused.
-        let header = serde_json::json!({ "plugins": { "export": { "destinations": [
-            { "url": "https://a.example", "headers": { "encrypt": "x" } }
-        ] } }, "limits": { "encrypt": { "requests": 1 } } });
+        let header = serde_json::json!({ "plugins": {
+            "export": { "destinations": [
+                { "url": "https://a.example", "headers": { "encrypt": "x" } }
+            ] },
+            "screening": { "services": [
+                { "url": "https://b.example", "headers": { "encrypt": "y" } }
+            ] }
+        }, "limits": { "encrypt": { "requests": 1 } } });
         let (plain, parts) = marked_parts(header.clone()).unwrap();
         assert!(parts.is_empty());
         assert_eq!(plain, header);
@@ -1040,6 +1076,12 @@ mod tests {
                     { "url": "https://a.example", "headers": { "A": { "encrypt": "x" } } }
                 ] } } }),
                 "encrypt /plugins/export/destinations/0",
+            ),
+            (
+                serde_json::json!({ "plugins": { "screening": { "services": [
+                    { "url": "https://b.example", "headers": { "encrypt": { "A": "x" } } }
+                ] } } }),
+                "encrypt /plugins/screening/services/0",
             ),
             (
                 serde_json::json!({ "plugins": { "redaction": { "encrypt": {

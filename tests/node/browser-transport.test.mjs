@@ -122,7 +122,7 @@ test('options are explicit and confidential fetch never falls through to ordinar
 		'/v1/messages',
 		'/v1/policies/validate',
 		'/v1/policies/simulate',
-		'/v1/policies/test-export',
+		'/v1/policies/test-plugins',
 		'/v1/key/deployments'
 	]) {
 		let asked = 0;
