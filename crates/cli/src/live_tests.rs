@@ -1,29 +1,47 @@
 //! The account, top-up and policy requests against a live dashboard. A harness that can reach a
-//! test dashboard sets `STOGAS_CLI_TEST_ORIGIN` and `STOGAS_CLI_TEST_TOKEN`, an access token of a
-//! new account without a billing location, since signing in takes a person in a browser. It runs
-//! these with `--ignored`, answers the billing location questions on standard input, and pays the
-//! deposit address that the test prints.
+//! test dashboard sets `STOGAS_CLI_TEST_ORIGIN`, runs these with `--ignored`, answers the billing
+//! location questions on standard input, and pays the deposit address that the test prints.
 
 use crate::{
     account,
     dashboard::{ApiError, Dashboard},
     policy::{self, Outcome, PolicyApi, SCHEMA, Saved, tests::run_edit},
+    sign_in::{self, Machine, PasswordSignIn},
     topup,
 };
 use http::{Method, StatusCode};
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::Mutex};
 use stogas::network::Network;
-use zeroize::Zeroizing;
 
 #[tokio::test]
 #[ignore = "needs a test dashboard and a payer"]
 async fn signs_up_tops_up_and_signs_out() {
     let origin = std::env::var("STOGAS_CLI_TEST_ORIGIN").unwrap();
     let guest = Dashboard::new(&origin, None, Network::direct()).unwrap();
-    // Sign-up gives the password alone, which signs in on the dashboard.
-    assert_eq!(account::register(&guest).await.unwrap().len(), 64);
-    let token = Zeroizing::new(std::env::var("STOGAS_CLI_TEST_TOKEN").unwrap());
+    let password = account::register(&guest).await.unwrap();
+    assert_eq!(password.len(), 64);
+    let machine = Machine {
+        name: "live-test".into(),
+        platform: "Linux x64".into(),
+    };
+    // A new account has no second factor, so its password alone signs the CLI in.
+    let PasswordSignIn::Token(signed_in) =
+        sign_in::with_password(&guest, &machine, None, &password, |_| {
+            panic!("a new account has no second factor")
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("a new account signs in without a browser");
+    };
+    // The CLI's token works for 90 days.
+    assert!(
+        signed_in
+            .expires_in
+            .is_some_and(|left| (89 * 86_400..=90 * 86_400).contains(&left))
+    );
+    let token = signed_in.token;
     assert!(token.starts_with("pat_stogas_v1_"));
     let dashboard = Dashboard::new(&origin, Some(token.clone()), Network::direct()).unwrap();
     // Sign-up creates an organization in which the account is the only member.

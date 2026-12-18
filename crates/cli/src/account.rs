@@ -1,11 +1,10 @@
-//! Sign-up, sign-in and sign-out. Sign-in and sign-out save or delete this machine's access
-//! token.
+//! Sign-up, sign-in and sign-out. Each saves or deletes this machine's access token.
 
 use crate::{
     altcha,
     credentials::{self, VARIABLE},
-    dashboard::{Dashboard, ORIGIN},
-    sign_in::{self, Machine, Token},
+    dashboard::{Dashboard, ORIGIN, printable},
+    sign_in::{self, Machine, PasswordSignIn, Token},
     topup::uuid,
 };
 use anyhow::{Context as _, Result, bail};
@@ -14,7 +13,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{
     env,
-    io::{self, BufRead as _},
+    io::{self, BufRead as _, IsTerminal as _},
 };
 use stogas::network::Network;
 use zeroize::Zeroizing;
@@ -59,43 +58,187 @@ fn named_organization(value: Option<&str>) -> Result<Option<String>> {
     }
 }
 
-/// Creates an account and prints its password. As on the dashboard, signing in takes the password
-/// afterwards, so `stogas login` makes this machine's access token.
+/// Creates an account, prints its password and signs this machine in with it.
 pub async fn register_account(network: &Network) -> Result<()> {
-    let password = register(&Dashboard::open(None, network).await?).await?;
+    refuse_environment_token()?;
+    let dashboard = Dashboard::open(None, network).await?;
+    let previous = credentials::stored(ORIGIN).await?;
+    let password = register(&dashboard).await?;
+    // The password comes first, so a failed sign-in below cannot lose the account.
     eprintln!("Account created. Save this password now; it cannot be recovered:");
     // Unlike other output, a password that nobody read is an error, so this keeps no I/O error
     // that would let the command end quietly.
     out!("{}", password.as_str())
         .map_err(|error| anyhow::anyhow!("could not print the password: {error}"))?;
-    eprintln!("Run `stogas login` and sign in with this password.");
-    Ok(())
+    let replaces = previous.as_deref().map(String::as_str);
+    // A new account has no second factor.
+    let signed_in =
+        sign_in::with_password(&dashboard, &Machine::this(), replaces, &password, |_| {
+            bail!("the dashboard asked a new account for a second factor")
+        })
+        .await;
+    let token = match signed_in {
+        Ok(PasswordSignIn::Token(token)) => token,
+        Ok(PasswordSignIn::InBrowser(refusal)) => return Err(refusal.into()),
+        Err(error) => return Err(error.context("could not sign in; run `stogas login`")),
+    };
+    save(token, previous, &dashboard).await
 }
 
-/// Signs in through a browser on this computer, or with a code for any device when `code` is
-/// set, the route goes through Tor, or no browser can open here.
-pub async fn login(network: &Network, code: bool, tor: bool) -> Result<()> {
+/// Signs in with the account's password, or with `web` through a browser on this computer or a
+/// code for any device, which `code` asks for. Then names the organizations that refuse the new
+/// token, and offers single sign-on in a browser where it would let the token in.
+pub async fn login(network: &Network, web: bool, code: bool, tor: bool) -> Result<()> {
     refuse_environment_token()?;
     let dashboard = Dashboard::open(None, network).await?;
     let previous = credentials::stored(ORIGIN).await?;
     let replaces = previous.as_deref().map(String::as_str);
     let machine = Machine::this();
+    let token = if web || code {
+        approve(&dashboard, &machine, replaces, code, tor).await?
+    } else {
+        let password = read_secret("Password (hidden): ")?;
+        match sign_in::with_password(
+            &dashboard,
+            &machine,
+            replaces,
+            &password,
+            read_second_factor,
+        )
+        .await?
+        {
+            PasswordSignIn::Token(token) => token,
+            PasswordSignIn::InBrowser(refusal) => {
+                eprintln!("{refusal}");
+                approve(&dashboard, &machine, replaces, code, tor).await?
+            }
+        }
+    };
+    let saved = token.token.clone();
+    save(token, previous, &dashboard).await?;
+    let ask = !web && io::stdin().is_terminal() && io::stderr().is_terminal();
+    if !refusals(&dashboard.with_token(saved.clone()), ask).await? || !ask {
+        return Ok(());
+    }
+    if !confirm("Sign in with single sign-on now? [Y/n] ")? {
+        return Ok(());
+    }
+    let token = approve(&dashboard, &machine, Some(&saved), code, tor).await?;
+    let saved = token.token.clone();
+    save(token, Some(saved.clone()), &dashboard).await?;
+    refusals(&dashboard.with_token(saved), false)
+        .await
+        .map(drop)
+}
+
+/// A sign-in that a person approves in a browser on this computer, or with a code on any device
+/// when `code` is set, the route goes through Tor, or no browser can open here.
+async fn approve(
+    dashboard: &Dashboard,
+    machine: &Machine,
+    replaces: Option<&str>,
+    code: bool,
+    tor: bool,
+) -> Result<Token> {
     // A browser outside Tor would show the dashboard where this computer is.
     let browser = !code && !tor && sign_in::browser_available();
-    let signed_in = if browser {
-        sign_in::in_browser(&dashboard, &machine, replaces).await?
-    } else {
-        None
-    };
-    let token = if let Some(token) = signed_in {
-        token
-    } else {
-        if browser {
-            eprintln!("No browser opened, so sign in with a code instead.");
+    if browser {
+        if let Some(token) = sign_in::in_browser(dashboard, machine, replaces).await? {
+            return Ok(token);
         }
-        sign_in::with_code(&dashboard, &machine, replaces).await?
-    };
-    save(token, previous, &dashboard).await
+        eprintln!("No browser opened, so sign in with a code instead.");
+    }
+    sign_in::with_code(dashboard, machine, replaces).await
+}
+
+/// The organizations to name after a sign-in, up to this many.
+const REFUSALS_SHOWN: usize = 20;
+
+/// Names the organizations whose rules refuse the token that `dashboard` holds, and says whether
+/// single sign-on in a browser would let it into any of them. `ask` leaves the offer to the caller.
+async fn refusals(dashboard: &Dashboard, ask: bool) -> Result<bool> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Page {
+        filtered_count: usize,
+        items: Vec<Refused>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Refused {
+        organization_name: String,
+        allow_access_tokens: bool,
+        sign_in_refusal: Option<String>,
+        single_sign_on_ready: bool,
+    }
+    let page: Page = dashboard
+        .get(&format!(
+            "/api/organizations?refused=true&limit={REFUSALS_SHOWN}"
+        ))
+        .await?;
+    if page.items.is_empty() {
+        return Ok(false);
+    }
+    let (mut single_sign_on, mut two_factor) = (false, false);
+    eprintln!(
+        "You can't use the CLI in {} yet:",
+        if page.filtered_count == 1 {
+            "this organization".to_owned()
+        } else {
+            format!("these {} organizations", page.filtered_count)
+        }
+    );
+    for organization in &page.items {
+        let refusal = organization.sign_in_refusal.as_deref();
+        let helps = refusal == Some("sso")
+            || (refusal == Some("two_factor") && organization.single_sign_on_ready);
+        single_sign_on |= helps && organization.allow_access_tokens;
+        two_factor |= refusal == Some("two_factor") && organization.allow_access_tokens;
+        eprintln!(
+            "  {}: {}",
+            printable(&organization.organization_name),
+            refusal_reason(organization.allow_access_tokens, refusal, helps)
+        );
+    }
+    let more = page.filtered_count.saturating_sub(page.items.len());
+    if more > 0 {
+        eprintln!("  and {more} more");
+    }
+    if two_factor {
+        eprintln!(
+            "To use an organization that requires two-factor authentication, add a passkey or an \
+             authenticator app on your Account page."
+        );
+    }
+    if single_sign_on && !ask {
+        eprintln!("To sign in with single sign-on, run `stogas login --web`.");
+    }
+    Ok(single_sign_on)
+}
+
+/// Why an organization refuses the token, as `organization_sign_in_refusal` names it.
+fn refusal_reason(
+    allows_tokens: bool,
+    refusal: Option<&str>,
+    single_sign_on: bool,
+) -> &'static str {
+    if !allows_tokens {
+        return "doesn't allow your access tokens";
+    }
+    match refusal {
+        Some("sso") => "requires single sign-on",
+        Some("two_factor") if single_sign_on => {
+            "requires two-factor authentication or single sign-on"
+        }
+        Some("two_factor") => "requires two-factor authentication",
+        Some("address") => "allows only its listed networks",
+        Some("tor") => "doesn't allow Tor",
+        Some("vpn") => "doesn't allow VPNs",
+        Some("hosting") => "doesn't allow hosting providers",
+        Some("country") => "doesn't allow your country",
+        Some("key_lifetime") => "requires a newer access token",
+        _ => "doesn't allow this sign-in",
+    }
 }
 
 pub async fn logout(network: &Network) -> Result<()> {
@@ -184,6 +327,35 @@ pub async fn revoke(dashboard: &Dashboard, token: Zeroizing<String>) -> Result<(
         .map(drop)
 }
 
+/// Reads a secret without echoing it, or one line of standard input when that is no terminal.
+fn read_secret(prompt: &str) -> Result<Zeroizing<String>> {
+    if io::stdin().is_terminal() {
+        return Ok(Zeroizing::new(rpassword::prompt_password(prompt)?));
+    }
+    let mut line = Zeroizing::new(String::new());
+    if io::stdin().lock().read_line(&mut line)? == 0 {
+        bail!("the input ended before the password");
+    }
+    Ok(Zeroizing::new(line.trim().to_owned()))
+}
+
+/// Reads an authenticator or recovery code, after the reason when the dashboard asks again.
+fn read_second_factor(reason: Option<&str>) -> Result<Zeroizing<String>> {
+    if let Some(reason) = reason {
+        eprintln!("{reason}");
+    }
+    let typed = read_line("Authenticator or recovery code: ")?;
+    Ok(Zeroizing::new(typed.split_whitespace().collect()))
+}
+
+/// Asks a yes or no question, where an empty answer means yes.
+fn confirm(prompt: &str) -> Result<bool> {
+    Ok(matches!(
+        read_line(prompt)?.to_ascii_lowercase().as_str(),
+        "" | "y" | "yes"
+    ))
+}
+
 /// Shows the prompt on standard error and reads one trimmed line; the end of input is an error.
 pub fn read_line(prompt: &str) -> Result<String> {
     eprint!("{prompt}");
@@ -207,6 +379,39 @@ mod tests {
         // A value that is no ID stops the command; it never falls back to another organization.
         let error = named_organization(Some("acme")).unwrap_err().to_string();
         assert!(error.starts_with("STOGAS_ORG: "), "{error}");
+    }
+
+    #[test]
+    fn says_why_an_organization_refuses_the_token() {
+        assert_eq!(
+            refusal_reason(false, None, false),
+            "doesn't allow your access tokens"
+        );
+        // An organization that refuses access tokens says so first, since nothing else helps.
+        assert_eq!(
+            refusal_reason(false, Some("sso"), true),
+            "doesn't allow your access tokens"
+        );
+        assert_eq!(
+            refusal_reason(true, Some("sso"), true),
+            "requires single sign-on"
+        );
+        assert_eq!(
+            refusal_reason(true, Some("two_factor"), true),
+            "requires two-factor authentication or single sign-on"
+        );
+        assert_eq!(
+            refusal_reason(true, Some("two_factor"), false),
+            "requires two-factor authentication"
+        );
+        assert_eq!(
+            refusal_reason(true, Some("tor"), false),
+            "doesn't allow Tor"
+        );
+        assert_eq!(
+            refusal_reason(true, Some("a rule from a newer dashboard"), false),
+            "doesn't allow this sign-in"
+        );
     }
 
     #[test]

@@ -217,16 +217,24 @@ fn method_parser() -> impl TypedValueParser<Value = Method> {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Create an account and print its password.
+    /// Create an account and sign this machine in.
     ///
-    /// `stogas login` signs in with the password.
+    /// The command prints the account's password, which nobody can recover.
     Register,
     /// Sign this machine in.
     ///
-    /// Approve it in your browser, or with a code on any device.
+    /// Enter your password, and your authenticator or recovery code when your account has an
+    /// authenticator app. An account whose only second factor is a passkey, and single sign-on,
+    /// approve the sign-in in a browser instead. Afterwards the command names the organizations
+    /// that refuse the new token, and why.
     Login {
-        /// Print a code to approve on any device instead of opening a browser here, as login
-        /// does anyway over SSH, through Tor, or without a display.
+        /// Approve the sign-in in a browser instead of entering your password here.
+        ///
+        /// A browser opens on this computer. Over SSH, through Tor, or without a display, the
+        /// command prints a code to enter on any device instead.
+        #[arg(long)]
+        web: bool,
+        /// Approve the sign-in on any device with a code that the command prints.
         #[arg(long)]
         device_code: bool,
     },
@@ -693,8 +701,8 @@ async fn run() -> Result<()> {
     let dashboard = || network(Environment::Production);
     match command {
         Command::Register => account::register_account(&dashboard()?).await?,
-        Command::Login { device_code } => {
-            account::login(&dashboard()?, device_code, route.onion).await?;
+        Command::Login { web, device_code } => {
+            account::login(&dashboard()?, web, device_code, route.onion).await?;
         }
         Command::Logout => account::logout(&dashboard()?).await?,
         Command::Token(args) => workload::run(args, dashboard()?).await?,

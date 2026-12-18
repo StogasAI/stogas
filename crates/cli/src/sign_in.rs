@@ -1,8 +1,10 @@
-//! Signs this machine in through the dashboard, which makes its access token once a person
-//! approves. A browser on this computer approves a request that the CLI pushed first (RFC 9126)
-//! and sends a code back to a port on this computer (RFC 8252), which only this process can redeem
-//! (PKCE, RFC 7636). Any other device approves a code that the CLI prints instead (RFC 8628), for
-//! a machine that shows no browser, such as one reached over SSH.
+//! Signs this machine in and gets its access token. In the terminal, the account's password and
+//! its authenticator or recovery code get an authorization code directly
+//! (draft-ietf-oauth-first-party-apps). Otherwise a person approves the sign-in in the dashboard:
+//! a browser on this computer approves a request that the CLI pushed first (RFC 9126) and sends a
+//! code back to a port on this computer (RFC 8252), or any other device approves a code that the
+//! CLI prints (RFC 8628), for a machine that shows no browser, such as one reached over SSH. Only
+//! this process can redeem an authorization code (PKCE, RFC 7636).
 
 use crate::{
     altcha::proof_of_work,
@@ -75,6 +77,8 @@ pub struct Token {
 pub struct Refusal {
     pub error: String,
     pub description: Option<String>,
+    /// The session that a terminal sign-in's next step continues.
+    pub auth_session: Option<String>,
 }
 
 impl fmt::Display for Refusal {
@@ -118,6 +122,84 @@ fn browser_available_with(set: impl Fn(&str) -> bool) -> bool {
         || set("BROWSER")
         || set("DISPLAY")
         || set("WAYLAND_DISPLAY")
+}
+
+/// How a sign-in with the password ended.
+pub enum PasswordSignIn {
+    Token(Token),
+    /// The account's only second factor is a passkey, so a person approves the sign-in in a
+    /// browser; the refusal says so.
+    InBrowser(Refusal),
+}
+
+/// Signs in with the account's password, then with the code that `second_factor` reads when the
+/// account has an authenticator app. `second_factor` gets the dashboard's reason when it asks
+/// again, such as a wrong code.
+pub async fn with_password(
+    dashboard: &Dashboard,
+    machine: &Machine,
+    previous: Option<&str>,
+    password: &str,
+    mut second_factor: impl FnMut(Option<&str>) -> Result<Zeroizing<String>>,
+) -> Result<PasswordSignIn> {
+    #[derive(Deserialize)]
+    struct Issued {
+        authorization_code: String,
+    }
+    let verifier = Zeroizing::new(random_text(32)?);
+    let challenge = challenge(&verifier);
+    let altcha = proof_of_work(dashboard).await?;
+    let mut fields = request_fields(machine, previous, &altcha);
+    fields.extend([
+        ("response_type", "code"),
+        ("code_challenge", challenge.as_str()),
+        ("code_challenge_method", "S256"),
+        ("password", password),
+    ]);
+    let mut step: Option<(String, Zeroizing<String>)> = None;
+    loop {
+        let mut request: Vec<(&str, &str)> = fields.clone();
+        if let Some((session, code)) = &step {
+            // The session proves the work, so a later step leaves the spent proof out.
+            request.retain(|(name, _)| *name != "altcha");
+            request.extend([
+                ("auth_session", session.as_str()),
+                (second_factor_field(code), code.as_str()),
+            ]);
+        }
+        let refusal =
+            match call::<Issued>(dashboard, "/api/auth/authorize-challenge", &request).await? {
+                Ok(issued) => {
+                    let code = Zeroizing::new(issued.authorization_code);
+                    return Ok(PasswordSignIn::Token(
+                        redeem(dashboard, &code, None, &verifier).await?,
+                    ));
+                }
+                Err(refusal) => refusal,
+            };
+        match refusal.error.as_str() {
+            "insufficient_authorization" => {
+                let session = refusal
+                    .auth_session
+                    .clone()
+                    .context("the dashboard asked for a second factor without a session")?;
+                let reason = step.is_some().then(|| refusal.to_string());
+                step = Some((session, second_factor(reason.as_deref())?));
+            }
+            "redirect_to_web" => return Ok(PasswordSignIn::InBrowser(refusal)),
+            _ => return Err(refusal.into()),
+        }
+    }
+}
+
+/// The field for a second factor: six digits are an authenticator code, anything else a recovery
+/// code.
+fn second_factor_field(code: &str) -> &'static str {
+    if code.len() == 6 && code.bytes().all(|byte| byte.is_ascii_digit()) {
+        "otp"
+    } else {
+        "recovery_code"
+    }
 }
 
 /// Signs in through a browser on this computer. Returns `None` when no browser opens, so the
@@ -172,7 +254,7 @@ pub async fn in_browser(
         .map_err(|_| anyhow!(EXPIRED))?;
     let (result, ended) = match outcome {
         Outcome::Code(code) => {
-            let result = redeem(dashboard, &code, &redirect_uri, &verifier).await;
+            let result = redeem(dashboard, &code, Some(&redirect_uri), &verifier).await;
             let ended = if result.is_ok() {
                 "signed_in"
             } else {
@@ -308,26 +390,26 @@ impl Granted {
     }
 }
 
-/// Redeems the browser's code with the secret that only this process knows.
+/// Redeems an authorization code with the secret that only this process knows, and the address
+/// that a browser's code went to.
 async fn redeem(
     dashboard: &Dashboard,
     code: &str,
-    redirect_uri: &str,
+    redirect_uri: Option<&str>,
     verifier: &str,
 ) -> Result<Token> {
-    call::<Granted>(
-        dashboard,
-        "/api/auth/token",
-        &[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", redirect_uri),
-            ("code_verifier", verifier),
-            ("client_id", CLIENT_ID),
-        ],
-    )
-    .await??
-    .into_token()
+    let mut fields = vec![
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("code_verifier", verifier),
+        ("client_id", CLIENT_ID),
+    ];
+    if let Some(redirect_uri) = redirect_uri {
+        fields.push(("redirect_uri", redirect_uri));
+    }
+    call::<Granted>(dashboard, "/api/auth/token", &fields)
+        .await??
+        .into_token()
 }
 
 /// Posts an OAuth request. A refusal in OAuth's form comes back as the inner error; one that the
@@ -346,6 +428,7 @@ fn answer<T: DeserializeOwned>(status: StatusCode, body: &[u8]) -> Result<Result
     struct Body {
         error: String,
         error_description: Option<String>,
+        auth_session: Option<String>,
     }
     if status.is_success() {
         return serde_json::from_slice(body)
@@ -358,6 +441,7 @@ fn answer<T: DeserializeOwned>(status: StatusCode, body: &[u8]) -> Result<Result
             Ok(Err(Refusal {
                 error: body.error,
                 description: body.error_description,
+                auth_session: body.auth_session,
             }))
         },
     )
@@ -450,7 +534,11 @@ fn parse_callback(head: &str, state: &str) -> Option<Outcome> {
     }
     match (code, error) {
         (Some(code), None) => Some(Outcome::Code(code)),
-        (None, Some(error)) => Some(Outcome::Refused(Refusal { error, description })),
+        (None, Some(error)) => Some(Outcome::Refused(Refusal {
+            error,
+            description,
+            auth_session: None,
+        })),
         _ => None,
     }
 }
@@ -728,6 +816,39 @@ mod tests {
         assert_eq!(
             replacing.last(),
             Some(&("previous_token", "pat_stogas_v1_old"))
+        );
+    }
+
+    #[test]
+    fn sends_six_digits_as_an_authenticator_code_and_the_rest_as_a_recovery_code() {
+        assert_eq!(second_factor_field("123456"), "otp");
+        assert_eq!(second_factor_field("12345"), "recovery_code");
+        assert_eq!(second_factor_field("1234567"), "recovery_code");
+        assert_eq!(second_factor_field("abcd-efgh-jkmn"), "recovery_code");
+        assert_eq!(second_factor_field("١٢٣٤٥٦"), "recovery_code");
+    }
+
+    #[test]
+    fn keeps_the_session_that_the_next_step_continues() {
+        let asked = answer::<Granted>(
+            StatusCode::FORBIDDEN,
+            br#"{"error":"insufficient_authorization","error_description":"Enter the code from your authenticator app.","auth_session":"abc.def"}"#,
+        )
+        .unwrap()
+        .err()
+        .unwrap();
+        assert_eq!(asked.error, "insufficient_authorization");
+        assert_eq!(asked.auth_session.as_deref(), Some("abc.def"));
+        let web = answer::<Granted>(
+            StatusCode::FORBIDDEN,
+            br#"{"error":"redirect_to_web","error_description":"Approve the sign-in in a browser, where you can use your passkey."}"#,
+        )
+        .unwrap()
+        .err()
+        .unwrap();
+        assert_eq!(
+            (web.error.as_str(), web.auth_session),
+            ("redirect_to_web", None)
         );
     }
 
