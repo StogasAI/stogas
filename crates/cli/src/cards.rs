@@ -67,7 +67,7 @@ pub enum ReloadCommand {
         /// try next when a card is declined.
         #[arg(long = "card", required = true)]
         cards: Vec<String>,
-        /// Agree to the authorization that the command prints, without the question.
+        /// Accept the agreement that the command prints, without the question.
         #[arg(long)]
         agree: bool,
         #[command(flatten)]
@@ -96,8 +96,12 @@ struct State {
 #[serde(rename_all = "camelCase")]
 struct Card {
     id: String,
+    /// The name that a member gave the card.
+    name: Option<String>,
     brand: Option<String>,
     last4: String,
+    /// The phone wallet that the card was saved from, whose device number `last4` can be.
+    wallet: Option<String>,
     exp_month: Option<u32>,
     exp_year: Option<u32>,
     problem: Option<String>,
@@ -173,7 +177,7 @@ pub async fn run(command: Command, network: &Network) -> Result<()> {
             )?;
             if !agree {
                 if !io::stdin().is_terminal() {
-                    usage!("add --agree to agree to this authorization");
+                    usage!("add --agree to accept this agreement");
                 }
                 if read_line("Type yes to agree: ")? != "yes" {
                     bail!("automatic reload did not change");
@@ -394,10 +398,15 @@ async fn add(dashboard: &Dashboard, base: &str, no_wait: bool) -> Result<()> {
                 .cards
                 .iter()
                 .find(|card| !earlier.contains(&card.id));
-            return match saved {
-                Some(card) => Ok(out!("Saved {}.", name(card))?),
-                None => Ok(out!("Saved the card.")?),
+            let Some(card) = saved else {
+                return Ok(out!("Saved the card.")?);
             };
+            out!("Saved {}.", name(card))?;
+            // A card that its bank or a dispute stopped saves with its status.
+            if let Some(status) = status(card) {
+                out!("{status}")?;
+            }
+            return Ok(());
         }
         if SystemTime::now() > closes + topup::CARD_SWEEP {
             bail!("the page closed without a card; run the command again to save one");
@@ -430,7 +439,8 @@ fn choose<'a>(cards: &'a [Card], named: &str) -> Result<&'a Card> {
     }
 }
 
-/// A card as the Balance page names it, such as Visa ending in 4242.
+/// A card as the Balance page names it, such as Visa ending in 4242, by the name that a member
+/// gave it in place of its brand, and with its phone wallet.
 fn name(card: &Card) -> String {
     let brand = match card.brand.as_deref() {
         Some("amex") => "American Express",
@@ -445,7 +455,16 @@ fn name(card: &Card) -> String {
         Some("visa") => "Visa",
         _ => "Card",
     };
-    format!("{brand} ending in {}", printable(&card.last4))
+    let named = match card.name.as_deref() {
+        Some(name) if !name.is_empty() => printable(name),
+        _ => brand.to_owned(),
+    };
+    let wallet = match card.wallet.as_deref() {
+        Some("apple_pay") => " · Apple Pay",
+        Some("google_pay") => " · Google Pay",
+        _ => "",
+    };
+    format!("{named} ending in {}{wallet}", printable(&card.last4))
 }
 
 /// The cards with their status and ID, then what automatic reload does.
@@ -453,29 +472,15 @@ fn listing(state: &State) -> Vec<String> {
     if state.cards.is_empty() {
         return vec!["No saved cards. Save one with `stogas cards add`.".to_owned()];
     }
-    let mut lines: Vec<_> = state
-        .cards
-        .iter()
-        .map(|card| {
-            let expires = match (card.exp_month, card.exp_year) {
-                (Some(month), Some(year)) => format!(", expires {month:02}/{year}"),
-                _ => String::new(),
-            };
-            let replace = matches!(
-                card.problem.as_deref(),
-                Some("card_expired" | "card_unusable")
-            );
-            let problem = match (card.problem.as_deref(), card.retry_at.as_deref()) {
-                (_, Some(at)) if !replace => format!(" (declined until {})", minute(at)),
-                (None, _) => String::new(),
-                (Some("authentication_required"), _) => " (confirmation needed)".to_owned(),
-                (Some("card_expired"), _) => " (expired)".to_owned(),
-                (Some("payment_failed"), _) => " (failed)".to_owned(),
-                (Some(_), _) => " (declined)".to_owned(),
-            };
-            format!("{}{expires}{problem}  {}", name(card), printable(&card.id))
-        })
-        .collect();
+    let mut lines = Vec::new();
+    for card in &state.cards {
+        let expires = match (card.exp_month, card.exp_year) {
+            (Some(month), Some(year)) => format!(", expires {month:02}/{year}"),
+            _ => String::new(),
+        };
+        lines.push(format!("{}{expires}  {}", name(card), printable(&card.id)));
+        lines.extend(status(card).map(|status| format!("  {status}")));
+    }
     lines.push(state.reload.as_ref().map_or_else(
         || "Automatic reload: off".to_owned(),
         |reload| {
@@ -506,12 +511,56 @@ fn listing(state: &State) -> Vec<String> {
     lines
 }
 
+/// How long automatic reload skips a card after its bank declined it or Stripe could not charge
+/// it, as the dashboard API's description of saved cards states.
+const RELOAD_CARD_REST_HOURS: u32 = 72;
+
+/// A card's status and what a member can do about it, as the Balance page states them, or nothing
+/// while it can pay. A card that its bank declined as often as card networks allow says when it
+/// can pay again, unless it needs replacing whatever declined it.
+fn status(card: &Card) -> Option<String> {
+    let replace = matches!(
+        card.problem.as_deref(),
+        Some("card_expired" | "card_unusable")
+    );
+    let waits = card.retry_at.as_deref().filter(|_| !replace);
+    let label = if waits.is_some() {
+        "Declined"
+    } else {
+        match card.problem.as_deref() {
+            None => return None,
+            Some("authentication_required") => "Confirmation needed",
+            Some("card_expired") => "Expired",
+            Some("payment_failed") => "Failed",
+            // A bank's decline, a card that it said not to try again, and a problem that a newer
+            // dashboard API adds.
+            Some(_) => "Declined",
+        }
+    };
+    let hint = if replace {
+        "You can't pay with this card. Remove it and add another.".to_owned()
+    } else if let Some(at) = waits {
+        format!("You can use this card again after {}.", minute(at))
+    } else if card.problem.as_deref() == Some("authentication_required") {
+        "Confirm this card by paying once with it (`stogas topup --saved`) or by adding it again \
+         (`stogas cards add`)."
+            .to_owned()
+    } else {
+        format!(
+            "You can still pay with this card, and we skip it in automatic reload for \
+             {RELOAD_CARD_REST_HOURS} hours."
+        )
+    };
+    Some(format!("{label}. {hint}"))
+}
+
 /// Why a reload stopped charging, as the Balance page says it.
 fn pause(reason: &str) -> String {
     match reason {
         "billing_details" => "billing details are incomplete".to_owned(),
         "member_left" => {
-            "the member who turned automatic reload on no longer manages billing".to_owned()
+            "the member or access token that turned automatic reload on no longer manages billing"
+                .to_owned()
         }
         "no_card" => "no selected card could be charged".to_owned(),
         "organization_restricted" => "the organization is restricted".to_owned(),
@@ -528,7 +577,7 @@ fn minute(at: &str) -> String {
     }
 }
 
-/// Whole dollars without cents, and thousands apart, as the agreements write amounts.
+/// Dollars with cents and thousands apart, as the agreements and the Balance page write amounts.
 fn money(amount: &str) -> String {
     let Some(cents) = topup::cents(amount) else {
         return printable(amount);
@@ -541,10 +590,7 @@ fn money(amount: &str) -> String {
         }
         whole.push(digit);
     }
-    match cents % 100 {
-        0 => format!("${whole}"),
-        cents => format!("${whole}.{cents:02}"),
-    }
+    format!("${whole}.{:02}", cents % 100)
 }
 
 /// An amount that the agreement can state exactly: US dollars in whole cents.
@@ -565,8 +611,10 @@ mod tests {
     fn card(id: &str, brand: &str, last4: &str) -> Card {
         Card {
             id: id.to_owned(),
+            name: None,
             brand: Some(brand.to_owned()),
             last4: last4.to_owned(),
+            wallet: None,
             exp_month: Some(3),
             exp_year: Some(2031),
             problem: None,
@@ -577,11 +625,12 @@ mod tests {
     #[test]
     fn writes_dollars_as_the_agreements_do() {
         for (amount, written) in [
-            ("25", "$25"),
+            ("25", "$25.00"),
             ("1250.5", "$1,250.50"),
             ("0.01", "$0.01"),
-            ("2000", "$2,000"),
+            ("2000", "$2,000.00"),
             ("1999.99", "$1,999.99"),
+            ("1000000", "$1,000,000.00"),
         ] {
             assert_eq!(money(amount), written);
         }
@@ -622,21 +671,111 @@ mod tests {
     }
 
     #[test]
+    fn names_a_card_as_the_balance_page_does() {
+        let mut named = card("a", "visa", "4242");
+        assert_eq!(name(&named), "Visa ending in 4242");
+        named.name = Some("Ops\u{1b}[2J card".to_owned());
+        named.wallet = Some("apple_pay".to_owned());
+        assert_eq!(
+            name(&named),
+            "Ops\u{fffd}[2J card ending in 4242 · Apple Pay"
+        );
+        named.name = None;
+        named.wallet = Some("google_pay".to_owned());
+        assert_eq!(name(&named), "Visa ending in 4242 · Google Pay");
+        named.brand = None;
+        named.wallet = None;
+        assert_eq!(name(&named), "Card ending in 4242");
+    }
+
+    #[test]
+    fn states_each_problem_with_what_to_do() {
+        let at = "2026-12-18T10:04:31.123Z";
+        let with = |problem: Option<&str>, retry_at: Option<&str>| {
+            let mut card = card("a", "visa", "4242");
+            card.problem = problem.map(str::to_owned);
+            card.retry_at = retry_at.map(str::to_owned);
+            status(&card)
+        };
+        let still = "You can still pay with this card, and we skip it in automatic reload for 72 \
+                     hours.";
+        let replace = "You can't pay with this card. Remove it and add another.";
+        let again = "You can use this card again after 2026-12-18 10:04 UTC.";
+        for (problem, retry_at, expected) in [
+            (None, None, None),
+            (
+                Some("card_declined"),
+                None,
+                Some(format!("Declined. {still}")),
+            ),
+            (
+                Some("payment_failed"),
+                None,
+                Some(format!("Failed. {still}")),
+            ),
+            (
+                Some("authentication_required"),
+                None,
+                Some(
+                    "Confirmation needed. Confirm this card by paying once with it (`stogas \
+                     topup --saved`) or by adding it again (`stogas cards add`)."
+                        .to_owned(),
+                ),
+            ),
+            (
+                Some("card_expired"),
+                None,
+                Some(format!("Expired. {replace}")),
+            ),
+            (
+                Some("card_unusable"),
+                None,
+                Some(format!("Declined. {replace}")),
+            ),
+            // A problem that a newer dashboard API adds reads as a decline.
+            (Some("card_lost"), None, Some(format!("Declined. {still}"))),
+            // Banks declined the card as often as card networks allow, whatever its last problem.
+            (None, Some(at), Some(format!("Declined. {again}"))),
+            (
+                Some("payment_failed"),
+                Some(at),
+                Some(format!("Declined. {again}")),
+            ),
+            (
+                Some("authentication_required"),
+                Some(at),
+                Some(format!("Declined. {again}")),
+            ),
+            // A card that needs replacing says so, however often banks declined it.
+            (
+                Some("card_expired"),
+                Some(at),
+                Some(format!("Expired. {replace}")),
+            ),
+            (
+                Some("card_unusable"),
+                Some(at),
+                Some(format!("Declined. {replace}")),
+            ),
+        ] {
+            assert_eq!(
+                with(problem, retry_at),
+                expected,
+                "{problem:?} {retry_at:?}"
+            );
+        }
+    }
+
+    #[test]
     fn lists_the_cards_and_what_the_reload_charges_in_order() {
         let mut cards = vec![
             card("a", "visa", "4242"),
             card("b", "mastercard", "4444"),
             card("c", "unknown", "0005"),
-            card("d", "amex", "0005"),
-            card("e", "visa", "1881"),
         ];
         cards[1].problem = Some("card_declined".to_owned());
+        cards[1].name = Some("Backup".to_owned());
         cards[2].exp_month = None;
-        // A card that banks declined too often states when it can pay again, unless it needs
-        // replacing, whatever declined it.
-        cards[3].retry_at = Some("2026-12-18T10:04:31.123Z".to_owned());
-        cards[4].problem = Some("card_expired".to_owned());
-        cards[4].retry_at = Some("2026-12-18T10:04:31.123Z".to_owned());
         let state = State {
             cards,
             reload: Some(Reload {
@@ -651,12 +790,13 @@ mod tests {
             listing(&state),
             [
                 "Visa ending in 4242, expires 03/2031  a",
-                "Mastercard ending in 4444, expires 03/2031 (declined)  b",
+                "Backup ending in 4444, expires 03/2031  b",
+                "  Declined. You can still pay with this card, and we skip it in automatic reload \
+                 for 72 hours.",
                 "Card ending in 0005  c",
-                "American Express ending in 0005, expires 03/2031 (declined until 2026-12-18 10:04 UTC)  d",
-                "Visa ending in 1881, expires 03/2031 (expired)  e",
-                "Automatic reload: paused (no selected card could be charged). Adds $1,000 when the \
-                 balance falls below $5, with Mastercard ending in 4444, then Visa ending in 4242.",
+                "Automatic reload: paused (no selected card could be charged). Adds $1,000.00 when \
+                 the balance falls below $5.00, with Backup ending in 4444, then Visa ending in \
+                 4242.",
             ]
         );
         let none = State {
@@ -681,11 +821,11 @@ mod tests {
         };
         assert_eq!(
             price_line(&price("0", "1050.31")),
-            "The total is $1,050.31: $1,000 of credit and $50.31 in fees."
+            "The total is $1,050.31: $1,000.00 of credit and $50.31 in fees."
         );
         assert_eq!(
             price_line(&price("4.4", "1054.71")),
-            "The total is $1,054.71: $1,000 of credit, $50.31 in fees and $4.40 of sales tax."
+            "The total is $1,054.71: $1,000.00 of credit, $50.31 in fees and $4.40 of sales tax."
         );
     }
 
