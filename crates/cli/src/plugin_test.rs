@@ -2,7 +2,8 @@
 //! gateway before a request needs it. Each export destination of the policy, saved or not, gets a
 //! test record, and each screening service is asked about a test request, as the gateway sends and
 //! asks for a request. A receiver's URL, headers, signing secret and answer then show whether they
-//! work. The dashboard signs a grant that lets the gateway run the test for the organization.
+//! work. The dashboard signs a grant that lets the gateway run the test for the organization, and
+//! the CLI prints what the gateway says about each receiver as it says it.
 
 use crate::credentials;
 use crate::customer_encryption::{self, OrganizationKey};
@@ -20,10 +21,6 @@ pub const TEST_PATH: &str = "/v1/policies/test-plugins";
 // Evidence, a new verified connection, and the 30 seconds that a screening service can have to
 // answer. The gateway reaches all receivers at once.
 const TEST_BUDGET: Duration = Duration::from_secs(60);
-
-// The seconds that a destination has to take a test record, and a service by default to answer.
-const EXPORT_SECONDS: u64 = 10;
-const SCREENING_SECONDS: u64 = 5;
 
 /// The dashboard's grant for a gateway to test plugins for the organization, and the labels that
 /// the organization registers its keys under.
@@ -119,143 +116,24 @@ impl TestGateway for Verified {
     }
 }
 
-/// A plugin that sends to addresses that a policy chooses.
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum Plugin {
-    Export,
-    Screening,
-}
-
-impl Plugin {
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Export => "export",
-            Self::Screening => "screening",
-        }
-    }
-
-    /// Its settings in the policy, or in the rule that lists them.
-    fn settings<'a>(self, policy: &'a Value, rule: Option<&str>) -> &'a Value {
-        let section = rule.map_or(policy, |rule| &policy["rules"][rule]);
-        &section["plugins"][self.name()]
-    }
-}
-
 #[derive(Deserialize)]
 struct Tested {
-    results: Vec<Receiver>,
-    untested: Vec<Untested>,
+    results: Vec<Line>,
+    untested: Vec<Line>,
 }
 
-/// What a destination or a service did with the test.
+/// What the gateway says about a destination, a service, or a plugin that it could not test, in
+/// the words that the CLI prints. A plugin that it could not test did not pass.
 #[derive(Deserialize)]
-struct Receiver {
-    plugin: Plugin,
+struct Line {
+    name: String,
+    message: String,
     #[serde(default)]
-    rule: Option<String>,
-    index: usize,
-    #[serde(default)]
-    status: Option<u16>,
-    #[serde(default)]
-    error: Option<String>,
-    /// What a screening service decided. An answer that decides nothing has none.
-    #[serde(default)]
-    allowed: Option<bool>,
-}
-
-#[derive(Deserialize)]
-struct Untested {
-    plugin: Plugin,
-    #[serde(default)]
-    rule: Option<String>,
-}
-
-impl Receiver {
-    /// Its settings, as the policy lists them.
-    fn settings<'a>(&self, policy: &'a Value) -> &'a Value {
-        let list = match self.plugin {
-            Plugin::Export => "destinations",
-            Plugin::Screening => "services",
-        };
-        &self.plugin.settings(policy, self.rule.as_deref())[list][self.index]
-    }
-
-    /// The receiver as its author reads it: its URL without the parts that often hold a
-    /// credential, which are the user name, password, query and fragment, after the rule that
-    /// lists it. A URL that the policy does not hold in plain text is its place in the list,
-    /// counted from one.
-    fn place(&self, policy: &Value) -> String {
-        let url = self.settings(policy)["url"]
-            .as_str()
-            .and_then(|text| url::Url::parse(text).ok())
-            .map(|mut url| {
-                // Neither fails for an http or https URL, the only kinds that a receiver takes.
-                let _ = url.set_username("");
-                let _ = url.set_password(None);
-                url.set_query(None);
-                url.set_fragment(None);
-                printable(url.as_str())
-            });
-        let receiver = url.unwrap_or_else(|| {
-            let kind = match self.plugin {
-                Plugin::Export => "Destination",
-                Plugin::Screening => "Service",
-            };
-            format!("{kind} {}", self.index + 1)
-        });
-        match &self.rule {
-            Some(rule) => format!("Rule \"{}\", {receiver}", printable(rule)),
-            None => receiver,
-        }
-    }
-
-    /// The seconds that it had to answer.
-    fn seconds(&self, policy: &Value) -> u64 {
-        match self.plugin {
-            Plugin::Export => EXPORT_SECONDS,
-            Plugin::Screening => self.settings(policy)["timeoutSeconds"]
-                .as_u64()
-                .unwrap_or(SCREENING_SECONDS),
-        }
-    }
-
-    /// What it did, and whether it works: a destination takes the test record, and a service says
-    /// yes or no to the test request.
-    fn outcome(&self, policy: &Value) -> (String, bool) {
-        if let Some(status) = self.status {
-            return match (self.allowed, self.plugin, status) {
-                (Some(true), ..) => (format!("allowed the test request ({status})"), true),
-                (Some(false), ..) => (format!("refused the test request ({status})"), true),
-                (None, _, 300..=399) => (
-                    format!("redirected ({status}); use the URL that it redirects to"),
-                    false,
-                ),
-                (None, Plugin::Screening, _) => (
-                    format!("answered {status} without allowing or refusing the test request"),
-                    false,
-                ),
-                (None, Plugin::Export, 200..=299) => (format!("accepted ({status})"), true),
-                (None, Plugin::Export, _) => (format!("refused ({status})"), false),
-            };
-        }
-        let failure = match self.error.as_deref() {
-            Some("dns") => "host not found".into(),
-            Some("address") => "host address is not public".into(),
-            Some("tls") => "TLS handshake failed".into(),
-            Some("timeout") => match self.seconds(policy) {
-                1 => "no answer within 1 second".into(),
-                seconds => format!("no answer within {seconds} seconds"),
-            },
-            Some("credentials") => "AWS refused the role".into(),
-            _ => "connection failed".into(),
-        };
-        (failure, false)
-    }
+    passed: bool,
 }
 
 /// Tests each export destination and each screening service of a policy whose encrypted values are
-/// open or still sealed, and prints what each did. Settings that stay sealed are reported as
+/// open or still sealed, and prints what the gateway says each did. Settings that stay sealed are
 /// untested. It fails unless every destination took the record and every service answered yes or
 /// no.
 pub async fn test(
@@ -275,32 +153,25 @@ pub async fn test(
     if tested.results.is_empty() && tested.untested.is_empty() {
         bail!("the policy has no export destinations or screening services");
     }
-    let mut lines = Vec::new();
-    let mut failed = 0;
-    for receiver in &tested.results {
-        let (text, works) = receiver.outcome(policy);
-        failed += usize::from(!works);
-        lines.push(format!("{}: {text}", receiver.place(policy)));
-    }
-    for section in &tested.untested {
-        failed += 1;
-        let plugin = section.plugin.name();
-        let place = section.rule.as_deref().map_or_else(
-            || format!("The policy's {plugin}"),
-            |rule| format!("Rule \"{}\", {plugin}", printable(rule)),
-        );
-        lines.push(format!(
-            "{place}: not tested, because the CLI has no key for it; save the key with `stogas \
-             encryption-key import`, or pass it with --key-file"
-        ));
-    }
+    let all = tested.results.iter().chain(&tested.untested);
+    let lines: Vec<String> = all
+        .clone()
+        .map(|line| format!("{}: {}", printable(&line.name), printable(&line.message)))
+        .collect();
     for line in &lines {
         out!("{line}")?;
     }
+    if !tested.untested.is_empty() {
+        out!(
+            "To test encrypted settings, save their key with `stogas encryption-key import`, or \
+             pass it with --key-file."
+        )?;
+    }
+    let failed = all.filter(|line| !line.passed).count();
     if failed > 0 {
         bail!(
             "{failed} of {} destinations, services or encrypted settings did not pass",
-            tested.results.len() + tested.untested.len()
+            lines.len()
         );
     }
     Ok(lines)
@@ -355,7 +226,7 @@ pub mod tests {
     const ORGANIZATION: &str = "019a0000-0000-7000-8000-0000000000c1";
 
     #[tokio::test]
-    async fn names_each_receiver_and_fails_unless_every_one_works() {
+    async fn prints_what_the_gateway_says_and_fails_unless_every_receiver_passes() {
         let policy = json!({ "plugins": {
             "export": { "destinations": [{ "url": "https://a.example/" }] },
             "screening": { "services": [
@@ -363,22 +234,24 @@ pub mod tests {
                 { "url": "https://no.example/" }
             ] }
         } });
-        // A service that refuses the test request answers as it should, so the test passes.
+        let line = |name: &str, passed: bool, message: &str| json!({ "plugin": "export", "index": 0, "name": name, "passed": passed, "message": message });
+        // A service that refuses the test request answers as it should, so the test passes. The
+        // terminal gets no control character from the answer.
         let working = gateway(
             StatusCode::OK,
             json!({ "results": [
-                { "plugin": "export", "index": 0, "status": 204 },
-                { "plugin": "screening", "index": 0, "status": 200, "allowed": true },
-                { "plugin": "screening", "index": 1, "status": 403, "allowed": false }
+                line("Destination 1", true, "Accepted (204)"),
+                line("Service 1", true, "Allowed the test request (200)"),
+                line("Rule \"eu\u{1b}[31m\", service 1", true, "Refused the test request (403)")
             ], "untested": [] }),
         );
         let lines = test(&Api, &working, ORGANIZATION, &policy).await.unwrap();
         assert_eq!(
             lines,
             [
-                "https://a.example/: accepted (204)",
-                "https://yes.example/check: allowed the test request (200)",
-                "https://no.example/: refused the test request (403)",
+                "Destination 1: Accepted (204)",
+                "Service 1: Allowed the test request (200)",
+                "Rule \"eu\u{fffd}[31m\", service 1: Refused the test request (403)",
             ]
         );
         assert_eq!(
@@ -389,23 +262,23 @@ pub mod tests {
             )]
         );
 
+        // A plugin that the gateway could not test fails as a receiver that did not pass does.
         let mixed = gateway(
             StatusCode::OK,
             json!({ "results": [
-                { "plugin": "export", "index": 0, "status": 200 },
-                { "plugin": "export", "rule": "eu\u{1b}", "index": 1, "status": 401 },
-                { "plugin": "export", "rule": "eu", "index": 2, "status": 308 },
-                { "plugin": "screening", "index": 1, "error": "tls" },
-                { "plugin": "screening", "index": 0, "status": 200 }
-            ], "untested": [
-                { "plugin": "screening", "rule": "private" },
-                { "plugin": "export" }
-            ] }),
+                line("Destination 1", true, "Accepted (200)"),
+                line("Rule \"eu\", destination 2", false, "Refused (401)")
+            ], "untested": [{
+                "plugin": "screening",
+                "rule": "private",
+                "name": "Rule \"private\", screening",
+                "message": "Not tested, because the test has no key for its encrypted settings"
+            }] }),
         );
         let error = test(&Api, &mixed, ORGANIZATION, &policy).await.unwrap_err();
         assert_eq!(
             error.to_string(),
-            "6 of 7 destinations, services or encrypted settings did not pass"
+            "2 of 3 destinations, services or encrypted settings did not pass"
         );
 
         let none = gateway(StatusCode::OK, json!({ "results": [], "untested": [] }));
@@ -426,135 +299,6 @@ pub mod tests {
                 .unwrap_err()
                 .to_string(),
             "Policy configuration is invalid"
-        );
-    }
-
-    #[test]
-    fn says_what_each_failure_needs() {
-        let policy = json!({ "plugins": { "screening": { "services": [
-            { "url": "https://a.example/" },
-            { "url": "https://b.example/", "timeoutSeconds": 1 },
-            { "url": "https://c.example/", "timeoutSeconds": 30 }
-        ] } } });
-        let receiver = |plugin, index, status, error: Option<&str>, allowed| Receiver {
-            plugin,
-            rule: None,
-            index,
-            status,
-            error: error.map(str::to_owned),
-            allowed,
-        };
-        let export =
-            |status, error| receiver(Plugin::Export, 0, status, error, None).outcome(&policy);
-        assert_eq!(export(Some(200), None), ("accepted (200)".into(), true));
-        assert_eq!(export(Some(401), None), ("refused (401)".into(), false));
-        assert_eq!(
-            export(Some(301), None),
-            (
-                "redirected (301); use the URL that it redirects to".into(),
-                false
-            )
-        );
-        assert_eq!(export(None, Some("dns")).0, "host not found");
-        assert_eq!(
-            export(None, Some("address")).0,
-            "host address is not public"
-        );
-        assert_eq!(export(None, Some("connection")).0, "connection failed");
-        assert_eq!(export(None, Some("credentials")).0, "AWS refused the role");
-        assert_eq!(
-            export(None, Some("timeout")),
-            ("no answer within 10 seconds".into(), false)
-        );
-        // A class that a later gateway adds still reads as a failure.
-        assert_eq!(
-            export(None, Some("new")),
-            ("connection failed".into(), false)
-        );
-
-        let screening = |index, status, error, allowed| {
-            receiver(Plugin::Screening, index, status, error, allowed).outcome(&policy)
-        };
-        assert_eq!(
-            screening(0, Some(200), None, Some(true)),
-            ("allowed the test request (200)".into(), true)
-        );
-        assert_eq!(
-            screening(0, Some(403), None, Some(false)),
-            ("refused the test request (403)".into(), true)
-        );
-        for status in [200, 401, 500] {
-            assert_eq!(
-                screening(0, Some(status), None, None),
-                (
-                    format!("answered {status} without allowing or refusing the test request"),
-                    false
-                )
-            );
-        }
-        assert_eq!(
-            screening(0, Some(307), None, None).0,
-            "redirected (307); use the URL that it redirects to"
-        );
-        for (index, seconds) in [(0, "5 seconds"), (1, "1 second"), (2, "30 seconds")] {
-            assert_eq!(
-                screening(index, None, Some("timeout"), None).0,
-                format!("no answer within {seconds}")
-            );
-        }
-    }
-
-    #[test]
-    fn names_a_receiver_without_what_its_url_may_hide() {
-        let policy = json!({
-            "plugins": { "export": { "destinations": [
-                { "url": "https://user:secret@logs.example.com/ingest?token=t#part" }
-            ] } },
-            "rules": { "eu": { "plugins": {
-                "export": { "destinations": [
-                    { "url": "https://eu.example.com/" },
-                    { "url": { "encrypted": {} } }
-                ] },
-                "screening": { "services": [
-                    { "url": "https://check.example.com/eu?key=k" },
-                    { "url": { "encrypted": {} } }
-                ] }
-            } } }
-        });
-        let place = |plugin, rule: Option<&str>, index| {
-            Receiver {
-                plugin,
-                rule: rule.map(str::to_owned),
-                index,
-                status: None,
-                error: None,
-                allowed: None,
-            }
-            .place(&policy)
-        };
-        assert_eq!(
-            place(Plugin::Export, None, 0),
-            "https://logs.example.com/ingest"
-        );
-        assert_eq!(
-            place(Plugin::Export, Some("eu"), 0),
-            "Rule \"eu\", https://eu.example.com/"
-        );
-        assert_eq!(
-            place(Plugin::Export, Some("eu"), 1),
-            "Rule \"eu\", Destination 2"
-        );
-        assert_eq!(
-            place(Plugin::Screening, Some("eu"), 0),
-            "Rule \"eu\", https://check.example.com/eu"
-        );
-        assert_eq!(
-            place(Plugin::Screening, Some("eu"), 1),
-            "Rule \"eu\", Service 2"
-        );
-        assert_eq!(
-            place(Plugin::Export, Some("eu\u{1b}[31m"), 1),
-            "Rule \"eu\u{fffd}[31m\", Destination 2"
         );
     }
 }

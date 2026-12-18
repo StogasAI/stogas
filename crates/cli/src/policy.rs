@@ -1544,6 +1544,22 @@ pub mod tests {
         customer_encryption::seal_policy(key, ORGANIZATION, policy, &parts, &[]).unwrap()
     }
 
+    /// The gateway's answer for the policy's first export destination, which took the test record.
+    fn accepted_destination(status: u16) -> Value {
+        json!({
+            "plugin": "export", "index": 0, "name": "Destination 1", "status": status,
+            "passed": true, "message": format!("Accepted ({status})")
+        })
+    }
+
+    /// The gateway's answer for the policy's export, whose encrypted settings no key opened.
+    fn untested_export() -> Value {
+        json!({
+            "plugin": "export", "name": "Export",
+            "message": "Not tested, because the test has no key for its encrypted settings"
+        })
+    }
+
     // A plugin test sends what each key opens in plain text over the verified connection, and
     // a value that no key opens as it is stored, which the gateway reports as untested.
     #[tokio::test]
@@ -1561,7 +1577,7 @@ pub mod tests {
         );
         let accepted = plugin_test::tests::gateway(
             StatusCode::OK,
-            json!({ "results": [{ "plugin": "export", "index": 0, "status": 200 }], "untested": [] }),
+            json!({ "results": [accepted_destination(200)], "untested": [] }),
         );
         let lines = test_plugins(
             &api,
@@ -1573,14 +1589,14 @@ pub mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(lines, ["https://logs.example.com/a: accepted (200)"]);
+        assert_eq!(lines, ["Destination 1: Accepted (200)"]);
         assert_eq!(
             accepted.sent.lock().unwrap()[0].1,
             json!({ "policy": plain })
         );
         let sealed = plugin_test::tests::gateway(
             StatusCode::OK,
-            json!({ "results": [], "untested": [{ "plugin": "export" }] }),
+            json!({ "results": [], "untested": [untested_export()] }),
         );
         assert!(
             test_plugins(
@@ -1605,7 +1621,7 @@ pub mod tests {
         });
         let tested = plugin_test::tests::gateway(
             StatusCode::OK,
-            json!({ "results": [{ "plugin": "export", "index": 0, "status": 202 }], "untested": [] }),
+            json!({ "results": [accepted_destination(202)], "untested": [] }),
         );
         test_plugins(
             &api,
@@ -1668,8 +1684,12 @@ pub mod tests {
         let accepted = plugin_test::tests::gateway(
             StatusCode::OK,
             json!({ "results": [
-                { "plugin": "export", "index": 0, "status": 202 },
-                { "plugin": "screening", "rule": "eu", "index": 0, "status": 200, "allowed": true }
+                accepted_destination(202),
+                {
+                    "plugin": "screening", "rule": "eu", "index": 0, "name": "Rule \"eu\", service 1",
+                    "status": 200, "allowed": true, "passed": true,
+                    "message": "Allowed the test request (200)"
+                }
             ], "untested": [] }),
         );
         let lines = test_plugins(
@@ -1685,8 +1705,8 @@ pub mod tests {
         assert_eq!(
             lines,
             [
-                "https://logs.example.com/saved: accepted (202)",
-                "Rule \"eu\", https://check.example.com/eu: allowed the test request (200)",
+                "Destination 1: Accepted (202)",
+                "Rule \"eu\", service 1: Allowed the test request (200)",
             ]
         );
         assert_eq!(
@@ -1698,7 +1718,7 @@ pub mod tests {
         let api = Script::new(vec![saved(stored.clone(), 3)], vec![]);
         let sealed = plugin_test::tests::gateway(
             StatusCode::OK,
-            json!({ "results": [], "untested": [{ "plugin": "export" }] }),
+            json!({ "results": [], "untested": [untested_export()] }),
         );
         let other = customer_encryption::generate().unwrap();
         assert!(
