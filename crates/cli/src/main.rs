@@ -47,6 +47,7 @@ use http::Method;
 use route::Route;
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use stogas::{Environment, SecurityMode, network::Network};
@@ -549,14 +550,12 @@ struct ServeArgs {
     /// Print the URLs as one JSON object, for a program that starts the endpoint and reads them.
     #[arg(long)]
     json: bool,
-    /// The organization whose saved keys --encryption-key names.
-    #[arg(long, value_parser = topup::parse_organization, requires = "encryption_key")]
-    organization: Option<String>,
-    /// Send the key saved under this label with each request.
+    /// Send the key saved under this label with each request, from the organization of the API
+    /// key that the request sends.
     ///
     /// `stogas encryption-key` saves keys. A request that sends its own `encryption_keys` keeps
     /// them. Repeat it for more keys.
-    #[arg(long, value_name = "LABEL", value_parser = encryption_key::parse_label, requires = "organization")]
+    #[arg(long, value_name = "LABEL", value_parser = encryption_key::parse_label)]
     encryption_key: Vec<String>,
     /// Send the key in this file under this label with each request.
     ///
@@ -924,20 +923,24 @@ async fn run_serve(
     requirements: Option<stogas::Requirements>,
 ) -> Result<()> {
     let mut keys = std::collections::BTreeMap::new();
-    if let Some(organization) = &input.organization {
-        for label in input.encryption_key {
-            let key = encryption_key::saved(organization, &label).await?;
-            keys.insert(label, key);
-        }
-    }
     for (label, path) in input.encryption_key_file {
-        if keys
-            .insert(label.clone(), customer_encryption::read_key(&path)?)
-            .is_some()
-        {
+        if input.encryption_key.contains(&label) {
             usage!("--encryption-key and --encryption-key-file both set a key for {label}");
         }
+        keys.insert(label, customer_encryption::read_key(&path)?);
     }
+    if !input.encryption_key.is_empty() && input.workload.api_key_id.is_some() {
+        usage!(
+            "--encryption-key sends the keys of the organization whose API key a request sends, and --api-key-id replaces that key; give the keys with --encryption-key-file"
+        );
+    }
+    let saved_keys = (!input.encryption_key.is_empty()).then(|| {
+        let labels = Arc::new(input.encryption_key);
+        stogas::SavedKeys::new(move |organization| {
+            let labels = Arc::clone(&labels);
+            async move { encryption_key::saved_keys(&organization, &labels).await }
+        })
+    });
     // Each renewal reads the platform's token again, and standard input holds it once.
     if input
         .workload
@@ -976,6 +979,7 @@ async fn run_serve(
             listen: input.listen,
             browser_origin: input.browser_origin,
             proof_key,
+            saved_keys,
             json: input.json,
         },
         shutdown,
@@ -2131,27 +2135,18 @@ mod tests {
                 .contains("--environment"),
             cfg!(feature = "staging")
         );
-        // A saved key has an organization and a label, so serve takes both or neither.
-        let organization = "019a0000-0000-7000-8000-0000000000a1";
+        // Each request's API key names the organization of the saved keys that it gets.
         for (arguments, valid) in [
+            (&["--encryption-key", "prod"][..], true),
             (
-                &["--organization", organization, "--encryption-key", "prod"][..],
+                &["--encryption-key", "prod", "--encryption-key", "policies"],
                 true,
             ),
             (
-                &[
-                    "--organization",
-                    organization,
-                    "--encryption-key",
-                    "prod",
-                    "--encryption-key",
-                    "policies",
-                ],
-                true,
+                &["--organization", "019a0000-0000-7000-8000-0000000000a1"],
+                false,
             ),
-            (&["--encryption-key", "prod"], false),
-            (&["--organization", organization], false),
-            // A key in a file needs no organization, since no keychain entry is looked up.
+            (&["--encryption-key", "Prod"], false),
             (
                 &["--encryption-key-file", "prod=/run/secrets/prod.key"],
                 true,

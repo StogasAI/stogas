@@ -285,7 +285,10 @@ pub async fn run(command: Command) -> Result<()> {
             let id = saved_id(&name.organization, &name.label)
                 .await?
                 .with_context(|| {
-                    format!("no key is saved as {} for this organization", name.label)
+                    format!(
+                        "no key is saved as {} for organization {}",
+                        name.label, name.organization
+                    )
                 })?;
             credentials::delete_key(&name.organization, &name.label).await?;
             // A saved text that is not a key has no identifier to print.
@@ -317,11 +320,27 @@ pub async fn saved(organization: &str, label: &str) -> Result<OrganizationKey> {
         Some(Some(text)) => customer_encryption::parse_key(&text)
             .with_context(|| format!("the key saved as {label} is not a valid key")),
         Some(None) => bail!(
-            "no key is saved as {label} for this organization; save it with `stogas \
-             encryption-key import`"
+            "no key is saved as {label} for organization {organization}; save it with `stogas \
+             encryption-key import --organization {organization} --label {label}`"
         ),
         None => bail!(NO_KEYCHAIN),
     }
+}
+
+/// The keys saved for the organization under the labels, which `stogas serve` sends with the
+/// requests of the organization's API keys.
+pub async fn saved_keys(
+    organization: &str,
+    labels: &[String],
+) -> Result<stogas::EncryptionKeys, String> {
+    let mut keys = Vec::with_capacity(labels.len());
+    for label in labels {
+        let key = saved(organization, label)
+            .await
+            .map_err(|error| format!("{error:#}"))?;
+        keys.push((label.clone(), key.encoded.as_str().to_owned()));
+    }
+    Ok(keys.into_iter().collect())
 }
 
 const NO_KEYCHAIN: &str = "this system has no keychain to keep keys in; use a key file instead";
@@ -409,13 +428,30 @@ mod tests {
             saved_id(organization, "prod").await.unwrap(),
             Some(Some(key.id.clone()))
         );
-        assert!(
+        assert_eq!(
             saved(organization, "staging")
                 .await
                 .err()
                 .unwrap()
-                .to_string()
-                .starts_with("no key is saved as staging for this organization")
+                .to_string(),
+            format!(
+                "no key is saved as staging for organization {organization}; save it with \
+                 `stogas encryption-key import --organization {organization} --label staging`"
+            )
+        );
+        // `stogas serve` reads each organization's keys by their labels, all or none.
+        assert_eq!(
+            format!(
+                "{:?}",
+                saved_keys(organization, &["prod".into()]).await.unwrap()
+            ),
+            r#"{"prod"}"#
+        );
+        assert!(
+            saved_keys(organization, &["prod".into(), "staging".into()])
+                .await
+                .unwrap_err()
+                .starts_with("no key is saved as staging for organization")
         );
         assert!(credentials::delete_key(organization, "prod").await.unwrap());
         assert_eq!(saved_id(organization, "prod").await.unwrap(), None);

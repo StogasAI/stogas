@@ -534,3 +534,169 @@ fn policy_checks_and_plugin_tests_take_the_transport_s_keys() {
         assert_eq!(opens_encrypted_parts(path), keyed, "{path}");
     }
 }
+
+/// A Stogas API key of the organization, in its format: the version, the key's ID, its
+/// organization's, its owner's, a folder's, random bytes and a MAC that only Control can check.
+fn api_key(organization: [u8; 16]) -> String {
+    let mut body = vec![0, 0, 0, 1];
+    body.extend([7; 16]);
+    body.extend(organization);
+    body.extend([8; 16]);
+    body.extend([0; 16]);
+    body.extend([9; 16 + 24]);
+    format!("sk_stogas_v1_{}", URL_SAFE_NO_PAD.encode(body))
+}
+
+#[test]
+fn saved_keys_go_by_the_organization_that_the_api_key_names() {
+    let first = "01020304-0506-0708-090a-0b0c0d0e0f10";
+    let key = api_key([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    for (name, value) in [
+        ("authorization", format!("Bearer {key}")),
+        ("authorization", format!("bearer  {key} ")),
+        ("x-api-key", key.clone()),
+        ("api-key", key.clone()),
+        ("x-goog-api-key", key.clone()),
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert(name, HeaderValue::from_str(&value).unwrap());
+        assert_eq!(
+            api_key_organization(&headers).as_deref(),
+            Some(first),
+            "{name}"
+        );
+    }
+    // Anything else names no organization: another scheme, another credential, a key of another
+    // version or length, or one without an organization.
+    let mut other_version = URL_SAFE_NO_PAD
+        .decode(key.strip_prefix("sk_stogas_v1_").unwrap())
+        .unwrap();
+    other_version[3] = 2;
+    for (name, value) in [
+        ("authorization", format!("Basic {key}")),
+        ("authorization", key.clone()),
+        (
+            "authorization",
+            "Bearer stogas_workload_v1.token".to_owned(),
+        ),
+        (
+            "authorization",
+            format!(
+                "Bearer sk_stogas_v1_{}",
+                URL_SAFE_NO_PAD.encode(other_version)
+            ),
+        ),
+        ("authorization", format!("Bearer {}", &key[..key.len() - 4])),
+        ("authorization", format!("Bearer {}", api_key([0; 16]))),
+        ("cookie", key),
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert(name, HeaderValue::from_str(&value).unwrap());
+        assert_eq!(api_key_organization(&headers), None, "{name}: {value}");
+    }
+}
+
+#[tokio::test]
+async fn each_organization_s_requests_get_its_saved_keys_which_are_read_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&reads);
+    let saved = SavedKeys::new(move |organization: String| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        async move {
+            match organization.as_str() {
+                "01010101-0101-0101-0101-010101010101" => {
+                    Ok(std::iter::once(("prod", "first")).collect())
+                }
+                "02020202-0202-0202-0202-020202020202" => {
+                    Ok(std::iter::once(("prod", "second")).collect())
+                }
+                "03030303-0303-0303-0303-030303030303" => {
+                    Ok(std::iter::once(("providers", "clash")).collect())
+                }
+                _ => Err(format!(
+                    "no key is saved as prod for organization {organization}"
+                )),
+            }
+        }
+    });
+    let options = TransportOptions {
+        encryption_keys: std::iter::once(("providers", "file")).collect(),
+        ..TransportOptions::default()
+    };
+    let config = ServeConfig::new(&options, "127.0.0.1:1234", None)
+        .unwrap()
+        .with_saved_keys(Some(saved.clone()))
+        .unwrap();
+    let send = |organization: Option<[u8; 16]>, body: &'static str| {
+        let mut headers = HeaderMap::new();
+        if let Some(organization) = organization {
+            headers.insert(
+                header::AUTHORIZATION,
+                HeaderValue::from_str(&format!("Bearer {}", api_key(organization))).unwrap(),
+            );
+        }
+        let config = &config;
+        async move { add_encryption_keys(config, &mut headers, Bytes::from(body)).await }
+    };
+    let keyed = |keys: &str| Bytes::from(format!(r#"{{"encryption_keys":{keys},"model":"m"}}"#));
+    assert_eq!(
+        send(Some([1; 16]), r#"{"model":"m"}"#).await.unwrap(),
+        keyed(r#"{"prod":"first","providers":"file"}"#)
+    );
+    assert_eq!(
+        send(Some([2; 16]), r#"{"model":"m"}"#).await.unwrap(),
+        keyed(r#"{"prod":"second","providers":"file"}"#)
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    // An organization's keys are read once, and never for a request that sends its own keys.
+    assert_eq!(
+        send(Some([1; 16]), r#"{"model":"m"}"#).await.unwrap(),
+        keyed(r#"{"prod":"first","providers":"file"}"#)
+    );
+    let own = r#"{"encryption_keys":{"prod":"mine"},"model":"m"}"#;
+    assert_eq!(send(Some([4; 16]), own).await.unwrap(), Bytes::from(own));
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    // A request without a Stogas API key gets the transport's keys alone.
+    assert_eq!(
+        send(None, r#"{"model":"m"}"#).await.unwrap(),
+        keyed(r#"{"providers":"file"}"#)
+    );
+    // An organization without the keys stops the request with the reason, and the next request
+    // reads them again, so that keys saved in the meantime count.
+    for _ in 0..2 {
+        let Err(failure) = send(Some([4; 16]), r#"{"model":"m"}"#).await else {
+            panic!("a request went without the keys that it needs");
+        };
+        assert_eq!(failure.status, StatusCode::BAD_REQUEST);
+        assert_eq!(failure.submission, "not_sent");
+        assert_eq!(failure.reason, "encryption_key_required");
+        assert_eq!(
+            failure.message,
+            "no key is saved as prod for organization 04040404-0404-0404-0404-040404040404"
+        );
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
+    let Err(failure) = send(Some([3; 16]), r#"{"model":"m"}"#).await else {
+        panic!("two keys went under one label");
+    };
+    assert!(
+        failure
+            .message
+            .ends_with("both have a key labeled providers")
+    );
+    // A workload's access token replaces the client's API key, so the endpoint could not tell
+    // the organization.
+    let workload = TransportOptions {
+        workload_identity: Some(crate::workload::WorkloadIdentity::new(
+            "01900000-0000-7000-8000-000000000001",
+        )),
+        ..TransportOptions::default()
+    };
+    assert!(
+        ServeConfig::new(&workload, "127.0.0.1:1234", None)
+            .unwrap()
+            .with_saved_keys(Some(saved))
+            .is_err()
+    );
+}

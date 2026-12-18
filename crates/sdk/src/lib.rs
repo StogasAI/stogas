@@ -6,6 +6,7 @@ use std::{
     collections::BTreeMap,
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
+    pin::Pin,
     sync::{Arc, Mutex, Weak, mpsc},
     thread,
 };
@@ -168,10 +169,54 @@ impl<L: Into<String>, K: Into<String>> FromIterator<(L, K)> for EncryptionKeys {
     }
 }
 
+impl EncryptionKeys {
+    /// These keys with `other`'s, or the label that both have.
+    fn joined(&self, other: Self) -> Result<Self, String> {
+        let mut keys = self.0.clone();
+        for (label, key) in other.0 {
+            if keys.contains_key(&label) {
+                return Err(label);
+            }
+            keys.insert(label, key);
+        }
+        Ok(Self(keys))
+    }
+}
+
 /// Names the labels and never the keys.
 impl fmt::Debug for EncryptionKeys {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_set().entries(self.0.keys()).finish()
+    }
+}
+
+/// An organization's keys as [`SavedKeys`] reads them, or why it has none.
+type SavedKeysRead = Pin<Box<dyn Future<Output = Result<EncryptionKeys, String>> + Send>>;
+
+/// Reads the keys of an organization by its ID, such as those that `stogas encryption-key` saves
+/// in a keychain under each organization and label.
+///
+/// An endpoint reads them for the organization of the API key that a request sends, once that
+/// organization's first request needs them, so that one endpoint sends each organization's
+/// requests with its own keys. It keeps the keys that it read until it stops.
+#[derive(Clone)]
+pub struct SavedKeys(Arc<dyn Fn(String) -> SavedKeysRead + Send + Sync>);
+
+impl SavedKeys {
+    pub fn new<R>(read: impl Fn(String) -> R + Send + Sync + 'static) -> Self
+    where
+        R: Future<Output = Result<EncryptionKeys, String>> + Send + 'static,
+    {
+        Self(Arc::new(move |organization| Box::pin(read(organization))))
+    }
+    fn read(&self, organization: String) -> SavedKeysRead {
+        (self.0)(organization)
+    }
+}
+
+impl fmt::Debug for SavedKeys {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SavedKeys")
     }
 }
 
@@ -298,6 +343,10 @@ pub struct ServeOptions {
     /// The proof key to send as `Stogas-Proof-Key` with each inference request that sends none,
     /// so that the request's record proves its content without its receipt.
     pub proof_key: Option<ProofKey>,
+    /// Keys to send with each request that sends none, besides the transport's: those of the
+    /// organization whose API key the request sends. A workload identity replaces that key, so
+    /// it cannot go with them.
+    pub saved_keys: Option<SavedKeys>,
     /// Print the URLs as one JSON object when the endpoint is ready, in place of lines of text,
     /// for a program that starts the endpoint and reads them.
     pub json: bool,
@@ -605,6 +654,8 @@ pub async fn serve(
     )
     .map_err(TransportError::options)?
     .with_proof_key(options.proof_key)
+    .with_saved_keys(options.saved_keys)
+    .map_err(TransportError::options)?
     .with_json(options.json);
     proxy::serve(config, shutdown)
         .await

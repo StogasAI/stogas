@@ -1,5 +1,5 @@
 use crate::{
-    ProofKey, TransportOptions, encrypted_client,
+    ProofKey, SavedKeys, TransportOptions, encrypted_client,
     encrypted_http::is_catalog_read,
     evidence_client::{self, EvidenceClient},
     http2_pool, native_http,
@@ -16,15 +16,16 @@ use axum::{
     response::Response,
     routing::any,
 };
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{StreamExt as _, stream};
 use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fmt,
     future::Future,
     io::Read as _,
     net::SocketAddr,
-    sync::{Arc, Weak, mpsc::SyncSender},
+    sync::{Arc, Mutex, PoisonError, Weak, mpsc::SyncSender},
     time::Duration,
 };
 use tokio::{
@@ -49,7 +50,10 @@ pub struct ServeConfig {
     client_capability: String,
     browser_origin: Option<String>,
     /// The `encryption_keys` member that requests without one receive.
-    encryption_keys: Option<Zeroizing<String>>,
+    encryption_keys: Option<Arc<Zeroizing<String>>>,
+    /// The keys that requests without `encryption_keys` also receive, by the organization of the
+    /// API key that each sends.
+    saved_keys: Option<SavedMembers>,
     /// The proof key that inference requests without one are sent with.
     proof_key: Option<ProofKey>,
     /// Whether the URLs print as one JSON object.
@@ -74,10 +78,25 @@ impl ServeConfig {
             control_capability: random_capability()?,
             client_capability: random_capability()?,
             browser_origin: browser_origin.map(secure_browser_origin).transpose()?,
-            encryption_keys: options.encryption_keys.member(),
+            encryption_keys: options.encryption_keys.member().map(Arc::new),
+            saved_keys: None,
             proof_key: None,
             json: false,
         })
+    }
+    /// Also sends each request that sends no `encryption_keys` with the saved keys of the
+    /// organization whose API key it sends.
+    pub fn with_saved_keys(mut self, keys: Option<SavedKeys>) -> Result<Self> {
+        if keys.is_some() && self.options.workload_identity.is_some() {
+            bail!(
+                "saved keys go by the organization of the API key that the client sends, which a workload identity replaces"
+            );
+        }
+        self.saved_keys = keys.map(|keys| SavedMembers {
+            keys,
+            members: Mutex::default(),
+        });
+        Ok(self)
     }
     /// Sends the proof key as `Stogas-Proof-Key` with each inference request that sends none.
     #[must_use]
@@ -103,6 +122,49 @@ impl ServeConfig {
     }
     fn refresh_path(&self) -> String {
         format!("/_stogas/{}/refresh", self.control_capability)
+    }
+}
+
+/// The saved keys of each organization, as the `encryption_keys` member of its requests.
+struct SavedMembers {
+    keys: SavedKeys,
+    /// The member of each organization whose request needed it.
+    members: Mutex<HashMap<String, Arc<Zeroizing<String>>>>,
+}
+impl SavedMembers {
+    /// The `encryption_keys` member for a request with an API key of the organization: the
+    /// transport's keys with the organization's saved keys, read when its first request needs
+    /// them. A read that fails is tried again with the next request.
+    async fn member(
+        &self,
+        transport: &crate::EncryptionKeys,
+        organization: String,
+    ) -> Result<Option<Arc<Zeroizing<String>>>, Failure> {
+        let members = || self.members.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(member) = members().get(&organization) {
+            return Ok(Some(Arc::clone(member)));
+        }
+        let missing = |message: String| {
+            Failure::before(StatusCode::BAD_REQUEST, "encryption_key_required", message)
+        };
+        let saved = self
+            .keys
+            .read(organization.clone())
+            .await
+            .map_err(missing)?;
+        let keys = transport.joined(saved).map_err(|label| {
+            missing(format!(
+                "the transport's keys and the organization's saved keys both have a key labeled {label}"
+            ))
+        })?;
+        let Some(member) = keys.member() else {
+            return Ok(None);
+        };
+        Ok(Some(Arc::clone(
+            members()
+                .entry(organization)
+                .or_insert_with(|| Arc::new(member)),
+        )))
     }
 }
 
@@ -533,11 +595,10 @@ async fn forward_request(
             "invalid upstream URI",
         )
     })?;
-    let body = match &state.config.encryption_keys {
-        Some(member) if opens_encrypted_parts(path) => {
-            with_encryption_keys(&mut parts.headers, body, member)
-        }
-        _ => body,
+    let body = if opens_encrypted_parts(path) {
+        add_encryption_keys(&state.config, &mut parts.headers, body).await?
+    } else {
+        body
     };
     let request = Request::from_parts(parts, body);
     let response = match &state.upstream {
@@ -648,46 +709,128 @@ fn add_proof_key(headers: &mut HeaderMap, key: &ProofKey, path: &str) {
     headers.insert(PROOF_KEY, value);
 }
 
-/// Adds the transport's `encryption_keys` to a JSON object that has none, after decoding a body
-/// that the client compressed in a way that the gateway accepts. A body that gains them goes
-/// uncompressed. Any other goes as the client sent it, so the gateway answers for a body that it
-/// cannot read or that is no JSON object.
+/// Adds `encryption_keys` to a request that sends none: the transport's keys, with the saved keys
+/// of the organization whose API key the request sends. It reads the saved keys only for a body
+/// that takes them.
+async fn add_encryption_keys(
+    config: &ServeConfig,
+    headers: &mut HeaderMap,
+    body: Bytes,
+) -> Result<Bytes, Failure> {
+    let saved = config
+        .saved_keys
+        .as_ref()
+        .zip(api_key_organization(headers));
+    if saved.is_none() && config.encryption_keys.is_none() {
+        return Ok(body);
+    }
+    let Some(object) = keyless(headers, &body) else {
+        return Ok(body);
+    };
+    let member = match saved {
+        Some((saved, organization)) => {
+            saved
+                .member(&config.options.encryption_keys, organization)
+                .await?
+        }
+        None => config.encryption_keys.clone(),
+    };
+    Ok(member.map_or(body, |member| with_keys(headers, &object, &member)))
+}
+
+/// Adds the transport's `encryption_keys` to a JSON object that has none, as
+/// [`add_encryption_keys`] does without saved keys.
+#[cfg(test)]
 fn with_encryption_keys(headers: &mut HeaderMap, body: Bytes, member: &str) -> Bytes {
+    keyless(headers, &body).map_or(body, |object| with_keys(headers, &object, member))
+}
+
+/// A JSON object without `encryption_keys` of its own, decoded from a coding that the gateway
+/// accepts.
+struct Keyless {
+    body: Bytes,
+    /// Where the object opens.
+    open: usize,
+    /// Whether it has members.
+    any: bool,
+}
+
+/// The body as a JSON object that can take `encryption_keys`, after decoding a body that the
+/// client compressed in a way that the gateway accepts, or `None` for a body that sends its own,
+/// is no JSON object or cannot be decoded. Such a body goes as the client sent it, so the gateway
+/// answers for it. It reads only the member names, so the rest of the body keeps the client's
+/// bytes.
+fn keyless(headers: &HeaderMap, body: &Bytes) -> Option<Keyless> {
     let mut codings = headers.get_all(header::CONTENT_ENCODING).iter();
-    let keyed = match (codings.next(), codings.next()) {
-        (None, _) => with_member(&body, member),
+    let body = match (codings.next(), codings.next()) {
+        (None, _) => body.clone(),
         (Some(coding), None) => coding
             .to_str()
             .ok()
-            .and_then(|coding| decoded(&coding.trim().to_ascii_lowercase(), &body))
-            .and_then(|decoded| with_member(&decoded, member)),
+            .and_then(|coding| decoded(&coding.trim().to_ascii_lowercase(), body))?
+            .into(),
         // The gateway refuses more than one coding.
-        _ => None,
+        _ => return None,
     };
-    let Some(keyed) = keyed else {
-        return body;
-    };
-    headers.remove(header::CONTENT_ENCODING);
-    keyed
+    let members = serde_json::from_slice::<Members>(&body).ok()?;
+    let open = body.iter().position(|byte| *byte == b'{')?;
+    (!members.keys).then_some(Keyless {
+        body,
+        open,
+        any: members.any,
+    })
 }
 
-/// The JSON object with `member` first, or `None` for a body that is no JSON object or that sends
-/// its own `encryption_keys`. It reads only the member names, so the rest of the body keeps the
-/// client's bytes.
-fn with_member(body: &[u8], member: &str) -> Option<Bytes> {
-    let members = serde_json::from_slice::<Members>(body).ok()?;
-    let open = body.iter().position(|byte| *byte == b'{')?;
-    if members.keys {
-        return None;
-    }
+/// The object with `member` first. It goes uncompressed.
+fn with_keys(headers: &mut HeaderMap, object: &Keyless, member: &str) -> Bytes {
+    let Keyless { body, open, any } = object;
     let mut joined = Vec::with_capacity(body.len() + member.len() + 1);
-    joined.extend_from_slice(&body[..=open]);
+    joined.extend_from_slice(&body[..=*open]);
     joined.extend_from_slice(member.as_bytes());
-    if members.any {
+    if *any {
         joined.push(b',');
     }
     joined.extend_from_slice(&body[open + 1..]);
-    Some(joined.into())
+    headers.remove(header::CONTENT_ENCODING);
+    joined.into()
+}
+
+/// The organization of the Stogas API key that the request sends, from the key's payload: the
+/// headers that the gateway reads a key from, in its order. The gateway checks the key, so a key
+/// that names another organization only gets that organization's keys sent to the gateway, which
+/// then refuses the key.
+fn api_key_organization(headers: &HeaderMap) -> Option<String> {
+    const PREFIX: &str = "sk_stogas_v1_";
+    // The format version, then the key's ID, then its organization's.
+    const ORGANIZATION: std::ops::Range<usize> = 20..36;
+    const LENGTH: usize = 108;
+    let key = ["authorization", "api-key", "x-api-key", "x-goog-api-key"]
+        .iter()
+        .find_map(|name| {
+            let value = headers.get(*name)?.to_str().ok()?.trim();
+            if *name != "authorization" {
+                return Some(value);
+            }
+            let (scheme, token) = value.split_once(' ')?;
+            scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
+        })?;
+    let payload = Zeroizing::new(URL_SAFE_NO_PAD.decode(key.strip_prefix(PREFIX)?).ok()?);
+    if payload.len() != LENGTH || payload[..4] != [0, 0, 0, 1] {
+        return None;
+    }
+    let organization = &payload[ORGANIZATION];
+    if organization.iter().all(|byte| *byte == 0) {
+        return None;
+    }
+    let hex = hex::encode(organization);
+    Some(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
 }
 
 /// A body compressed with one of the codings that the gateway accepts, decoded up to the size
