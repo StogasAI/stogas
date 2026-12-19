@@ -236,7 +236,7 @@ enum Command {
         #[arg(long)]
         web: bool,
         /// Approve the sign-in on any device with a code that the command prints.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "web")]
         device_code: bool,
     },
     /// Sign this machine out and delete its access token.
@@ -927,7 +927,10 @@ async fn run_serve(
         if input.encryption_key.contains(&label) {
             usage!("--encryption-key and --encryption-key-file both set a key for {label}");
         }
-        keys.insert(label, customer_encryption::read_key(&path)?);
+        let key = customer_encryption::read_key(&path)?;
+        if keys.insert(label.clone(), key).is_some() {
+            usage!("--encryption-key-file sets a key for {label} twice");
+        }
     }
     if !input.encryption_key.is_empty() && input.workload.api_key_id.is_some() {
         usage!(

@@ -4,7 +4,7 @@
 //! and renews it. The SDK runs the exchange.
 
 use crate::dashboard::printable;
-use anyhow::{Result, bail};
+use anyhow::Result;
 use std::path::PathBuf;
 use stogas::{
     Environment,
@@ -57,7 +57,7 @@ pub struct Args {
 /// as their API key.
 pub async fn run(args: Args, network: Network) -> Result<()> {
     let Some(mut identity) = args.options.identity() else {
-        bail!("name the API key with --api-key-id or STOGAS_API_KEY_ID");
+        usage!("name the API key with --api-key-id or STOGAS_API_KEY_ID");
     };
     // One exchange can take the platform's token from standard input, which holds it once.
     let piped = identity

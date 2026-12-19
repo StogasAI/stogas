@@ -94,7 +94,8 @@ pub async fn login(network: &Network, web: bool, code: bool, tor: bool) -> Resul
     let previous = credentials::stored(ORIGIN).await?;
     let replaces = previous.as_deref().map(String::as_str);
     let machine = Machine::this();
-    let token = if web || code {
+    let mut approved = web || code;
+    let token = if approved {
         approve(&dashboard, &machine, replaces, code, tor).await?
     } else {
         let password = read_secret("Password (hidden): ")?;
@@ -110,23 +111,26 @@ pub async fn login(network: &Network, web: bool, code: bool, tor: bool) -> Resul
             PasswordSignIn::Token(token) => token,
             PasswordSignIn::InBrowser(refusal) => {
                 eprintln!("{refusal}");
+                approved = true;
                 approve(&dashboard, &machine, replaces, code, tor).await?
             }
         }
     };
-    let saved = token.token.clone();
+    let first = token.token.clone();
     save(token, previous, &dashboard).await?;
-    let ask = !web && io::stdin().is_terminal() && io::stderr().is_terminal();
-    if !refusals(&dashboard.with_token(saved.clone()), ask).await? || !ask {
+    // A browser that approved the sign-in already offered each organization's single sign-on.
+    let ask = !approved && io::stdin().is_terminal() && io::stderr().is_terminal();
+    if !refusals(&dashboard.with_token(first.clone()), ask).await? || !ask {
         return Ok(());
     }
     if !confirm("Sign in with single sign-on now? [Y/n] ")? {
         return Ok(());
     }
-    let token = approve(&dashboard, &machine, Some(&saved), code, tor).await?;
-    let saved = token.token.clone();
-    save(token, Some(saved.clone()), &dashboard).await?;
-    refusals(&dashboard.with_token(saved), false)
+    let token = approve(&dashboard, &machine, Some(&first), code, tor).await?;
+    let second = token.token.clone();
+    // The second token replaces the first, which is the one to delete if the dashboard did not.
+    save(token, Some(first), &dashboard).await?;
+    refusals(&dashboard.with_token(second), false)
         .await
         .map(drop)
 }
