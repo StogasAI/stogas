@@ -33,7 +33,7 @@ RUN tar -xJf /tmp/nasm.tar.xz -C /tmp && cd /tmp/nasm-3.02 && \
     ./configure && make -j4 nasm && install -m755 nasm /usr/local/bin/nasm && \
     rm -rf /tmp/nasm-3.02 /tmp/nasm.tar.xz
 RUN rustup target add x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm
-ADD --checksum=sha256:a6e2251b0e80035795726afe6b8f5be7c095826ff28434188ce18c4b82f0802b https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-ubuntu-22.04-x86_64.tar.xz /tmp/llvm-mingw.tar.xz
+ADD --checksum=sha256:7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz /tmp/llvm-mingw.tar.xz
 RUN mkdir /opt/llvm-mingw && tar -xJf /tmp/llvm-mingw.tar.xz --strip-components=1 -C /opt/llvm-mingw && rm /tmp/llvm-mingw.tar.xz
 
 FROM common AS android
