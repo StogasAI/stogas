@@ -500,7 +500,6 @@ fn route(config: &ServeConfig, request: &Request) -> Result<Route, Failure> {
             | "/v1/messages"
             | "/v1/policies/validate"
             | "/v1/policies/simulate"
-            | "/v1/policies/test-plugins"
             | "/v1/key/deployments"
     ) {
         Method::POST
@@ -694,7 +693,7 @@ fn is_inference(path: &str) -> bool {
 /// Whether a request to the path opens encrypted parts with the transport's keys. Routing
 /// simulation takes labels, and a catalog read sends no body.
 fn opens_encrypted_parts(path: &str) -> bool {
-    is_inference(path) || matches!(path, "/v1/policies/validate" | "/v1/policies/test-plugins")
+    is_inference(path) || path == "/v1/policies/validate"
 }
 
 /// Sends the proof key with an inference request that sends none of its own.

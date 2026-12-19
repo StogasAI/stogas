@@ -8,7 +8,6 @@ use crate::{
     customer_encryption::{self, Opened, OrganizationKey},
     dashboard::{ApiError, Dashboard, printable},
     encryption_key::{self, parse_label},
-    plugin_test,
     policy_check::{self, CheckGateway, GrantApi},
     topup::{parse_organization, uuid},
 };
@@ -92,16 +91,6 @@ pub struct SetArgs {
     dry_run: bool,
 }
 
-#[derive(clap::Args)]
-pub struct TestPluginsArgs {
-    #[command(flatten)]
-    target: Target,
-    /// A file with the policy to test in place of the saved one, such as a draft before you save
-    /// it. Pass - to read what is piped in.
-    #[arg(long)]
-    file: Option<PathBuf>,
-}
-
 #[derive(clap::Subcommand)]
 pub enum Command {
     /// Open a policy in $VISUAL or $EDITOR, and save it when you close the file.
@@ -110,14 +99,6 @@ pub enum Command {
     Get(Target),
     /// Save a policy from a file or from what is piped in, without an editor or a question.
     Set(SetArgs),
-    /// Send a test record to each export destination of a policy, and ask each of its screening
-    /// services about a test request.
-    ///
-    /// The policy is a saved one or a file. The command prints what each one answered, and fails
-    /// unless every destination accepts the record and every service allows or refuses the
-    /// request. Without --key or --key-file, it opens encrypted settings with the keys that
-    /// `stogas encryption-key` saved for the organization on this machine.
-    TestPlugins(TestPluginsArgs),
     /// Print the SHA-512 that names a policy's content.
     ///
     /// The command reads a file or what is piped in. Request records name each policy by this
@@ -129,7 +110,7 @@ pub enum Command {
 impl Command {
     /// Whether the command saves a policy, whose encrypted plugins a gateway checks first.
     pub const fn checks(&self) -> bool {
-        matches!(self, Self::Edit(_) | Self::Set(_) | Self::TestPlugins(_))
+        matches!(self, Self::Edit(_) | Self::Set(_))
     }
 }
 
@@ -145,10 +126,9 @@ fn parse_id(value: &str) -> Result<String, String> {
 }
 
 pub async fn run(command: Command, network: &Network, gateway: TransportOptions) -> Result<()> {
-    let (target, file) = match &command {
+    let (target, set) = match &command {
         Command::Edit(target) | Command::Get(target) => (target, None),
-        Command::Set(args) => (&args.target, Some(args.file.as_deref())),
-        Command::TestPlugins(args) => (&args.target, args.file.as_deref().map(Some)),
+        Command::Set(args) => (&args.target, Some(args)),
         Command::Hash(args) => {
             out!("{}", content_sha512(&read_input(args.file.as_deref())?)?)?;
             return Ok(());
@@ -175,10 +155,10 @@ pub async fn run(command: Command, network: &Network, gateway: TransportOptions)
             .with_context(|| format!("name the {scope} with its ID"))?;
         (organization.clone(), Some(id))
     };
-    // A policy to save or test is read before anything is asked of the dashboard, so a missing or
+    // A policy to save is read before anything is asked of the dashboard, so a missing or
     // unreadable file changes nothing.
-    let input = file
-        .map(|file| read_input(file.filter(|path| *path != Path::new("-"))))
+    let input = set
+        .map(|args| read_input(args.file.as_deref()))
         .transpose()?;
     let dashboard = account::signed_in(network).await?;
     let organization = match organization {
@@ -205,50 +185,10 @@ pub async fn run(command: Command, network: &Network, gateway: TransportOptions)
         (Command::Get(_), None) => get(&remote, scope).await,
         (Command::Set(args), Some(api)) => report_set(api, scope, args, input).await,
         (Command::Set(args), None) => report_set(&remote, scope, args, input).await,
-        (Command::TestPlugins(_), _) => {
-            let keys = opening
-                .as_ref()
-                .map_or(&[][..], |opening| &opening.keys[..]);
-            test_plugins(&remote, keys, &dashboard, &gateway, &organization, input)
-                .await
-                .map(drop)
-        }
         (Command::Hash(_), _) => unreachable!("a hash needs no account"),
     };
     gateway.0.close().await;
     result
-}
-
-/// Tests the export destinations and the screening services of the file's policy, or else of the
-/// saved one. Each key opens the values that it encrypted, so the gateway gets them in plain text
-/// over its verified connection, as a check before a save does; values that no key opens stay
-/// sealed and untested. Without keys from the command line, the keys are those that this machine
-/// saved for the organization.
-async fn test_plugins(
-    remote: &impl PolicyApi,
-    keys: &[OrganizationKey],
-    api: &impl plugin_test::TestApi,
-    gateway: &impl plugin_test::TestGateway,
-    organization: &str,
-    input: Option<Value>,
-) -> Result<Vec<String>> {
-    let document = match input {
-        Some(document) => document,
-        None => remote.read().await?.config,
-    };
-    let mut policy = settings(&document);
-    let saved;
-    let keys = if keys.is_empty() {
-        saved = plugin_test::saved_keys(api, organization, &policy).await?;
-        &saved[..]
-    } else {
-        keys
-    };
-    if !keys.is_empty() {
-        policy = customer_encryption::open_policy(keys, organization, policy)?.0;
-    }
-    let (policy, _) = customer_encryption::marked_parts(policy)?;
-    plugin_test::test(api, gateway, organization, &policy).await
 }
 
 /// The SHA-512 of a policy's RFC 8785 form, which is how a request record and the gateway name
@@ -1542,194 +1482,6 @@ pub mod tests {
         )
         .unwrap();
         customer_encryption::seal_policy(key, ORGANIZATION, policy, &parts, &[]).unwrap()
-    }
-
-    /// The gateway's answer for the policy's first export destination, which took the test record.
-    fn accepted_destination(status: u16) -> Value {
-        json!({
-            "plugin": "export", "index": 0, "name": "Destination 1", "status": status,
-            "passed": true, "message": format!("Accepted ({status})")
-        })
-    }
-
-    /// The gateway's answer for the policy's export, whose encrypted settings no key opened.
-    fn untested_export() -> Value {
-        json!({
-            "plugin": "export", "name": "Export",
-            "message": "Not tested, because the test has no key for its encrypted settings"
-        })
-    }
-
-    // A plugin test sends what each key opens in plain text over the verified connection, and
-    // a value that no key opens as it is stored, which the gateway reports as untested.
-    #[tokio::test]
-    async fn a_plugin_test_sends_each_value_that_a_key_opens_in_plain_text() {
-        let key = customer_encryption::generate().unwrap();
-        let destination = json!({ "url": "https://logs.example.com/a?token=t" });
-        let plain = json!({ "plugins": {
-            "export": { "destinations": [destination.clone()] },
-            "redaction": { "literals": [{ "values": ["Falcon"] }] }
-        } });
-        let stored = encrypted_policy(&key, plain.clone());
-        let api = Script::new(
-            vec![saved(stored.clone(), 7), saved(stored.clone(), 7)],
-            vec![],
-        );
-        let accepted = plugin_test::tests::gateway(
-            StatusCode::OK,
-            json!({ "results": [accepted_destination(200)], "untested": [] }),
-        );
-        let lines = test_plugins(
-            &api,
-            &[key],
-            &plugin_test::tests::Api,
-            &accepted,
-            ORGANIZATION,
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(lines, ["Destination 1: Accepted (200)"]);
-        assert_eq!(
-            accepted.sent.lock().unwrap()[0].1,
-            json!({ "policy": plain })
-        );
-        let sealed = plugin_test::tests::gateway(
-            StatusCode::OK,
-            json!({ "results": [], "untested": [untested_export()] }),
-        );
-        assert!(
-            test_plugins(
-                &api,
-                &[],
-                &plugin_test::tests::Api,
-                &sealed,
-                ORGANIZATION,
-                None
-            )
-            .await
-            .is_err()
-        );
-        assert_eq!(
-            sealed.sent.lock().unwrap()[0].1,
-            json!({ "policy": stored })
-        );
-        // A draft's marks are its plain values, and its schema link is no setting.
-        let draft = json!({
-            "$schema": KEY_SCHEMA,
-            "plugins": { "export": { "destinations": [{ "url": { "encrypt": "https://draft.example/" } }] } }
-        });
-        let tested = plugin_test::tests::gateway(
-            StatusCode::OK,
-            json!({ "results": [accepted_destination(202)], "untested": [] }),
-        );
-        test_plugins(
-            &api,
-            &[],
-            &plugin_test::tests::Api,
-            &tested,
-            ORGANIZATION,
-            Some(draft),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            tested.sent.lock().unwrap()[0].1,
-            json!({ "policy": { "plugins": { "export": { "destinations": [{ "url": "https://draft.example/" }] } } } })
-        );
-    }
-
-    // Without a key on the command line, a plugin test opens what the keys that this machine saved
-    // for the organization encrypt, found by the labels that the organization registers.
-    #[tokio::test]
-    async fn a_plugin_test_opens_settings_with_the_keys_saved_for_the_organization() {
-        struct Labeled(String);
-        impl plugin_test::TestApi for Labeled {
-            async fn grant(&self, organization: &str) -> Result<zeroize::Zeroizing<String>> {
-                plugin_test::TestApi::grant(&plugin_test::tests::Api, organization).await
-            }
-            async fn labels(&self, _: &str) -> Result<Vec<(String, String)>> {
-                Ok(vec![
-                    ("unused".into(), "0".repeat(64)),
-                    ("saved-exports".into(), self.0.clone()),
-                ])
-            }
-        }
-        let key = customer_encryption::generate().unwrap();
-        crate::credentials::save_key(ORGANIZATION, "saved-exports", key.encoded.clone())
-            .await
-            .unwrap();
-        let plain = json!({
-            "plugins": { "export": { "destinations": [{ "url": "https://logs.example.com/saved" }] } },
-            "rules": { "eu": { "plugins": {
-                "screening": { "services": [{ "url": "https://check.example.com/eu" }] }
-            } } }
-        });
-        let parts = customer_encryption::policy_parts(&plain, &[]).unwrap();
-        let stored =
-            customer_encryption::seal_policy(&key, ORGANIZATION, plain.clone(), &parts, &[])
-                .unwrap();
-        assert_eq!(
-            customer_encryption::tested_plugin_key_ids(&stored),
-            [key.id.clone()].into()
-        );
-        // A screening service alone needs its key as much as an export destination does.
-        let mut screening = stored.clone();
-        screening["plugins"] = json!({});
-        assert_eq!(
-            customer_encryption::tested_plugin_key_ids(&screening),
-            [key.id.clone()].into()
-        );
-        let api = Script::new(vec![saved(stored.clone(), 3)], vec![]);
-        let accepted = plugin_test::tests::gateway(
-            StatusCode::OK,
-            json!({ "results": [
-                accepted_destination(202),
-                {
-                    "plugin": "screening", "rule": "eu", "index": 0, "name": "Rule \"eu\", service 1",
-                    "status": 200, "allowed": true, "passed": true,
-                    "message": "Allowed the test request (200)"
-                }
-            ], "untested": [] }),
-        );
-        let lines = test_plugins(
-            &api,
-            &[],
-            &Labeled(key.id.clone()),
-            &accepted,
-            ORGANIZATION,
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            lines,
-            [
-                "Destination 1: Accepted (202)",
-                "Rule \"eu\", service 1: Allowed the test request (200)",
-            ]
-        );
-        assert_eq!(
-            accepted.sent.lock().unwrap()[0].1,
-            json!({ "policy": plain })
-        );
-        // A key that the organization registers under a label that this machine has not saved
-        // leaves the settings sealed.
-        let api = Script::new(vec![saved(stored.clone(), 3)], vec![]);
-        let sealed = plugin_test::tests::gateway(
-            StatusCode::OK,
-            json!({ "results": [], "untested": [untested_export()] }),
-        );
-        let other = customer_encryption::generate().unwrap();
-        assert!(
-            test_plugins(&api, &[], &Labeled(other.id), &sealed, ORGANIZATION, None)
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            sealed.sent.lock().unwrap()[0].1,
-            json!({ "policy": stored })
-        );
     }
 
     #[tokio::test]

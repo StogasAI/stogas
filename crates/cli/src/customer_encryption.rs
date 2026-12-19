@@ -293,37 +293,6 @@ impl Opened {
     }
 }
 
-/// The IDs of the keys that encrypt values of the policy's export and screening plugins, in the
-/// policy and in its rules, which a test of the addresses that they send to needs.
-pub fn tested_plugin_key_ids(policy: &serde_json::Value) -> std::collections::BTreeSet<String> {
-    fn visit(value: &serde_json::Value, ids: &mut std::collections::BTreeSet<String>) {
-        if is_sealed(value) {
-            if let Some(id) = value["encrypted"]["keyId"].as_str() {
-                ids.insert(id.to_owned());
-            }
-            return;
-        }
-        match value {
-            serde_json::Value::Array(items) => items.iter().for_each(|item| visit(item, ids)),
-            serde_json::Value::Object(members) => {
-                members.values().for_each(|member| visit(member, ids));
-            }
-            _ => {}
-        }
-    }
-    let mut ids = std::collections::BTreeSet::new();
-    for section in plugin_sections(policy) {
-        for plugin in ["export", "screening"] {
-            let mut tokens = section.clone();
-            tokens.extend(["plugins".into(), plugin.into()]);
-            if let Some(settings) = policy.pointer(&pointer(&tokens)) {
-                visit(settings, &mut ids);
-            }
-        }
-    }
-    ids
-}
-
 /// The policy with each value that one of the keys encrypts in plaintext, marked
 /// `{"encrypt": value}`. Values that other keys encrypt stay as they are.
 pub fn open_policy(

@@ -27,7 +27,6 @@ mod customer_encryption;
 mod dashboard;
 mod encryption_key;
 mod evidence_archive;
-mod plugin_test;
 mod policy;
 mod policy_check;
 mod proof_key;
