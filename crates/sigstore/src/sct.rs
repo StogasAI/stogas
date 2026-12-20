@@ -188,7 +188,10 @@ fn precertificate_tbs(certificate: &Certificate) -> der::Result<Vec<u8>> {
 mod tests {
     use super::*;
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-    use x509_cert::ext::pkix::sct::SerializedSct;
+    use serde_json::json;
+    use x509_cert::ext::pkix::sct::{
+        HashAlgorithm, SerializedSct, SignatureAlgorithm, SignatureAndHashAlgorithm,
+    };
 
     /// The Fulcio certificate of a real GitHub attestation, the key of the intermediate that
     /// issued it, and its Rekor time.
@@ -288,6 +291,107 @@ mod tests {
         assert!(check(&[]).is_err());
         let many: Vec<_> = (0..=MAX_SCTS).map(|_| copy(&real)).collect();
         assert!(check(&many).is_err());
+    }
+
+    /// Verifies the GitHub certificate with its SCT signed again, by `sign`, as a log whose key is
+    /// `spki` and that the trusted root lists with `details`.
+    fn verify_signed_by(
+        spki: &[u8],
+        details: &str,
+        algorithm: (HashAlgorithm, SignatureAlgorithm),
+        extensions: &[u8],
+        sign: &dyn Fn(&[u8]) -> Vec<u8>,
+    ) -> Result<(), String> {
+        let (certificate, issuer, time) = github();
+        let tbs = precertificate_tbs(&Certificate::from_der(&certificate).unwrap()).unwrap();
+        let sct = changed(&real_sct(&certificate), |sct| {
+            sct.log_id.key_id = Sha256::digest(spki).into();
+            sct.extensions = TlsByteVecU16::from_slice(extensions);
+            sct.signature.algorithm = SignatureAndHashAlgorithm {
+                hash: algorithm.0,
+                signature: algorithm.1,
+            };
+            sct.signature.signature =
+                TlsByteVecU16::from_slice(&sign(&signed_data(&tbs, sct, &issuer).unwrap()));
+        });
+        let log = json!({
+            "baseUrl": "https://ct.example", "hashAlgorithm": "SHA2_256",
+            "publicKey": {
+                "rawBytes": STANDARD.encode(spki), "keyDetails": details,
+                "validFor": {"start": "1970-01-01T00:00:00Z"}
+            },
+            "logId": {"keyId": STANDARD.encode(Sha256::digest(spki))}
+        });
+        let root = TrustedRoot::from_json(
+            &json!({
+                "mediaType": "application/vnd.dev.sigstore.trustedroot+json;version=0.1",
+                "ctlogs": [log]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        verify(&with_scts(&certificate, &[sct]), &issuer, time, &root)
+    }
+
+    // CT logs may sign with P-384 keys as well as P-256 ones, and an SCT's extensions are part
+    // of what its log signs.
+    #[test]
+    fn a_p384_log_verifies_its_sct_with_extensions() {
+        use p384::ecdsa::signature::Signer as _;
+        const DETAILS: &str = "PKIX_ECDSA_P384_SHA_384";
+        let key = p384::ecdsa::SigningKey::from_slice(&[5; 48]).unwrap();
+        let mut spki = hex::decode("3076301006072a8648ce3d020106052b81040022036200").unwrap();
+        spki.extend_from_slice(key.verifying_key().to_sec1_point(false).as_bytes());
+        let sign = |data: &[u8]| {
+            let signature: p384::ecdsa::Signature = key.sign(data);
+            signature.to_der().as_bytes().to_vec()
+        };
+        let ecdsa = || (HashAlgorithm::Sha384, SignatureAlgorithm::Ecdsa);
+        assert!(verify_signed_by(&spki, DETAILS, ecdsa(), &[], &sign).is_ok());
+        assert!(verify_signed_by(&spki, DETAILS, ecdsa(), &[1, 2], &sign).is_ok());
+        // The extensions that the log signed must be the ones that the SCT carries.
+        let resigned = |data: &[u8]| {
+            let mut data = data.to_vec();
+            let last = data.len() - 1;
+            data[last] ^= 1;
+            sign(&data)
+        };
+        assert!(verify_signed_by(&spki, DETAILS, ecdsa(), &[1, 2], &resigned).is_err());
+    }
+
+    #[test]
+    fn an_ed25519_log_verifies_its_sct() {
+        use ed25519_dalek::Signer as _;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[6; 32]);
+        let mut spki = hex::decode("302a300506032b6570032100").unwrap();
+        spki.extend_from_slice(key.verifying_key().as_bytes());
+        let sign = |data: &[u8]| key.sign(data).to_bytes().to_vec();
+        let intrinsic = (HashAlgorithm::Intrinsic, SignatureAlgorithm::Ed25519);
+        assert!(verify_signed_by(&spki, "PKIX_ED25519", intrinsic, &[], &sign).is_ok());
+    }
+
+    // The RSA signatures over this certificate's SCT input come from OpenSSL.
+    #[test]
+    fn an_rsa_log_verifies_its_sct_under_each_digest() {
+        const DETAILS: &str = "PKIX_RSA_PKCS1V15_2048_SHA256";
+        let rsa: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/sct-rsa.json")).unwrap();
+        let spki = STANDARD.decode(rsa["spki"].as_str().unwrap()).unwrap();
+        let signature = |name: &str| STANDARD.decode(rsa[name].as_str().unwrap()).unwrap();
+        for (hash, name) in [
+            (HashAlgorithm::Sha256, "sha256"),
+            (HashAlgorithm::Sha384, "sha384"),
+            (HashAlgorithm::Sha512, "sha512"),
+        ] {
+            let signed = signature(name);
+            let algorithm = (hash, SignatureAlgorithm::Rsa);
+            let result = verify_signed_by(&spki, DETAILS, algorithm, &[], &|_| signed.clone());
+            assert!(result.is_ok(), "{name}");
+        }
+        // A signature under one digest does not pass for another.
+        let signed = signature("sha256");
+        let algorithm = (HashAlgorithm::Sha384, SignatureAlgorithm::Rsa);
+        assert!(verify_signed_by(&spki, DETAILS, algorithm, &[], &|_| signed.clone()).is_err());
     }
 
     // RFC 5280 allows no empty extensions field, so a precertificate whose only extension was

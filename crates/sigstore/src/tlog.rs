@@ -325,3 +325,33 @@ fn decode_32(value: &str, label: &str) -> Result<[u8; 32], String> {
         .try_into()
         .map_err(|_| format!("{label} must contain 32 bytes"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Rekor signs its v1 body, but two JSON parsers may read a repeated key differently, so a
+    // body must name each key once even when the log signed it.
+    #[test]
+    fn a_rekor_body_names_each_key_once() {
+        let line =
+            include_str!("../../../tests/fixtures/gateway-v1.9.119-github-attestation.jsonl")
+                .lines()
+                .next()
+                .unwrap();
+        let bundle: serde_json::Value = serde_json::from_str(line).unwrap();
+        let material = &bundle["verificationMaterial"];
+        let mut entry: TransparencyLogEntry =
+            serde_json::from_value(material["tlogEntries"][0].clone()).unwrap();
+        let envelope: DsseEnvelope =
+            serde_json::from_value(bundle["dsseEnvelope"].clone()).unwrap();
+        let certificate = STANDARD
+            .decode(material["certificate"]["rawBytes"].as_str().unwrap())
+            .unwrap();
+        assert!(verify_body_binding(&entry, &envelope, &certificate).is_ok());
+        let body = String::from_utf8(STANDARD.decode(&entry.canonicalized_body).unwrap()).unwrap();
+        assert!(body.starts_with(r#"{"apiVersion":"0.0.1","kind":"dsse","#));
+        entry.canonicalized_body = STANDARD.encode(body.replacen('{', r#"{"kind":"dsse","#, 1));
+        assert!(verify_body_binding(&entry, &envelope, &certificate).is_err());
+    }
+}

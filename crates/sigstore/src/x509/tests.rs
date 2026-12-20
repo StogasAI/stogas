@@ -1,5 +1,6 @@
 use super::*;
 use const_oid::db::rfc5912::ID_KP_CODE_SIGNING;
+use x509_cert::der::Tagged as _;
 
 // A synthetic chain: a root, an intermediate whose usage is code signing, and a ten-minute leaf
 // from 2027-01-01T00:00:00Z. Each variant shares its counterpart's key and name, so every
@@ -67,6 +68,37 @@ fn the_root_meets_every_check_of_a_certificate_authority() {
     ] {
         assert!(chain("intermediate", refused, TIME).is_err(), "{refused}");
     }
+}
+
+// Go's x509 refuses a certificate that repeats an extension, and a root holds only while it is
+// valid, from its first second.
+#[test]
+fn a_root_is_valid_at_the_time_and_states_each_extension_once() {
+    let root = Certificate::from_der(&fixture("fulcio-chain/root")).unwrap();
+    let not_before = i64::try_from(
+        root.tbs_certificate()
+            .validity()
+            .not_before
+            .to_unix_duration()
+            .as_secs(),
+    )
+    .unwrap();
+    assert!(check_root(&root, not_before, ID_KP_CODE_SIGNING).is_ok());
+    assert!(check_root(&root, not_before - 1, ID_KP_CODE_SIGNING).is_err());
+    // The root's extensions with the first one again; a root's own signature is never checked.
+    let tag = Tag::ContextSpecific {
+        constructed: true,
+        number: der::TagNumber(3),
+    };
+    let mut outer = Vec::<Any>::from_der(&fixture("fulcio-chain/root")).unwrap();
+    let mut fields = Vec::<Any>::from_der(&outer[0].to_der().unwrap()).unwrap();
+    let field = fields.iter_mut().find(|field| field.tag() == tag).unwrap();
+    let mut extensions = x509_cert::ext::Extensions::from_der(field.value()).unwrap();
+    extensions.push(extensions[0].clone());
+    *field = Any::new(tag, extensions.to_der().unwrap()).unwrap();
+    outer[0] = Any::from_der(&fields.to_der().unwrap()).unwrap();
+    let repeated = Certificate::from_der(&outer.to_der().unwrap()).unwrap();
+    assert!(check_root(&repeated, not_before, ID_KP_CODE_SIGNING).is_err());
 }
 
 #[test]

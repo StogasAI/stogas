@@ -369,7 +369,8 @@ fn parse_certificate(der: Vec<u8>) -> Result<CertificateInfo, String> {
         .to_der()
         .map_err(|error| format!("could not encode Fulcio public key: {error}"))?;
     let key = signing_key(&spki)?;
-    // Fulcio issues leaves that may sign and do nothing else, as sigstore-python requires.
+    // A Fulcio leaf must allow digital signatures and must not sign certificates, as
+    // sigstore-python requires.
     let usage =
         x509::key_usage(&certificate).map_err(|error| format!("Fulcio certificate: {error}"))?;
     if !usage.is_some_and(|usage| usage.digital_signature() && !usage.key_cert_sign())

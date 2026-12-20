@@ -66,6 +66,27 @@ fn follows_the_compiled_root_to_root_16() {
     assert_eq!((update.root_version, update.targets_version), (16, 14));
 }
 
+// Root 15 expired on 2026-11-20, so a client that starts from it must reach root 16, as TUF's
+// conformance suite checks a client whose own root expired.
+#[test]
+fn an_expired_compiled_root_steps_to_root_16() {
+    /// 2026-12-20, when this timestamp was current.
+    const DECEMBER_20_MS: i64 = 1_797_724_800_000;
+    let check = |roots: &[&[u8]]| {
+        verify_current_trust_update(
+            roots,
+            TARGETS,
+            TRUSTED_ROOT,
+            SNAPSHOT,
+            fixture!("timestamp-2026-12-20.json"),
+            DECEMBER_20_MS,
+        )
+    };
+    let update = check(&[fixture!("16.root.json")]).unwrap();
+    assert_eq!((update.root_version, update.targets_version), (16, 14));
+    assert!(check(&[]).is_err());
+}
+
 // Evidence carries exactly the roots after the compiled one, so each set of files has one form.
 #[test]
 fn rejects_missing_reordered_or_earlier_roots() {

@@ -55,6 +55,25 @@ fn each_authority_verifies_its_own_chain() {
     assert!(issuer_key(&[&["intermediate-server", "root"], &["intermediate", "root"]]).is_ok());
 }
 
+// A leaf signed by the root itself gets the root's key back for its SCT, and a certificate
+// authority is no leaf.
+#[test]
+fn the_leaf_is_an_end_entity_under_its_root() {
+    let root = trusted_root(&[&["root"]]);
+    let spki = Certificate::from_der(&certificate("root"))
+        .unwrap()
+        .tbs_certificate()
+        .subject_public_key_info()
+        .to_der()
+        .unwrap();
+    assert_eq!(
+        verify_certificate_chain(&certificate("leaf-under-root"), TIME, &root).unwrap(),
+        spki
+    );
+    let root = trusted_root(&[&["intermediate", "root"]]);
+    assert!(verify_certificate_chain(&certificate("leaf-ca"), TIME, &root).is_err());
+}
+
 #[test]
 fn the_leaf_is_for_code_signing_and_names_one_issuer() {
     let parse = |name: &str| parse_certificate(certificate(name));
@@ -72,8 +91,15 @@ fn the_leaf_is_for_code_signing_and_names_one_issuer() {
     }
     for refused in [
         "leaf-issuer-mismatch",
+        // Its newer issuer extension holds raw text instead of a DER string.
+        "leaf-issuer-raw",
+        "leaf-no-issuer",
         "leaf-key-encipherment",
+        "leaf-cert-sign",
+        "leaf-no-key-usage",
         "leaf-server",
+        "leaf-no-eku",
+        "leaf-any-eku",
     ] {
         assert!(parse(refused).is_err(), "{refused}");
     }
@@ -90,6 +116,10 @@ fn the_certificate_holds_at_every_authenticated_time() {
     assert!(verify_at_times(&leaf, &[TIME, TIME + 3_600], &root).is_err());
     assert!(verify_at_times(&leaf, &[TIME - 3_600, TIME], &root).is_err());
     assert!(verify_at_times(&leaf, &[], &root).is_err());
+    // This intermediate ends at 00:06, while the leaf still holds.
+    let root = trusted_root(&[&["intermediate-short", "root"]]);
+    assert!(verify_at_times(&leaf, &[TIME - 120, TIME], &root).is_ok());
+    assert!(verify_at_times(&leaf, &[TIME - 120, TIME + 120], &root).is_err());
 }
 
 // From sigstore/sigstore-conformance at c1624868f2fc2ad15a67159304d70e8d74703294
@@ -134,6 +164,14 @@ fn a_p384_key_signs_and_logs_with_sha384() {
         };
         let envelope = DsseEnvelope::deserialize(&bundle["dsseEnvelope"]).unwrap();
         verify_dsse_signature(&envelope, &certificate).unwrap();
+        let mut changed = bundle["dsseEnvelope"].clone();
+        let mut payload = STANDARD
+            .decode(changed["payload"].as_str().unwrap())
+            .unwrap();
+        payload[0] ^= 1;
+        changed["payload"] = STANDARD.encode(payload).into();
+        let changed = DsseEnvelope::deserialize(&changed).unwrap();
+        assert!(verify_dsse_signature(&changed, &certificate).is_err());
         if rekor_v2 {
             let signature = STANDARD.decode(&envelope.signatures[0].sig).unwrap();
             let logged = STANDARD
