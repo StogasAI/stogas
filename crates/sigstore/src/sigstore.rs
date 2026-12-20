@@ -1,27 +1,32 @@
 //! Pure-Rust verification of the Sigstore v0.3 profile of CI build attestations.
 
 use crate::{
-    crypto::{Scheme, WEBPKI_ALGORITHMS, verify_spki},
+    crypto::{Scheme, verify_spki},
     sct, tlog,
     trust_root::TrustedRoot,
+    x509,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use const_oid::{
     ObjectIdentifier,
-    db::rfc5912::{ANY_EXTENDED_KEY_USAGE, ID_KP_CODE_SIGNING},
+    db::rfc5912::{ID_EC_PUBLIC_KEY, ID_KP_CODE_SIGNING, SECP_256_R_1, SECP_384_R_1},
 };
-use rustls_pki_types::{CertificateDer, UnixTime};
 use serde::Deserialize;
 use sha2::Digest as _;
-use std::{collections::BTreeMap, time::Duration};
-use webpki::{EndEntityCert, KeyUsage, anchor_from_trusted_cert};
+use spki::SubjectPublicKeyInfoRef;
+use std::collections::BTreeMap;
 use x509_cert::{
     Certificate,
-    der::{Any, Decode as _, Encode as _, Tag},
-    ext::pkix::{ExtendedKeyUsage, SubjectAltName, name::GeneralName},
+    der::{Decode as _, Encode as _},
+    ext::pkix::{SubjectAltName, name::GeneralName},
 };
 
-const FULCIO_ISSUER_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.4.1.57264.1.1");
+/// Fulcio's first OIDC issuer extension holds raw text; it is deprecated but still issued.
+const FULCIO_ISSUER_V1_OID: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.3.6.1.4.1.57264.1.1");
+/// Its replacement holds a DER `UTF8String`.
+const FULCIO_ISSUER_V2_OID: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.3.6.1.4.1.57264.1.8");
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -124,10 +129,18 @@ pub struct CheckpointEnvelope {
     pub envelope: String,
 }
 
+/// The ephemeral keys that Sigstore clients sign with, each with the digest it signs.
+#[derive(Clone, Copy, Debug)]
+enum SigningKey {
+    P256,
+    P384,
+}
+
 #[derive(Debug)]
 struct CertificateInfo {
     der: Vec<u8>,
     spki: Vec<u8>,
+    key: SigningKey,
     identity: String,
     issuer: String,
     extensions: Vec<(ObjectIdentifier, Vec<u8>)>,
@@ -226,7 +239,7 @@ pub fn verify(
     let signature = STANDARD
         .decode(&bundle.dsse_envelope.signatures[0].sig)
         .map_err(|error| format!("invalid DSSE signature encoding: {error}"))?;
-    let timestamp_time = crate::tsa::verify_all(
+    let timestamps = crate::tsa::verify_all(
         &bundle
             .verification_material
             .timestamp_verification_data
@@ -234,28 +247,26 @@ pub fn verify(
         &signature,
         root,
     )?;
-    // Rekor's and the timestamp authority's signatures authenticate these times, so they are
-    // never compared with the local clock: a slow clock must not reject fresh entries.
-    let validation_time = match (timestamp_time, rekor_v2) {
-        (Some(time), _) => time,
-        (None, false) => entry
-            .integrated_time
-            .as_deref()
-            .and_then(|time| time.parse::<i64>().ok())
-            .ok_or_else(|| "invalid Rekor integrated time".to_owned())?,
-        (None, true) => return Err("Rekor v2 entries require an RFC 3161 timestamp".into()),
+    // Rekor's and the timestamp authorities' signatures authenticate these times, so they are
+    // never compared with the local clock: a slow clock must not reject fresh entries. Rekor
+    // v1's signed entry timestamp, which `tlog::verify` checks below, authenticates its time.
+    let mut times = timestamps;
+    if !rekor_v2 {
+        times.push(
+            entry
+                .integrated_time
+                .as_deref()
+                .and_then(|time| time.parse::<i64>().ok())
+                .ok_or_else(|| "invalid Rekor integrated time".to_owned())?,
+        );
+    }
+    let Some(&validation_time) = times.iter().min() else {
+        return Err("Rekor v2 entries require an RFC 3161 timestamp".into());
     };
-    if validation_time <= 0 {
-        return Err("authenticated Sigstore time is absent".into());
-    }
-    if validation_time < certificate.not_before || validation_time > certificate.not_after {
-        return Err("Fulcio certificate was not valid at the authenticated signing time".into());
-    }
-
-    let issuer_spki = verify_certificate_chain(&certificate.der, validation_time, root)?;
+    let issuer_spki = verify_at_times(&certificate, &times, root)?;
     sct::verify(&certificate.der, &issuer_spki, validation_time, root)?;
     let (time, rekor_v2) = if rekor_v2 {
-        let body = dsse_v2_body(&bundle.dsse_envelope, &signature, &certificate.der)?;
+        let body = dsse_v2_body(&bundle.dsse_envelope, &signature, &certificate)?;
         let position = tlog::verify_v2(entry, &body, validation_time, root)?;
         (validation_time, Some(position))
     } else {
@@ -269,7 +280,7 @@ pub fn verify(
         )?;
         (time, None)
     };
-    verify_dsse_signature(&bundle.dsse_envelope, &certificate.spki)?;
+    verify_dsse_signature(&bundle.dsse_envelope, &certificate)?;
     Ok(Verified {
         time,
         rekor_v2,
@@ -277,23 +288,57 @@ pub fn verify(
     })
 }
 
-/// The canonical Rekor v2 body for this envelope: a hashedrekord of the SHA-256 of its
-/// pre-authentication encoding, signed by the Fulcio certificate's P-256 key.
+/// Checks the certificate and its chain at every authenticated time, as sigstore-go does, so
+/// that no timestamp dates the signature outside them, and returns the key of its issuer.
+fn verify_at_times(
+    certificate: &CertificateInfo,
+    times: &[i64],
+    root: &TrustedRoot,
+) -> Result<Vec<u8>, String> {
+    let mut issuer_spki = Err("authenticated Sigstore time is absent".to_owned());
+    for &time in times {
+        if time <= 0 {
+            return Err("authenticated Sigstore time is absent".into());
+        }
+        if time < certificate.not_before || time > certificate.not_after {
+            return Err(
+                "Fulcio certificate was not valid at the authenticated signing time".into(),
+            );
+        }
+        issuer_spki = Ok(verify_certificate_chain(&certificate.der, time, root)?);
+    }
+    issuer_spki
+}
+
+/// The canonical Rekor v2 body for this envelope: a hashedrekord of the digest of its
+/// pre-authentication encoding that the Fulcio key's curve selects.
 fn dsse_v2_body(
     envelope: &DsseEnvelope,
     signature: &[u8],
-    certificate_der: &[u8],
+    certificate: &CertificateInfo,
 ) -> Result<Vec<u8>, String> {
     let payload = STANDARD
         .decode(&envelope.payload)
         .map_err(|error| format!("invalid DSSE payload encoding: {error}"))?;
-    let digest = sha2::Sha256::digest(pae(&envelope.payload_type, &payload));
+    let pae = pae(&envelope.payload_type, &payload);
+    let (algorithm, digest, key_details) = match certificate.key {
+        SigningKey::P256 => (
+            "SHA2_256",
+            sha2::Sha256::digest(pae).to_vec(),
+            "PKIX_ECDSA_P256_SHA_256",
+        ),
+        SigningKey::P384 => (
+            "SHA2_384",
+            sha2::Sha384::digest(pae).to_vec(),
+            "PKIX_ECDSA_P384_SHA_384",
+        ),
+    };
     crate::hashedrekord::v2_body(
-        "SHA2_256",
+        algorithm,
         &digest,
         signature,
-        "PKIX_ECDSA_P256_SHA_256",
-        &serde_json::json!({"x509Certificate": {"rawBytes": STANDARD.encode(certificate_der)}}),
+        key_details,
+        &serde_json::json!({"x509Certificate": {"rawBytes": STANDARD.encode(&certificate.der)}}),
     )
 }
 
@@ -323,6 +368,16 @@ fn parse_certificate(der: Vec<u8>) -> Result<CertificateInfo, String> {
         .subject_public_key_info()
         .to_der()
         .map_err(|error| format!("could not encode Fulcio public key: {error}"))?;
+    let key = signing_key(&spki)?;
+    // Fulcio issues leaves that may sign and do nothing else, as sigstore-python requires.
+    let usage =
+        x509::key_usage(&certificate).map_err(|error| format!("Fulcio certificate: {error}"))?;
+    if !usage.is_some_and(|usage| usage.digital_signature() && !usage.key_cert_sign())
+        || !x509::states_usage(&certificate, ID_KP_CODE_SIGNING)
+            .map_err(|error| format!("Fulcio certificate: {error}"))?
+    {
+        return Err("Fulcio certificate is not for code signing".into());
+    }
 
     let (critical, names): (bool, SubjectAltName) = certificate
         .tbs_certificate()
@@ -356,10 +411,32 @@ fn parse_certificate(der: Vec<u8>) -> Result<CertificateInfo, String> {
     }) {
         return Err("Fulcio certificate repeats an extension".into());
     }
-    let issuers = extensions
-        .iter()
-        .filter(|(oid, _)| *oid == FULCIO_ISSUER_OID)
-        .map(|(_, bytes)| {
+    let issuer = oidc_issuer(&extensions)?;
+
+    Ok(CertificateInfo {
+        der,
+        spki,
+        key,
+        identity: identities.into_iter().next().unwrap_or_default(),
+        issuer,
+        extensions,
+        not_before,
+        not_after,
+    })
+}
+
+/// The OIDC issuer that Fulcio names in either of its issuer extensions, which must agree
+/// when it names both, as Fulcio does today.
+fn oidc_issuer(extensions: &[(ObjectIdentifier, Vec<u8>)]) -> Result<String, String> {
+    // Every extension occurs once at most, so each issuer extension is absent or single.
+    let value = |oid| {
+        extensions
+            .iter()
+            .find(|(id, _)| *id == oid)
+            .map(|(_, bytes)| bytes)
+    };
+    let v1 = value(FULCIO_ISSUER_V1_OID)
+        .map(|bytes| {
             der::asn1::Utf8StringRef::from_der(bytes)
                 .map(|issuer| issuer.to_string())
                 .or_else(|_| {
@@ -369,99 +446,68 @@ fn parse_certificate(der: Vec<u8>) -> Result<CertificateInfo, String> {
                 })
                 .map_err(|error| format!("malformed Fulcio issuer extension: {error}"))
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    if issuers.len() != 1 {
-        return Err("Fulcio certificate requires one OIDC issuer extension".into());
+        .transpose()?;
+    let v2 = value(FULCIO_ISSUER_V2_OID)
+        .map(|bytes| {
+            der::asn1::Utf8StringRef::from_der(bytes)
+                .map(|issuer| issuer.to_string())
+                .map_err(|error| format!("malformed Fulcio issuer extension: {error}"))
+        })
+        .transpose()?;
+    match (v1, v2) {
+        (Some(v1), Some(v2)) if v1 != v2 => Err("Fulcio OIDC issuer extensions disagree".into()),
+        (Some(issuer), _) | (None, Some(issuer)) => Ok(issuer),
+        (None, None) => Err("Fulcio certificate requires an OIDC issuer extension".into()),
     }
-
-    Ok(CertificateInfo {
-        der,
-        spki,
-        identity: identities.into_iter().next().unwrap_or_default(),
-        issuer: issuers.into_iter().next().unwrap_or_default(),
-        extensions,
-        not_before,
-        not_after,
-    })
 }
 
+/// The curve of a Fulcio leaf's key. Sigstore clients sign with an ephemeral P-256 or P-384
+/// key, and with SHA-256 or SHA-384 to match.
+fn signing_key(spki: &[u8]) -> Result<SigningKey, String> {
+    let spki = SubjectPublicKeyInfoRef::try_from(spki)
+        .map_err(|error| format!("invalid Fulcio public key: {error}"))?;
+    let curve = spki
+        .algorithm
+        .parameters
+        .and_then(|parameters| parameters.decode_as::<ObjectIdentifier>().ok());
+    match (spki.algorithm.oid, curve) {
+        (ID_EC_PUBLIC_KEY, Some(SECP_256_R_1)) => Ok(SigningKey::P256),
+        (ID_EC_PUBLIC_KEY, Some(SECP_384_R_1)) => Ok(SigningKey::P384),
+        _ => Err("Fulcio certificate key is neither P-256 nor P-384".into()),
+    }
+}
+
+/// Verifies the certificate's chain at `validation_time` and returns the key of its issuer.
+///
+/// Each Fulcio authority's chain is tried on its own, as sigstore-go does, so a path cannot
+/// join one authority's intermediate to another's root while both are valid.
 fn verify_certificate_chain(
     certificate_der: &[u8],
     validation_time: i64,
     root: &TrustedRoot,
 ) -> Result<Vec<u8>, String> {
-    // The trusted root lists each chain from its leaf-most certificate to its root, so only the
-    // root anchors trust and an intermediate meets every check of a certificate authority, its
-    // validity and extended key usage included, as in sigstore-go. A root whose extended key
-    // usage leaves out code signing cannot issue Fulcio certificates either, as Go's chain
-    // check also requires.
-    let mut anchors = Vec::new();
-    let mut intermediates = Vec::new();
+    let mut failure = String::new();
     for authority in root.fulcio_authorities_at(validation_time)? {
-        let (anchor, rest) = authority
-            .certificates
-            .split_last()
-            .ok_or("Fulcio authority contains no certificates")?;
-        if !allows_code_signing(anchor)? {
-            continue;
-        }
-        anchors.push(
-            anchor_from_trusted_cert(&CertificateDer::from(anchor.as_slice()))
-                .map(|anchor| anchor.to_owned())
-                .map_err(|error| format!("invalid Fulcio anchor: {error}"))?,
-        );
-        intermediates.extend(
-            rest.iter()
-                .map(|certificate| CertificateDer::from(certificate.as_slice())),
-        );
-    }
-    let certificate_der = CertificateDer::from(certificate_der);
-    let certificate = EndEntityCert::try_from(&certificate_der)
-        .map_err(|error| format!("invalid Fulcio end-entity certificate: {error}"))?;
-    let seconds =
-        u64::try_from(validation_time).map_err(|_| "negative Fulcio validation time".to_owned())?;
-    let path = certificate
-        .verify_for_usage(
-            WEBPKI_ALGORITHMS,
-            &anchors,
-            &intermediates,
-            UnixTime::since_unix_epoch(Duration::from_secs(seconds)),
-            KeyUsage::required(ID_KP_CODE_SIGNING.as_bytes()),
-            None,
-            None,
-        )
-        .map_err(|error| format!("Fulcio certificate-chain validation failed: {error}"))?;
-    path.intermediate_certificates().next().map_or_else(
-        || {
-            Any::new(
-                Tag::Sequence,
-                path.anchor().subject_public_key_info.as_ref(),
+        let verified = x509::Listed::new(&authority.certificates, false).and_then(|listed| {
+            x509::verify(
+                certificate_der,
+                &listed,
+                validation_time,
+                ID_KP_CODE_SIGNING,
             )
-            .and_then(|spki| spki.to_der())
-            .map_err(|error| format!("could not encode verified Fulcio issuer key: {error}"))
-        },
-        |issuer| Ok(issuer.subject_public_key_info().as_ref().to_vec()),
-    )
+        });
+        match verified {
+            Ok(issuer_spki) => return Ok(issuer_spki),
+            Err(error) => failure = error,
+        }
+    }
+    Err(format!("Fulcio {failure}"))
 }
 
-/// Whether a certificate authority may sign code: it names no extended key usage, or names code
-/// signing or any usage.
-fn allows_code_signing(der: &[u8]) -> Result<bool, String> {
-    let certificate = Certificate::from_der(der)
-        .map_err(|error| format!("invalid Fulcio certificate authority: {error}"))?;
-    let usage: Option<(bool, ExtendedKeyUsage)> = certificate
-        .tbs_certificate()
-        .get_extension()
-        .map_err(|error| format!("could not parse Fulcio certificate authority EKU: {error}"))?;
-    Ok(usage.is_none_or(|(_, usage)| {
-        usage
-            .0
-            .iter()
-            .any(|oid| *oid == ID_KP_CODE_SIGNING || *oid == ANY_EXTENDED_KEY_USAGE)
-    }))
-}
-
-fn verify_dsse_signature(envelope: &DsseEnvelope, spki: &[u8]) -> Result<(), String> {
+fn verify_dsse_signature(
+    envelope: &DsseEnvelope,
+    certificate: &CertificateInfo,
+) -> Result<(), String> {
     let payload = STANDARD
         .decode(&envelope.payload)
         .map_err(|error| format!("invalid DSSE payload encoding: {error}"))?;
@@ -469,7 +515,11 @@ fn verify_dsse_signature(envelope: &DsseEnvelope, spki: &[u8]) -> Result<(), Str
         .decode(&envelope.signatures[0].sig)
         .map_err(|error| format!("invalid DSSE signature encoding: {error}"))?;
     let pae = pae(&envelope.payload_type, &payload);
-    verify_spki(spki, Scheme::EcdsaP256Sha256, &pae, &signature)
+    let scheme = match certificate.key {
+        SigningKey::P256 => Scheme::EcdsaP256Sha256,
+        SigningKey::P384 => Scheme::EcdsaP384Sha384,
+    };
+    verify_spki(&certificate.spki, scheme, &pae, &signature)
         .map_err(|error| format!("DSSE signature verification failed: {error}"))
 }
 

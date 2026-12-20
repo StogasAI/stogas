@@ -11,6 +11,7 @@ mod tlog;
 mod trust_root;
 mod tsa;
 mod tuf;
+mod x509;
 
 pub use trust_root::TrustedRoot;
 pub use tuf::{TrustUpdate, verify_current_trust_update, verify_trust_update};

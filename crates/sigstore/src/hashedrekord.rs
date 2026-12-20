@@ -73,7 +73,8 @@ pub fn verify(
     }
     let signature = verify_submission(&bundle, artifact, submitter)?;
     // Rekor v2 signs no entry time, so the timestamp authority's dates the entry.
-    let time = tsa::verify_all(timestamps, &signature, root)?
+    let time = *tsa::verify_all(timestamps, &signature, root)?
+        .first()
         .ok_or_else(|| "Rekor v2 entries require an RFC 3161 timestamp".to_owned())?;
     let body = v2_body(
         "SHA2_256",

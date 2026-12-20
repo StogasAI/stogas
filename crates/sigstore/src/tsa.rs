@@ -1,9 +1,10 @@
 //! Networkless RFC 3161/CMS timestamp verification.
 
 use crate::{
-    crypto::{Scheme, WEBPKI_ALGORITHMS, verify_spki},
+    crypto::{ED25519_OID, Scheme, verify_spki},
     sigstore::SignedTimestamp,
     trust_root::{Authority, TrustedRoot},
+    x509,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cms::{
@@ -16,13 +17,15 @@ use der::{
     Decode as _, Encode as _, Sequence,
     asn1::{BitString, GeneralizedTime, Int, OctetString},
 };
-use rustls_pki_types::{CertificateDer, UnixTime};
 use sha2::{Digest as _, Sha256, Sha384, Sha512};
-use std::time::Duration;
-use webpki::{EndEntityCert, KeyUsage, anchor_from_trusted_cert};
+use std::collections::HashSet;
 use x509_cert::{
     Certificate,
-    ext::{Extensions, pkix::name::GeneralName},
+    ext::{
+        Extensions,
+        pkix::name::{GeneralName, GeneralNames},
+    },
+    serial_number::SerialNumber,
 };
 
 const OID_TST_INFO: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.1.4");
@@ -30,6 +33,12 @@ const OID_SIGNED_DATA: ObjectIdentifier = db::rfc5911::ID_SIGNED_DATA;
 const OID_MESSAGE_DIGEST: ObjectIdentifier = db::rfc6268::ID_MESSAGE_DIGEST;
 const OID_CONTENT_TYPE: ObjectIdentifier = db::rfc5911::ID_CONTENT_TYPE;
 const OID_TIME_STAMPING: ObjectIdentifier = db::rfc5280::ID_KP_TIME_STAMPING;
+/// RFC 2634's ESS signing certificate, which identifies the signer by its SHA-1 digest.
+const OID_SIGNING_CERTIFICATE: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.2.12");
+/// RFC 5035's version, which names its digest algorithm.
+const OID_SIGNING_CERTIFICATE_V2: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.2.47");
 const MAX_TIMESTAMPS: usize = 4;
 const MAX_CMS_CERTIFICATES: usize = 16;
 
@@ -89,27 +98,71 @@ struct TimeStampResponse {
     time_stamp_token: Option<der::Any>,
 }
 
+/// RFC 5035's identifier of the signing certificate. Its digest algorithm defaults to SHA-256.
+#[derive(Clone, Debug, Eq, PartialEq, Sequence)]
+struct EssCertIdV2 {
+    #[asn1(optional = "true")]
+    hash_algorithm: Option<AlgorithmIdentifier>,
+    cert_hash: OctetString,
+    #[asn1(optional = "true")]
+    issuer_serial: Option<IssuerSerial>,
+}
+
+/// RFC 2634's identifier, whose digest is SHA-1.
+#[derive(Clone, Debug, Eq, PartialEq, Sequence)]
+struct EssCertId {
+    cert_hash: OctetString,
+    #[asn1(optional = "true")]
+    issuer_serial: Option<IssuerSerial>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Sequence)]
+struct IssuerSerial {
+    issuer: GeneralNames,
+    serial_number: SerialNumber,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Sequence)]
+struct SigningCertificateV2 {
+    certs: Vec<EssCertIdV2>,
+    #[asn1(optional = "true")]
+    policies: Option<der::Any>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Sequence)]
+struct SigningCertificate {
+    certs: Vec<EssCertId>,
+    #[asn1(optional = "true")]
+    policies: Option<der::Any>,
+}
+
 const fn default_false() -> bool {
     false
 }
 
+/// Verifies every timestamp and returns their times in Unix seconds, earliest first.
 pub fn verify_all(
     timestamps: &[SignedTimestamp],
     signature: &[u8],
     root: &TrustedRoot,
-) -> Result<Option<i64>, String> {
+) -> Result<Vec<i64>, String> {
     if timestamps.len() > MAX_TIMESTAMPS {
         return Err("too many RFC 3161 timestamps".into());
     }
-    let mut earliest = None;
+    let mut tokens = HashSet::new();
+    let mut times = Vec::with_capacity(timestamps.len());
     for timestamp in timestamps {
         let bytes = STANDARD
             .decode(&timestamp.signed_timestamp)
             .map_err(|error| format!("invalid RFC 3161 timestamp encoding: {error}"))?;
-        let verified = verify_timestamp(&bytes, signature, root)?;
-        earliest = Some(earliest.map_or(verified, |current: i64| current.min(verified)));
+        if tokens.contains(&bytes) {
+            return Err("a bundle repeats an RFC 3161 timestamp".into());
+        }
+        times.push(verify_timestamp(&bytes, signature, root)?);
+        tokens.insert(bytes);
     }
-    Ok(earliest)
+    times.sort_unstable();
+    Ok(times)
 }
 
 /// The earliest time that `timestamps` state, in Unix seconds, before any of them is checked:
@@ -147,10 +200,48 @@ fn verify_timestamp(token: &[u8], signature: &[u8], root: &TrustedRoot) -> Resul
     if authorities.is_empty() {
         return Err("no TSA authority was valid at the RFC 3161 time".into());
     }
-    let signer = verify_cms(&signed_data, &content, &authorities)?;
+    let embedded = extract_certificates(&signed_data)?;
+    // Each authority on its own, as sigstore-go checks them: a token cannot borrow another
+    // authority's root or intermediates while both are valid.
+    let mut failure = String::new();
+    for authority in authorities {
+        match verify_under(authority, &signed_data, &content, &embedded, time) {
+            Ok(()) => return Ok(time),
+            Err(error) => failure = error,
+        }
+    }
+    Err(failure)
+}
+
+/// Verifies a token under one authority. An authority that lists its signing certificate
+/// accepts only that certificate, as sigstore-go does; otherwise the token must embed it.
+fn verify_under(
+    authority: &Authority,
+    signed_data: &SignedData,
+    content: &[u8],
+    embedded: &[Certificate],
+    time: i64,
+) -> Result<(), String> {
+    let listed =
+        x509::Listed::new(&authority.certificates, true).map_err(|error| format!("TSA {error}"))?;
+    let mut candidates = embedded.to_vec();
+    if let Some(leaf) = listed.leaf {
+        candidates.push(
+            Certificate::from_der(leaf)
+                .map_err(|error| format!("invalid TSA certificate: {error}"))?,
+        );
+    }
+    let signer = verify_cms(signed_data, content, &candidates)?;
+    let signer_der = signer
+        .to_der()
+        .map_err(|error| format!("could not encode TSA signer certificate: {error}"))?;
+    if listed.leaf.is_some_and(|leaf| leaf != signer_der) {
+        return Err("RFC 3161 signer is not the certificate that the TSA authority lists".into());
+    }
     verify_tsa_profile(&signer)?;
-    verify_tsa_chain(&signer, &signed_data, &authorities, time)?;
-    Ok(time)
+    x509::verify(&signer_der, &listed, time, OID_TIME_STAMPING)
+        .map_err(|error| format!("TSA {error}"))?;
+    Ok(())
 }
 
 fn parse_timestamp(token: &[u8]) -> Result<(TstInfo, SignedData, Vec<u8>), String> {
@@ -206,7 +297,7 @@ fn verify_message_imprint(imprint: &MessageImprint, signature: &[u8]) -> Result<
 fn verify_cms(
     signed_data: &SignedData,
     content: &[u8],
-    authorities: &[&Authority],
+    certificates: &[Certificate],
 ) -> Result<Certificate, String> {
     let signers = &signed_data.signer_infos.0;
     if signers.len() != 1 {
@@ -215,15 +306,14 @@ fn verify_cms(
     let signer = signers
         .get(0)
         .ok_or_else(|| "RFC 3161 CMS signer is absent".to_owned())?;
-    let mut certificates = extract_certificates(signed_data)?;
-    for authority in authorities {
-        for certificate in &authority.certificates {
-            if let Ok(certificate) = Certificate::from_der(certificate) {
-                certificates.push(certificate);
-            }
-        }
+    if !signed_data
+        .digest_algorithms
+        .iter()
+        .any(|algorithm| algorithm.oid == signer.digest_alg.oid)
+    {
+        return Err("RFC 3161 SignedData does not list its signer's digest algorithm".into());
     }
-    let certificate = find_signer(&signer.sid, &certificates)?;
+    let certificate = find_signer(&signer.sid, certificates)?;
     let attributes = signer
         .signed_attrs
         .as_ref()
@@ -234,6 +324,8 @@ fn verify_cms(
         &hash(signer.digest_alg.oid, content)?,
     )?;
     verify_single_attribute_oid(attributes, OID_CONTENT_TYPE, OID_TST_INFO)?;
+    verify_signing_certificate(attributes, &certificate)?;
+
     let attributes = reencode_attributes(attributes)?;
     let scheme = scheme_for_signer(
         &certificate,
@@ -355,6 +447,64 @@ fn verify_single_attribute_oid(
     Ok(())
 }
 
+/// RFC 3161 requires the ESS signing certificate attribute, which binds the signature to one
+/// certificate so that another certificate for the same key cannot stand in for it. Each
+/// version present must name the signer first, by digest and, when it says, by issuer and
+/// serial number.
+fn verify_signing_certificate(
+    attributes: &x509_cert::attr::Attributes,
+    signer: &Certificate,
+) -> Result<(), String> {
+    let der = signer
+        .to_der()
+        .map_err(|error| format!("could not encode TSA signer certificate: {error}"))?;
+    let mut present = false;
+    for attribute in attributes.iter() {
+        let invalid = || "RFC 3161 signing-certificate attribute is malformed".to_owned();
+        let [value] = attribute.values.as_slice() else {
+            if [OID_SIGNING_CERTIFICATE, OID_SIGNING_CERTIFICATE_V2].contains(&attribute.oid) {
+                return Err(invalid());
+            }
+            continue;
+        };
+        let (digest, issuer_serial) = if attribute.oid == OID_SIGNING_CERTIFICATE_V2 {
+            let value: SigningCertificateV2 = value.decode_as().map_err(|_| invalid())?;
+            let first = value.certs.into_iter().next().ok_or_else(invalid)?;
+            let algorithm = first
+                .hash_algorithm
+                .map_or(db::rfc5912::ID_SHA_256, |algorithm| algorithm.algorithm);
+            (
+                hash(algorithm, &der)? == first.cert_hash.as_bytes(),
+                first.issuer_serial,
+            )
+        } else if attribute.oid == OID_SIGNING_CERTIFICATE {
+            let value: SigningCertificate = value.decode_as().map_err(|_| invalid())?;
+            let first = value.certs.into_iter().next().ok_or_else(invalid)?;
+            (
+                <sha1::Sha1 as sha1::Digest>::digest(&der)[..] == *first.cert_hash.as_bytes(),
+                first.issuer_serial,
+            )
+        } else {
+            continue;
+        };
+        let named = issuer_serial.is_none_or(|issuer_serial| {
+            issuer_serial.serial_number == *signer.tbs_certificate().serial_number()
+                && issuer_serial.issuer.iter().any(|name| {
+                    matches!(name, GeneralName::DirectoryName(name)
+                        if name == signer.tbs_certificate().issuer())
+                })
+        });
+        if !digest || !named {
+            return Err("RFC 3161 signing-certificate attribute names another certificate".into());
+        }
+        present = true;
+    }
+    if !present {
+        return Err("RFC 3161 CMS signer has no signing-certificate attribute".into());
+    }
+    Ok(())
+}
+
 fn reencode_attributes(attributes: &x509_cert::attr::Attributes) -> Result<Vec<u8>, String> {
     let values = attributes.iter().cloned().collect::<Vec<_>>();
     der::asn1::SetOfVec::try_from(values)
@@ -400,9 +550,36 @@ fn scheme_for_signer(
             _ => Err("unsupported TSA EC signature algorithm".into()),
         };
     }
+    if spki.algorithm.oid == db::rfc5912::RSA_ENCRYPTION {
+        // CMS names RSA signatures either by the key's algorithm or with their digest.
+        return match (digest, signature) {
+            (
+                db::rfc5912::ID_SHA_256,
+                db::rfc5912::RSA_ENCRYPTION | db::rfc5912::SHA_256_WITH_RSA_ENCRYPTION,
+            ) => Ok(Scheme::RsaPkcs1Sha256),
+            (
+                db::rfc5912::ID_SHA_384,
+                db::rfc5912::RSA_ENCRYPTION | db::rfc5912::SHA_384_WITH_RSA_ENCRYPTION,
+            ) => Ok(Scheme::RsaPkcs1Sha384),
+            (
+                db::rfc5912::ID_SHA_512,
+                db::rfc5912::RSA_ENCRYPTION | db::rfc5912::SHA_512_WITH_RSA_ENCRYPTION,
+            ) => Ok(Scheme::RsaPkcs1Sha512),
+            _ => Err("unsupported TSA RSA signature algorithm".into()),
+        };
+    }
+    // RFC 8419: Ed25519 signs the signed attributes whole, which CMS digests with SHA-512.
+    if spki.algorithm.oid == ED25519_OID
+        && digest == db::rfc5912::ID_SHA_512
+        && signature == ED25519_OID
+    {
+        return Ok(Scheme::Ed25519);
+    }
     Err("unsupported TSA signer key".into())
 }
 
+/// RFC 3161 section 2.3: the signer's only extended key usage is time stamping, marked
+/// critical. A key usage, which RFC 3161 leaves optional, must allow signing.
 fn verify_tsa_profile(certificate: &Certificate) -> Result<(), String> {
     use x509_cert::ext::pkix::ExtendedKeyUsage;
     let (critical, usage): (bool, ExtendedKeyUsage) = certificate
@@ -413,60 +590,13 @@ fn verify_tsa_profile(certificate: &Certificate) -> Result<(), String> {
     if !critical || usage.0.as_slice() != [OID_TIME_STAMPING] {
         return Err("TSA certificate must have one critical timeStamping EKU".into());
     }
-    Ok(())
-}
-
-fn verify_tsa_chain(
-    signer: &Certificate,
-    signed_data: &SignedData,
-    authorities: &[&Authority],
-    time: i64,
-) -> Result<(), String> {
-    let signer_der = CertificateDer::from(
-        signer
-            .to_der()
-            .map_err(|error| format!("could not encode TSA signer certificate: {error}"))?,
-    );
-    let end_entity = EndEntityCert::try_from(&signer_der)
-        .map_err(|error| format!("invalid TSA signer certificate: {error}"))?;
-    let mut anchors = Vec::new();
-    let mut intermediates = extract_certificates(signed_data)?
-        .into_iter()
-        .filter(|certificate| certificate != signer)
-        .map(|certificate| certificate.to_der())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("could not encode TSA certificate: {error}"))?
-        .into_iter()
-        .map(CertificateDer::from)
-        .collect::<Vec<_>>();
-    for authority in authorities {
-        let (root, rest) = authority
-            .certificates
-            .split_last()
-            .ok_or_else(|| "TSA authority contains no certificates".to_owned())?;
-        let root = CertificateDer::from(root.as_slice());
-        anchors.push(
-            anchor_from_trusted_cert(&root)
-                .map(|anchor| anchor.to_owned())
-                .map_err(|error| format!("invalid TSA root: {error}"))?,
-        );
-        intermediates.extend(
-            rest.iter()
-                .map(|certificate| CertificateDer::from(certificate.clone())),
-        );
+    let usage =
+        x509::key_usage(certificate).map_err(|error| format!("TSA certificate: {error}"))?;
+    if usage.is_some_and(|usage| {
+        !(usage.digital_signature() || usage.non_repudiation()) || usage.key_cert_sign()
+    }) {
+        return Err("TSA certificate key usage does not allow signing timestamps".into());
     }
-    let seconds = u64::try_from(time).map_err(|_| "negative TSA verification time".to_owned())?;
-    end_entity
-        .verify_for_usage(
-            WEBPKI_ALGORITHMS,
-            &anchors,
-            &intermediates,
-            UnixTime::since_unix_epoch(Duration::from_secs(seconds)),
-            KeyUsage::required(OID_TIME_STAMPING.as_bytes()),
-            None,
-            None,
-        )
-        .map_err(|error| format!("TSA certificate-chain validation failed: {error}"))?;
     Ok(())
 }
 
@@ -510,7 +640,7 @@ mod tests {
         let (signature, timestamp, root) = fixture();
         assert_eq!(
             verify_all(&[timestamp], &signature, &root).unwrap(),
-            Some(1_772_445_135)
+            [1_772_445_135]
         );
     }
 
@@ -562,7 +692,7 @@ mod tests {
         };
         assert_eq!(
             verify_all(std::slice::from_ref(&timestamp), &signature, &root).unwrap(),
-            Some(1_795_464_419)
+            [1_795_464_419]
         );
         assert!(verify_all(&[timestamp], &[0; 64], &root).is_err());
     }
@@ -596,6 +726,9 @@ mod tests {
                 "rekor2-timestamp-untrusted-tsa-without-embedded-cert_fail",
                 false,
             ),
+            // From c1624868f2fc2ad15a67159304d70e8d74703294. Its other authority lists no
+            // certificates, which no trusted root that this verifier reads may hold.
+            ("rekor2-timestamp-wrong-tsa-validity-borrow_fail", false),
         ];
         let directory = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -606,7 +739,7 @@ mod tests {
                 |file: &str| std::fs::read_to_string(format!("{directory}/{case}/{file}")).unwrap();
             let bundle: serde_json::Value =
                 serde_json::from_str(&read("bundle.sigstore.json")).unwrap();
-            let root = TrustedRoot::from_json(&read("trusted_root.json")).unwrap();
+            let root = TrustedRoot::from_json(&read("trusted_root.json"));
             let signature = STANDARD
                 .decode(bundle["messageSignature"]["signature"].as_str().unwrap())
                 .unwrap();
@@ -615,8 +748,116 @@ mod tests {
                     .clone(),
             )
             .unwrap();
-            let verified = verify_all(&timestamps, &signature, &root);
+            let verified = root
+                .map_err(|error| error.to_string())
+                .and_then(|root| verify_all(&timestamps, &signature, &root));
             assert_eq!(verified.is_ok(), valid, "{case}: {verified:?}");
         }
+    }
+
+    // Synthetic authorities: a root that signs two timestamping leaves, as Sigstore's does, and
+    // another root whose intermediate signs a third. Each token dates `signature.bin`.
+    fn synthetic(name: &str) -> Vec<u8> {
+        std::fs::read(format!(
+            "{}/../../tests/fixtures/tsa-chain/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    fn authorities(chains: &[&[&str]]) -> TrustedRoot {
+        let authorities: Vec<_> = chains
+            .iter()
+            .map(|chain| {
+                let certificates: Vec<_> = chain
+                    .iter()
+                    .map(|name| {
+                        serde_json::json!({"rawBytes": STANDARD.encode(synthetic(&format!("{name}.der")))})
+                    })
+                    .collect();
+                serde_json::json!({
+                    "subject": {}, "validFor": {"start": "2026-12-01T00:00:00Z"},
+                    "certChain": {"certificates": certificates}
+                })
+            })
+            .collect();
+        TrustedRoot::from_json(
+            &serde_json::json!({
+                "mediaType": "application/vnd.dev.sigstore.trustedroot.v0.2+json",
+                "timestampAuthorities": authorities
+            })
+            .to_string(),
+        )
+        .unwrap()
+    }
+
+    fn verify_tokens(tokens: &[&str], chains: &[&[&str]]) -> Result<Vec<i64>, String> {
+        let timestamps: Vec<_> = tokens
+            .iter()
+            .map(|token| SignedTimestamp {
+                signed_timestamp: STANDARD.encode(synthetic(&format!("{token}.der"))),
+            })
+            .collect();
+        verify_all(
+            &timestamps,
+            &synthetic("signature.bin"),
+            &authorities(chains),
+        )
+    }
+
+    // RFC 2634's attribute names the signer by SHA-1, RFC 5035's by a digest it names. A token
+    // without the attribute is refused, since another certificate for the key could sign it.
+    #[test]
+    fn a_token_names_its_signing_certificate() {
+        let pinned: &[&[&str]] = &[&["leaf", "root"]];
+        assert!(verify_tokens(&["token"], pinned).is_ok());
+        assert!(verify_tokens(&["token-sha1"], pinned).is_ok());
+        assert!(verify_tokens(&["token-without-signing-certificate"], pinned).is_err());
+    }
+
+    // As in sigstore-go, an authority that lists its signing certificate accepts no other,
+    // and supplies it when the token leaves it out. Without one listed, the token must embed it.
+    #[test]
+    fn an_authority_that_lists_its_signing_certificate_accepts_only_that_one() {
+        let pinned: &[&[&str]] = &[&["leaf", "root"]];
+        let unpinned: &[&[&str]] = &[&["root"]];
+        assert!(verify_tokens(&["token-leaf-2"], pinned).is_err());
+        assert!(verify_tokens(&["token-leaf-2"], unpinned).is_ok());
+        assert!(verify_tokens(&["token-without-certificate"], pinned).is_ok());
+        assert!(verify_tokens(&["token-without-certificate"], unpinned).is_err());
+    }
+
+    // The intermediate's issuer is the other root. Listed under the first root, it would
+    // complete a path only with the other authority's root, which sigstore-go never builds.
+    #[test]
+    fn each_authority_verifies_its_own_chain() {
+        assert!(verify_tokens(&["token-intermediate"], &[&["intermediate", "root-other"]]).is_ok());
+        assert!(
+            verify_tokens(
+                &["token-intermediate"],
+                &[&["intermediate", "root"], &["root-other"]]
+            )
+            .is_err()
+        );
+        // A root may issue only for timestamping, and here it does not.
+        assert!(verify_tokens(&["token"], &[&["leaf", "root-server"]]).is_err());
+    }
+
+    #[test]
+    fn a_bundle_cannot_repeat_a_token_and_every_token_counts() {
+        let pinned: &[&[&str]] = &[&["leaf", "root"]];
+        assert!(verify_tokens(&["token", "token"], pinned).is_err());
+        let times = verify_tokens(&["token", "token-sha1"], pinned).unwrap();
+        assert_eq!(times.len(), 2);
+        assert!(times.is_sorted());
+    }
+
+    #[test]
+    fn the_signing_certificate_may_only_sign() {
+        let profile = |name: &str| {
+            verify_tsa_profile(&Certificate::from_der(&synthetic(&format!("{name}.der"))).unwrap())
+        };
+        assert!(profile("leaf").is_ok());
+        assert!(profile("leaf-cert-sign").is_err());
     }
 }

@@ -1,59 +1,152 @@
 use super::*;
 use serde_json::json;
 
-macro_rules! certificate {
-    ($name:literal) => {
-        include_bytes!(concat!(
-            "../../../../tests/fixtures/fulcio-chain/",
-            $name,
-            ".der"
-        ))
-        .as_slice()
-    };
+// A synthetic chain: a root, an intermediate whose usage is code signing, and a ten-minute leaf
+// from 2027-01-01T00:00:00Z. Each variant shares its counterpart's key and name, so every
+// signature still verifies and only the named property differs.
+fn certificate(name: &str) -> Vec<u8> {
+    std::fs::read(format!(
+        "{}/../../tests/fixtures/fulcio-chain/{name}.der",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
-// A synthetic chain: the root, an intermediate whose usage is code signing, and a leaf. The other
-// certificates share the intermediate's or the root's key and name, so each signature still
-// verifies and only the named property differs.
-const ROOT: &[u8] = certificate!("root");
-const INTERMEDIATE: &[u8] = certificate!("intermediate");
-const LEAF: &[u8] = certificate!("leaf");
-/// 2027-01-01, after the expired intermediate's last day and inside every other validity.
-const TIME: i64 = 1_798_761_600;
+/// 2027-01-01T00:05:00Z, inside the leaf's ten minutes.
+const TIME: i64 = 1_798_761_900;
 
-fn issuer_key(chain: &[&[u8]]) -> Result<Vec<u8>, String> {
-    let certificates: Vec<_> = chain
+fn trusted_root(authorities: &[&[&str]]) -> TrustedRoot {
+    let authorities: Vec<_> = authorities
         .iter()
-        .map(|certificate| json!({"rawBytes": STANDARD.encode(certificate)}))
-        .collect();
-    let root = TrustedRoot::from_json(
-        &json!({
-            "mediaType": "application/vnd.dev.sigstore.trustedroot+json;version=0.1",
-            "certificateAuthorities": [{
+        .map(|chain| {
+            let certificates: Vec<_> = chain
+                .iter()
+                .map(|name| json!({"rawBytes": STANDARD.encode(certificate(name))}))
+                .collect();
+            json!({
                 "subject": {}, "validFor": {"start": "2026-01-01T00:00:00Z"},
                 "certChain": {"certificates": certificates}
-            }],
+            })
+        })
+        .collect();
+    TrustedRoot::from_json(
+        &json!({
+            "mediaType": "application/vnd.dev.sigstore.trustedroot+json;version=0.1",
+            "certificateAuthorities": authorities,
             "tlogs": [], "ctlogs": [], "timestampAuthorities": []
         })
         .to_string(),
     )
-    .unwrap();
-    verify_certificate_chain(LEAF, TIME, &root)
+    .unwrap()
+}
+
+fn issuer_key(authorities: &[&[&str]]) -> Result<Vec<u8>, String> {
+    verify_certificate_chain(&certificate("leaf"), TIME, &trusted_root(authorities))
 }
 
 #[test]
-fn a_fulcio_intermediate_meets_the_checks_of_a_certificate_authority() {
-    // The leaf's issuer key comes back for the leaf's SCT.
-    let intermediate = Certificate::from_der(INTERMEDIATE).unwrap();
-    let spki = intermediate
-        .tbs_certificate()
-        .subject_public_key_info()
-        .to_der()
+fn each_authority_verifies_its_own_chain() {
+    assert!(issuer_key(&[&["intermediate", "root"]]).is_ok());
+    // This intermediate's issuer is the other root. Listed under the first root, it would
+    // complete a path only with the other authority's root, which sigstore-go never builds.
+    assert!(issuer_key(&[&["intermediate-other", "root"], &["root-other"]]).is_err());
+    assert!(issuer_key(&[&["intermediate-other", "root-other"]]).is_ok());
+    // A failing authority leaves the next one to try.
+    assert!(issuer_key(&[&["intermediate-server", "root"], &["intermediate", "root"]]).is_ok());
+}
+
+#[test]
+fn the_leaf_is_for_code_signing_and_names_one_issuer() {
+    let parse = |name: &str| parse_certificate(certificate(name));
+    assert_eq!(
+        parse("leaf").unwrap().issuer,
+        "https://token.actions.githubusercontent.com"
+    );
+    // Fulcio's newer issuer extension alone, or its deprecated one alone, names the issuer.
+    for name in ["leaf-issuer-v1", "leaf-issuer-v2"] {
+        assert_eq!(
+            parse(name).unwrap().issuer,
+            "https://token.actions.githubusercontent.com",
+            "{name}"
+        );
+    }
+    for refused in [
+        "leaf-issuer-mismatch",
+        "leaf-key-encipherment",
+        "leaf-server",
+    ] {
+        assert!(parse(refused).is_err(), "{refused}");
+    }
+    assert!(matches!(parse("leaf-p384").unwrap().key, SigningKey::P384));
+}
+
+// A second timestamp, or Rekor's time, after the leaf expired must fail the bundle, even
+// though the earliest time falls inside it.
+#[test]
+fn the_certificate_holds_at_every_authenticated_time() {
+    let leaf = parse_certificate(certificate("leaf")).unwrap();
+    let root = trusted_root(&[&["intermediate", "root"]]);
+    assert!(verify_at_times(&leaf, &[TIME, TIME + 60], &root).is_ok());
+    assert!(verify_at_times(&leaf, &[TIME, TIME + 3_600], &root).is_err());
+    assert!(verify_at_times(&leaf, &[TIME - 3_600, TIME], &root).is_err());
+    assert!(verify_at_times(&leaf, &[], &root).is_err());
+}
+
+// From sigstore/sigstore-conformance at c1624868f2fc2ad15a67159304d70e8d74703294
+// (test/assets/bundle-verify), licensed under the Apache License 2.0. Their identities are
+// email addresses, which this profile refuses, so only the key's part is checked here.
+#[test]
+fn a_p384_key_signs_and_logs_with_sha384() {
+    for (case, rekor_v2) in [
+        ("dsse-sha256-subject-ephemeral-p384-key", false),
+        ("rekor2-dsse-sha256-subject-ephemeral-p384-key", true),
+    ] {
+        let bundle: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(format!(
+                "{}/../../tests/fixtures/sigstore-conformance/{case}/bundle.sigstore.json",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap(),
+        )
         .unwrap();
-    assert_eq!(issuer_key(&[INTERMEDIATE, ROOT]).unwrap(), spki);
-    // An intermediate whose usage leaves out code signing, or that has expired, issues nothing,
-    // and nor does a root whose usage leaves out code signing.
-    assert!(issuer_key(&[certificate!("intermediate-server"), ROOT]).is_err());
-    assert!(issuer_key(&[certificate!("intermediate-expired"), ROOT]).is_err());
-    assert!(issuer_key(&[INTERMEDIATE, certificate!("root-server")]).is_err());
+        let der = STANDARD
+            .decode(
+                bundle["verificationMaterial"]["certificate"]["rawBytes"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+        let spki = Certificate::from_der(&der)
+            .unwrap()
+            .tbs_certificate()
+            .subject_public_key_info()
+            .to_der()
+            .unwrap();
+        let certificate = CertificateInfo {
+            key: signing_key(&spki).unwrap(),
+            der,
+            spki,
+            identity: String::new(),
+            issuer: String::new(),
+            extensions: Vec::new(),
+            not_before: 0,
+            not_after: 0,
+        };
+        let envelope = DsseEnvelope::deserialize(&bundle["dsseEnvelope"]).unwrap();
+        verify_dsse_signature(&envelope, &certificate).unwrap();
+        if rekor_v2 {
+            let signature = STANDARD.decode(&envelope.signatures[0].sig).unwrap();
+            let logged = STANDARD
+                .decode(
+                    bundle["verificationMaterial"]["tlogEntries"][0]["canonicalizedBody"]
+                        .as_str()
+                        .unwrap(),
+                )
+                .unwrap();
+            assert_eq!(
+                dsse_v2_body(&envelope, &signature, &certificate).unwrap(),
+                logged
+            );
+        }
+    }
 }

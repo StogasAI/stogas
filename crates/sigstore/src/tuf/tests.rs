@@ -49,6 +49,23 @@ fn follows_a_real_key_rotation_to_the_listed_trusted_root() {
     assert_eq!((update.root_version, update.targets_version), (15, 14));
 }
 
+// Root 16 is the first root that evidence carries after the compiled one.
+#[test]
+fn follows_the_compiled_root_to_root_16() {
+    let roots = [fixture!("16.root.json")];
+    assert_eq!(newest_root(&trusted(COMPILED), &roots).unwrap().version, 16);
+    let update = verify_current_trust_update(
+        &roots,
+        TARGETS,
+        TRUSTED_ROOT,
+        SNAPSHOT,
+        TIMESTAMP,
+        FETCHED_MS,
+    )
+    .unwrap();
+    assert_eq!((update.root_version, update.targets_version), (16, 14));
+}
+
 // Evidence carries exactly the roots after the compiled one, so each set of files has one form.
 #[test]
 fn rejects_missing_reordered_or_earlier_roots() {
@@ -336,7 +353,8 @@ fn a_root_names_every_role_with_a_threshold_and_distinct_key_ids() {
 }
 
 // The top-level targets must list the trusted root with its length and SHA-256, and every
-// digest that the listing names must match in an algorithm the verifier knows.
+// digest that the listing names in an algorithm the verifier knows must match. As in
+// python-tuf, a digest in another algorithm is skipped, but a listing needs one it knows.
 #[test]
 fn the_trusted_root_comes_only_from_a_complete_top_level_listing() {
     let a = key(1);
@@ -350,8 +368,10 @@ fn the_trusted_root_comes_only_from_a_complete_top_level_listing() {
     sha512["trusted_root.json"]["hashes"]["sha512"] = json!(hex::encode(Sha512::digest(b"other")));
     assert!(check(sha512).is_err());
     let mut unknown = trusted_root_listing();
-    unknown["trusted_root.json"]["hashes"]["md5"] = json!("00");
-    assert!(check(unknown).is_err());
+    unknown["trusted_root.json"]["hashes"]["blake2b-256"] = json!("00");
+    assert!(check(unknown).is_ok());
+    assert!(check_file(&json!({"hashes": {"blake2b-256": "00"}}), TRUSTED_ROOT).is_err());
+    assert!(check_file(&json!({"hashes": {}}), TRUSTED_ROOT).is_err());
     let mut no_length = trusted_root_listing();
     no_length["trusted_root.json"]
         .as_object_mut()
@@ -372,4 +392,66 @@ fn signatures_cover_the_canonical_form_of_strict_json() {
     let repeated = text.replacen("\"version\":", "\"version\": 1, \"version\":", 1);
     assert_ne!(repeated, text);
     assert!(verify_targets(&fifteen, repeated.as_bytes(), TRUSTED_ROOT).is_err());
+}
+
+// TUF also defines Ed25519 keys, as the hex of their 32 bytes, and P-384 keys. A root that
+// Sigstore signs with them must still meet its thresholds.
+#[test]
+fn ed25519_and_p384_keys_sign_metadata() {
+    use ed25519_dalek::Signer as _;
+    let ed25519 = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
+    let p384 = p384::ecdsa::SigningKey::from_bytes(&[4; 48].into()).unwrap();
+    let mut spki = hex::decode("3076301006072a8648ce3d020106052b81040022036200").unwrap();
+    spki.extend_from_slice(p384.verifying_key().to_sec1_point(false).as_bytes());
+    let p384_public = pem::encode(&pem::Pem::new("PUBLIC KEY", spki));
+    let role = json!({"keyids": ["e", "p"], "threshold": 2});
+    let signed = json!({
+        "_type": "root", "spec_version": "1.0.31", "version": 1,
+        "expires": "2030-01-01T00:00:00Z", "consistent_snapshot": true,
+        "keys": {
+            "e": {"keytype": "ed25519", "scheme": "ed25519",
+                  "keyval": {"public": hex::encode(ed25519.verifying_key().as_bytes())}},
+            "p": {"keytype": "ecdsa", "scheme": "ecdsa-sha2-nistp384",
+                  "keyval": {"public": p384_public}}
+        },
+        "roles": {"root": role, "targets": role, "snapshot": role, "timestamp": role}
+    });
+    let mut canonical = Vec::new();
+    write_canonical(&signed, &mut canonical).unwrap();
+    let p384_signature: p384::ecdsa::Signature =
+        p384::ecdsa::signature::Signer::sign(&p384, &canonical);
+    let signatures = [
+        json!({"keyid": "e", "sig": hex::encode(ed25519.sign(&canonical).to_bytes())}),
+        json!({"keyid": "p", "sig": hex::encode(p384_signature.to_der())}),
+    ];
+    let file = |signatures: &[Value]| {
+        serde_json::to_vec(&json!({"signed": signed, "signatures": signatures})).unwrap()
+    };
+    let verified = |bytes: &[u8]| {
+        let metadata = Metadata::parse(bytes, "root")?;
+        Root::parse(&metadata)?.verify(&metadata)
+    };
+    assert!(verified(&file(&signatures)).is_ok());
+    assert!(verified(&file(&signatures[..1])).is_err());
+    assert!(verified(&file(&signatures[1..])).is_err());
+}
+
+// python-tuf reads `1.x` and `1.x.y` in digits, and nothing else.
+#[test]
+fn only_tuf_1_metadata_is_read() {
+    for version in ["1.0", "1.0.31", "1.12"] {
+        assert!(supported_specification(version), "{version}");
+    }
+    for version in ["1", "1.", "1.abc", "1.0.0.0", "2.0", "01.0", " 1.0", "1.-1"] {
+        assert!(!supported_specification(version), "{version}");
+    }
+}
+
+#[test]
+fn an_update_steps_through_at_most_256_roots() {
+    let roots = vec![COMPILED; MAX_ROOT_ROTATIONS + 1];
+    assert!(
+        newest_root(compiled_root().unwrap(), &roots)
+            .is_err_and(|error| error.contains("too many"))
+    );
 }

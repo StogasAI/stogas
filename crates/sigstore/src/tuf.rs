@@ -22,6 +22,8 @@ use crate::{
 };
 
 const ROLES: [&str; 4] = ["root", "targets", "snapshot", "timestamp"];
+/// python-tuf's limit on the root versions that one update may step through.
+const MAX_ROOT_ROTATIONS: usize = 256;
 
 /// Sigstore keys that verified TUF metadata authorizes.
 #[derive(Debug)]
@@ -144,6 +146,9 @@ fn compiled_root() -> Result<&'static Root, Error> {
 }
 
 fn newest_root(trusted: &Root, roots: &[&[u8]]) -> Result<Root, String> {
+    if roots.len() > MAX_ROOT_ROTATIONS {
+        return Err("too many Sigstore root versions".into());
+    }
     let mut current = trusted.clone();
     for bytes in roots {
         let metadata = Metadata::parse(bytes, "root")?;
@@ -192,6 +197,9 @@ fn listed_file(metadata: &Metadata, name: &str, bytes: &[u8]) -> Result<u64, Err
         .ok_or_else(|| Error::Trust(format!("Sigstore metadata lists no {name} version")))
 }
 
+/// Checks a file against its listing as python-tuf does: every digest this crate computes
+/// must match, a digest it does not know is skipped, and a listing with digests needs one it
+/// knows.
 fn check_file(entry: &Value, bytes: &[u8]) -> Result<(), String> {
     if let Some(length) = entry.get("length")
         && length.as_u64() != u64::try_from(bytes.len()).ok()
@@ -205,17 +213,33 @@ fn check_file(entry: &Value, bytes: &[u8]) -> Result<(), String> {
         .as_object()
         .filter(|hashes| !hashes.is_empty())
         .ok_or("Sigstore file hashes are malformed")?;
+    let mut checked = false;
     for (algorithm, expected) in hashes {
         let actual = match algorithm.as_str() {
             "sha256" => hex::encode(Sha256::digest(bytes)),
             "sha512" => hex::encode(Sha512::digest(bytes)),
-            _ => return Err(format!("unsupported Sigstore file hash {algorithm}")),
+            _ => continue,
         };
         if expected.as_str() != Some(actual.as_str()) {
             return Err("Sigstore file digest differs from its signed listing".into());
         }
+        checked = true;
+    }
+    if !checked {
+        return Err("Sigstore file listing has no supported digest".into());
     }
     Ok(())
+}
+
+/// Whether TUF can read metadata of this specification version: `1.x` or `1.x.y` in digits,
+/// as python-tuf requires.
+fn supported_specification(version: &str) -> bool {
+    let parts: Vec<_> = version.split('.').collect();
+    matches!(parts.len(), 2 | 3)
+        && parts[0] == "1"
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 struct Metadata {
@@ -241,7 +265,7 @@ impl Metadata {
         }
         if !signed["spec_version"]
             .as_str()
-            .is_some_and(|version| version.starts_with("1."))
+            .is_some_and(supported_specification)
         {
             return Err(invalid("unsupported TUF specification version"));
         }
@@ -284,8 +308,8 @@ impl Metadata {
 struct Root {
     version: u64,
     expires: i64,
-    /// Supported keys by key ID, as `SubjectPublicKeyInfo` DER.
-    keys: HashMap<String, Vec<u8>>,
+    /// Supported keys by key ID, as `SubjectPublicKeyInfo` DER with the scheme they sign with.
+    keys: HashMap<String, (Vec<u8>, Scheme)>,
     roles: HashMap<&'static str, Role>,
 }
 
@@ -297,22 +321,36 @@ struct Role {
 
 impl Root {
     fn parse(metadata: &Metadata) -> Result<Self, String> {
+        // A key of another type cannot sign, so a role needs enough keys of these types.
         let keys = metadata.signed["keys"]
             .as_object()
             .ok_or("Sigstore root lists no keys")?
             .iter()
-            .filter(|(_, key)| {
-                // Other key types cannot sign; a role needs enough supported keys.
-                key["keytype"].as_str() == Some("ecdsa")
-                    && key["scheme"].as_str() == Some("ecdsa-sha2-nistp256")
-            })
-            .map(|(keyid, key)| {
-                let pem = key["keyval"]["public"]
-                    .as_str()
-                    .and_then(|public| pem::parse(public).ok())
-                    .filter(|pem| pem.tag() == "PUBLIC KEY")
-                    .ok_or_else(|| format!("invalid Sigstore root key {keyid}"))?;
-                Ok((keyid.clone(), pem.into_contents()))
+            .filter_map(|(keyid, key)| {
+                let public = key["keyval"]["public"].as_str();
+                let key = match (key["keytype"].as_str()?, key["scheme"].as_str()?) {
+                    ("ecdsa" | "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp256") => {
+                        pem_key(public).map(|spki| (spki, Scheme::EcdsaP256Sha256))
+                    }
+                    ("ecdsa" | "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp384") => {
+                        pem_key(public).map(|spki| (spki, Scheme::EcdsaP384Sha384))
+                    }
+                    // TUF writes an Ed25519 key as the hex of its 32 bytes.
+                    ("ed25519", "ed25519") => public
+                        .and_then(|public| hex::decode(public).ok())
+                        .filter(|raw| raw.len() == 32)
+                        .map(|raw| {
+                            (
+                                [ED25519_SPKI_PREFIX.as_slice(), &raw].concat(),
+                                Scheme::Ed25519,
+                            )
+                        }),
+                    _ => return None,
+                };
+                Some(
+                    key.ok_or_else(|| format!("invalid Sigstore root key {keyid}"))
+                        .map(|key| (keyid.clone(), key)),
+                )
             })
             .collect::<Result<_, String>>()?;
         let mut roles = HashMap::new();
@@ -352,10 +390,9 @@ impl Root {
             .ok_or_else(|| format!("no Sigstore role signs {name} metadata"))?;
         let mut signers = HashSet::new();
         for keyid in &role.keyids {
-            if let (Some(key), Some(signature)) =
+            if let (Some((key, scheme)), Some(signature)) =
                 (self.keys.get(keyid), metadata.signatures.get(keyid))
-                && crypto::verify_spki(key, Scheme::EcdsaP256Sha256, &metadata.canonical, signature)
-                    .is_ok()
+                && crypto::verify_spki(key, *scheme, &metadata.canonical, signature).is_ok()
             {
                 signers.insert(key.as_slice());
             }
@@ -367,6 +404,19 @@ impl Root {
         }
         Ok(())
     }
+}
+
+/// `SubjectPublicKeyInfo` DER of an Ed25519 key, before its 32 bytes.
+const ED25519_SPKI_PREFIX: [u8; 12] = [
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+];
+
+/// The `SubjectPublicKeyInfo` DER of a PEM public key.
+fn pem_key(public: Option<&str>) -> Option<Vec<u8>> {
+    public
+        .and_then(|public| pem::parse(public).ok())
+        .filter(|pem| pem.tag() == "PUBLIC KEY")
+        .map(pem::Pem::into_contents)
 }
 
 /// The canonical JSON that TUF signs: sorted keys, no whitespace, integers only, and only

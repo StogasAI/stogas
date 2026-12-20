@@ -72,6 +72,8 @@ pub fn verify_v2(
         .inclusion_proof
         .as_ref()
         .ok_or_else(|| "Rekor v2 entries require an inclusion proof".to_owned())?;
+    // A Rekor v1 entry's index counts every shard and its proof's counts one, so only a v2
+    // entry, whose log has a single tree, states its proof's index.
     if proof.log_index != entry.log_index {
         return Err("Rekor inclusion proof is for another entry".into());
     }
@@ -133,6 +135,7 @@ fn verify_inclusion(entry: &TransparencyLogEntry, log: &LogKey) -> Result<(), St
         return Err("Rekor proof exceeds resource limits".into());
     }
     let leaf_index = parse_u64(&proof.log_index, "proof log index")?;
+
     let tree_size = parse_u64(&proof.tree_size, "proof tree size")?;
     let expected_root = decode_32(&proof.root_hash, "proof root hash")?;
     let siblings = proof
@@ -266,8 +269,10 @@ fn verify_body_binding(
     let canonical_body = STANDARD
         .decode(&entry.canonicalized_body)
         .map_err(|error| format!("invalid Rekor canonical body: {error}"))?;
-    let body: RekorDsseBody = serde_json::from_slice(&canonical_body)
+    let body: RekorDsseBody = crate::strict_json::from_slice(&canonical_body)
+        .and_then(serde_json::from_value)
         .map_err(|error| format!("invalid Rekor DSSE body: {error}"))?;
+
     if body.api_version != "0.0.1"
         || body.kind != "dsse"
         || body.spec.payload_hash.algorithm != "sha256"

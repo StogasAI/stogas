@@ -105,6 +105,9 @@ impl Window {
             .transpose()?
             .ok_or_else(|| format!("{label} validity has no start"))?;
         let end = validity.end.as_deref().map(parse_time).transpose()?;
+        if end.is_some_and(|end| end < start) {
+            return Err(format!("{label} validity ends before it starts"));
+        }
         Ok(Self { start, end })
     }
 
@@ -177,15 +180,17 @@ impl TrustedRoot {
     }
 
     fn parse(json: &str) -> Result<Self, String> {
-        let document: TrustedRootDocument = serde_json::from_str(json)
+        // A repeated key could read differently in another verifier.
+        let document: TrustedRootDocument = crate::strict_json::from_slice(json.as_bytes())
+            .and_then(serde_json::from_value)
             .map_err(|error| format!("invalid Sigstore trusted root: {error}"))?;
         if !MEDIA_TYPES.contains(&document.media_type.as_str()) {
             return Err("unsupported Sigstore trusted-root media type".into());
         }
         let fulcio = parse_authorities(document.certificate_authorities, "Fulcio")?;
         let tsa = parse_authorities(document.timestamp_authorities, "TSA")?;
-        let rekor = parse_logs(document.tlogs, "Rekor")?;
-        let ct = parse_logs(document.ctlogs, "CT")?;
+        let rekor = parse_logs(document.tlogs, "Rekor", &REKOR_KEYS)?;
+        let ct = parse_logs(document.ctlogs, "CT", &CT_KEYS)?;
         Ok(Self {
             fulcio,
             rekor,
@@ -226,7 +231,6 @@ fn parse_authorities(
     authorities: Vec<CertificateAuthority>,
     label: &str,
 ) -> Result<Vec<Authority>, String> {
-    let mut hashes = HashSet::new();
     authorities
         .into_iter()
         .map(|authority| {
@@ -239,6 +243,9 @@ fn parse_authorities(
                 .into_iter()
                 .map(|certificate| decode(&certificate.raw_bytes, "certificate"))
                 .collect::<Result<Vec<_>, _>>()?;
+            // Authorities may share a root, as each new intermediate under it adds one, but a
+            // chain lists each certificate once.
+            let mut hashes = HashSet::new();
             for certificate in &certificates {
                 if !hashes.insert(Sha256::digest(certificate).to_vec()) {
                     return Err(format!("duplicate {label} certificate"));
@@ -252,15 +259,29 @@ fn parse_authorities(
         .collect()
 }
 
-fn parse_logs(logs: Vec<TransparencyLog>, label: &str) -> Result<Vec<LogKey>, String> {
+/// The Rekor keys whose checkpoints and entry timestamps this crate verifies.
+const REKOR_KEYS: [&str; 2] = ["PKIX_ECDSA_P256_SHA_256", "PKIX_ED25519"];
+/// The CT log keys whose SCT signatures RFC 6962 and RFC 9162 allow: ECDSA, Ed25519 and RSA
+/// PKCS#1 v1.5.
+const CT_KEYS: [&str; 6] = [
+    "PKIX_ECDSA_P256_SHA_256",
+    "PKIX_ECDSA_P384_SHA_384",
+    "PKIX_ED25519",
+    "PKIX_RSA_PKCS1V15_2048_SHA256",
+    "PKIX_RSA_PKCS1V15_3072_SHA256",
+    "PKIX_RSA_PKCS1V15_4096_SHA256",
+];
+
+fn parse_logs(
+    logs: Vec<TransparencyLog>,
+    label: &str,
+    supported: &[&str],
+) -> Result<Vec<LogKey>, String> {
     let mut ids = HashSet::new();
     logs.into_iter()
         .filter(|log| {
             log.hash_algorithm == "SHA2_256"
-                && matches!(
-                    log.public_key.key_details.as_str(),
-                    "PKIX_ECDSA_P256_SHA_256" | "PKIX_ED25519"
-                )
+                && supported.contains(&log.public_key.key_details.as_str())
         })
         .map(|log| {
             let spki = decode(&log.public_key.raw_bytes, "log public key")?;
@@ -486,6 +507,63 @@ mod tests {
             ("", ""),
         ] {
             assert_eq!(host(base_url), origin, "{base_url}");
+        }
+    }
+
+    // A repeated key could read differently in another verifier, and a period that ends before
+    // it starts holds no time.
+    #[test]
+    fn rejects_repeated_keys_and_inverted_periods() {
+        let always = json!({"start": "1970-01-01T00:00:00Z"});
+        let base = json!({"mediaType": MEDIA_TYPES[0], "tlogs": [log(1, &always)]}).to_string();
+        assert!(TrustedRoot::from_json(&base).is_ok());
+        let repeated = base.replacen('{', r#"{"mediaType": "other", "#, 1);
+        assert!(TrustedRoot::from_json(&repeated).is_err());
+        let inverted = json!({"start": "2026-01-02T00:00:00Z", "end": "2026-01-01T00:00:00Z"});
+        let inverted = json!({"mediaType": MEDIA_TYPES[0], "tlogs": [log(1, &inverted)]});
+        assert!(TrustedRoot::from_json(&inverted.to_string()).is_err());
+    }
+
+    // Each new intermediate under a root adds an authority that lists the root again.
+    #[test]
+    fn authorities_may_share_a_root_but_a_chain_lists_each_certificate_once() {
+        let chain = |certificates: &[u8]| {
+            let certificates: Vec<_> = certificates
+                .iter()
+                .map(|seed| json!({"rawBytes": STANDARD.encode([*seed; 4])}))
+                .collect();
+            json!({
+                "subject": {}, "validFor": {"start": "1970-01-01T00:00:00Z"},
+                "certChain": {"certificates": certificates}
+            })
+        };
+        let root = |authorities: serde_json::Value| {
+            TrustedRoot::from_json(
+                &json!({"mediaType": MEDIA_TYPES[0], "certificateAuthorities": authorities})
+                    .to_string(),
+            )
+        };
+        assert!(root(json!([chain(&[1, 9]), chain(&[2, 9])])).is_ok());
+        assert!(root(json!([chain(&[9, 9])])).is_err());
+    }
+
+    // RFC 6962 lets CT logs sign with ECDSA or RSA, and RFC 9162 with Ed25519 too.
+    #[test]
+    fn ct_logs_may_use_every_key_that_signs_scts() {
+        let always = json!({"start": "1970-01-01T00:00:00Z"});
+        for details in [
+            "PKIX_ECDSA_P384_SHA_384",
+            "PKIX_RSA_PKCS1V15_2048_SHA256",
+            "PKIX_RSA_PKCS1V15_4096_SHA256",
+            "PKIX_ED25519",
+        ] {
+            let mut ct = log(3, &always);
+            ct["publicKey"]["keyDetails"] = json!(details);
+            let root = TrustedRoot::from_json(
+                &json!({"mediaType": MEDIA_TYPES[0], "ctlogs": [ct]}).to_string(),
+            )
+            .unwrap();
+            assert!(root.ct_key_at(&[3; 32], 0).is_ok(), "{details}");
         }
     }
 }

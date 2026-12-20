@@ -50,6 +50,12 @@ struct DigitallySigned {
     extensions: TlsByteVecU16,
 }
 
+/// The most SCTs a certificate may carry. Certificates carry one to three, so this only bounds
+/// the work that one certificate can cause.
+const MAX_SCTS: usize = 16;
+
+/// Requires one SCT from a CT log that the trusted root lists, as sigstore-go does: a
+/// certificate that a log rotation leaves with SCTs from two logs still verifies.
 pub fn verify(
     certificate_der: &[u8],
     issuer_spki_der: &[u8],
@@ -67,19 +73,41 @@ pub fn verify(
     let entries = list
         .parse_timestamps()
         .map_err(|error| format!("could not parse Fulcio SCT list: {error:?}"))?;
-    let [entry] = entries.as_slice() else {
-        return Err("the build profile requires exactly one SCT".into());
-    };
-    let sct = entry
-        .parse_timestamp()
-        .map_err(|error| format!("could not parse Fulcio SCT: {error:?}"))?;
+    if entries.is_empty() || entries.len() > MAX_SCTS {
+        return Err(format!(
+            "Fulcio certificate must carry 1 to {MAX_SCTS} SCTs"
+        ));
+    }
+    let tbs = precertificate_tbs(&certificate)
+        .map_err(|error| format!("could not reconstruct Fulcio precertificate: {error}"))?;
+    let mut failure = String::new();
+    for entry in &entries {
+        let verified = entry
+            .parse_timestamp()
+            .map_err(|error| format!("could not parse Fulcio SCT: {error:?}"))
+            .and_then(|sct| verify_one(sct, &tbs, issuer_spki_der, validation_time, root));
+        match verified {
+            Ok(()) => return Ok(()),
+            Err(error) => failure = error,
+        }
+    }
+    Err(failure)
+}
+
+fn verify_one(
+    sct: SignedCertificateTimestamp,
+    tbs: &[u8],
+    issuer_spki_der: &[u8],
+    validation_time: i64,
+    root: &TrustedRoot,
+) -> Result<(), String> {
     let sct_seconds = i64::try_from(sct.timestamp / 1000)
         .map_err(|_| "Fulcio SCT timestamp is too large".to_owned())?;
     if sct_seconds > validation_time + 60 {
         return Err("Fulcio SCT is later than the authenticated signing time".into());
     }
     let key = root.ct_key_at(&sct.log_id.key_id, sct_seconds)?;
-    let signed = signed_data(&certificate, &sct, issuer_spki_der)?;
+    let signed = signed_data(tbs, &sct, issuer_spki_der)?;
     let algorithm = u16::from_be_bytes([
         sct.signature.algorithm.hash as u8,
         sct.signature.algorithm.signature as u8,
@@ -90,6 +118,8 @@ pub fn verify(
         0x0401 => Scheme::RsaPkcs1Sha256,
         0x0501 => Scheme::RsaPkcs1Sha384,
         0x0601 => Scheme::RsaPkcs1Sha512,
+        // TLS names Ed25519 with no separate digest.
+        0x0807 => Scheme::Ed25519,
         _ => {
             return Err(format!(
                 "unsupported SCT signature algorithm: {algorithm:#06x}"
@@ -106,12 +136,10 @@ pub fn verify(
 }
 
 fn signed_data(
-    certificate: &Certificate,
+    tbs: &[u8],
     sct: &SignedCertificateTimestamp,
     issuer_spki_der: &[u8],
 ) -> Result<Vec<u8>, String> {
-    let tbs = precertificate_tbs(certificate)
-        .map_err(|error| format!("could not reconstruct Fulcio precertificate: {error}"))?;
     let digitally_signed = DigitallySigned {
         version: match sct.version {
             Version::V1 => Version::V1,
@@ -120,7 +148,7 @@ fn signed_data(
         timestamp: sct.timestamp,
         signed_entry: SignedEntry::PrecertEntry(PreCert {
             issuer_key_hash: Sha256::digest(issuer_spki_der).into(),
-            tbs_certificate: tbs.as_slice().into(),
+            tbs_certificate: tbs.into(),
         }),
         extensions: sct.extensions.clone(),
     };
@@ -130,13 +158,15 @@ fn signed_data(
 }
 
 /// RFC 6962 section 3.2: the certificate's `TBSCertificate` without its SCT extension. Every
-/// other field keeps the exact encoding that the log signed.
+/// other field keeps the exact encoding that the log signed, and the extensions field goes
+/// when nothing else is in it, since RFC 5280 allows no empty one.
 fn precertificate_tbs(certificate: &Certificate) -> der::Result<Vec<u8>> {
     let extensions_tag = Tag::ContextSpecific {
         constructed: true,
         number: TagNumber(3),
     };
     let mut fields = Vec::<Any>::from_der(&certificate.tbs_certificate().to_der()?)?;
+    let mut emptied = false;
     for field in fields
         .iter_mut()
         .filter(|field| field.tag() == extensions_tag)
@@ -145,7 +175,154 @@ fn precertificate_tbs(certificate: &Certificate) -> der::Result<Vec<u8>> {
             .into_iter()
             .filter(|extension| extension.extn_id != CT_PRECERT_SCTS)
             .collect::<Extensions>();
+        emptied = extensions.is_empty();
         *field = Any::new(extensions_tag, extensions.to_der()?)?;
     }
+    if emptied {
+        fields.retain(|field| field.tag() != extensions_tag);
+    }
     fields.to_der()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use x509_cert::ext::pkix::sct::SerializedSct;
+
+    /// The Fulcio certificate of a real GitHub attestation, the key of the intermediate that
+    /// issued it, and its Rekor time.
+    fn github() -> (Vec<u8>, Vec<u8>, i64) {
+        let line =
+            include_str!("../../../tests/fixtures/gateway-v1.9.119-github-attestation.jsonl")
+                .lines()
+                .next()
+                .unwrap();
+        let bundle: serde_json::Value = serde_json::from_str(line).unwrap();
+        let material = &bundle["verificationMaterial"];
+        let certificate = STANDARD
+            .decode(material["certificate"]["rawBytes"].as_str().unwrap())
+            .unwrap();
+        let time = material["tlogEntries"][0]["integratedTime"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let intermediate = &TrustedRoot::production()
+            .fulcio_authorities_at(time)
+            .unwrap()[0]
+            .certificates[0];
+        let issuer = Certificate::from_der(intermediate)
+            .unwrap()
+            .tbs_certificate()
+            .subject_public_key_info()
+            .to_der()
+            .unwrap();
+        (certificate, issuer, time)
+    }
+
+    /// The certificate with `scts` in place of its SCT list. The log signed the certificate
+    /// without the list, so the real SCT still verifies; only the issuer's signature breaks.
+    fn with_scts(certificate: &[u8], scts: &[SerializedSct]) -> Vec<u8> {
+        let list = SignedCertificateTimestampList::new(scts).unwrap();
+        let mut outer = Vec::<Any>::from_der(certificate).unwrap();
+        let mut fields = Vec::<Any>::from_der(&outer[0].to_der().unwrap()).unwrap();
+        let tag = Tag::ContextSpecific {
+            constructed: true,
+            number: TagNumber(3),
+        };
+        let field = fields.iter_mut().find(|field| field.tag() == tag).unwrap();
+        let extensions: Extensions = Extensions::from_der(field.value())
+            .unwrap()
+            .into_iter()
+            .map(|mut extension| {
+                if extension.extn_id == CT_PRECERT_SCTS {
+                    extension.extn_value =
+                        der::asn1::OctetString::new(list.to_der().unwrap()).unwrap();
+                }
+                extension
+            })
+            .collect();
+        *field = Any::new(tag, extensions.to_der().unwrap()).unwrap();
+        outer[0] = Any::from_der(&fields.to_der().unwrap()).unwrap();
+        outer.to_der().unwrap()
+    }
+
+    fn real_sct(certificate: &[u8]) -> SerializedSct {
+        let certificate = Certificate::from_der(certificate).unwrap();
+        let (_, list): (bool, SignedCertificateTimestampList) = certificate
+            .tbs_certificate()
+            .get_extension()
+            .unwrap()
+            .unwrap();
+        list.parse_timestamps().unwrap().remove(0)
+    }
+
+    fn changed(
+        sct: &SerializedSct,
+        change: impl FnOnce(&mut SignedCertificateTimestamp),
+    ) -> SerializedSct {
+        let mut parsed = sct.parse_timestamp().unwrap();
+        change(&mut parsed);
+        SerializedSct::new(parsed).unwrap()
+    }
+
+    // As in sigstore-go, one SCT from a log that the trusted root lists is enough, so a
+    // certificate that a CT log rotation leaves with two SCTs still verifies.
+    #[test]
+    fn one_verified_sct_among_several_is_enough() {
+        let (certificate, issuer, time) = github();
+        let root = TrustedRoot::production();
+        assert!(verify(&certificate, &issuer, time, root).is_ok());
+        let real = real_sct(&certificate);
+        let unknown = changed(&real, |sct| sct.log_id.key_id = [7; 32]);
+        let forged = changed(&real, |sct| sct.timestamp += 1);
+        let check =
+            |scts: &[SerializedSct]| verify(&with_scts(&certificate, scts), &issuer, time, root);
+        // The parsed list types cannot be cloned, so each copy is parsed again.
+        let copy = |sct: &SerializedSct| changed(sct, |_| ());
+        assert!(check(&[copy(&real)]).is_ok());
+        assert!(check(&[copy(&unknown), copy(&real)]).is_ok());
+        assert!(check(&[copy(&forged), copy(&real)]).is_ok());
+        assert!(check(&[unknown, forged]).is_err());
+        assert!(check(&[]).is_err());
+        let many: Vec<_> = (0..=MAX_SCTS).map(|_| copy(&real)).collect();
+        assert!(check(&many).is_err());
+    }
+
+    // RFC 5280 allows no empty extensions field, so a precertificate whose only extension was
+    // its SCT list has none, as sigstore-go rebuilds it.
+    #[test]
+    fn a_precertificate_without_other_extensions_has_no_extensions_field() {
+        let (certificate, _, _) = github();
+        let certificate = Certificate::from_der(&certificate).unwrap();
+        let tag = Tag::ContextSpecific {
+            constructed: true,
+            number: TagNumber(3),
+        };
+        let fields = Vec::<Any>::from_der(&precertificate_tbs(&certificate).unwrap()).unwrap();
+        assert!(fields.iter().any(|field| field.tag() == tag));
+        let only_scts = with_only_sct_extension(&certificate);
+        let fields = Vec::<Any>::from_der(&precertificate_tbs(&only_scts).unwrap()).unwrap();
+        assert!(fields.iter().all(|field| field.tag() != tag));
+    }
+
+    fn with_only_sct_extension(certificate: &Certificate) -> Certificate {
+        let mut fields =
+            Vec::<Any>::from_der(&certificate.tbs_certificate().to_der().unwrap()).unwrap();
+        let tag = Tag::ContextSpecific {
+            constructed: true,
+            number: TagNumber(3),
+        };
+        let field = fields.iter_mut().find(|field| field.tag() == tag).unwrap();
+        let extensions: Extensions = Extensions::from_der(field.value())
+            .unwrap()
+            .into_iter()
+            .filter(|extension| extension.extn_id == CT_PRECERT_SCTS)
+            .collect();
+        *field = Any::new(tag, extensions.to_der().unwrap()).unwrap();
+        let mut outer = Vec::<Any>::from_der(&certificate.to_der().unwrap()).unwrap();
+        outer[0] = Any::from_der(&fields.to_der().unwrap()).unwrap();
+        Certificate::from_der(&outer.to_der().unwrap()).unwrap()
+    }
 }
