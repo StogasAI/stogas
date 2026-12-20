@@ -149,17 +149,18 @@ pub fn verify_all(
     if timestamps.len() > MAX_TIMESTAMPS {
         return Err("too many RFC 3161 timestamps".into());
     }
-    let mut tokens = HashSet::new();
+    let mut contents = HashSet::new();
     let mut times = Vec::with_capacity(timestamps.len());
     for timestamp in timestamps {
         let bytes = STANDARD
             .decode(&timestamp.signed_timestamp)
             .map_err(|error| format!("invalid RFC 3161 timestamp encoding: {error}"))?;
-        if tokens.contains(&bytes) {
+        let (time, content) = verify_timestamp(&bytes, signature, root)?;
+        // The signed TSTInfo names a token however a bundle wraps it or what it leaves unsigned.
+        if !contents.insert(content) {
             return Err("a bundle repeats an RFC 3161 timestamp".into());
         }
-        times.push(verify_timestamp(&bytes, signature, root)?);
-        tokens.insert(bytes);
+        times.push(time);
     }
     times.sort_unstable();
     Ok(times)
@@ -179,8 +180,15 @@ pub fn claimed_time(timestamps: &[SignedTimestamp]) -> Option<i64> {
     times.collect::<Option<Vec<_>>>()?.into_iter().min()
 }
 
-fn verify_timestamp(token: &[u8], signature: &[u8], root: &TrustedRoot) -> Result<i64, String> {
+/// Verifies one token and returns its time in Unix seconds and its signed `TSTInfo`.
+fn verify_timestamp(
+    token: &[u8],
+    signature: &[u8],
+    root: &TrustedRoot,
+) -> Result<(i64, Vec<u8>), String> {
     let (info, signed_data, content) = parse_timestamp(token)?;
+    // TSTInfo takes X.509's extensions, whose critical flag says that a reader must understand
+    // the extension, and this verifier understands none.
     if info.version != 1
         || info.accuracy.as_ref().is_some_and(|accuracy| {
             accuracy
@@ -190,6 +198,10 @@ fn verify_timestamp(token: &[u8], signature: &[u8], root: &TrustedRoot) -> Resul
                     .micros
                     .is_some_and(|value| !(1..=999).contains(&value))
         })
+        || info
+            .extensions
+            .as_ref()
+            .is_some_and(|extensions| extensions.iter().any(|extension| extension.critical))
     {
         return Err("unsupported RFC 3161 TSTInfo".into());
     }
@@ -206,7 +218,7 @@ fn verify_timestamp(token: &[u8], signature: &[u8], root: &TrustedRoot) -> Resul
     let mut failure = String::new();
     for authority in authorities {
         match verify_under(authority, &signed_data, &content, &embedded, time) {
-            Ok(()) => return Ok(time),
+            Ok(()) => return Ok((time, content)),
             Err(error) => failure = error,
         }
     }
@@ -214,7 +226,9 @@ fn verify_timestamp(token: &[u8], signature: &[u8], root: &TrustedRoot) -> Resul
 }
 
 /// Verifies a token under one authority. An authority that lists its signing certificate
-/// accepts only that certificate, as sigstore-go does; otherwise the token must embed it.
+/// accepts only that certificate, as sigstore-go does; otherwise the token must embed it. The
+/// other certificates that a token embeds may complete the path to the authority's root, as
+/// sigstore-go and sigstore-python take them; the root alone decides what the path trusts.
 fn verify_under(
     authority: &Authority,
     signed_data: &SignedData,
@@ -239,6 +253,19 @@ fn verify_under(
         return Err("RFC 3161 signer is not the certificate that the TSA authority lists".into());
     }
     verify_tsa_profile(&signer)?;
+    let mut intermediates = listed.intermediates.to_vec();
+    for certificate in embedded {
+        let der = certificate
+            .to_der()
+            .map_err(|error| format!("could not encode RFC 3161 certificate: {error}"))?;
+        if der != signer_der && der != listed.root && !intermediates.contains(&der) {
+            intermediates.push(der);
+        }
+    }
+    let listed = x509::Listed {
+        intermediates: &intermediates,
+        ..listed
+    };
     x509::verify(&signer_der, &listed, time, OID_TIME_STAMPING)
         .map_err(|error| format!("TSA {error}"))?;
     Ok(())
@@ -449,12 +476,22 @@ fn verify_single_attribute_oid(
 
 /// RFC 3161 requires the ESS signing certificate attribute, which binds the signature to one
 /// certificate so that another certificate for the same key cannot stand in for it. Each
-/// version present must name the signer first, by digest and, when it says, by issuer and
-/// serial number.
+/// version present appears once and must name the signer first, by digest and, when it says,
+/// by issuer and serial number.
 fn verify_signing_certificate(
     attributes: &x509_cert::attr::Attributes,
     signer: &Certificate,
 ) -> Result<(), String> {
+    for oid in [OID_SIGNING_CERTIFICATE, OID_SIGNING_CERTIFICATE_V2] {
+        if attributes
+            .iter()
+            .filter(|attribute| attribute.oid == oid)
+            .count()
+            > 1
+        {
+            return Err("RFC 3161 signing-certificate attribute is repeated".into());
+        }
+    }
     let der = signer
         .to_der()
         .map_err(|error| format!("could not encode TSA signer certificate: {error}"))?;
@@ -792,10 +829,18 @@ mod tests {
     }
 
     fn verify_tokens(tokens: &[&str], chains: &[&[&str]]) -> Result<Vec<i64>, String> {
+        let tokens: Vec<_> = tokens
+            .iter()
+            .map(|token| synthetic(&format!("{token}.der")))
+            .collect();
+        verify_token_bytes(&tokens, chains)
+    }
+
+    fn verify_token_bytes(tokens: &[Vec<u8>], chains: &[&[&str]]) -> Result<Vec<i64>, String> {
         let timestamps: Vec<_> = tokens
             .iter()
             .map(|token| SignedTimestamp {
-                signed_timestamp: STANDARD.encode(synthetic(&format!("{token}.der"))),
+                signed_timestamp: STANDARD.encode(token),
             })
             .collect();
         verify_all(
@@ -805,14 +850,291 @@ mod tests {
         )
     }
 
-    // RFC 2634's attribute names the signer by SHA-1, RFC 5035's by a digest it names. A token
-    // without the attribute is refused, since another certificate for the key could sign it.
+    /// `token` with its `SignedData` changed and nothing signed again.
+    fn rewrapped(token: &[u8], change: impl FnOnce(&mut SignedData)) -> Vec<u8> {
+        let (_, mut signed_data, _) = parse_timestamp(token).unwrap();
+        change(&mut signed_data);
+        ContentInfo {
+            content_type: OID_SIGNED_DATA,
+            content: der::Any::encode_from(&signed_data).unwrap(),
+        }
+        .to_der()
+        .unwrap()
+    }
+
+    /// `token-known-key` with its `TSTInfo` and signed attributes changed, its message digest
+    /// recomputed, and its attributes signed again with the P-256 key [7; 32] that
+    /// `leaf-known-key` certifies.
+    fn resigned(
+        change_info: impl FnOnce(&mut TstInfo),
+        change_attributes: impl FnOnce(&mut Vec<x509_cert::attr::Attribute>),
+    ) -> Vec<u8> {
+        use p256::ecdsa::{Signature, SigningKey, signature::Signer as _};
+        rewrapped(&synthetic("token-known-key.der"), |signed_data| {
+            let econtent = signed_data.encap_content_info.econtent.as_ref().unwrap();
+            let mut info = TstInfo::from_der(econtent.value()).unwrap();
+            change_info(&mut info);
+            let content = info.to_der().unwrap();
+            signed_data.encap_content_info.econtent =
+                Some(der::Any::new(der::Tag::OctetString, content.clone()).unwrap());
+            let mut signers = signed_data.signer_infos.0.clone().into_vec();
+            let mut attributes = signers[0].signed_attrs.clone().unwrap().into_vec();
+            let digest = der::Any::new(der::Tag::OctetString, Sha256::digest(&content).to_vec());
+            for attribute in &mut attributes {
+                if attribute.oid == OID_MESSAGE_DIGEST {
+                    attribute.values = vec![digest.clone().unwrap()].try_into().unwrap();
+                }
+            }
+            change_attributes(&mut attributes);
+            let attributes = der::asn1::SetOfVec::try_from(attributes).unwrap();
+            let signature: Signature = SigningKey::from_slice(&[7; 32])
+                .unwrap()
+                .sign(&attributes.to_der().unwrap());
+            signers[0].signature =
+                OctetString::new(signature.normalize_s().to_der().as_bytes()).unwrap();
+            signers[0].signed_attrs = Some(attributes);
+            signed_data.signer_infos = cms::signed_data::SignerInfos(signers.try_into().unwrap());
+        })
+    }
+
+    /// `token-known-key` with its RFC 5035 attribute changed.
+    fn with_signing_certificate(change: impl FnOnce(&mut SigningCertificateV2)) -> Vec<u8> {
+        resigned(
+            |_| (),
+            |attributes| {
+                let attribute = attributes
+                    .iter_mut()
+                    .find(|attribute| attribute.oid == OID_SIGNING_CERTIFICATE_V2)
+                    .unwrap();
+                let mut value: SigningCertificateV2 =
+                    attribute.values.get(0).unwrap().decode_as().unwrap();
+                change(&mut value);
+                attribute.values = vec![der::Any::encode_from(&value).unwrap()]
+                    .try_into()
+                    .unwrap();
+            },
+        )
+    }
+
+    fn known(tokens: &[Vec<u8>]) -> Result<Vec<i64>, String> {
+        verify_token_bytes(tokens, &[&["leaf-known-key", "root"]])
+    }
+
+    // RFC 2634's attribute names the signer by SHA-1, RFC 5035's by SHA-256, SHA-384 or SHA-512.
+    // A token without the attribute is refused, since another certificate for the key could
+    // sign it.
     #[test]
     fn a_token_names_its_signing_certificate() {
         let pinned: &[&[&str]] = &[&["leaf", "root"]];
-        assert!(verify_tokens(&["token"], pinned).is_ok());
-        assert!(verify_tokens(&["token-sha1"], pinned).is_ok());
+        for token in [
+            "token",
+            "token-sha1",
+            "token-ess-sha384",
+            "token-ess-sha512",
+        ] {
+            assert!(verify_tokens(&[token], pinned).is_ok(), "{token}");
+        }
         assert!(verify_tokens(&["token-without-signing-certificate"], pinned).is_err());
+    }
+
+    /// States RFC 5035's default digest, SHA-256, outright, which encodes the same value
+    /// differently.
+    fn state_sha256(value: &mut SigningCertificateV2) {
+        value.certs[0].hash_algorithm = Some(AlgorithmIdentifier {
+            algorithm: db::rfc5912::ID_SHA_256,
+            parameters: None,
+        });
+    }
+
+    // The attribute's first entry names the signer by its digest and, when it says, by its
+    // issuer and serial number.
+    #[test]
+    fn the_signing_certificate_attribute_names_the_signer() {
+        assert!(known(&[resigned(|_| (), |_| ())]).is_ok());
+        assert!(known(&[with_signing_certificate(state_sha256)]).is_ok());
+        // OpenSSL names the signer by digest alone; real tokens add its issuer and serial number.
+        let leaf = Certificate::from_der(&synthetic("leaf-known-key.der")).unwrap();
+        let named = |issuer: &x509_cert::name::Name, serial: &SerialNumber| {
+            Some(IssuerSerial {
+                issuer: vec![GeneralName::DirectoryName(issuer.clone())],
+                serial_number: serial.clone(),
+            })
+        };
+        let (issuer, serial) = (
+            leaf.tbs_certificate().issuer(),
+            leaf.tbs_certificate().serial_number(),
+        );
+        let with_issuer_serial = with_signing_certificate(|value| {
+            value.certs[0].issuer_serial = named(issuer, serial);
+        });
+        assert!(known(&[with_issuer_serial]).is_ok());
+        let refused = [
+            (
+                "another digest",
+                with_signing_certificate(|value| {
+                    let mut hash = value.certs[0].cert_hash.as_bytes().to_vec();
+                    hash[0] ^= 1;
+                    value.certs[0].cert_hash = OctetString::new(hash).unwrap();
+                }),
+            ),
+            (
+                "a digest under another algorithm",
+                with_signing_certificate(|value| {
+                    value.certs[0].hash_algorithm = Some(AlgorithmIdentifier {
+                        algorithm: db::rfc5912::ID_SHA_384,
+                        parameters: None,
+                    });
+                }),
+            ),
+            (
+                "another serial number",
+                with_signing_certificate(|value| {
+                    value.certs[0].issuer_serial =
+                        named(issuer, &SerialNumber::new(&[99]).unwrap());
+                }),
+            ),
+            (
+                "another issuer",
+                with_signing_certificate(|value| {
+                    value.certs[0].issuer_serial = named(leaf.tbs_certificate().subject(), serial);
+                }),
+            ),
+            (
+                "no certificate",
+                with_signing_certificate(|value| value.certs.clear()),
+            ),
+        ];
+        for (case, token) in refused {
+            assert!(known(&[token]).is_err(), "{case}");
+        }
+    }
+
+    // Each version of the attribute appears once, with one value. The copies here name the
+    // signer too, so only the repetition refuses them.
+    #[test]
+    fn each_signing_certificate_attribute_appears_once() {
+        let v2 = |attributes: &[x509_cert::attr::Attribute]| {
+            attributes
+                .iter()
+                .find(|attribute| attribute.oid == OID_SIGNING_CERTIFICATE_V2)
+                .unwrap()
+                .clone()
+        };
+        let restated = |attribute: &x509_cert::attr::Attribute| {
+            let mut value: SigningCertificateV2 =
+                attribute.values.get(0).unwrap().decode_as().unwrap();
+            state_sha256(&mut value);
+            der::Any::encode_from(&value).unwrap()
+        };
+        let repeated = resigned(
+            |_| (),
+            |attributes| {
+                let mut second = v2(attributes);
+                second.values = vec![restated(&second)].try_into().unwrap();
+                attributes.push(second);
+            },
+        );
+        assert!(known(&[repeated]).is_err());
+        let two_values = resigned(
+            |_| (),
+            |attributes| {
+                let attribute = attributes
+                    .iter_mut()
+                    .find(|attribute| attribute.oid == OID_SIGNING_CERTIFICATE_V2)
+                    .unwrap();
+                let first = attribute.values.get(0).unwrap().clone();
+                attribute.values = vec![first, restated(attribute)].try_into().unwrap();
+            },
+        );
+        assert!(known(&[two_values]).is_err());
+        // RFC 2634's version beside it must name the signer as well.
+        let sha1 = resigned(
+            |_| (),
+            |attributes| {
+                let value = SigningCertificate {
+                    certs: vec![EssCertId {
+                        cert_hash: OctetString::new([0; 20]).unwrap(),
+                        issuer_serial: None,
+                    }],
+                    policies: None,
+                };
+                attributes.push(x509_cert::attr::Attribute {
+                    oid: OID_SIGNING_CERTIFICATE,
+                    values: vec![der::Any::encode_from(&value).unwrap()]
+                        .try_into()
+                        .unwrap(),
+                });
+            },
+        );
+        assert!(known(&[sha1]).is_err());
+    }
+
+    #[test]
+    fn signed_data_lists_its_signers_digest_algorithm() {
+        let token = rewrapped(&synthetic("token-known-key.der"), |signed_data| {
+            signed_data.digest_algorithms = vec![spki::AlgorithmIdentifierOwned {
+                oid: db::rfc5912::ID_SHA_384,
+                parameters: None,
+            }]
+            .try_into()
+            .unwrap();
+        });
+        assert!(known(&[token]).is_err());
+    }
+
+    // TSTInfo takes X.509's extensions: one that is not critical may be ignored, but a critical
+    // one must be understood.
+    #[test]
+    fn a_critical_tstinfo_extension_is_refused() {
+        let with_extension = |critical| {
+            resigned(
+                |info| {
+                    info.extensions = Some(vec![x509_cert::ext::Extension {
+                        extn_id: ObjectIdentifier::new_unwrap("1.3.6.1.4.1.57264.99"),
+                        critical,
+                        extn_value: OctetString::new([5, 0]).unwrap(),
+                    }]);
+                },
+                |_| (),
+            )
+        };
+        assert!(known(&[with_extension(false)]).is_ok());
+        assert!(known(&[with_extension(true)]).is_err());
+    }
+
+    // RSA PKCS#1 v1.5 signers, whose algorithm CMS names by the key or with its digest, and
+    // RFC 8419's Ed25519, which signs the attributes whole and digests the content with SHA-512.
+    #[test]
+    fn rsa_and_ed25519_signers_verify() {
+        let rsa: &[&[&str]] = &[&["leaf-rsa", "root"]];
+        assert!(verify_tokens(&["token-rsa"], rsa).is_ok());
+        assert!(verify_tokens(&["token-rsa-sha512"], rsa).is_ok());
+        let named = |oid| {
+            rewrapped(&synthetic("token-rsa.der"), |signed_data| {
+                let mut signers = signed_data.signer_infos.0.clone().into_vec();
+                signers[0].signature_algorithm.oid = oid;
+                signed_data.signer_infos =
+                    cms::signed_data::SignerInfos(signers.try_into().unwrap());
+            })
+        };
+        assert!(
+            verify_token_bytes(&[named(db::rfc5912::SHA_256_WITH_RSA_ENCRYPTION)], rsa).is_ok()
+        );
+        assert!(
+            verify_token_bytes(&[named(db::rfc5912::SHA_512_WITH_RSA_ENCRYPTION)], rsa).is_err()
+        );
+        assert!(verify_tokens(&["token-ed25519"], &[&["root"]]).is_ok());
+        assert!(verify_tokens(&["token-ed25519"], &[&["leaf-ed25519", "root"]]).is_ok());
+    }
+
+    // The certificates that a token embeds may complete its path, but only to the root of the
+    // authority that verifies it.
+    #[test]
+    fn an_embedded_intermediate_completes_the_path_to_the_authoritys_root() {
+        let other: &[&[&str]] = &[&["root-other"]];
+        assert!(verify_tokens(&["token-intermediate-embedded"], other).is_ok());
+        assert!(verify_tokens(&["token-intermediate"], other).is_err());
+        assert!(verify_tokens(&["token-intermediate-embedded"], &[&["root"]]).is_err());
     }
 
     // As in sigstore-go, an authority that lists its signing certificate accepts no other,
@@ -843,21 +1165,48 @@ mod tests {
         assert!(verify_tokens(&["token"], &[&["leaf", "root-server"]]).is_err());
     }
 
+    // A token counts once however a bundle wraps it or what it adds outside its signature.
     #[test]
     fn a_bundle_cannot_repeat_a_token_and_every_token_counts() {
         let pinned: &[&[&str]] = &[&["leaf", "root"]];
         assert!(verify_tokens(&["token", "token"], pinned).is_err());
-        let times = verify_tokens(&["token", "token-sha1"], pinned).unwrap();
+        // OpenSSL wrote these two within one second with one serial number, so they sign the
+        // same TSTInfo and are one timestamp.
+        assert!(verify_tokens(&["token", "token-sha1"], pinned).is_err());
+        let times = verify_tokens(&["token", "token-known-key"], &[&["root"]]).unwrap();
         assert_eq!(times.len(), 2);
         assert!(times.is_sorted());
+        let token = synthetic("token.der");
+        let wrapped = TimeStampResponse {
+            status: PkiStatusInfo {
+                status: 0,
+                fail_info: None,
+            },
+            time_stamp_token: Some(der::Any::from_der(&token).unwrap()),
+        }
+        .to_der()
+        .unwrap();
+        assert!(verify_token_bytes(std::slice::from_ref(&wrapped), pinned).is_ok());
+        assert!(verify_token_bytes(&[token.clone(), wrapped], pinned).is_err());
+        let unsigned = rewrapped(&token, |signed_data| {
+            let mut signers = signed_data.signer_infos.0.clone().into_vec();
+            signers[0].unsigned_attrs = signers[0].signed_attrs.clone();
+            signed_data.signer_infos = cms::signed_data::SignerInfos(signers.try_into().unwrap());
+        });
+        assert!(verify_token_bytes(&[token, unsigned], pinned).is_err());
     }
 
+    // A key usage, which RFC 3161 leaves out, must allow signing and not certificate signing.
     #[test]
     fn the_signing_certificate_may_only_sign() {
         let profile = |name: &str| {
             verify_tsa_profile(&Certificate::from_der(&synthetic(&format!("{name}.der"))).unwrap())
         };
-        assert!(profile("leaf").is_ok());
-        assert!(profile("leaf-cert-sign").is_err());
+        for accepted in ["leaf", "leaf-non-repudiation", "leaf-no-key-usage"] {
+            assert!(profile(accepted).is_ok(), "{accepted}");
+        }
+        for refused in ["leaf-cert-sign", "leaf-key-encipherment"] {
+            assert!(profile(refused).is_err(), "{refused}");
+        }
     }
 }
