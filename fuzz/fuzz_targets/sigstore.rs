@@ -1,8 +1,17 @@
 #![no_main]
 
+#[path = "shared/document.rs"]
+mod document;
+#[path = "shared/edit.rs"]
+mod edit;
+
+use document::Document;
 use libfuzzer_sys::fuzz_target;
 use std::sync::LazyLock;
-use stogas_sigstore::{BuildPolicy, Subject, TrustedRoot, verify_build_attestation};
+use stogas_sigstore::{
+    BuildPolicy, IdentityPolicy, Subject, TrustedRoot, verify_build_attestation,
+    verify_dsse_attestation,
+};
 
 static TRUST: LazyLock<TrustedRoot> = LazyLock::new(|| {
     TrustedRoot::from_json(include_str!(
@@ -10,14 +19,18 @@ static TRUST: LazyLock<TrustedRoot> = LazyLock::new(|| {
     ))
     .unwrap()
 });
-const FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/gateway-v0.0.1-attestation.jsonl");
+static GITHUB: LazyLock<Document> = LazyLock::new(|| {
+    Document::new(include_bytes!(
+        "../../tests/fixtures/gateway-v0.0.1-attestation.jsonl"
+    ))
+});
 /// Bundle, artifact and designated submitter of the Rekor document seed.
-static DOCUMENT: LazyLock<(Vec<u8>, Vec<u8>, Vec<u8>)> = LazyLock::new(|| {
+static DOCUMENT: LazyLock<(Document, Vec<u8>, Vec<u8>)> = LazyLock::new(|| {
     let fixture: serde_json::Value =
         serde_json::from_str(include_str!("../../tests/fixtures/rekor-document-v2.json")).unwrap();
     let submitter = fixture["submission_key_spki"].as_str().unwrap();
     (
-        serde_json::to_vec(&fixture["bundle"]).unwrap(),
+        Document::new(&serde_json::to_vec(&fixture["bundle"]).unwrap()),
         fixture["artifact"].as_str().unwrap().as_bytes().to_vec(),
         (0..submitter.len())
             .step_by(2)
@@ -25,21 +38,57 @@ static DOCUMENT: LazyLock<(Vec<u8>, Vec<u8>, Vec<u8>)> = LazyLock::new(|| {
             .collect(),
     )
 });
+/// Sigstore's conformance attestation that its staging Rekor v2 logged and its staging timestamp
+/// authority dated, and the trusted root that its staging services publish.
+const CONFORMANCE_BUNDLE: &[u8] = include_bytes!(
+    "../../tests/fixtures/sigstore-conformance/rekor2-dsse-happy-path/bundle.sigstore.json"
+);
+const CONFORMANCE_ROOT: &[u8] = include_bytes!(
+    "../../tests/fixtures/sigstore-conformance/rekor2-dsse-happy-path/trusted_root.json"
+);
+static CONFORMANCE: LazyLock<(Document, Document, TrustedRoot)> = LazyLock::new(|| {
+    (
+        Document::new(CONFORMANCE_BUNDLE),
+        Document::new(CONFORMANCE_ROOT),
+        TrustedRoot::from_json(std::str::from_utf8(CONFORMANCE_ROOT).unwrap()).unwrap(),
+    )
+});
 
+// The first byte chooses the file that the rest edits: `H` a Rekor document submission, `R`
+// the Rekor v2 attestation, `T` the trusted root that verifies it, and `S` GitHub's attestation.
+// Any other input is a bundle as it stands.
 fuzz_target!(|data: &[u8]| {
-    if data.first() == Some(&b'H') {
+    match data.split_first() {
         // The GitHub DSSE seed cannot reach hashedrekord's key and digest parser. Start with a
         // valid submission instead; its test log must never establish trust.
-        let candidate = mutate_fixture(&DOCUMENT.0, &data[1..]);
-        let _ = stogas_sigstore::verify_rekor_document_inclusion(
-            &TRUST,
-            &candidate,
-            &DOCUMENT.1,
-            &DOCUMENT.2,
-        );
-        return;
+        Some((b'H', edits)) => {
+            let (bundle, artifact, submitter) = &*DOCUMENT;
+            let _ = stogas_sigstore::verify_rekor_document_inclusion(
+                &TRUST,
+                &bundle.edited(edits),
+                artifact,
+                submitter,
+            );
+        }
+        // GitHub's attestations reach Rekor v1 alone, so the RFC 3161 timestamps, checkpoints
+        // and Rekor v2 entries need Sigstore's conformance attestation.
+        Some((b'R', edits)) => {
+            let (bundle, _, trust) = &*CONFORMANCE;
+            let _ = verify_conformance(trust, &bundle.edited(edits));
+        }
+        // Trusted roots reach verifiers as files that only TUF signatures vouch for.
+        Some((b'T', edits)) => {
+            let edited = CONFORMANCE.1.edited(edits);
+            if let Ok(trust) = TrustedRoot::from_json(&String::from_utf8_lossy(&edited)) {
+                let _ = verify_conformance(&trust, CONFORMANCE_BUNDLE);
+            }
+        }
+        Some((b'S', edits)) => verify_github(&GITHUB.edited(edits), data),
+        _ => verify_github(data, data),
     }
-    let candidate = mutate_fixture_or_raw(FIXTURE, data);
+});
+
+fn verify_github(bundle: &[u8], artifact: &[u8]) {
     let subjects = [
         Subject {
             name: "gateway.igvm",
@@ -57,23 +106,23 @@ fuzz_target!(|data: &[u8]| {
         source_commit: "27eb4b954a372975c9e7c5dbc77fbf0d0ca53b3f".into(),
         predicate_type: "https://slsa.dev/provenance/v1".into(),
     };
-    let trust = &*TRUST;
-    let _ = verify_build_attestation(trust, &candidate, &subjects, &policy);
-    let _ = stogas_sigstore::verify_rekor_document_inclusion(trust, &candidate, data, &DOCUMENT.2);
-});
-
-fn mutate_fixture_or_raw(fixture: &[u8], data: &[u8]) -> Vec<u8> {
-    if data.first() != Some(&b'S') {
-        return data.to_vec();
-    }
-    mutate_fixture(fixture, &data[1..])
+    let _ = verify_build_attestation(&TRUST, bundle, &subjects, &policy);
+    let _ = stogas_sigstore::verify_rekor_document_inclusion(&TRUST, bundle, artifact, &DOCUMENT.2);
 }
 
-fn mutate_fixture(fixture: &[u8], data: &[u8]) -> Vec<u8> {
-    let mut candidate = fixture.to_vec();
-    for &[high, low, value] in data.as_chunks::<3>().0 {
-        let offset = usize::from(u16::from_be_bytes([high, low])) % candidate.len();
-        candidate[offset] = value;
-    }
-    candidate
+fn verify_conformance(trust: &TrustedRoot, bundle: &[u8]) -> Result<(), stogas_sigstore::Error> {
+    verify_dsse_attestation(
+        trust,
+        bundle,
+        &[Subject {
+            name: "a.txt",
+            sha256: "a0cfc71271d6e278e57cd332ff957c3f7043fdda354c4cbb190a30d56efa01bf",
+        }],
+        &IdentityPolicy {
+            certificate_identity: "https://github.com/sigstore-conformance/extremely-dangerous-public-oidc-beacon/.github/workflows/extremely-dangerous-oidc-beacon.yml@refs/heads/main".into(),
+            certificate_oidc_issuer: "https://token.actions.githubusercontent.com".into(),
+            predicate_type: "https://slsa.dev/provenance/v1".into(),
+        },
+    )
+    .map(drop)
 }

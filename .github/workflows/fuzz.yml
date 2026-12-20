@@ -70,14 +70,16 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: cargo fuzz run "$TARGET" --jobs "$(nproc)" -- -max_total_time=1800 -timeout=15 -ignore_timeouts=0 -ignore_ooms=0
       # Merging keeps one input for each behavior the campaign reached, so the corpus
-      # does not grow with each night. A failed campaign keeps its corpus whole.
+      # does not grow with each night. A failed campaign keeps its corpus whole. Merging
+      # waits 20 minutes for an input unless told otherwise.
       - name: Minimize the corpus
         env:
           TARGET: ${{ matrix.target }}
-        run: cargo fuzz cmin "$TARGET"
+        run: cargo fuzz cmin "$TARGET" -- -timeout=15
+      # A job that runs out of time still keeps what its campaign found.
       - name: Keep the corpus
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: success() || failure()
+        if: always()
         with:
           name: fuzz-corpus-${{ matrix.target }}
           path: fuzz/corpus/${{ matrix.target }}
