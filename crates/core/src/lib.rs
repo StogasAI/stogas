@@ -27,7 +27,6 @@ use base64::{
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-#[cfg(feature = "staging")]
 use std::collections::BTreeMap;
 use stogas_sev_snp::{PlatformRule, Product, guest_policy};
 use stogas_sigstore::{BuildPolicy, Subject, TrustedRoot, verify_build_attestation_among};
@@ -740,8 +739,14 @@ fn verify_release_provenance(
 /// The GitLab projects whose hosted runners rebuild each gateway and catalog release.
 const GATEWAY_GITLAB_REPOSITORY: &str = "https://gitlab.com/stogasai/gateway";
 const CATALOG_GITLAB_REPOSITORY: &str = "https://gitlab.com/stogasai/catalog";
-/// The files of a gateway release beside its manifest and image.
-const GATEWAY_RELEASE_FILES: [&str; 3] = ["LICENSE", "NOTICE", "sbom.cdx.json"];
+/// The files of a gateway release beside its manifest and image, in byte order.
+const GATEWAY_RELEASE_FILES: [&str; 5] = [
+    "LICENSE",
+    "NOTICE",
+    "THIRD-PARTY-NOTICES",
+    "gpl-source.tar",
+    "sbom.cdx.json",
+];
 
 /// What GitLab's certificate must name: the project's CI file at the release tag and the commit
 /// that GitHub built.
@@ -796,55 +801,53 @@ fn staging_provenance(gitlab: Option<&Value>) -> Result<(Option<i64>, ReleasePro
 /// Verify GitLab's build proof of a gateway release.
 ///
 /// GitLab's hosted runners must have built the tag that the manifest names and written the same
-/// release files: the manifest, the image, `LICENSE`, `NOTICE` and the bill of materials.
+/// release files: the manifest, the image and every other release file, whose SHA-256 `files`
+/// gives by name.
 ///
 /// # Errors
-/// Rejects an invalid or oversized input, and a proof from another builder, project, tag or
-/// commit, or for other bytes.
+/// Rejects an invalid or oversized input, a missing or unknown file, and a proof from another
+/// builder, project, tag or commit, or for other bytes.
 pub fn verify_gateway_gitlab_build(
     manifest_bytes: &[u8],
-    license: &[u8],
-    notice: &[u8],
-    sbom: &[u8],
+    files: &BTreeMap<String, String>,
     attestation: &[u8],
     trust: &TrustedRoot,
 ) -> Result<(), Error> {
-    if [manifest_bytes, license, notice, sbom, attestation]
+    if [manifest_bytes, attestation]
         .iter()
         .any(|input| input.len() > MAX_INPUT_BYTES)
     {
         return Err(Error::Release("gateway release input is too large".into()));
     }
+    if !files.keys().map(String::as_str).eq(GATEWAY_RELEASE_FILES) {
+        return Err(Error::Release(format!(
+            "gateway release files must be exactly {}",
+            GATEWAY_RELEASE_FILES.join(", ")
+        )));
+    }
     let manifest: GatewayReleaseManifest = strict_json::from_slice(manifest_bytes)
         .and_then(serde_json::from_value)
         .map_err(|error| Error::Release(format!("invalid gateway release manifest: {error}")))?;
     validate_gateway_release_manifest(&manifest)?;
+    let manifest_digest = hex::encode(Sha256::digest(manifest_bytes));
+    let subjects: Vec<_> = [
+        Subject {
+            name: "release-manifest.json",
+            sha256: &manifest_digest,
+        },
+        Subject {
+            name: "gateway.igvm",
+            sha256: &manifest.artifacts.gateway_igvm.sha256,
+        },
+    ]
+    .into_iter()
+    .chain(files.iter().map(|(name, sha256)| Subject { name, sha256 }))
+    .collect();
     let reference = format!("refs/tags/{}", manifest.source.tag);
     verify_gitlab_build(
         trust,
         attestation,
-        &[
-            Subject {
-                name: "release-manifest.json",
-                sha256: &hex::encode(Sha256::digest(manifest_bytes)),
-            },
-            Subject {
-                name: "gateway.igvm",
-                sha256: &manifest.artifacts.gateway_igvm.sha256,
-            },
-            Subject {
-                name: "LICENSE",
-                sha256: &hex::encode(Sha256::digest(license)),
-            },
-            Subject {
-                name: "NOTICE",
-                sha256: &hex::encode(Sha256::digest(notice)),
-            },
-            Subject {
-                name: "sbom.cdx.json",
-                sha256: &hex::encode(Sha256::digest(sbom)),
-            },
-        ],
+        &subjects,
         &[],
         &gitlab_policy(
             GATEWAY_GITLAB_REPOSITORY,
@@ -1037,6 +1040,28 @@ mod tests {
             .try_into()
             .unwrap();
         PlatformRule::find(&rules, Product::Milan, &chip, facts).is_ok()
+    }
+
+    #[test]
+    fn gitlab_gateway_check_requires_every_release_file() {
+        let digest = "0".repeat(64);
+        let mut files: BTreeMap<_, _> = GATEWAY_RELEASE_FILES
+            .iter()
+            .map(|name| ((*name).to_owned(), digest.clone()))
+            .collect();
+        files.remove("gpl-source.tar");
+        let missing = verify_gateway_gitlab_build(b"{}", &files, b"{}", production());
+        files.insert("gpl-source.tar".into(), digest.clone());
+        files.insert("source.tar".into(), digest);
+        let unknown = verify_gateway_gitlab_build(b"{}", &files, b"{}", production());
+        for result in [missing, unknown] {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("gateway release files must be exactly")
+            );
+        }
     }
 
     #[test]
