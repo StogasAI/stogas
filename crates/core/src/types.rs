@@ -109,13 +109,11 @@ pub struct GatewayReleaseBuild {
     pub go_vendor_tree_sha256: String,
     pub go_version: String,
     pub guix_channel_commit: String,
+    pub initramfs_sha256: String,
     pub input_sha256: BTreeMap<String, String>,
     pub kernel_config_sha256: String,
     pub kernel_version: String,
     pub linux_bz_image_sha256: String,
-    pub ovmf_sha256: String,
-    pub systemd_stub_sha256: String,
-    pub uki_sha256: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -137,6 +135,8 @@ pub struct GatewayReleaseSevSnp {
     pub measurement_tool: String,
     pub measurement_tool_sha256: String,
     pub measurement_tool_version: String,
+    /// The memory that the image's memory map describes to the guest.
+    pub memory_mib: u32,
     pub platform: String,
     pub vcpu_count: u16,
     pub vmm: String,
@@ -235,6 +235,7 @@ pub struct VerifiedRelease {
     pub igvm_sha256: String,
     pub launch_policies: LaunchPolicies,
     pub measurement: String,
+    pub memory_mib: u32,
     pub minimum_catalog_sequence: u64,
     pub provenance: ReleaseProvenance,
     pub release_tag: String,

@@ -376,6 +376,7 @@ fn gateway_release_manifest_shape_is_valid(manifest: &GatewayReleaseManifest) ->
         && is_lower_hex(&sev_snp.launch_measurement, 48)
         && sev_snp.vcpu_count > 0
         && sev_snp.vcpu_count <= 1024
+        && sev_snp.memory_mib > 0
         && build.environment.lc_all == "C"
         && build.environment.source_date_epoch == "1"
         && build.environment.tz == "UTC"
@@ -396,7 +397,7 @@ fn validate_gateway_release_build(build: &GatewayReleaseBuild) -> Result<(), Err
         "transports/go.mod",
         "transports/go.sum",
         "stogas/release/guix/cmdline.txt",
-        "stogas/release/guix/os-release",
+        "stogas/release/guix/dsdt.asl",
         "stogas/release/pins.lock.json",
     ] {
         if !build.input_sha256.contains_key(path) {
@@ -408,11 +409,9 @@ fn validate_gateway_release_build(build: &GatewayReleaseBuild) -> Result<(), Err
 
     for digest in [
         &build.go_vendor_tree_sha256,
+        &build.initramfs_sha256,
         &build.kernel_config_sha256,
         &build.linux_bz_image_sha256,
-        &build.ovmf_sha256,
-        &build.systemd_stub_sha256,
-        &build.uki_sha256,
     ] {
         if !is_lower_hex(digest, 32) {
             return Err(Error::InvalidEvidence(
@@ -662,6 +661,7 @@ fn verify_gateway_release(
         igvm_sha256: manifest.artifacts.gateway_igvm.sha256.clone(),
         launch_policies: manifest.sev_snp.launch_policies.clone(),
         measurement: manifest.sev_snp.launch_measurement.clone(),
+        memory_mib: manifest.sev_snp.memory_mib,
         minimum_catalog_sequence: manifest.minimum_catalog_sequence,
         provenance,
         release_manifest_sha256: manifest_digest,
@@ -1320,23 +1320,21 @@ mod tests {
                     "go_vendor_tree_sha256": "17".repeat(32),
                     "go_version": "go1.25.0",
                     "guix_channel_commit": "19".repeat(20),
+                    "initramfs_sha256": "24".repeat(32),
                     "input_sha256": {
                         "stogas/release/guix/cmdline.txt": "12".repeat(32),
                         "core/go.mod": "13".repeat(32),
                         "core/go.sum": "14".repeat(32),
                         "transports/go.mod": "15".repeat(32),
                         "transports/go.sum": "16".repeat(32),
-                        "stogas/release/guix/os-release": "23".repeat(32),
+                        "stogas/release/guix/dsdt.asl": "23".repeat(32),
                         "stogas/release/pins.lock.json": "25".repeat(32),
                         "source": "20".repeat(32),
                         "stogas/release/snp-launch-policies.json": launch_policies_sha256
                     },
                     "kernel_config_sha256": "21".repeat(32),
                     "kernel_version": "6.12.0",
-                    "linux_bz_image_sha256": "22".repeat(32),
-                    "ovmf_sha256": "24".repeat(32),
-                    "systemd_stub_sha256": "26".repeat(32),
-                    "uki_sha256": "27".repeat(32)
+                    "linux_bz_image_sha256": "22".repeat(32)
                 },
                 "source": {
                     "commit": "33".repeat(20),
@@ -1355,6 +1353,7 @@ mod tests {
                     "measurement_tool": "igvmmeasure",
                     "measurement_tool_sha256": "66".repeat(32),
                     "measurement_tool_version": "0.3.1",
+                    "memory_mib": 16384,
                     "platform": "SEV_SNP",
                     "vcpu_count": 4,
                     "vmm": "qemu-kvm"
@@ -1469,6 +1468,41 @@ mod tests {
             .vmpl = 1;
         let error = validate_gateway_release_manifest(&release.document).unwrap_err();
         assert!(error.to_string().contains("invalid gateway launch policy"));
+    }
+
+    #[test]
+    fn release_manifest_describes_the_image_that_boots_without_firmware() {
+        let document = serde_json::to_value(release_fixture().document).unwrap();
+        let valid = |edit: &dyn Fn(&mut Value)| {
+            let mut changed = document.clone();
+            edit(&mut changed);
+            serde_json::from_value::<GatewayReleaseManifest>(changed)
+                .is_ok_and(|manifest| validate_gateway_release_manifest(&manifest).is_ok())
+        };
+        assert!(valid(&|_| {}));
+        // The image fixes the guest's memory, so a release must state it.
+        assert!(!valid(&|manifest| {
+            manifest["sev_snp"]
+                .as_object_mut()
+                .unwrap()
+                .remove("memory_mib");
+        }));
+        assert!(!valid(
+            &|manifest| manifest["sev_snp"]["memory_mib"] = 0.into()
+        ));
+        assert!(!valid(
+            &|manifest| manifest["build"]["initramfs_sha256"] = "24".into()
+        ));
+        assert!(!valid(&|manifest| {
+            manifest["build"]["input_sha256"]
+                .as_object_mut()
+                .unwrap()
+                .remove("stogas/release/guix/dsdt.asl");
+        }));
+        // A manifest of an image with firmware names digests that this format no longer has.
+        assert!(!valid(
+            &|manifest| manifest["build"]["ovmf_sha256"] = "24".repeat(32).into()
+        ));
     }
 
     #[test]
@@ -1639,63 +1673,6 @@ mod tests {
         rejected(
             |catalog| catalog.document.minimum_gateway_sequence += 1,
             "catalog provenance",
-        );
-    }
-
-    /// Gateway v1.9.119, the first that GitHub Actions and a GitLab.com hosted runner each built
-    /// from its tag, on November 27, 2026. GitLab's proof is in Rekor v1, which clients no longer
-    /// accept from GitLab.
-    fn built_gateway() -> AllowedIgvm {
-        let proof = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
-        AllowedIgvm {
-            document: serde_json::from_slice(include_bytes!(
-                "../../../tests/fixtures/gateway-v1.9.119-release.json"
-            ))
-            .unwrap(),
-            provenance: proof(include_bytes!(
-                "../../../tests/fixtures/gateway-v1.9.119-github-attestation.jsonl"
-            )),
-            gitlab_provenance: Some(proof(include_bytes!(
-                "../../../tests/fixtures/gateway-v1.9.119-gitlab-attestation.jsonl"
-            ))),
-        }
-    }
-
-    #[test]
-    fn a_gateway_that_github_built_needs_gitlabs_proof_of_the_same_files() {
-        let error = verify_gateway_release(&built_gateway(), production())
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("GitLab's build proof is not in Rekor v2"),
-            "{error}"
-        );
-
-        let rejected = |edit: fn(&mut AllowedIgvm), message: &str| {
-            let mut changed = built_gateway();
-            edit(&mut changed);
-            let error = verify_gateway_release(&changed, production())
-                .unwrap_err()
-                .to_string();
-            assert!(error.contains(message), "{error}");
-        };
-        rejected(
-            |release| release.gitlab_provenance = None,
-            "release has no GitLab build proof",
-        );
-        // Neither builder's proof stands in for the other's.
-        rejected(
-            |release| release.gitlab_provenance = Some(release.provenance.clone()),
-            "gateway GitLab provenance",
-        );
-        rejected(
-            |release| release.provenance = release.gitlab_provenance.clone().unwrap(),
-            "gateway provenance",
-        );
-        // Another release, of which neither proof names the manifest.
-        rejected(
-            |release| release.document.minimum_catalog_sequence += 1,
-            "gateway provenance",
         );
     }
 
