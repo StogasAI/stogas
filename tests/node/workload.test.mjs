@@ -192,7 +192,7 @@ test("in GitHub Actions without a file, the job's token is requested for the aud
 
 test('a function can give the platform token in any runtime', async () => {
 	const subjects = [];
-	const fetch = async (url, init) => {
+	const fetch = async (_url, init) => {
 		subjects.push(new URLSearchParams(String(init.body)).get('subject_token'));
 		return Response.json(granted('first', 3600).body);
 	};

@@ -165,12 +165,12 @@ export class SessionTransport {
 								this.#release(owner);
 								throw error;
 							}
-							if (this.#closed || owner.retired) {
-								exchange.free();
-								this.#release(owner);
-								if (this.#closed) throw new Error('Transport closed during setup');
-								continue;
-							}
+						}
+						if (this.#closed || owner.retired) {
+							exchange.free();
+							this.#release(owner);
+							if (this.#closed) throw new Error('Transport closed during setup');
+							continue;
 						}
 						owner.dispatched = now;
 						this.#notify();

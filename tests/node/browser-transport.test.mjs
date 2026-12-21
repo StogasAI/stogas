@@ -39,7 +39,7 @@ function binding(refresh, setups = []) {
 		EncryptedSetup: class {
 			hello = new Uint8Array(1);
 			maxResponseBytes = 1;
-			constructor(environment, keyExchange) {
+			constructor(_environment, keyExchange) {
 				setups.push(keyExchange);
 			}
 			free() {}
