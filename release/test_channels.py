@@ -2,6 +2,7 @@
 
 import base64
 import contextlib
+import copy
 import functools
 import gzip
 import hashlib
@@ -335,27 +336,42 @@ LOCK = lock(("cc", "1.2.0"), ("subtle", "2.6.1"), ("toml", "1.1.2+spec-1.1.0"))
 
 def described(*crates):
     """What `cargo metadata` prints about each crate, as (name, version, source, license,
-    authors). A workspace crate has no source."""
+    authors, repository). A workspace crate has no source."""
     return {
         "packages": [
-            {"authors": authors, "license": license, "name": name, "source": source, "version": v}
-            for name, v, source, license, authors in crates
+            {
+                "authors": authors,
+                "license": license,
+                "name": name,
+                "repository": repository,
+                "source": source,
+                "version": v,
+            }
+            for name, v, source, license, authors, repository in crates
         ]
     }
 
 
 METADATA = described(
-    ("cc", "1.2.0", channels.CRATES_IO, "MIT OR Apache-2.0", ["Ada Example <ada@example.com>"]),
+    (
+        "cc",
+        "1.2.0",
+        channels.CRATES_IO,
+        "MIT OR Apache-2.0",
+        ["Ada Example <ada@example.com>"],
+        "https://github.com/rust-lang/cc-rs",
+    ),
     (
         "subtle",
         "2.6.1",
         channels.CRATES_IO,
         "MIT/Apache-2.0",
         ["Ada Example <ada@example.com>", "RustCrypto Developers"],
+        "https://github.com/dalek-cryptography/subtle",
     ),
-    ("toml", "1.1.2+spec-1.1.0", channels.CRATES_IO, None, []),
-    ("stogas-cli", VERSION, None, "Apache-2.0", []),
-    ("stogas-core", VERSION, None, "Apache-2.0", []),
+    ("toml", "1.1.2+spec-1.1.0", channels.CRATES_IO, None, [], "https://github.com/toml-rs/toml"),
+    ("stogas-cli", VERSION, None, "Apache-2.0", [], "https://github.com/StogasAI/stogas"),
+    ("stogas-core", VERSION, None, "Apache-2.0", [], "https://github.com/StogasAI/stogas"),
 )
 # The hashes of the workspace crates' archives in the release.
 ARCHIVES = {
@@ -555,13 +571,21 @@ class DependencyListTests(unittest.TestCase):
         def license(expression):
             return [{"acknowledgement": "declared", "expression": expression}]
 
-        stogas = {"manufacturer": {"name": "Stogas LLC"}, "licenses": license("Apache-2.0")}
+        def vcs(repository):
+            return [{"type": "vcs", "url": f"https://github.com/{repository}"}]
+
+        stogas = {
+            "externalReferences": vcs("StogasAI/stogas"),
+            "licenses": license("Apache-2.0"),
+            "manufacturer": {"name": "Stogas LLC"},
+        }
         rust = "pkg:generic/rust@1.97.1"
         # A crate of one platform is listed, a build crate is not, and a version's `+` is
         # escaped as package URLs require. The workspace's crates have the hashes of the
-        # release's archives, crates.io's those that Cargo.lock gives, and each has the license
-        # and the authors that its Cargo.toml names. The standard library has the name that the
-        # NVD files its advisories under.
+        # release's archives, crates.io's those that Cargo.lock gives, and each has the license,
+        # the authors and the repository that its Cargo.toml names. A crate that names no author
+        # has the repository's holder as its producer. The standard library has the name that
+        # the NVD files its advisories under.
         self.assertEqual(
             document["components"],
             [
@@ -580,10 +604,17 @@ class DependencyListTests(unittest.TestCase):
                         {"email": "ada@example.com", "name": "Ada Example"},
                         {"name": "RustCrypto Developers"},
                     ],
+                    externalReferences=vcs("dalek-cryptography/subtle"),
                     hashes=sha256("subtle 2.6.1"),
                     licenses=license("MIT OR Apache-2.0"),
                 ),
-                crate("toml", "1.1.2%2Bspec-1.1.0", hashes=sha256("toml 1.1.2+spec-1.1.0")),
+                crate(
+                    "toml",
+                    "1.1.2%2Bspec-1.1.0",
+                    externalReferences=vcs("toml-rs/toml"),
+                    hashes=sha256("toml 1.1.2+spec-1.1.0"),
+                    manufacturer={"name": "toml-rs", "url": ["https://github.com/toml-rs"]},
+                ),
                 {
                     "bom-ref": rust,
                     "cpe": "cpe:2.3:a:rust-lang:rust:1.97.1:*:*:*:*:*:*:*",
@@ -640,6 +671,25 @@ class DependencyListTests(unittest.TestCase):
             stdout=subprocess.PIPE,
         )
         self.assertEqual(listed, image_list(built, archives=archives))
+
+    def test_a_crate_has_no_producer_when_neither_its_authors_nor_its_repository_name_one(self):
+        def toml(repository):
+            metadata = copy.deepcopy(METADATA)
+            metadata["packages"][2].update(authors=[" "], repository=repository)
+            components = json.loads(image_list(built_image(), metadata=metadata))["components"]
+            return next(item for item in components if item["name"] == "toml")
+
+        # No repository, one that is not a URL, and a code host without an account.
+        for repository in (None, "github.com/toml-rs/toml", "https://github.com/"):
+            listed = toml(repository)
+            self.assertNotIn("authors", listed)
+            self.assertNotIn("manufacturer", listed)
+        self.assertNotIn("externalReferences", toml("github.com/toml-rs/toml"))
+        # A domain that serves its own repositories produced what they hold.
+        self.assertEqual(
+            toml("https://gitlab.redox-os.org/redox-os/toml")["manufacturer"],
+            {"name": "gitlab.redox-os.org", "url": ["https://gitlab.redox-os.org"]},
+        )
 
     def test_a_crate_that_the_list_cannot_describe_is_refused(self):
         with self.assertRaisesRegex(ValueError, "not a 64-bit little-endian ELF file"):

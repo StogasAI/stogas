@@ -19,7 +19,7 @@ import tomllib
 import uuid
 import zlib
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from artifacts import LICENSES, REPOSITORY, digest
 
@@ -46,6 +46,10 @@ CYCLONEDX = "https://cyclonedx.org/bom"
 # The company's full name: the dependency list's author and the image's producer.
 PRODUCER = "Stogas LLC"
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+# Code hosts that give each account a path of its own, under which it keeps its repositories.
+CODE_HOSTS = frozenset(
+    ("bitbucket.org", "codeberg.org", "git.sr.ht", "github.com", "gitlab.com", "hg.sr.ht")
+)
 # The image's platforms, in its index's order: each runs that architecture's static musl CLI.
 ARCHITECTURES = (("amd64", None), ("arm64", "v8"))
 IMAGE_TARGETS = frozenset(f"linux-musl-{architecture}" for architecture, _ in ARCHITECTURES)
@@ -571,8 +575,30 @@ def _crate(package):
 
 def _author(text):
     """A crate's author, whom Cargo.toml names as `Name <email>`, as a CycloneDX contact."""
-    name, email = re.fullmatch(r"(.*?)\s*(?:<([^>]*)>)?", text).groups()
+    name, email = re.fullmatch(r"(.*?)\s*(?:<([^>]*)>)?", text.strip()).groups()
     return {key: value for key, value in (("email", email), ("name", name)) if value}
+
+
+def _url(text):
+    """The parts of an absolute URL, or None for anything else."""
+    try:
+        parts = urlsplit(text or "")
+    except ValueError:
+        return None
+    return parts if parts.scheme and parts.hostname else None
+
+
+def _holder(repository):
+    """The producer of a crate whose Cargo.toml names no author, as the 2026 minimum elements
+    ask for the project or organization that maintains it: the account that holds its repository
+    on a code host, or else the domain that serves the repository."""
+    parts = _url(repository)
+    if parts is None:
+        return None
+    if parts.hostname not in CODE_HOSTS:
+        return {"name": parts.hostname, "url": [f"https://{parts.hostname}"]}
+    account = parts.path.partition("/")[2].partition("/")[0]
+    return {"name": account, "url": [f"https://{parts.hostname}/{account}"]} if account else None
 
 
 def _compiler(cli):
@@ -588,7 +614,8 @@ def sbom(built, lock, metadata, archives):
     CISA and its partners published. It lists each crate that either platform's CLI runs, as the
     CLI's cargo-auditable section names them, which is where scanners read the crates from the
     image itself, and the Rust standard library, which that section leaves out. `metadata`, what
-    `cargo metadata` prints for the release's source, gives each crate's license and authors.
+    `cargo metadata` prints for the release's source, gives each crate's license, authors and
+    repository, whose holder is the producer of a crate that names no author.
     `lock`, the release's Cargo.lock, gives the hash of each crates.io crate's archive, and
     `archives` that of each of the workspace's own crates by name and version. The same image
     gives the same document."""
@@ -650,15 +677,20 @@ def sbom(built, lock, metadata, archives):
                     raise ValueError(f"The release has no archive of {name} {crate_version}")
             else:
                 checksum = checksums.get((name, crate_version))
+                authors = [author for author in map(_author, about["authors"]) if author]
+                holder = _holder(about.get("repository"))
                 producer = (
-                    {"authors": [_author(author) for author in about["authors"]]}
-                    if about["authors"]
-                    else {}
+                    {"authors": authors} if authors else {"manufacturer": holder} if holder else {}
                 )
                 if checksum is None:
                     raise ValueError(f"Cargo.lock has no hash of {name} {crate_version}")
             components[reference] = {
                 "bom-ref": reference,
+                **(
+                    {"externalReferences": [{"type": "vcs", "url": about["repository"]}]}
+                    if _url(about.get("repository"))
+                    else {}
+                ),
                 "hashes": [{"alg": "SHA-256", "content": checksum}],
                 **producer,
                 # Old crates separate alternatives with a slash.
