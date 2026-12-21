@@ -147,7 +147,7 @@ def main():
         NOTICES.write_text(text, encoding="utf-8")
     elif not NOTICES.exists() or NOTICES.read_text(encoding="utf-8") != text:
         sys.exit(
-            "THIRD-PARTY-NOTICES does not match Cargo.lock: run scripts/third-party-notices.py"
+            "THIRD-PARTY-NOTICES does not match Cargo.lock. Run scripts/third-party-notices.py."
         )
 
 

@@ -50,7 +50,8 @@ CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 CODE_HOSTS = frozenset(
     ("bitbucket.org", "codeberg.org", "git.sr.ht", "github.com", "gitlab.com", "hg.sr.ht")
 )
-# The image's platforms, in its index's order: each runs that architecture's static musl CLI.
+# The image's platforms, in the order of its index. Each runs the static musl CLI of its
+# architecture.
 ARCHITECTURES = (("amd64", None), ("arm64", "v8"))
 IMAGE_TARGETS = frozenset(f"linux-musl-{architecture}" for architecture, _ in ARCHITECTURES)
 
@@ -186,8 +187,8 @@ def aur_version(version):
 
 
 def pkgbuild(manifest, pkgrel=1):
-    """An AUR package of the glibc CLI, kept byte for byte as released: makepkg neither strips it
-    nor splits its debug information."""
+    """An AUR package of the glibc CLI, kept byte for byte as released, because makepkg neither
+    strips it nor splits its debug information."""
     sources = {
         arch: archive(manifest, platform, "tar.gz")
         for arch, platform in (("x86_64", "linux-amd64"), ("aarch64", "linux-arm64"))
@@ -589,9 +590,9 @@ def _url(text):
 
 
 def _holder(repository):
-    """The producer of a crate whose Cargo.toml names no author, as the 2026 minimum elements
-    ask for the project or organization that maintains it: the account that holds its repository
-    on a code host, or else the domain that serves the repository."""
+    """The producer of a crate whose Cargo.toml names no author, which the 2026 minimum elements
+    ask for as the project or organization that maintains it. It is the account that holds the
+    repository on a code host, or else the domain that serves the repository."""
     parts = _url(repository)
     if parts is None:
         return None
