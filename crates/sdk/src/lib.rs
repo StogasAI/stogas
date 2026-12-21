@@ -471,7 +471,13 @@ impl Transport {
                             bail!(message);
                         }
                     };
-                    runtime.block_on(proxy::serve_embedded(config, shutdown_rx, ready_tx))
+                    let served =
+                        runtime.block_on(proxy::serve_embedded(config, shutdown_rx, ready_tx));
+                    // Dropping the runtime would wait for every blocking task, such as an address
+                    // lookup that a deadline already gave up on, and so delay `close` and a
+                    // failed `start` until the lookup ends.
+                    runtime.shutdown_background();
+                    served
                 }));
                 let message = match outcome {
                     Ok(Ok(())) => "managed transport stopped".to_owned(),

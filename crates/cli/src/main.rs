@@ -573,9 +573,16 @@ struct ServeArgs {
     workload: workload::Options,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    match Box::pin(run()).await {
+fn main() -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(Box::pin(run()));
+    // Dropping the runtime would wait for every blocking task, such as an address lookup that the
+    // system resolver still holds after a deadline gave up on it, so the command would end, and
+    // print its error, only when the lookup does.
+    runtime.shutdown_background();
+    match result {
         // A reader that stopped reading, such as `head`, already has all that it wanted.
         Err(error)
             if error.chain().any(|cause| {
