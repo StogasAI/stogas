@@ -114,6 +114,8 @@ struct Card {
 struct Reload {
     state: String,
     reason: Option<String>,
+    /// The limit that the next charge waits for, while the reload is on and due.
+    held_by: Option<String>,
     threshold_usd: String,
     amount_usd: String,
     cards: Vec<String>,
@@ -467,7 +469,7 @@ fn name(card: &Card) -> String {
     format!("{named} ending in {}{wallet}", printable(&card.last4))
 }
 
-/// The cards with their status and ID, then what automatic reload does.
+/// The cards with their status and ID, then whether automatic reload is on and what it does.
 fn listing(state: &State) -> Vec<String> {
     if state.cards.is_empty() {
         return vec!["No saved cards. Save one with `stogas cards add`.".to_owned()];
@@ -481,35 +483,56 @@ fn listing(state: &State) -> Vec<String> {
         lines.push(format!("{}{expires}  {}", name(card), printable(&card.id)));
         lines.extend(status(card).map(|status| format!("  {status}")));
     }
-    lines.push(state.reload.as_ref().map_or_else(
-        || "Automatic reload: off".to_owned(),
-        |reload| {
-            let charged = reload
-                .cards
-                .iter()
-                .filter_map(|id| state.cards.iter().find(|card| card.id == *id))
-                .map(name)
-                .collect::<Vec<_>>()
-                .join(", then ");
-            let status = match (reload.state.as_str(), reload.reason.as_deref()) {
-                ("on", _) => "on".to_owned(),
-                ("paused", Some(reason)) => format!("paused ({})", pause(reason)),
-                _ => "off".to_owned(),
-            };
-            format!(
-                "Automatic reload: {status}. Adds {} when the balance falls below {}{}.",
-                money(&reload.amount_usd),
-                money(&reload.threshold_usd),
-                if charged.is_empty() {
-                    String::new()
-                } else {
-                    format!(", with {charged}")
-                }
-            )
-        },
-    ));
+    let Some(reload) = &state.reload else {
+        lines.push("Automatic reload is off.".to_owned());
+        return lines;
+    };
+    let on = reload.state == "on";
+    let charged = reload
+        .cards
+        .iter()
+        .filter_map(|id| state.cards.iter().find(|card| card.id == *id))
+        .map(name)
+        .collect::<Vec<_>>()
+        .join(", then ");
+    // A reload that is off or paused keeps its settings, which `stogas cards reload on` takes again.
+    let does = format!(
+        "It {} {} when the balance {} below {}{}.",
+        if on { "adds" } else { "last added" },
+        money(&reload.amount_usd),
+        if on { "falls" } else { "fell" },
+        money(&reload.threshold_usd),
+        match (charged.is_empty(), on) {
+            (true, _) => String::new(),
+            (false, true) => format!(" and charges {charged}"),
+            (false, false) => format!(" and charged {charged}"),
+        }
+    );
+    match (reload.state.as_str(), reload.reason.as_deref()) {
+        ("on", _) => {
+            lines.push(format!("Automatic reload is on. {does}"));
+            lines.extend(
+                reload
+                    .held_by
+                    .as_deref()
+                    .map(|hold| format!("  {}", held(hold))),
+            );
+        }
+        ("paused", Some(reason)) => {
+            lines.push(format!("Automatic reload is paused. {}", pause(reason)));
+            lines.push(format!("  {does}"));
+        }
+        _ => {
+            lines.push("Automatic reload is off.".to_owned());
+            lines.push(format!("  {does}"));
+        }
+    }
     lines
 }
+
+/// The most credit that one card adds in 24 hours, as the dashboard API's description of card
+/// payments states.
+const CARD_CREDIT_PER_DAY: &str = "$10,000";
 
 /// How long automatic reload skips a card after its bank declined it or Stripe could not charge
 /// it, as the dashboard API's description of saved cards states.
@@ -554,18 +577,36 @@ fn status(card: &Card) -> Option<String> {
     Some(format!("{label}. {hint}"))
 }
 
-/// Why a reload stopped charging, as the Balance page says it.
+/// Why a reload stopped charging, as its email says it.
 fn pause(reason: &str) -> String {
     match reason {
-        "billing_details" => "billing details are incomplete".to_owned(),
+        "billing_details" => "Billing details are incomplete.".to_owned(),
         "member_left" => {
-            "the member or access token that turned automatic reload on no longer manages billing"
-                .to_owned()
+            "The member or access token that turned it on no longer manages billing.".to_owned()
         }
-        "no_card" => "no selected card could be charged".to_owned(),
-        "organization_restricted" => "the organization is restricted".to_owned(),
-        "payment_canceled" => "a payment was canceled, refunded, disputed or reversed".to_owned(),
-        other => printable(other),
+        "no_card" => "No selected card could be charged.".to_owned(),
+        "organization_restricted" => "The organization is restricted.".to_owned(),
+        "payment_canceled" => "A payment was canceled, refunded, disputed or reversed.".to_owned(),
+        // A reason that a newer dashboard API adds.
+        other => format!("Reason: {}.", printable(other)),
+    }
+}
+
+/// The limit that the next charge of a reload waits for, as the Balance page says it.
+fn held(hold: &str) -> String {
+    match hold {
+        "card_limit" => format!(
+            "The next reload is held until a selected card is below its limit of \
+             {CARD_CREDIT_PER_DAY} of credit in 24 hours."
+        ),
+        "organization_limit" => {
+            "The next reload is held by the organization top-up limit.".to_owned()
+        }
+        "payer_limit" => "The next reload is held by the personal top-up limit of the member who \
+                          turned automatic reload on."
+            .to_owned(),
+        // A limit that a newer dashboard API adds.
+        other => format!("The next reload is held ({}).", printable(other)),
     }
 }
 
@@ -781,24 +822,53 @@ mod tests {
             reload: Some(Reload {
                 state: "paused".to_owned(),
                 reason: Some("no_card".to_owned()),
+                held_by: None,
                 threshold_usd: "5".to_owned(),
                 amount_usd: "1000".to_owned(),
                 cards: vec!["b".to_owned(), "a".to_owned()],
             }),
         };
+        let cards = [
+            "Visa ending in 4242, expires 03/2031  a",
+            "Backup ending in 4444, expires 03/2031  b",
+            "  Declined. You can still pay with this card, and we skip it in automatic reload for \
+             72 hours.",
+            "Card ending in 0005  c",
+        ];
+        let reload = |state: &State| listing(state)[cards.len()..].to_vec();
+        assert_eq!(listing(&state)[..cards.len()], cards);
         assert_eq!(
-            listing(&state),
+            reload(&state),
             [
-                "Visa ending in 4242, expires 03/2031  a",
-                "Backup ending in 4444, expires 03/2031  b",
-                "  Declined. You can still pay with this card, and we skip it in automatic reload \
-                 for 72 hours.",
-                "Card ending in 0005  c",
-                "Automatic reload: paused (no selected card could be charged). Adds $1,000.00 when \
-                 the balance falls below $5.00, with Backup ending in 4444, then Visa ending in \
-                 4242.",
+                "Automatic reload is paused. No selected card could be charged.",
+                "  It last added $1,000.00 when the balance fell below $5.00 and charged Backup \
+                 ending in 4444, then Visa ending in 4242.",
             ]
         );
+        let mut state = state;
+        let settings = state.reload.as_mut().unwrap();
+        settings.state = "off".to_owned();
+        settings.reason = None;
+        assert_eq!(reload(&state)[0], "Automatic reload is off.");
+        let settings = state.reload.as_mut().unwrap();
+        settings.state = "on".to_owned();
+        settings.held_by = Some("organization_limit".to_owned());
+        assert_eq!(
+            reload(&state),
+            [
+                "Automatic reload is on. It adds $1,000.00 when the balance falls below $5.00 and \
+                 charges Backup ending in 4444, then Visa ending in 4242.",
+                "  The next reload is held by the organization top-up limit.",
+            ]
+        );
+        state.reload.as_mut().unwrap().held_by = Some("card_limit".to_owned());
+        assert_eq!(
+            reload(&state)[1],
+            "  The next reload is held until a selected card is below its limit of $10,000 of \
+             credit in 24 hours."
+        );
+        state.reload = None;
+        assert_eq!(reload(&state), ["Automatic reload is off."]);
         let none = State {
             cards: Vec::new(),
             reload: None,
