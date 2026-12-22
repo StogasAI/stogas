@@ -13,9 +13,13 @@ serde_json = "1"
 libfuzzer-sys = "0.4.13"
 # The most used Rust SEV-SNP crate, against whose report parser the sev_snp target compares.
 sev = { version = "=9.0.0", default-features = false, features = ["snp", "crypto_nossl"] }
+rand_core = "0.10.0"
 sha2 = "0.11.1"
+# Another implementation of sntrup1277, against which the sntrup target compares.
+sntrup = "=0.4.0"
 stogas-sev-snp = { path = "../crates/sev-snp", features = ["serde"] }
 stogas-sigstore = { path = "../crates/sigstore" }
+stogas-sntrup = { path = "../crates/sntrup" }
 stogas-core = { path = "../crates/core", features = ["staging"] }
 stogas-ffi = { path = "../crates/ffi", features = ["gateway"] }
 
@@ -83,6 +87,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "sntrup"
+path = "fuzz_targets/sntrup.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "records"
 path = "fuzz_targets/records.rs"
 test = false
@@ -102,10 +113,6 @@ path = "fuzz_targets/log_proofs.rs"
 test = false
 doc = false
 bench = false
-
-# The shared test support files that the targets include use sha2.
-[package.metadata.cargo-machete]
-ignored = ["sha2"]
 
 [workspace]
 members = ["."]

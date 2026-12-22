@@ -1979,7 +1979,7 @@ version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e058c7de0b26af77780c769414d6257830bb240f3c38477dbc2c16e5f54d6d4c"
 dependencies = [
- "rand_chacha",
+ "rand_chacha 0.3.1",
  "rand_core 0.6.4",
 ]
 
@@ -2002,6 +2002,16 @@ checksum = "e6c10a63a0fa32252be49d21e7709d4d4baf8d231c2dbce1eaa8141b9b127d88"
 dependencies = [
  "ppv-lite86",
  "rand_core 0.6.4",
+]
+
+[[package]]
+name = "rand_chacha"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "436542124ba846055e06bed3f40c2705a86c310daa8bb89c8304ff34f0e4a69c"
+dependencies = [
+ "ppv-lite86",
+ "rand_core 0.10.1",
 ]
 
 [[package]]
@@ -2457,6 +2467,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
+name = "sntrup"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "56622e06bbcefa8a8da5d6abcff7527c76917ee47b630b8f11dbbbf3ac161731"
+dependencies = [
+ "hex",
+ "rand 0.10.5",
+ "rand_chacha 0.10.1",
+ "sha2 0.11.3",
+ "subtle",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "socket2"
 version = "0.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2598,13 +2623,16 @@ version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
  "libfuzzer-sys",
+ "rand_core 0.10.1",
  "serde_json",
  "sev",
  "sha2 0.11.3",
+ "sntrup",
  "stogas-core",
  "stogas-ffi",
  "stogas-sev-snp",
  "stogas-sigstore",
+ "stogas-sntrup",
 ]
 
 [[package]]

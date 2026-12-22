@@ -55,8 +55,10 @@ fn sessions_of(exchange: KeyExchange) -> (ClientSession, ServerSession) {
     (client, ServerSession::new(&root, id, keys))
 }
 
+/// For tests that any key exchange passes alike. sntrup1277 is very slow in a build that counts
+/// coverage.
 fn sessions() -> (ClientSession, ServerSession) {
-    sessions_of(KeyExchange::default())
+    sessions_of(KeyExchange::MlKem1024P384)
 }
 
 fn response_records(

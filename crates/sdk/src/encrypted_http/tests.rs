@@ -10,13 +10,14 @@ mod clients;
 #[path = "../../../../tests/support/channel.rs"]
 mod channel_fixture;
 
-/// A session of the default key exchange, which uses every algorithm.
-pub fn session() -> (channel::ClientSession, channel::ServerSession) {
-    channel_fixture::session(channel::KeyExchange::default())
-}
-
 // These tests exercise HTTP carriage against the real server implementation.
 // Independent primitive and wire interoperability lives in the core/Go suites.
+// sntrup1277 is very slow in a build that counts coverage, and some tests have
+// deadlines, so the key exchange is one without it.
+pub fn session() -> (channel::ClientSession, channel::ServerSession) {
+    channel_fixture::session(channel::KeyExchange::MlKem1024P384)
+}
+
 pub type SharedServer = Arc<std::sync::Mutex<channel::ServerSession>>;
 
 pub fn shared(server: channel::ServerSession) -> SharedServer {

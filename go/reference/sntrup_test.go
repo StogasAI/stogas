@@ -1,6 +1,7 @@
 package reference
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/sha512"
 	"encoding/binary"
@@ -63,10 +64,11 @@ func (d *drbg) random(length int) []byte {
 func TestSntrupMatchesTheSubmissionsVectors(t *testing.T) {
 	var fixture struct {
 		Vectors []struct {
-			Seed         string `json:"seed"`
-			Public       string `json:"public_key_sha512"`
-			Ciphertext   string `json:"ciphertext_sha512"`
-			SharedSecret string `json:"shared_secret"`
+			Seed         string    `json:"seed"`
+			Public       string    `json:"public_key_sha512"`
+			Ciphertext   string    `json:"ciphertext_sha512"`
+			SharedSecret string    `json:"shared_secret"`
+			Refused      [2]string `json:"refused"`
 		} `json:"vectors"`
 	}
 	encoded, err := os.ReadFile("../../tests/fixtures/sntrup1277.json")
@@ -91,9 +93,12 @@ func TestSntrupMatchesTheSubmissionsVectors(t *testing.T) {
 		if hex.EncodeToString(key.Decapsulate(ciphertext)) != vector.SharedSecret {
 			t.Fatal("decapsulation")
 		}
-		ciphertext[0] ^= 1
-		if hex.EncodeToString(key.Decapsulate(ciphertext)) == vector.SharedSecret {
-			t.Fatal("a changed ciphertext gives the same secret")
+		for i, place := range []int{0, len(ciphertext) - 1} {
+			changed := bytes.Clone(ciphertext)
+			changed[place] ^= 1
+			if hex.EncodeToString(key.Decapsulate(changed)) != vector.Refused[i] {
+				t.Fatal("a refused ciphertext gives another secret")
+			}
 		}
 	}
 }

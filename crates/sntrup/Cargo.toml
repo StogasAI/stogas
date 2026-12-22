@@ -24,10 +24,5 @@ getrandom.workspace = true
 hex.workspace = true
 serde_json.workspace = true
 
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-rand_core = "0.10.0"
-# Another implementation, as a differential oracle, also for malformed input.
-sntrup = "=0.4.0"
-
 [lints]
 workspace = true

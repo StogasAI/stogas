@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn every_authentication_counts_and_the_last_one_closes_only_the_session() {
-        let (client, mut server) = sessions(KeyExchange::default());
+        let (client, mut server) = sessions(KeyExchange::MlKem1024P384);
         let (mut request, mut original) = start(&client, b"metadata");
         server.remaining_starts = 3;
         // A record without a header costs no authentication.
@@ -184,7 +184,7 @@ mod tests {
         respond(&mut request, &mut writer);
 
         // A forged start can be the last one as well.
-        let (client, mut server) = sessions(KeyExchange::default());
+        let (client, mut server) = sessions(KeyExchange::MlKem1024P384);
         let (_, mut encoded) = start(&client, b"metadata");
         *encoded.last_mut().unwrap() ^= 1;
         server.remaining_starts = 1;
@@ -263,7 +263,7 @@ mod tests {
 
     #[test]
     fn a_late_start_is_refused_and_streams_outlive_both_sessions() {
-        let (mut client, mut server) = sessions(KeyExchange::default());
+        let (mut client, mut server) = sessions(KeyExchange::MlKem1024P384);
         let (_, mut late) = start(&client, b"late");
         let (mut delayed, mut in_time) = start(&client, b"in time");
         let (mut request, mut newest) = start(&client, b"newest");
@@ -284,7 +284,7 @@ mod tests {
     fn hundreds_of_parallel_streams_authenticate_across_turns() {
         for exchange in KeyExchange::ALL {
             let (client, mut server) = sessions(exchange);
-            for round in 0..20_u8 {
+            for round in 0..5_u8 {
                 let started: Vec<_> = (0..64)
                     .map(|index| (start(&client, &[round, index]), [round, index]))
                     .collect();

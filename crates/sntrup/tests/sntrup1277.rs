@@ -8,7 +8,6 @@ use std::convert::Infallible;
 use stogas_sntrup::{encapsulate, generate};
 
 /// NIST's AES-256 CTR DRBG, from which the submission's vectors draw.
-#[derive(Clone)]
 struct Drbg {
     key: [u8; 32],
     counter: u128,
@@ -107,109 +106,14 @@ fn the_submissions_vectors() {
         );
         assert_eq!(hex::encode(*secret), text("shared_secret"));
         assert_eq!(private.decapsulate(&ciphertext), secret);
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-mod another_implementation {
-    use super::*;
-    use rand_core::{TryCryptoRng, TryRng, utils};
-    use sntrup::sntrup1277::{Ciphertext, EncapsulationKey, generate_key};
-    use stogas_sntrup::{CIPHERTEXT_BYTES, PUBLIC_KEY_BYTES};
-
-    /// One stream of bytes for both, whatever the size of their draws.
-    #[derive(Clone)]
-    struct Stream {
-        drbg: Drbg,
-        left: Vec<u8>,
-    }
-
-    impl Stream {
-        fn new(seed: u8) -> Self {
-            Self {
-                drbg: Drbg::new(&[seed; 48]),
-                left: Vec::new(),
-            }
-        }
-    }
-
-    impl TryRng for Stream {
-        type Error = Infallible;
-        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-            utils::next_word_via_fill(self)
-        }
-        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-            utils::next_word_via_fill(self)
-        }
-        fn try_fill_bytes(&mut self, output: &mut [u8]) -> Result<(), Self::Error> {
-            for byte in output {
-                if self.left.is_empty() {
-                    self.left.resize(4096, 0);
-                    self.drbg.draw(&mut self.left);
-                }
-                *byte = self.left.remove(0);
-            }
-            Ok(())
-        }
-    }
-    impl TryCryptoRng for Stream {}
-
-    #[test]
-    fn agrees_on_valid_and_malformed_input() {
-        for seed in 0..20 {
-            let mut stream = Stream::new(seed);
-            let mut same = stream.clone();
-            let (private, public) = generate(|bytes| stream.try_fill_bytes(bytes)).unwrap();
-            let (other_public, other_private) = generate_key(&mut same);
-            assert_eq!(public.as_slice(), other_public.as_ref());
-
-            let mut random_key = [0; PUBLIC_KEY_BYTES];
-            stream.try_fill_bytes(&mut random_key).unwrap();
-            for key in [
-                public,
-                random_key,
-                [0; PUBLIC_KEY_BYTES],
-                [255; PUBLIC_KEY_BYTES],
-            ] {
-                let mut same = stream.clone();
-                let (ciphertext, secret) =
-                    encapsulate(&key, |bytes| stream.try_fill_bytes(bytes)).unwrap();
-                let other = EncapsulationKey::try_from(key.as_slice()).unwrap();
-                let (other_ciphertext, other_secret) = other.encapsulate(&mut same);
-                assert_eq!(ciphertext.as_slice(), other_ciphertext.as_ref());
-                assert_eq!(secret.as_slice(), other_secret.as_ref());
-            }
-
-            let (ciphertext, secret) =
-                encapsulate(&public, |bytes| stream.try_fill_bytes(bytes)).unwrap();
-            let decapsulate = |ciphertext: [u8; CIPHERTEXT_BYTES]| {
-                let secret = private.decapsulate(&ciphertext);
-                let other = Ciphertext::try_from(ciphertext.as_slice()).unwrap();
-                assert_eq!(
-                    secret.as_slice(),
-                    other_private.decapsulate(&other).as_ref()
-                );
-                secret
-            };
-            assert_eq!(decapsulate(ciphertext), secret);
-            // The last 32 bytes confirm the message, and a change to them is refused as well.
-            for place in [
-                0,
-                1,
-                900,
-                CIPHERTEXT_BYTES - 33,
-                CIPHERTEXT_BYTES - 32,
-                CIPHERTEXT_BYTES - 1,
-            ] {
-                let mut changed = ciphertext;
-                changed[place] ^= 1 << (seed % 8);
-                assert_ne!(decapsulate(changed), secret);
-            }
-            let mut random = [0; CIPHERTEXT_BYTES];
-            stream.try_fill_bytes(&mut random).unwrap();
-            for ciphertext in [random, [0; CIPHERTEXT_BYTES], [255; CIPHERTEXT_BYTES]] {
-                assert_ne!(decapsulate(ciphertext), secret);
-            }
+        // The last 32 bytes confirm the message, and a change to them is refused as well.
+        for (place, refused) in [0, ciphertext.len() - 1].into_iter().zip(0..) {
+            let mut changed = ciphertext;
+            changed[place] ^= 1;
+            assert_eq!(
+                hex::encode(*private.decapsulate(&changed)),
+                vector["refused"][refused].as_str().unwrap()
+            );
         }
     }
 }

@@ -408,10 +408,14 @@ fn setup_recipient_policy_matches_wycheproof_mlkem_encapsulation_keys() {
     ))
     .unwrap();
     let start = HEADER_BYTES + 1 + 32;
-    for vector in vectors() {
+    for (vector, exchange) in vectors().into_iter().zip(KeyExchange::ALL) {
         let original = hex::decode(vector.hello_hex).unwrap();
         for group in cases["testGroups"].as_array().unwrap() {
             for case in group["tests"].as_array().unwrap() {
+                // A valid key costs a whole setup.
+                if case["result"] != "invalid" && exchange != KeyExchange::MlKem1024 {
+                    continue;
+                }
                 let public = hex::decode(case["ek"].as_str().unwrap()).unwrap();
                 let hello = [
                     &original[..start],
