@@ -8,7 +8,7 @@ use crate::{
     customer_encryption::{self, Opened, OrganizationKey},
     dashboard::{ApiError, Dashboard, printable},
     encryption_key::{self, parse_label},
-    organizations,
+    explain, organizations,
     policy_check::{self, CheckGateway, GrantApi},
     topup::{parse_organization, uuid},
 };
@@ -480,7 +480,7 @@ fn unencryptable(error: &anyhow::Error) -> anyhow::Error {
     ApiError {
         status: StatusCode::BAD_REQUEST,
         code: None,
-        message: format!("{error:#}"),
+        message: explain(error),
         issues: Vec::new(),
     }
     .into()

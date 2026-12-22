@@ -4,6 +4,7 @@
 use crate::{
     account::{read_line, signed_in},
     dashboard::{Dashboard, printable},
+    explain,
     organizations::default_organization,
     topup::{self, Next, Payment},
 };
@@ -356,8 +357,9 @@ async fn charge(
                 continue;
             }
             Err(error) if topup::unanswered(&error) => eprintln!(
-                "Could not check the payment: {error:#}. It may have charged your card, so wait, \
-                 or look at the Balance page before you pay again."
+                "Could not check the payment: {}. It may have charged your card, so wait, or look \
+                 at the Balance page before you pay again.",
+                explain(&error)
             ),
             Err(error) => return Err(error),
         }
@@ -460,7 +462,7 @@ async fn add(dashboard: &Dashboard, base: &str, no_wait: bool) -> Result<()> {
         let returned: Returned = match dashboard.post(&path, &json!({})).await {
             Ok(returned) => returned,
             Err(error) if topup::transient(&error) => {
-                eprintln!("Could not check for the card: {error:#}");
+                eprintln!("Could not check for the card: {}", explain(&error));
                 continue;
             }
             Err(error) => return Err(error),

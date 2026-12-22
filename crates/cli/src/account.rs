@@ -4,6 +4,7 @@ use crate::{
     altcha,
     credentials::{self, VARIABLE},
     dashboard::{ApiError, Dashboard, ORIGIN, printable},
+    explain,
     organizations::{self, Access},
     sign_in::{self, Machine, PasswordSignIn, Request, Token},
     topup::parse_organization,
@@ -249,7 +250,8 @@ async fn save(
         && let Err(error) = revoke(dashboard, previous).await
     {
         eprintln!(
-            "Could not delete the previous access token ({error:#}). Delete it on the Account page."
+            "Could not delete the previous access token ({}). Delete it on the Account page.",
+            explain(&error)
         );
     }
     Ok(())

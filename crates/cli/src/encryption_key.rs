@@ -5,7 +5,7 @@
 use crate::{
     account, credentials,
     customer_encryption::{self, OrganizationKey},
-    policy_check,
+    explain, policy_check,
     topup::parse_organization,
 };
 use anyhow::{Context as _, Result, bail};
@@ -337,7 +337,7 @@ pub async fn saved_keys(
     for label in labels {
         let key = saved(organization, label)
             .await
-            .map_err(|error| format!("{error:#}"))?;
+            .map_err(|error| explain(&error))?;
         keys.push((label.clone(), key.encoded.as_str().to_owned()));
     }
     Ok(keys.into_iter().collect())

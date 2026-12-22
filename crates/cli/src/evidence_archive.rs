@@ -62,7 +62,7 @@ pub async fn download(
         let host = origin.host_str().unwrap_or_default().to_owned();
         match timeout(deadline, download_from(&client, &origin, boot_sha256)).await {
             Ok(Ok(archive)) => return Ok(archive),
-            Ok(Err(error)) => failures.push(format!("{host}: {error:#}")),
+            Ok(Err(error)) => failures.push(format!("{host}: {}", crate::explain(&error))),
             Err(_) => failures.push(format!("{host}: timed out")),
         }
     }

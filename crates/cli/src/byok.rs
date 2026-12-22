@@ -8,7 +8,7 @@ use crate::route::VerifiedGateway;
 use crate::{
     account, credentials, customer_encryption,
     dashboard::{Dashboard, gateway_refusal, printable},
-    organizations,
+    explain, organizations,
     topup::{parse_organization, uuid},
 };
 use anyhow::{Context as _, Result, bail};
@@ -283,7 +283,7 @@ pub async fn run(args: CheckArgs, network: &Network, gateway: TransportOptions) 
         }
         // One failed check leaves the others to run, and each failure names its credential.
         failed += 1;
-        eprintln!("{id}: {error:#}");
+        eprintln!("{id}: {}", explain(&error));
     }
     gateway.0.close().await;
     if failed > 0 {

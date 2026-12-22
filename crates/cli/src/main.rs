@@ -575,16 +575,7 @@ fn main() -> Result<()> {
     // print its error, only when the lookup does.
     runtime.shutdown_background();
     match result {
-        // A reader that stopped reading, such as `head`, already has all that it wanted.
-        Err(error)
-            if error.chain().any(|cause| {
-                cause
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|error| error.kind() == std::io::ErrorKind::BrokenPipe)
-            }) =>
-        {
-            Ok(())
-        }
+        Err(error) if reader_stopped(&error) => Ok(()),
         Err(error) => match error.downcast::<Usage>() {
             Ok(Usage(message)) => {
                 let mut cli = <Cli as clap::CommandFactory>::command();
@@ -594,10 +585,30 @@ fn main() -> Result<()> {
                     .format(&mut command)
                     .exit()
             }
-            Err(error) => Err(error),
+            Err(error) => bail!(explain(&error)),
         },
         result => result,
     }
+}
+
+/// Whether a reader of standard output, such as `head`, stopped reading because it has all that it
+/// wanted. A connection that broke fails with the same kind of error, but as the cause of another.
+fn reader_stopped(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|error| error.kind() == std::io::ErrorKind::BrokenPipe)
+}
+
+/// An error and its causes in one line. The SDK's errors name their causes themselves, so one that
+/// the line already names is left out.
+fn explain(error: &anyhow::Error) -> String {
+    let mut line = error.to_string();
+    for cause in error.chain().skip(1).map(ToString::to_string) {
+        if !line.contains(&cause) {
+            line = format!("{line}: {cause}");
+        }
+    }
+    line
 }
 
 /// A mistake in how the command was called. See `usage!`.
@@ -1758,6 +1769,45 @@ fn wall_clock_ms() -> Result<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dashboard::fake::answering;
+
+    /// The SDK's error for a connection that broke names its causes, and so do its own causes.
+    #[tokio::test]
+    async fn an_error_names_each_of_its_causes_once() {
+        let (dashboard, _) = answering(vec![None]).await;
+        let error = dashboard
+            .get::<serde_json::Value>("/api/account")
+            .await
+            .unwrap_err();
+        let line = explain(&error.context("could not read the account"));
+        assert!(
+            line.starts_with("could not read the account: could not reach the Stogas dashboard: "),
+            "{line}"
+        );
+        assert_eq!(line.matches("connection closed").count(), 1, "{line}");
+    }
+
+    /// The command ends quietly when nobody reads its output any more, and never when a connection
+    /// broke, because then it did not do what it was asked for.
+    #[test]
+    fn only_output_that_nobody_reads_ends_a_command_quietly() {
+        #[derive(Debug)]
+        struct Connection(std::io::Error);
+        impl std::fmt::Display for Connection {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("the connection broke")
+            }
+        }
+        impl std::error::Error for Connection {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        let broken = || std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+        assert!(reader_stopped(&broken().into()));
+        assert!(!reader_stopped(&Connection(broken()).into()));
+        assert!(!reader_stopped(&std::io::Error::other("disk full").into()));
+    }
 
     #[test]
     fn a_request_id_takes_the_place_of_a_proofs_files() {

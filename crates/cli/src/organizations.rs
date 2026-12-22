@@ -4,6 +4,7 @@
 use crate::{
     account::{confirm, signed_in},
     dashboard::{Dashboard, ORIGIN, printable},
+    explain,
     sign_in::open_browser,
     topup::{parse_organization, transient, uuid},
 };
@@ -208,7 +209,7 @@ async fn signed_in_there(
             Ok(access) if access.single_sign_on_url.is_none() => return Ok(access),
             Ok(_) => {}
             Err(error) if transient(&error) => {
-                eprintln!("Could not check for the sign-in: {error:#}");
+                eprintln!("Could not check for the sign-in: {}", explain(&error));
             }
             Err(error) => return Err(error),
         }
@@ -237,7 +238,7 @@ pub async fn after_sign_in(dashboard: &Dashboard, browser: bool) -> Result<()> {
     let page: Page = match dashboard.get(&path).await {
         Ok(page) => page,
         Err(error) => {
-            eprintln!("Could not check your organizations: {error:#}");
+            eprintln!("Could not check your organizations: {}", explain(&error));
             return Ok(());
         }
     };

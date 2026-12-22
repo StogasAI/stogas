@@ -5,6 +5,7 @@ use crate::{
     account::{read_line, signed_in},
     cards,
     dashboard::{ApiError, Dashboard, printable},
+    explain,
     organizations::default_organization,
 };
 use anyhow::{Context as _, Result, bail};
@@ -667,7 +668,7 @@ pub async fn wait(
         let payments = match payments(dashboard, base).await {
             Ok(payments) => payments,
             Err(error) if transient(&error) => {
-                eprintln!("Could not check for the payment: {error:#}");
+                eprintln!("Could not check for the payment: {}", explain(&error));
                 continue;
             }
             Err(error) => return Err(error),
