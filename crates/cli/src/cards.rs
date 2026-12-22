@@ -3,11 +3,10 @@
 
 use crate::{
     account::{default_organization, read_line, signed_in},
-    dashboard::{ApiError, Dashboard, printable},
-    topup::{self, Expected},
+    dashboard::{Dashboard, printable},
+    topup::{self, Next, Payment},
 };
 use anyhow::{Context as _, Result, bail};
-use http::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -17,9 +16,6 @@ use std::{
 };
 use stogas::network::Network;
 use stogas_sigstore::rfc3339;
-
-/// A bank's page for a payment stays open as long as Stripe's payment page does.
-const BANK_PAGE: Duration = Duration::from_mins(31);
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -114,8 +110,10 @@ struct Card {
 struct Reload {
     state: String,
     reason: Option<String>,
-    /// The limit that the next charge waits for, while the reload is on and due.
-    held_by: Option<String>,
+    /// When the settings start to apply, while a reload that is on does not charge by them yet.
+    starts_at: Option<String>,
+    /// What keeps the next charge from being made, while the reload is on.
+    problem: Option<String>,
     threshold_usd: String,
     amount_usd: String,
     cards: Vec<String>,
@@ -140,12 +138,11 @@ pub async fn run(command: Command, network: &Network) -> Result<()> {
         }
         Command::Remove { card, scope } => {
             let base = base(&dashboard, scope).await?;
-            let state = state(&dashboard, &base).await?;
-            let card = choose(&state.cards, &card)?;
-            dashboard
-                .send(Method::DELETE, &format!("{base}/cards/{}", card.id), None)
-                .await?;
-            out!("Removed {}.", name(card))?;
+            let before = state(&dashboard, &base).await?;
+            let card = choose(&before.cards, &card)?;
+            let path = format!("{base}/cards/{}", card.id);
+            let after: State = dashboard.delete(&path).await?;
+            out!("{}", removed(&before, card, &after))?;
         }
         Command::Reload {
             command:
@@ -193,16 +190,16 @@ pub async fn run(command: Command, network: &Network) -> Result<()> {
                     "cards": chosen.iter().map(|card| &card.id).collect::<Vec<_>>(),
                 },
             });
-            let _: Value = dashboard.put(&format!("{base}/reload"), &body).await?;
-            out!("Automatic reload is on.")?;
+            let saved: State = dashboard.put(&format!("{base}/reload"), &body).await?;
+            for line in turned_on(&state, &saved) {
+                out!("{line}")?;
+            }
         }
         Command::Reload {
             command: ReloadCommand::Off(scope),
         } => {
             let base = base(&dashboard, scope).await?;
-            dashboard
-                .send(Method::DELETE, &format!("{base}/reload"), None)
-                .await?;
+            let _: Value = dashboard.delete(&format!("{base}/reload")).await?;
             out!("Automatic reload is off.")?;
         }
     }
@@ -258,26 +255,124 @@ fn price_line(price: &Price) -> String {
     format!("The total is {}: {parts}.", money(&price.total))
 }
 
-/// Pays for the credit with a saved card, once the payer read the dashboard's price and agreed.
-/// The payment names that total, so the dashboard charges no other one. The bank may ask the
-/// payer to confirm the payment on its own page first, which is for a browser, as Stripe's
-/// payment page is.
-pub async fn pay(dashboard: &Dashboard, base: &str, card: &str, amount: &str) -> Result<Expected> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Paid {
-        id: String,
-        redirect_url: Option<String>,
+/// What the dashboard says of a payment with a saved card, each time the command asks.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Paid {
+    /// The bank's page, while the payer still has to confirm the payment there.
+    redirect_url: Option<String>,
+    /// The payment, once the bank answered.
+    payment: Option<Payment>,
+}
+
+impl Paid {
+    /// What to tell the payer, and whether the payment can still change.
+    fn progress(&self) -> Result<(String, Next)> {
+        Ok(match (&self.redirect_url, &self.payment) {
+            (Some(url), _) if !bank_page(url) => {
+                bail!("the dashboard returned an unexpected confirmation page")
+            }
+            (Some(_), _) => (
+                "Your bank asks you to confirm this payment. Open this page in a browser:"
+                    .to_owned(),
+                Next::Wait,
+            ),
+            (None, Some(payment)) => topup::describe(payment),
+            // Stripe has not said what came of the payment.
+            (None, None) => ("Your payment is processing.".to_owned(), Next::Wait),
+        })
     }
+}
+
+/// Pays for the credit with a saved card, once the payer read the dashboard's price and agreed,
+/// and follows the payment until its credit is added, or without `wait` until its first answer.
+///
+/// The payment names the total that the payer agreed to, so the dashboard charges no other one.
+/// Its key makes the same request charge the card once, however often it goes out. So the command
+/// asks again until it learns what came of the payment: a payer who starts another one because
+/// this one seemed to fail would pay twice.
+pub async fn pay(
+    dashboard: &Dashboard,
+    base: &str,
+    card: &str,
+    amount: &str,
+    wait: bool,
+) -> Result<()> {
     if !io::stdin().is_terminal() {
         usage!("pay with a saved card in a terminal, where you can read the total and agree");
     }
     let state = state(dashboard, base).await?;
     let card = choose(&state.cards, card)?;
+    out!("Paying with {}.", name(card))?;
+    let path = format!("{base}/cards/{}/pay", card.id);
+    let every = wait.then_some(topup::CHECK_EVERY);
+    charge(dashboard, base, &path, amount, every, &read_line).await
+}
+
+/// Sends the payment that the payer agrees to, and asks for its outcome `every` so long, or
+/// without it only until the first answer.
+async fn charge(
+    dashboard: &Dashboard,
+    base: &str,
+    path: &str,
+    amount: &str,
+    every: Option<Duration>,
+    ask: &(impl Fn(&str) -> Result<String> + Sync),
+) -> Result<()> {
+    let mut request = agreed_payment(dashboard, base, amount, ask).await?;
+    let mut said = String::new();
+    loop {
+        let answer: Result<Paid> = topup::with_location(dashboard, base, async || {
+            dashboard.post(path, &request).await
+        })
+        .await;
+        match answer {
+            Ok(paid) => {
+                let (status, next) = paid.progress()?;
+                if status != said {
+                    out!("{status}")?;
+                    if let Some(url) = &paid.redirect_url {
+                        topup::print_link(url)?;
+                    }
+                    if said.is_empty() && next == Next::Wait && every.is_some() {
+                        out!("{}", topup::WAITING)?;
+                    }
+                    said = status;
+                }
+                match next {
+                    Next::Done => return Ok(()),
+                    Next::Stop => bail!(topup::NO_CREDIT),
+                    Next::Wait if every.is_none() => return Ok(()),
+                    Next::Wait => {}
+                }
+            }
+            // The sales tax or the fee changed after the payer read the total.
+            Err(error) if topup::has_code(&error, "CARD_PRICE_CHANGED") => {
+                eprintln!("{error}");
+                request = agreed_payment(dashboard, base, amount, ask).await?;
+                continue;
+            }
+            Err(error) if topup::unanswered(&error) => eprintln!(
+                "Could not check the payment: {error:#}. It may have charged your card, so wait, \
+                 or look at the Balance page before you pay again."
+            ),
+            Err(error) => return Err(error),
+        }
+        tokio::time::sleep(every.unwrap_or(topup::CHECK_EVERY)).await;
+    }
+}
+
+/// Shows what the credit costs now and what paying agrees to, and returns the request that pays
+/// that total once the payer agreed.
+async fn agreed_payment(
+    dashboard: &Dashboard,
+    base: &str,
+    amount: &str,
+    ask: &(impl Fn(&str) -> Result<String> + Sync),
+) -> Result<Value> {
     let price: Price = dashboard
         .get(&format!("{base}/card/price?creditUsd={amount}"))
         .await?;
-    out!("Paying with {}.", name(card))?;
     out!("{}", price_line(&price))?;
     out!(
         "{} The Terms: {}",
@@ -285,42 +380,15 @@ pub async fn pay(dashboard: &Dashboard, base: &str, card: &str, amount: &str) ->
         printable(&price.terms)
     )?;
     let total = money(&price.total);
-    if read_line(&format!("Type yes to pay {total}: "))? != "yes" {
+    if ask(&format!("Type yes to pay {total}: "))? != "yes" {
         bail!("nothing was paid");
     }
-    let path = format!("{base}/cards/{}/pay", card.id);
-    let body = json!({
+    Ok(json!({
         "creditUsd": amount,
         "totalUsd": price.total,
         "idempotencyKey": payment_key()?,
-    });
-    let paid: Paid = topup::with_location(dashboard, base, async || {
-        // The key names this payment, so a request that got no answer goes out again and the
-        // card is still charged once. An answer from the dashboard is final, whatever it says.
-        let mut left = SEND_AGAIN;
-        loop {
-            match dashboard.post(&path, &body).await {
-                Err(error) if left > 0 && error.downcast_ref::<ApiError>().is_none() => {
-                    left -= 1;
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                }
-                answer => break answer,
-            }
-        }
-    })
-    .await?;
-    if let Some(url) = &paid.redirect_url {
-        if !bank_page(url) {
-            bail!("the dashboard returned an unexpected confirmation page");
-        }
-        out!("Your bank asks you to confirm this payment. Open this page in a browser:")?;
-        topup::print_link(url)?;
-    }
-    Ok(Expected::card(paid.id, SystemTime::now() + BANK_PAGE))
+    }))
 }
-
-/// How often a payment whose request got no answer is sent again.
-const SEND_AGAIN: u8 = 2;
 
 /// A random UUID (version 4), which names one payment with a saved card.
 fn payment_key() -> Result<String> {
@@ -469,6 +537,51 @@ fn name(card: &Card) -> String {
     format!("{named} ending in {}{wallet}", printable(&card.last4))
 }
 
+/// What came of removing a card: automatic reload pauses once it can charge no other card.
+fn removed(before: &State, card: &Card, after: &State) -> String {
+    let is = |state: &State, named: &str| {
+        state
+            .reload
+            .as_ref()
+            .is_some_and(|reload| reload.state == named)
+    };
+    let mut said = format!("Removed {}.", name(card));
+    if is(before, "on") && is(after, "paused") {
+        said.push_str(" Automatic reload is paused, because it can charge no other card.");
+    }
+    said
+}
+
+/// What came of turning automatic reload on or changing it: when it starts, or when higher amounts
+/// of a reload that was on apply, and what keeps its next charge from being made.
+fn turned_on(before: &State, saved: &State) -> Vec<String> {
+    let reload = saved.reload.as_ref();
+    let was_on = before
+        .reload
+        .as_ref()
+        .is_some_and(|reload| reload.state == "on");
+    let mut lines = vec![
+        match reload.and_then(|reload| reload.starts_at.as_deref()) {
+            None => "Automatic reload is on.".to_owned(),
+            Some(at) if was_on => format!(
+                "Automatic reload is on. The higher amounts will apply from {}.",
+                minute(at)
+            ),
+            Some(at) => format!(
+                "Automatic reload will start at {}, once its confirmation email goes out. To add \
+                 credit now, run `stogas topup`.",
+                minute(at)
+            ),
+        },
+    ];
+    lines.extend(
+        reload
+            .and_then(|reload| reload.problem.as_deref())
+            .map(charge_problem),
+    );
+    lines
+}
+
 /// The cards with their status and ID, then whether automatic reload is on and what it does.
 fn listing(state: &State) -> Vec<String> {
     if state.cards.is_empty() {
@@ -513,9 +626,15 @@ fn listing(state: &State) -> Vec<String> {
             lines.push(format!("Automatic reload is on. {does}"));
             lines.extend(
                 reload
-                    .held_by
+                    .starts_at
                     .as_deref()
-                    .map(|hold| format!("  {}", held(hold))),
+                    .map(|at| format!("  These settings apply from {}.", minute(at))),
+            );
+            lines.extend(
+                reload
+                    .problem
+                    .as_deref()
+                    .map(|problem| format!("  {}", charge_problem(problem))),
             );
         }
         ("paused", Some(reason)) => {
@@ -592,21 +711,22 @@ fn pause(reason: &str) -> String {
     }
 }
 
-/// The limit that the next charge of a reload waits for, as the Balance page says it.
-fn held(hold: &str) -> String {
-    match hold {
+/// What keeps the next charge of a reload from being made, as the Balance page says it.
+fn charge_problem(problem: &str) -> String {
+    match problem {
         "card_limit" => format!(
             "The next reload is held until a selected card is below its limit of \
              {CARD_CREDIT_PER_DAY} of credit in 24 hours."
         ),
+        "no_card" => "No selected card can be charged right now.".to_owned(),
         "organization_limit" => {
             "The next reload is held by the organization top-up limit.".to_owned()
         }
         "payer_limit" => "The next reload is held by the personal top-up limit of the member who \
                           turned automatic reload on."
             .to_owned(),
-        // A limit that a newer dashboard API adds.
-        other => format!("The next reload is held ({}).", printable(other)),
+        // A problem that a newer dashboard API adds.
+        other => format!("The next reload can't charge ({}).", printable(other)),
     }
 }
 
@@ -648,6 +768,11 @@ fn parse_cents(value: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
+    use tokio::{
+        io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+        net::TcpListener,
+    };
 
     fn card(id: &str, brand: &str, last4: &str) -> Card {
         Card {
@@ -822,7 +947,8 @@ mod tests {
             reload: Some(Reload {
                 state: "paused".to_owned(),
                 reason: Some("no_card".to_owned()),
-                held_by: None,
+                starts_at: None,
+                problem: None,
                 threshold_usd: "5".to_owned(),
                 amount_usd: "1000".to_owned(),
                 cards: vec!["b".to_owned(), "a".to_owned()],
@@ -852,7 +978,7 @@ mod tests {
         assert_eq!(reload(&state)[0], "Automatic reload is off.");
         let settings = state.reload.as_mut().unwrap();
         settings.state = "on".to_owned();
-        settings.held_by = Some("organization_limit".to_owned());
+        settings.problem = Some("organization_limit".to_owned());
         assert_eq!(
             reload(&state),
             [
@@ -861,11 +987,23 @@ mod tests {
                 "  The next reload is held by the organization top-up limit.",
             ]
         );
-        state.reload.as_mut().unwrap().held_by = Some("card_limit".to_owned());
+        let settings = state.reload.as_mut().unwrap();
+        settings.problem = Some("card_limit".to_owned());
+        settings.starts_at = Some("2026-12-22T15:42:10.123Z".to_owned());
+        assert_eq!(
+            reload(&state)[1..],
+            [
+                "  These settings apply from 2026-12-22 15:42 UTC.",
+                "  The next reload is held until a selected card is below its limit of $10,000 of \
+                 credit in 24 hours.",
+            ]
+        );
+        let settings = state.reload.as_mut().unwrap();
+        settings.problem = Some("no_card".to_owned());
+        settings.starts_at = None;
         assert_eq!(
             reload(&state)[1],
-            "  The next reload is held until a selected card is below its limit of $10,000 of \
-             credit in 24 hours."
+            "  No selected card can be charged right now."
         );
         state.reload = None;
         assert_eq!(reload(&state), ["Automatic reload is off."]);
@@ -877,6 +1015,275 @@ mod tests {
             listing(&none),
             ["No saved cards. Save one with `stogas cards add`."]
         );
+    }
+
+    #[test]
+    fn says_when_a_reload_starts_or_its_higher_amounts_apply() {
+        let state = |state: Option<&str>, starts_at: Option<&str>| State {
+            cards: vec![card("a", "visa", "4242")],
+            reload: state.map(|state| Reload {
+                state: state.to_owned(),
+                reason: None,
+                starts_at: starts_at.map(str::to_owned),
+                problem: None,
+                threshold_usd: "5".to_owned(),
+                amount_usd: "10".to_owned(),
+                cards: vec!["a".to_owned()],
+            }),
+        };
+        let starts = Some("2026-12-22T15:42:10.123Z");
+        for before in [None, Some("off"), Some("paused")] {
+            assert_eq!(
+                turned_on(&state(before, None), &state(Some("on"), starts)),
+                [
+                    "Automatic reload will start at 2026-12-22 15:42 UTC, once its confirmation \
+                     email goes out. To add credit now, run `stogas topup`."
+                ]
+            );
+        }
+        assert_eq!(
+            turned_on(&state(Some("on"), None), &state(Some("on"), starts)),
+            ["Automatic reload is on. The higher amounts will apply from 2026-12-22 15:42 UTC."]
+        );
+        // A limit that already holds the next reload shows at once.
+        let mut held = state(Some("on"), None);
+        held.reload.as_mut().unwrap().problem = Some("organization_limit".to_owned());
+        assert_eq!(
+            turned_on(&state(Some("on"), None), &held),
+            [
+                "Automatic reload is on.",
+                "The next reload is held by the organization top-up limit."
+            ]
+        );
+    }
+
+    #[test]
+    fn says_when_removing_a_card_pauses_the_reload() {
+        let state = |state: Option<&str>| State {
+            cards: Vec::new(),
+            reload: state.map(|state| Reload {
+                state: state.to_owned(),
+                reason: None,
+                starts_at: None,
+                problem: None,
+                threshold_usd: "5".to_owned(),
+                amount_usd: "10".to_owned(),
+                cards: Vec::new(),
+            }),
+        };
+        let card = card("a", "visa", "4242");
+        assert_eq!(
+            removed(&state(Some("on")), &card, &state(Some("paused"))),
+            "Removed Visa ending in 4242. Automatic reload is paused, because it can charge no \
+             other card."
+        );
+        // Another card still pays, or automatic reload charged nothing before.
+        for (before, after) in [
+            (None, None),
+            (Some("on"), Some("on")),
+            (Some("off"), Some("off")),
+            (Some("paused"), Some("paused")),
+        ] {
+            assert_eq!(
+                removed(&state(before), &card, &state(after)),
+                "Removed Visa ending in 4242."
+            );
+        }
+    }
+
+    /// What a dashboard was asked: each request's method and path, and its body.
+    type Asked = Arc<Mutex<Vec<(String, Value)>>>;
+
+    /// A dashboard that gives each answer in turn. None closes the connection without one, as a
+    /// network that fails after the request arrived does.
+    async fn answering(answers: Vec<Option<(u16, Value)>>) -> (Dashboard, Asked) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Asked::default();
+        let seen = Arc::clone(&asked);
+        tokio::spawn(async move {
+            for answer in answers {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                let (mut request, mut header, mut length) = (String::new(), String::new(), 0);
+                socket.read_line(&mut request).await.unwrap();
+                while socket.read_line(&mut header).await.unwrap() > 2 {
+                    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:")
+                    {
+                        length = value.trim().parse().unwrap();
+                    }
+                    header.clear();
+                }
+                let mut body = vec![0; length];
+                socket.read_exact(&mut body).await.unwrap();
+                seen.lock().unwrap().push((
+                    request.trim_end_matches(" HTTP/1.1\r\n").to_owned(),
+                    serde_json::from_slice(&body).unwrap_or(Value::Null),
+                ));
+                let Some((status, answer)) = answer else {
+                    continue;
+                };
+                let answer = answer.to_string();
+                let length = answer.len();
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\n\
+                             Content-Length: {length}\r\nConnection: close\r\n\r\n{answer}"
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+        let dashboard = Dashboard::new(&origin, None, Network::direct()).unwrap();
+        (dashboard, asked)
+    }
+
+    /// The price of $25 of credit with this much sales tax.
+    fn price(tax: &str, total: &str) -> (u16, Value) {
+        (
+            200,
+            json!({
+                "creditUsd": "25", "feeUsd": "1.56", "taxUsd": tax, "totalUsd": total,
+                "agreement": "By paying, you agree.", "termsUrl": "https://stogas.ai/tos",
+            }),
+        )
+    }
+
+    /// An answer to a payment: the bank's page, or the payment in this state, or neither.
+    fn answer(page: Option<&str>, state: Option<(&str, Value)>) -> (u16, Value) {
+        (
+            200,
+            json!({
+                "id": "a", "redirectUrl": page,
+                "payment": state.map(|(state, canceled)| json!({
+                    "amount": "26.56", "card": { "canceledReason": canceled }, "creditUsd": "25",
+                    "currency": "USD", "id": "a", "method": "card", "payerIsViewer": true,
+                    "provider": "stripe", "providerHold": false, "state": state,
+                    "status": "settled",
+                })),
+            }),
+        )
+    }
+
+    const BASE: &str = "/api/o/funding";
+    const PAY: &str = "/api/o/funding/cards/a/pay";
+
+    /// The command must neither charge a total that the payer did not read nor charge a card
+    /// twice because an answer was lost.
+    #[tokio::test]
+    async fn pays_the_total_that_the_payer_agreed_to_and_pays_it_once() {
+        let (dashboard, asked) = answering(vec![
+            Some(price("0", "26.56")),
+            // A state's sales tax began after the payer read the total.
+            Some((
+                409,
+                json!({
+                    "code": "CARD_PRICE_CHANGED",
+                    "message": "The total is now $28.11. Check it and pay again.",
+                }),
+            )),
+            Some(price("1.55", "28.11")),
+            // The answer to a request that can have charged the card is lost, twice.
+            None,
+            Some((500, json!({ "message": "Internal error" }))),
+            Some(answer(Some("https://hooks.stripe.com/3ds"), None)),
+            Some(answer(None, None)),
+            Some(answer(None, Some(("confirming", Value::Null)))),
+            Some(answer(None, Some(("credited", Value::Null)))),
+        ])
+        .await;
+        let prompts = Mutex::new(Vec::new());
+        let agree = |prompt: &str| {
+            prompts.lock().unwrap().push(prompt.to_owned());
+            Ok("yes".to_owned())
+        };
+        charge(
+            &dashboard,
+            BASE,
+            PAY,
+            "25",
+            Some(Duration::from_millis(1)),
+            &agree,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            prompts.into_inner().unwrap(),
+            ["Type yes to pay $26.56: ", "Type yes to pay $28.11: "]
+        );
+        let asked = asked.lock().unwrap().clone();
+        let paid: Vec<_> = asked
+            .iter()
+            .filter(|(request, _)| request == &format!("POST {PAY}"))
+            .map(|(_, body)| body)
+            .collect();
+        assert_eq!(asked.len(), 9);
+        assert_eq!(paid.len(), 7);
+        assert_eq!(paid[0]["totalUsd"], "26.56");
+        // The new total is another payment, and every later request names that same one.
+        assert_ne!(paid[0]["idempotencyKey"], paid[1]["idempotencyKey"]);
+        assert_eq!(paid[1]["totalUsd"], "28.11");
+        assert!(paid[2..].iter().all(|request| *request == paid[1]));
+    }
+
+    #[tokio::test]
+    async fn ends_with_what_came_of_a_payment_that_adds_no_credit() {
+        let ended = (
+            409,
+            json!({
+                "code": "CARD_PAYMENT_ENDED",
+                "message": "That payment ended before it charged your card. Pay again.",
+            }),
+        );
+        let soon = Some(Duration::from_millis(1));
+        for (typed, every, answers, outcome) in [
+            // Without the payer's agreement nothing is sent.
+            ("no", soon, vec![], Err("nothing was paid")),
+            (
+                "yes",
+                soon,
+                vec![answer(None, Some(("failed", json!("card_declined"))))],
+                Err(topup::NO_CREDIT),
+            ),
+            // The payer never confirmed the payment at their bank.
+            (
+                "yes",
+                soon,
+                vec![answer(Some("https://hooks.stripe.com/3ds"), None), ended],
+                Err("That payment ended before it charged your card. Pay again."),
+            ),
+            // No page but Stripe's own is shown.
+            (
+                "yes",
+                soon,
+                vec![answer(Some("https://example.com/3ds"), None)],
+                Err("the dashboard returned an unexpected confirmation page"),
+            ),
+            // --no-wait ends with the first answer, whatever it says.
+            ("yes", None, vec![answer(None, None)], Ok(())),
+        ] {
+            let sent = answers.len();
+            let answers = std::iter::once(price("0", "26.56"))
+                .chain(answers)
+                .map(Some)
+                .collect();
+            let (dashboard, asked) = answering(answers).await;
+            let result = charge(
+                &dashboard,
+                BASE,
+                PAY,
+                "25",
+                every,
+                &|_| Ok(typed.to_owned()),
+            )
+            .await
+            .map_err(|error| error.to_string());
+            assert_eq!(result, outcome.map_err(str::to_owned));
+            assert_eq!(asked.lock().unwrap().len(), 1 + sent);
+        }
     }
 
     #[test]

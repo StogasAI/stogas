@@ -132,6 +132,10 @@ impl Dashboard {
         self.json(Method::PUT, path, Some(body)).await
     }
 
+    pub async fn delete<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        self.json(Method::DELETE, path, None).await
+    }
+
     async fn json<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -343,7 +347,6 @@ pub fn api_error(status: StatusCode, body: &[u8]) -> ApiError {
     )
 }
 
-/// Server text with control characters replaced, so it cannot drive the terminal.
 /// What a gateway's refusal says, as the terminal can show it: its error message, or its status
 /// when the body holds none.
 pub fn gateway_refusal(status: StatusCode, body: &[u8]) -> String {
@@ -361,6 +364,7 @@ pub fn gateway_refusal(status: StatusCode, body: &[u8]) -> String {
     )
 }
 
+/// Server text with control characters replaced, so it cannot drive the terminal.
 pub fn printable(text: &str) -> String {
     text.chars()
         .map(|character| {
