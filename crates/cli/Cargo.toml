@@ -32,7 +32,7 @@ hex.workspace = true
 http = "1.5.0"
 httpdate = "1.0.3"
 keyring-core = "1.0.1"
-qrcode = { version = "0.14.1", default-features = false }
+qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
 rpassword = "7.5.4"
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }

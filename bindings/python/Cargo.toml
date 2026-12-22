@@ -16,7 +16,7 @@ crate-type = ["cdylib"]
 staging = ["stogas-core/staging", "stogas-sdk/staging"]
 
 [dependencies]
-pyo3 = { version = "0.29.0", features = ["abi3-py310", "extension-module", "generate-import-lib"] }
+pyo3 = { version = "0.30.1", features = ["abi3-py310", "extension-module", "generate-import-lib"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 serde.workspace = true
 stogas-core.workspace = true

@@ -86,7 +86,6 @@ fn http() -> Carriage {
 /// An application's own HTTP client, which calls the local fixtures.
 fn caller() -> reqwest::Client {
     reqwest::Client::builder()
-        .use_preconfigured_tls(tls())
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .build()

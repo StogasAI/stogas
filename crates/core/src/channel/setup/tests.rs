@@ -52,9 +52,9 @@ fn frodo() -> Frodo {
     .unwrap()
 }
 
-fn frodo_private_key() -> Zeroizing<frodo_kem::DecryptionKey> {
+fn frodo_private_key() -> DecryptionKey {
     let bytes = hex::decode(frodo().private_key).unwrap();
-    Zeroizing::new(FRODO.decryption_key_from_bytes(bytes).unwrap())
+    FRODO.decryption_key_from_bytes(bytes).unwrap()
 }
 
 impl Vector {
@@ -187,7 +187,7 @@ fn the_second_exchange_matches_the_official_vectors() {
     let ciphertext = FRODO
         .ciphertext_from_bytes(&hex::decode(&vector.ciphertext).unwrap())
         .unwrap();
-    let (secret, _) = FRODO
+    let secret = FRODO
         .decapsulate(&frodo_private_key(), &ciphertext)
         .unwrap();
     assert_eq!(hex::encode(secret.value()), vector.shared_secret);

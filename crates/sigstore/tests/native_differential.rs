@@ -39,10 +39,8 @@ fn native_accepts(bytes: &[u8], policy: &BuildPolicy, issuer: &str, subjects: &[
     let Ok(root) = TrustedRoot::from_json(SIGSTORE_PRODUCTION_TRUSTED_ROOT) else {
         return false;
     };
-    let verifier = Verifier::new(&root);
-    let verification_policy = VerificationPolicy::default()
-        .require_identity(&policy.workflow_identity)
-        .require_issuer(issuer);
+    let verifier = Verifier::new(&root).unwrap();
+    let verification_policy = VerificationPolicy::new(&policy.workflow_identity, issuer);
     subjects.iter().all(|subject| {
         Sha256Hash::from_hex(subject.sha256).is_ok_and(|digest| {
             verifier

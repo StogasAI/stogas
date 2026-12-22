@@ -31,7 +31,7 @@ aws-lc-sys 0.48.0                        ISC AND (Apache-2.0 OR ISC) AND Apache-
 axum 0.8.9                               MIT
 axum-core 0.5.6                          MIT
 base16ct 1.0.0                           Apache-2.0 OR MIT
-base64 0.22.1                            MIT OR Apache-2.0
+base64 0.23.1                            MIT OR Apache-2.0
 base64ct 1.8.3                           Apache-2.0 OR MIT
 bitflags 2.13.2                          MIT OR Apache-2.0
 block-buffer 0.12.3                      MIT OR Apache-2.0
@@ -84,7 +84,7 @@ flate2 1.1.11                            MIT OR Apache-2.0
 fnv 1.0.7                                Apache-2.0 / MIT
 foldhash 0.2.0                           Zlib
 form_urlencoded 1.2.3                    MIT OR Apache-2.0
-frodo-kem 0.1.0                          Apache-2.0 OR MIT
+frodo-kem 0.2.0                          Apache-2.0 OR MIT
 futures-channel 0.3.34                   MIT OR Apache-2.0
 futures-core 0.3.34                      MIT OR Apache-2.0
 futures-io 0.3.34                        MIT OR Apache-2.0
@@ -102,7 +102,7 @@ hashbrown 0.17.2                         MIT OR Apache-2.0
 hex 0.4.3                                MIT OR Apache-2.0
 hkdf 0.13.0                              MIT OR Apache-2.0
 hmac 0.13.0                              MIT OR Apache-2.0
-hpke 0.14.1                              MIT/Apache-2.0
+hpke 0.15.3                              MIT/Apache-2.0
 http 1.6.0                               MIT OR Apache-2.0
 http-body 1.1.0                          MIT
 http-body-util 0.1.5                     MIT
@@ -126,6 +126,7 @@ is_terminal_polyfill 1.70.2              MIT OR Apache-2.0
 itoa 1.0.19                              MIT OR Apache-2.0
 js-sys 0.3.107                           MIT OR Apache-2.0
 keccak 0.2.4                             Apache-2.0 OR MIT
+kem 0.3.0                                Apache-2.0 OR MIT
 keyring-core 1.1.0                       MIT OR Apache-2.0
 libc 0.2.191                             MIT OR Apache-2.0
 libcrux-intrinsics 0.0.11                Apache-2.0
@@ -157,7 +158,7 @@ p256 0.14.0                              Apache-2.0 OR MIT
 p384 0.14.0                              Apache-2.0 OR MIT
 p521 0.14.1                              Apache-2.0 OR MIT
 parking 2.2.1                            Apache-2.0 OR MIT
-pem 3.0.6                                MIT
+pem 4.0.1                                MIT
 pem-rfc7468 1.0.0                        Apache-2.0 OR MIT
 percent-encoding 2.3.2                   MIT OR Apache-2.0
 pin-project-lite 0.2.19                  Apache-2.0 OR MIT
@@ -170,9 +171,9 @@ potential_utf 0.1.6                      Unicode-3.0
 primefield 0.14.0                        Apache-2.0 OR MIT
 primeorder 0.14.0                        Apache-2.0 OR MIT
 proc-macro2 1.0.107                      MIT OR Apache-2.0
-pyo3 0.29.3                              MIT OR Apache-2.0
-pyo3-ffi 0.29.3                          MIT OR Apache-2.0
-qrcode 0.14.1                            MIT OR Apache-2.0
+pyo3 0.30.1                              MIT OR Apache-2.0
+pyo3-ffi 0.30.1                          MIT OR Apache-2.0
+qrcode 0.15.0                            MIT OR Apache-2.0
 quote 1.0.47                             MIT OR Apache-2.0
 rand 0.10.5                              MIT OR Apache-2.0
 rand_core 0.10.1                         MIT OR Apache-2.0
@@ -195,19 +196,18 @@ serde 1.0.230                            MIT OR Apache-2.0
 serde-wasm-bindgen 0.6.5                 MIT
 serde_core 1.0.230                       MIT OR Apache-2.0
 serde_json 1.0.157                       MIT OR Apache-2.0
-serde_json_canonicalizer 0.3.2           MIT
+serde_json_canonicalizer 0.4.1           MIT
 serde_path_to_error 0.1.20               MIT OR Apache-2.0
 serde_urlencoded 0.7.1                   MIT/Apache-2.0
-serdect 0.4.3                            Apache-2.0 OR MIT
 sha1 0.11.0                              MIT OR Apache-2.0
 sha2 0.11.3                              MIT OR Apache-2.0
-sha3 0.11.0                              MIT OR Apache-2.0
+sha3 0.12.0                              MIT OR Apache-2.0
 shake 0.1.0                              MIT OR Apache-2.0
 signal-hook-registry 1.4.9               MIT OR Apache-2.0
 signature 3.0.0                          Apache-2.0 OR MIT
 simd-adler32 0.3.10                      MIT
 slab 0.4.12                              MIT
-smallvec 1.16.6                          MIT OR Apache-2.0
+smallvec 1.16.7                          MIT OR Apache-2.0
 socket2 0.6.7                            MIT OR Apache-2.0
 spki 0.8.1                               Apache-2.0 OR MIT
 sponge-cursor 0.1.0                      MIT OR Apache-2.0
@@ -569,14 +569,14 @@ DEALINGS IN THE SOFTWARE.
 ====================================================================================================
 aead 0.6.1, aes 0.9.4, aes-gcm 0.11.1, async-channel 2.5.0, async-executor 1.14.1, async-io 2.7.0,
 async-lock 3.5.0, async-process 2.6.0, async-signal 0.2.15, async-task 4.8.0, atomic-waker 1.1.2,
-base16ct 1.0.0, base64 0.22.1, base64ct 1.8.3, bitflags 2.13.2, block-buffer 0.12.3, block-padding
+base16ct 1.0.0, base64 0.23.1, base64ct 1.8.3, bitflags 2.13.2, block-buffer 0.12.3, block-padding
 0.4.2, blocking 1.7.0, cbc 0.2.1, cfg-if 1.0.5, cipher 0.5.2, cmov 0.5.4, cms 0.3.0-rc.2,
 concurrent-queue 2.5.0, const-oid 0.10.3, core-foundation 0.10.1, core-foundation-sys 0.8.7, cpubits
 0.1.1, cpufeatures 0.3.2, crossbeam-utils 0.8.23, crypto-bigint 0.7.12, crypto-common 0.2.2,
 crypto-primes 0.7.2, ctr 0.10.1, ctutils 0.4.9, der 0.8.3, digest 0.11.3, ed448-goldilocks
 0.14.0-pre.15, elliptic-curve 0.14.3, equivalent 1.0.3, errno 0.3.15, event-listener 5.4.2,
 event-listener-strategy 0.5.4, fastrand 2.5.0, ff 0.14.0, flagset 0.4.7, flate2 1.1.11, fnv 1.0.7,
-form_urlencoded 1.2.3, frodo-kem 0.1.0, futures-lite 2.7.0, gethostname 1.1.0, ghash 0.6.0, group
+form_urlencoded 1.2.3, frodo-kem 0.2.0, futures-lite 2.7.0, gethostname 1.1.0, ghash 0.6.0, group
 0.14.0, hash2curve 0.14.0, hashbrown 0.17.2, hkdf 0.13.0, hmac 0.13.0, httparse 1.10.1, httpdate
 1.0.4, hybrid-array 0.4.16, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.15.0, inout 0.2.6, js-sys
 0.3.107, keccak 0.2.4, libcrux-intrinsics 0.0.11, libcrux-ml-dsa 0.0.13, libcrux-ml-kem 0.0.13,
@@ -585,11 +585,11 @@ linux-raw-sys 0.12.1, log 0.4.35, mime 0.3.18, num 0.4.3, num-bigint 0.4.8, num-
 num-integer 0.1.47, num-iter 0.1.46, num-rational 0.4.2, num-traits 0.2.19, once_cell 1.21.4,
 ordered-stream 0.2.0, p256 0.14.0, p384 0.14.0, p521 0.14.1, parking 2.2.1, pem-rfc7468 1.0.0,
 percent-encoding 2.3.2, piper 0.2.5, pkcs1 0.8.0, pkcs8 0.11.0, polling 3.12.0, polyval 0.7.3,
-primefield 0.14.0, primeorder 0.14.0, qrcode 0.14.1, rsa 0.10.0, rustix 1.1.6, rustls 0.23.49, sec1
-0.8.1, secret-service 5.2.0, security-framework 3.7.0, security-framework-sys 2.17.0, serdect 0.4.3,
-sha1 0.11.0, sha2 0.11.3, sha3 0.11.0, shake 0.1.0, signal-hook-registry 1.4.9, signature 3.0.0,
-smallvec 1.16.6, socket2 0.6.7, spki 0.8.1, sponge-cursor 0.1.0, stable_deref_trait 1.2.1, tls_codec
-0.4.2, universal-hash 0.6.1, url 2.5.9, utf8_iter 1.1.0, utf_types 1.0.0, uuid 1.29.3, wasm-bindgen
+primefield 0.14.0, primeorder 0.14.0, qrcode 0.15.0, rsa 0.10.0, rustix 1.1.6, rustls 0.23.49, sec1
+0.8.1, secret-service 5.2.0, security-framework 3.7.0, security-framework-sys 2.17.0, sha1 0.11.0,
+sha2 0.11.3, sha3 0.12.0, shake 0.1.0, signal-hook-registry 1.4.9, signature 3.0.0, smallvec 1.16.7,
+socket2 0.6.7, spki 0.8.1, sponge-cursor 0.1.0, stable_deref_trait 1.2.1, tls_codec 0.4.2,
+universal-hash 0.6.1, url 2.5.9, utf8_iter 1.1.0, utf_types 1.0.0, uuid 1.29.3, wasm-bindgen
 0.2.130, wasm-bindgen-shared 0.2.130, web-sys 0.3.107, wnaf 0.14.1, x448 0.14.0-pre.12, x509-cert
 0.3.2, zeroize 1.9.2, Rust standard library 1.100.1
 
@@ -2641,11 +2641,11 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-base64 0.22.1
+base64 0.23.1
 
 The MIT License (MIT)
 
-Copyright (c) 2015 Alice Maz
+Copyright (c) 2025 Alice Maz, Marshall Pierce
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -3163,7 +3163,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-crypto-common 0.2.2
+crypto-common 0.2.2, kem 0.3.0
 
 Copyright (c) 2021-2026 RustCrypto Developers
 
@@ -3914,7 +3914,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-frodo-kem 0.1.0, hash2curve 0.14.0
+frodo-kem 0.2.0, hash2curve 0.14.0
 
 Copyright (c) 2024 RustCrypto Developers
 
@@ -4569,7 +4569,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-hpke 0.14.1
+hpke 0.15.3
 
 Copyright 2020 Michael Rosenberg
 
@@ -4584,7 +4584,7 @@ implied. See the License for the specific language governing permissions and lim
 License.
 
 ====================================================================================================
-hpke 0.14.1
+hpke 0.15.3
 
 The MIT License (MIT)
 
@@ -5159,6 +5159,23 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
+kem 0.3.0
+
+Copyright 2021 RustCrypto Developers
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+====================================================================================================
 libc 0.2.191
 
 Copyright (c) The Rust Project Developers
@@ -5636,7 +5653,7 @@ option. All files in the project carrying such notice may not be
 copied, modified, or distributed except according to those terms.
 
 ====================================================================================================
-pem 3.0.6
+pem 4.0.1
 
 The MIT License (MIT)
 
@@ -5748,7 +5765,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-pyo3 0.29.3, pyo3-ffi 0.29.3
+pyo3 0.30.1, pyo3-ffi 0.30.1
 
 Copyright (c) 2017-present PyO3 Project and Contributors.  https://github.com/PyO3
 
@@ -5930,7 +5947,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 
 ====================================================================================================
-pyo3 0.29.3, pyo3-ffi 0.29.3
+pyo3 0.30.1, pyo3-ffi 0.30.1
 
 Copyright (c) 2023-present PyO3 Project and Contributors.  https://github.com/PyO3
 
@@ -5959,7 +5976,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-qrcode 0.14.1
+qrcode 0.15.0
 
 Copyright (c) 2016 kennytm
 
@@ -6908,7 +6925,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ====================================================================================================
-serde_json_canonicalizer 0.3.2
+serde_json_canonicalizer 0.4.1
 
 MIT License
 
@@ -6962,31 +6979,6 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-serdect 0.4.3
-
-MIT License
-
-Copyright (c) 2022-2025 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-====================================================================================================
 sha1 0.11.0, sha2 0.11.3
 
 Copyright (c) 2016-2026 The RustCrypto Project Developers
@@ -7019,7 +7011,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-sha3 0.11.0
+sha3 0.12.0
 
 Copyright (c) 2020-2026 The RustCrypto Project Developers
 Copyright (c) 2016-2023 Artyom Pavlov, Marek Kotewicz
@@ -7164,7 +7156,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-smallvec 1.16.6
+smallvec 1.16.7
 
 Copyright (c) 2018 The Servo Project Developers
 

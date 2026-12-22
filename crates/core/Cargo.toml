@@ -30,8 +30,8 @@ hkdf = "0.13.0"
 # Enable erasure for HKDF's HMAC state through Cargo feature unification.
 hmac = { version = "0.13.0", features = ["zeroize"] }
 # hpke requires one built-in KEM feature; kem.rs supplies both KEMs over libcrux's ML-KEM.
-hpke = { version = "0.14.1", default-features = false, features = ["alloc", "getrandom", "aes", "nistp"] }
-frodo-kem = { version = "0.1.0", default-features = false, features = ["frodo1344aes"] }
+hpke = { version = "0.15.3", default-features = false, features = ["alloc", "getrandom", "aes", "nistp"] }
+frodo-kem = { version = "0.2.0", default-features = false, features = ["frodo1344aes"] }
 hybrid-array = { version = "0.4.15", features = ["extra-sizes"] }
 libcrux-ml-dsa = { version = "0.0.13", default-features = false, features = ["mldsa87"] }
 libcrux-ml-kem = { version = "0.0.13", default-features = false, features = ["mlkem1024"] }
@@ -55,8 +55,8 @@ zeroize.workspace = true
 
 [dev-dependencies]
 # hpke's own KEMs, on RustCrypto's ML-KEM, check kem.rs.
-hpke = { version = "0.14.1", default-features = false, features = ["mlkem"] }
-ml-kem = { version = "=0.3.2", default-features = false, features = ["zeroize"] }
+hpke = { version = "0.15.3", default-features = false, features = ["mlkem"] }
+ml-kem = { version = "=0.3.8", default-features = false, features = ["zeroize"] }
 # Signs as the Rekor submitter in tests; the Sigstore crate verifies that key.
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
 stogas-alloc-probe = { path = "../alloc-probe" }

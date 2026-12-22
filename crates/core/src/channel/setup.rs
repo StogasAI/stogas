@@ -14,7 +14,7 @@ use crate::{
     curves::{X448_BYTES, x448, x448_public},
     kem::{MlKem1024, MlKem1024P384},
 };
-use frodo_kem::Algorithm;
+use frodo_kem::dynamic::{Algorithm, DecryptionKey};
 use getrandom::SysRng;
 use hkdf::Hkdf;
 use hpke::{
@@ -186,8 +186,6 @@ pub fn prepare_server_setup(
         let (ciphertext, secret) = FRODO
             .encapsulate_with_rng(&key, &mut UnwrapErr(SysRng))
             .map_err(|_| Error::Crypto)?;
-        // frodo-kem 0.1.0 marks its secrets as erased on drop but never erases them.
-        let secret = Zeroizing::new(secret);
         let ephemeral = x448_secret()?;
         sent.extend_from_slice(ciphertext.value());
         sent.extend_from_slice(&x448_public(&ephemeral));
@@ -269,7 +267,7 @@ fn recipient<K: Kem>() -> Result<(K::PrivateKey, Vec<u8>), Error> {
 /// private key; failed evidence appraisal may recover without sending another hello.
 pub struct PendingSetup {
     recipient: Option<Recipient>,
-    second: Option<(Zeroizing<frodo_kem::DecryptionKey>, X448Secret)>,
+    second: Option<(DecryptionKey, X448Secret)>,
     hello: Vec<u8>,
     environment: Environment,
     exchange: KeyExchange,
@@ -294,11 +292,11 @@ impl PendingSetup {
         hello.extend_from_slice(&challenge);
         hello.extend_from_slice(&public_key);
         let second = if exchange.full() {
-            let (public, private) = FRODO.generate_keypair(&mut UnwrapErr(SysRng));
+            let (private, public) = FRODO.generate_keypair_from_rng(&mut UnwrapErr(SysRng));
             hello.extend_from_slice(public.value());
             let secret = x448_secret()?;
             hello.extend_from_slice(&x448_public(&secret));
-            Some((Zeroizing::new(private), secret))
+            Some((private, secret))
         } else {
             None
         };
@@ -414,11 +412,9 @@ impl PendingSetup {
             let ciphertext = FRODO
                 .ciphertext_from_bytes(ciphertext)
                 .map_err(|_| Error::Record)?;
-            let (frodo, message) = FRODO
+            let frodo = FRODO
                 .decapsulate(&frodo, &ciphertext)
                 .map_err(|_| Error::Crypto)?;
-            drop(Zeroizing::new(message));
-            let frodo = Zeroizing::new(frodo);
             let shared = x448(&secret, server).ok_or(Error::Authentication)?;
             let client = &self.hello[self.hello.len() - X448_BYTES..];
             Some(Second::new(frodo.value(), &shared, client, parsed.second))

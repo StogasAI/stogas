@@ -8,7 +8,7 @@ use aes_gcm::{
     Aes256Gcm,
     aead::{AeadInOut as _, KeyInit as _},
 };
-use frodo_kem::Algorithm::FrodoKem1344Aes as FRODO;
+use frodo_kem::dynamic::Algorithm::FrodoKem1344Aes as FRODO;
 use getrandom::SysRng;
 use hpke::rand_core::UnwrapErr;
 use libcrux_ml_kem::mlkem1024;
@@ -116,7 +116,7 @@ fn main() {
             // The client of a setup with FrodoKEM decapsulates. The key is the rejection secret,
             // the public key, the secret matrix and the public key's hash; only the two secret
             // parts are tainted.
-            let (public_key, private_key) = FRODO.generate_keypair(&mut UnwrapErr(SysRng));
+            let (private_key, public_key) = FRODO.generate_keypair_from_rng(&mut UnwrapErr(SysRng));
             let (ciphertext, expected) = FRODO
                 .encapsulate_with_rng(&public_key, &mut UnwrapErr(SysRng))
                 .unwrap();
@@ -125,20 +125,18 @@ fn main() {
             secret(&mut bytes[..32]);
             secret(&mut bytes[matrix..matrix + 21_504]);
             let key = FRODO.decryption_key_from_bytes(&bytes).unwrap();
-            let (actual, mut message) = FRODO.decapsulate(&key, &ciphertext).unwrap();
+            let actual = FRODO.decapsulate(&key, &ciphertext).unwrap();
             let mut actual = actual.value().to_vec();
             public(&mut actual);
-            public(&mut message);
             assert_eq!(actual, expected.value());
             // A changed ciphertext takes the implicit rejection path.
             for index in [0, 21_503, 21_695] {
                 let mut changed = ciphertext.value().to_vec();
                 changed[index] ^= 1;
                 let changed = FRODO.ciphertext_from_bytes(&changed).unwrap();
-                let (rejected, mut message) = FRODO.decapsulate(&key, &changed).unwrap();
+                let rejected = FRODO.decapsulate(&key, &changed).unwrap();
                 let mut rejected = rejected.value().to_vec();
                 public(&mut rejected);
-                public(&mut message);
                 black_box(rejected);
             }
             public(&mut bytes);
