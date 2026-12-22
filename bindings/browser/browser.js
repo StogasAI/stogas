@@ -1,14 +1,6 @@
 import {
 	EvidenceVerifier,
-	EvidenceSnapshot,
 	EncryptedSetup,
-	EncryptedSession,
-	EncryptedRequest,
-	ResponseReceipt,
-	inspect_snp_report,
-	request_digest,
-	response_digest,
-	stream_response,
 	transport_configuration
 } from '../../pkg/browser/stogas.js';
 import { createTransportClass, onionHost } from '../shared/transport.js';

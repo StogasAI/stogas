@@ -192,20 +192,26 @@ def main():
                     self.close_connection = True
                     return
                 responses = self.path.endswith("/responses")
-                chunk = json.dumps(
-                    {"type": "response.output_text.delta", "delta": "Hello"}
+
+                def chunk(delta, finish_reason=None):
+                    return json.dumps(
+                        {
+                            "id": "example",
+                            "object": "chat.completion.chunk",
+                            "created": 1,
+                            "model": "example",
+                            "choices": [
+                                {"index": 0, "delta": delta, "finish_reason": finish_reason}
+                            ],
+                        }
+                    )
+
+                first = (
+                    json.dumps({"type": "response.output_text.delta", "delta": "Hello"})
                     if responses
-                    else {
-                        "id": "example",
-                        "object": "chat.completion.chunk",
-                        "created": 1,
-                        "model": "example",
-                        "choices": [
-                            {"index": 0, "delta": {"content": "Hello"}, "finish_reason": None}
-                        ],
-                    }
+                    else chunk({"content": "Hello"})
                 )
-                prefix = f": STOGAS PROCESSING\n\ndata: {chunk}\n\n".encode()
+                prefix = f": STOGAS PROCESSING\n\ndata: {first}\n\n".encode()
                 if scenario in ("quota", "unavailable", "delayed_quota"):
                     if scenario == "delayed_quota":
                         time.sleep(0.1)
@@ -240,7 +246,7 @@ def main():
                         terminal = (
                             b'event: response.completed\ndata: {"type":"response.completed","response":{"id":"example","status":"completed"}}\n\n'
                             if responses
-                            else b"data: [DONE]\n\n"
+                            else f"data: {chunk({}, 'stop')}\n\ndata: [DONE]\n\n".encode()
                         )
                         data = prefix + (terminal if scenario.startswith("success") else b"")
                         if scenario == "success_crlf":
