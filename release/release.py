@@ -14,7 +14,6 @@ sys.dont_write_bytecode = True
 if sys.version_info < (3, 11):
     raise SystemExit("Release tooling requires Python 3.11 or later")
 
-import channels
 from artifacts import (
     BUILD_PLATFORM,
     digest,
@@ -469,11 +468,6 @@ if __name__ == "__main__":
     )
     reports_parser.add_argument("paths", type=Path, nargs="+")
     reports_parser.add_argument("--packages", type=Path, required=True)
-    sbom_parser = commands.add_parser(
-        "sbom", help="Write the dependency list of a release's container image as CycloneDX"
-    )
-    sbom_parser.add_argument("packages", type=Path, help="The release's files")
-    sbom_parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.command == "build":
         build(
@@ -516,14 +510,6 @@ if __name__ == "__main__":
             manifest["version"],
         ):
             print("Qualified a preview: every offline case passed, and no live case ran")
-    elif args.command == "sbom":
-        packages = args.packages.resolve()
-        version = read_document(packages / "release-manifest.json")["version"]
-        built = channels.read_oci_archive(
-            (packages / channels.container_archive(version)).read_bytes()
-        )
-        with args.out.open("xb") as output:
-            output.write(channels.dependency_list(built, packages, ROOT))
     elif args.command == "qualify":
         packages = args.packages.resolve()
         with release_source(packages, read_document(packages / "release-manifest.json")) as source:

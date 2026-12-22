@@ -22,7 +22,7 @@ from unittest import mock
 
 import channels
 import publish
-from artifacts import LICENSES, tar_gz
+from artifacts import LICENSES, tar_gz, write_json
 
 VERSION = "0.1.0-alpha.1"
 PLATFORMS = (
@@ -395,7 +395,8 @@ def built_image(version=VERSION, clis=(AMD64_CLI, ARM64_CLI)):
 
 
 def write_release_image(packages, version, clis=(AMD64_CLI, ARM64_CLI)):
-    """The CLI archives and the container image that a release holds for linux-musl."""
+    """The CLI archives, the container image and its dependency list that a release holds for
+    linux-musl."""
     epoch = manifest()["source"]["epoch"]
     with tempfile.TemporaryDirectory() as temporary:
         for (architecture, _), cli in zip(channels.ARCHITECTURES, clis):
@@ -407,9 +408,14 @@ def write_release_image(packages, version, clis=(AMD64_CLI, ARM64_CLI)):
             for text in LICENSES:
                 (root / text).write_bytes(text.encode())
             tar_gz(Path(packages) / f"{name}.tar.gz", root, epoch, name)
+    write_image(packages, version, built_image(version, clis))
+
+
+def write_image(packages, version, built):
     (Path(packages) / channels.container_archive(version)).write_bytes(
-        channels.oci_archive(version, built_image(version, clis), epoch)
+        channels.oci_archive(version, built, manifest()["source"]["epoch"])
     )
+    write_json(Path(packages) / channels.container_list(version), image_list(built))
 
 
 class ImageTests(unittest.TestCase):
@@ -505,8 +511,8 @@ class ImageTests(unittest.TestCase):
 class DependencyListTests(unittest.TestCase):
     def test_the_list_names_every_crate_that_either_platform_runs(self):
         built = built_image()
-        document = json.loads(image_list(built))
-        self.assertEqual(image_list(built), image_list(built_image()))
+        document = image_list(built)
+        self.assertEqual(document, image_list(built_image()))
         self.assertEqual((document["bomFormat"], document["specVersion"]), ("CycloneDX", "1.6"))
         digest = hashlib.sha256(built["index"]).hexdigest()
         image = (
@@ -519,7 +525,8 @@ class DependencyListTests(unittest.TestCase):
             r"\Aurn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z",
         )
         other = image_list(built_image(clis=(ARM64_CLI, ARM64_CLI)))
-        self.assertNotEqual(document["serialNumber"], json.loads(other)["serialNumber"])
+        self.assertNotEqual(document["serialNumber"], other["serialNumber"])
+        stogas_llc = {"name": "Stogas LLC", "url": ["https://stogas.ai"]}
         # Who wrote the list, who produced the image, from what and with which tool.
         self.assertEqual(
             document["metadata"],
@@ -529,7 +536,7 @@ class DependencyListTests(unittest.TestCase):
                     "bom-ref": image,
                     "hashes": [{"alg": "SHA-256", "content": digest}],
                     "licenses": [{"acknowledgement": "declared", "expression": "Apache-2.0"}],
-                    "manufacturer": {"name": "Stogas LLC"},
+                    "manufacturer": stogas_llc,
                     "name": "ghcr.io/stogasai/stogas",
                     "purl": image,
                     "type": "container",
@@ -537,8 +544,8 @@ class DependencyListTests(unittest.TestCase):
                 },
                 "licenses": [{"license": {"id": "CC0-1.0"}}],
                 "lifecycles": [{"phase": "post-build"}],
-                "manufacturer": {"name": "Stogas LLC"},
-                "supplier": {"name": "Stogas LLC"},
+                "manufacturer": stogas_llc,
+                "supplier": stogas_llc,
                 "timestamp": json.loads(built["index"])["annotations"][
                     "org.opencontainers.image.created"
                 ],
@@ -577,7 +584,7 @@ class DependencyListTests(unittest.TestCase):
         stogas = {
             "externalReferences": vcs("StogasAI/stogas"),
             "licenses": license("Apache-2.0"),
-            "manufacturer": {"name": "Stogas LLC"},
+            "manufacturer": stogas_llc,
         }
         rust = "pkg:generic/rust@1.97.1"
         # A crate of one platform is listed, a build crate is not, and a version's `+` is
@@ -665,8 +672,15 @@ class DependencyListTests(unittest.TestCase):
             with mock.patch.object(channels.subprocess, "run", return_value=printed) as run:
                 listed = channels.dependency_list(built, packages, source)
         run.assert_called_once_with(
-            ["cargo", "metadata", "--format-version", "1", "--locked"],
-            cwd=source,
+            [
+                "cargo",
+                "metadata",
+                "--format-version",
+                "1",
+                "--locked",
+                "--manifest-path",
+                str(source.resolve() / "Cargo.toml"),
+            ],
             check=True,
             stdout=subprocess.PIPE,
         )
@@ -676,7 +690,7 @@ class DependencyListTests(unittest.TestCase):
         def toml(repository):
             metadata = copy.deepcopy(METADATA)
             metadata["packages"][2].update(authors=[" "], repository=repository)
-            components = json.loads(image_list(built_image(), metadata=metadata))["components"]
+            components = image_list(built_image(), metadata=metadata)["components"]
             return next(item for item in components if item["name"] == "toml")
 
         # No repository, one that is not a URL, and a code host without an account.
@@ -742,7 +756,7 @@ def signed(index, version, kind):
     """What release.yml signs for the image: its build proof and its dependency list."""
     listed = None
     if kind == channels.CYCLONEDX:
-        listed = json.loads(image_list(built_image(version)))
+        listed = image_list(built_image(version))
     return proof_bundle(index, kind, listed)
 
 
@@ -827,9 +841,6 @@ class PublisherTests(unittest.TestCase):
         for target, name, fake in (
             (publish, "releases", lambda: self.releases),
             (publish, "release_proof", signed),
-            (publish, "SOURCE", self.work),
-            # Cargo reads the crates' licenses and authors from crates.io.
-            (channels, "dependency_list", lambda built, packages, source: image_list(built)),
         ):
             patcher = mock.patch.object(target, name, fake)
             patcher.start()
@@ -1026,7 +1037,7 @@ class PublisherTests(unittest.TestCase):
 
     def test_the_registry_receives_only_the_images_own_dependency_list(self):
         # GitHub serves a signed list that names this image and lists another image's crates.
-        other = json.loads(image_list(built_image(clis=(ARM64_CLI, ARM64_CLI))))
+        other = image_list(built_image(clis=(ARM64_CLI, ARM64_CLI)))
 
         def fake(index, version, kind):
             return proof_bundle(index, kind, other)

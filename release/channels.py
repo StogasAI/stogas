@@ -1,8 +1,8 @@
 """What package managers that install a release's own files receive: a Homebrew formula and a
 Scoop manifest for the StogasAI/homebrew-tap repository, an Arch User Repository package and a
 container image. Each takes the CLI from the release's CLI archives and names them by SHA-256, so
-they install exactly the files that the release's build proof covers. The container image is a
-release file itself, written here when the release is packaged."""
+they install exactly the files that the release's build proof covers. The container image and its
+dependency list are release files themselves, written here when the release is packaged."""
 
 import argparse
 import base64
@@ -21,7 +21,7 @@ import zlib
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from artifacts import LICENSES, REPOSITORY, digest
+from artifacts import LICENSES, REPOSITORY, digest, write_json
 
 HOMEPAGE = "https://stogas.ai"
 # Homebrew's limit is 80 characters, with no leading article and no final period.
@@ -43,8 +43,8 @@ SIGSTORE_BUNDLE = "application/vnd.dev.sigstore.bundle.v0.3+json"
 # What release.yml signs for the image: how it was built, and its dependency list.
 PROVENANCE = "https://slsa.dev/provenance/v1"
 CYCLONEDX = "https://cyclonedx.org/bom"
-# The company's full name: the dependency list's author and the image's producer.
-PRODUCER = "Stogas LLC"
+# Who produces the image and writes its dependency list, as CycloneDX names an organization.
+PRODUCER = {"name": "Stogas LLC", "url": [HOMEPAGE]}
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 # Code hosts that give each account a path of its own, under which it keeps its repositories.
 CODE_HOSTS = frozenset(
@@ -262,6 +262,11 @@ def pkgrel(current, manifest):
 
 def container_archive(version):
     return f"stogas-container-v{version}.tar"
+
+
+def container_list(version):
+    """The file of the image's dependency list, whose ending CycloneDX recommends."""
+    return f"stogas-container-v{version}.cdx.json"
 
 
 def cli_files(packages, version, architecture):
@@ -673,7 +678,7 @@ def sbom(built, lock, metadata, archives):
                 raise ValueError(f"cargo metadata does not describe {name} {crate_version}")
             if source == "local":
                 checksum = archives.get((name, crate_version))
-                producer = {"manufacturer": {"name": PRODUCER}}
+                producer = {"manufacturer": PRODUCER}
                 if checksum is None:
                     raise ValueError(f"The release has no archive of {name} {crate_version}")
             else:
@@ -725,87 +730,86 @@ def sbom(built, lock, metadata, archives):
         f"pkg:oci/{IMAGE.rsplit('/', 1)[1]}@{quote(index_digest, safe='')}"
         f"?repository_url={quote(IMAGE, safe='')}&tag={quote(version, safe='')}"
     )
-    return _json(
-        {
-            "bomFormat": "CycloneDX",
-            "components": [components[reference] for reference in sorted(components)],
-            "compositions": [
-                {
-                    "aggregate": "complete",
-                    "dependencies": sorted({image_reference, *uses} - roots),
-                },
-                # The C library and the compiler's runtime are also in each CLI, and neither the
-                # CLI nor its source names their versions.
-                {"aggregate": "incomplete", "dependencies": sorted(roots)},
-                # The standard library holds crates and code of other projects that no file of
-                # the release names.
-                {"aggregate": "unknown", "dependencies": sorted(standards)},
-            ],
-            "dependencies": [
-                {"dependsOn": sorted(roots), "ref": image_reference},
-                *(
-                    {"dependsOn": sorted(uses[reference]), "ref": reference}
-                    for reference in sorted(uses)
-                ),
-            ],
-            "metadata": {
-                "component": {
-                    "bom-ref": image_reference,
-                    "hashes": [{"alg": "SHA-256", "content": index_digest.removeprefix("sha256:")}],
-                    "licenses": [
-                        {
-                            "acknowledgement": "declared",
-                            "expression": labels["org.opencontainers.image.licenses"],
-                        }
-                    ],
-                    "manufacturer": {"name": PRODUCER},
-                    "name": IMAGE,
-                    "purl": image_reference,
-                    "type": "container",
-                    "version": version,
-                },
-                # The list is read from the built CLIs, not from their source.
-                "lifecycles": [{"phase": "post-build"}],
-                # The list's author. CycloneDX names an organization here, and tools that check
-                # for an author read `authors`.
-                "authors": [{"name": PRODUCER}],
-                # Anyone may reuse the list itself.
-                "licenses": [{"license": {"id": "CC0-1.0"}}],
-                "manufacturer": {"name": PRODUCER},
-                "supplier": {"name": PRODUCER},
-                "timestamp": labels["org.opencontainers.image.created"],
-                "tools": {
-                    "components": [
-                        {
-                            "name": "Stogas SDK release tools",
-                            "type": "application",
-                            "version": version,
-                        }
-                    ]
-                },
+    return {
+        "bomFormat": "CycloneDX",
+        "components": [components[reference] for reference in sorted(components)],
+        "compositions": [
+            {
+                "aggregate": "complete",
+                "dependencies": sorted({image_reference, *uses} - roots),
             },
-            # GitHub signs no CycloneDX file without a serial number. One that names the image
-            # stays the same when the list is written again.
-            "serialNumber": f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, image_reference)}",
-            "specVersion": "1.6",
-            "version": 1,
-        }
-    )
+            # The C library and the compiler's runtime are also in each CLI, and neither the CLI
+            # nor its source names their versions.
+            {"aggregate": "incomplete", "dependencies": sorted(roots)},
+            # The standard library holds crates and code of other projects that no file of the
+            # release names.
+            {"aggregate": "unknown", "dependencies": sorted(standards)},
+        ],
+        "dependencies": [
+            {"dependsOn": sorted(roots), "ref": image_reference},
+            *(
+                {"dependsOn": sorted(uses[reference]), "ref": reference}
+                for reference in sorted(uses)
+            ),
+        ],
+        "metadata": {
+            "component": {
+                "bom-ref": image_reference,
+                "hashes": [{"alg": "SHA-256", "content": index_digest.removeprefix("sha256:")}],
+                "licenses": [
+                    {
+                        "acknowledgement": "declared",
+                        "expression": labels["org.opencontainers.image.licenses"],
+                    }
+                ],
+                "manufacturer": PRODUCER,
+                "name": IMAGE,
+                "purl": image_reference,
+                "type": "container",
+                "version": version,
+            },
+            # The list is read from the built CLIs, not from their source.
+            "lifecycles": [{"phase": "post-build"}],
+            # The list's author. CycloneDX names an organization in `manufacturer`, and tools
+            # that check for an author read `authors`.
+            "authors": [{"name": PRODUCER["name"]}],
+            # Anyone may reuse the list itself.
+            "licenses": [{"license": {"id": "CC0-1.0"}}],
+            "manufacturer": PRODUCER,
+            "supplier": PRODUCER,
+            "timestamp": labels["org.opencontainers.image.created"],
+            "tools": {
+                "components": [
+                    {
+                        "name": "Stogas SDK release tools",
+                        "type": "application",
+                        "version": version,
+                    }
+                ]
+            },
+        },
+        # GitHub signs no CycloneDX file without a serial number. One that names the image stays
+        # the same when the list is written again.
+        "serialNumber": f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, image_reference)}",
+        "specVersion": "1.6",
+        "version": 1,
+    }
 
 
 def dependency_list(built, packages, source):
     """`sbom` for the image of the release whose files are in `packages`, which hold the
-    archives of the workspace's own crates, and whose source is the checkout `source`. Cargo
-    reads each crate's license and authors from crates.io."""
+    archives of the workspace's own crates, and whose source is in `source`. Cargo reads each
+    crate's license and authors from crates.io."""
     version = json.loads(built["index"])["annotations"]["org.opencontainers.image.version"]
     suffix = f"-{version}.crate"
     archives = {
         (path.name.removesuffix(suffix), version): digest(path)
         for path in Path(packages).glob(f"*{suffix}")
     }
+    # Outside the source, whose rust-toolchain.toml would make rustup install more than Cargo.
+    manifest = str(Path(source).resolve() / "Cargo.toml")
     metadata = subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--locked"],
-        cwd=source,
+        ["cargo", "metadata", "--format-version", "1", "--locked", "--manifest-path", manifest],
         check=True,
         stdout=subprocess.PIPE,
     ).stdout
@@ -817,15 +821,17 @@ def _created(epoch):
 
 
 if __name__ == "__main__":
-    # Packaging writes the image in its pinned packer image, so every machine compresses the
+    # Packaging writes both files in its pinned packer image, so every machine compresses the
     # layers with the same zlib.
     parser = argparse.ArgumentParser(
-        description="Write the container image of a release's static musl CLIs"
+        description="Write the container image of a release's static musl CLIs and its dependency list"
     )
     parser.add_argument(
-        "packages", type=Path, help="A directory that holds both linux-musl CLI archives"
+        "packages",
+        type=Path,
+        help="A directory that holds both linux-musl CLI archives and every crate, and takes both files",
     )
-    parser.add_argument("destination", type=Path)
+    parser.add_argument("source", type=Path, help="The release's source")
     parser.add_argument("--version", required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--epoch", type=int, required=True)
@@ -835,5 +841,10 @@ if __name__ == "__main__":
         tar = layer(*cli_files(args.packages, args.version, architecture), args.epoch)
         layers[architecture] = (tar, compress(tar))
     built = image(args.version, {"commit": args.commit, "epoch": args.epoch}, layers)
-    with args.destination.open("xb") as output:
-        output.write(oci_archive(args.version, built, args.epoch))
+    (args.packages / container_archive(args.version)).write_bytes(
+        oci_archive(args.version, built, args.epoch)
+    )
+    write_json(
+        args.packages / container_list(args.version),
+        dependency_list(built, args.packages, args.source),
+    )

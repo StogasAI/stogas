@@ -29,7 +29,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 from artifacts import REPOSITORY, digest, source_digest, unpack
 import channels
-from gate import CRATES, check_release, crate_refusals
+from gate import CRATES, check_release, crate_refusals, read_document
 
 # The tagged checkout that this script runs from.
 SOURCE = Path(__file__).resolve().parents[1]
@@ -939,10 +939,7 @@ def container(packages, version, image=channels.IMAGE):
         )
         for kind, predicate in (
             (channels.PROVENANCE, None),
-            (
-                channels.CYCLONEDX,
-                json.loads(channels.dependency_list(built, packages, SOURCE)),
-            ),
+            (channels.CYCLONEDX, read_document(packages / channels.container_list(version))),
         )
     ]
     proof_blobs = {digest: data for proof in proofs for digest, data in proof["blobs"].items()}

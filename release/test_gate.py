@@ -28,7 +28,14 @@ from gate import (
     read_document,
 )
 from test_artifacts import named_wasm
-from test_channels import built_image, manifest as release_manifest, write_release_image
+from test_channels import (
+    ARM64_CLI,
+    built_image,
+    image_list,
+    manifest as release_manifest,
+    write_image,
+    write_release_image,
+)
 
 TARGETS = {
     "linux-amd64": {"os": "linux", "packages": ["native"]},
@@ -369,9 +376,11 @@ class ArtifactFamilyTests(unittest.TestCase):
             "stogas-1.2.3.rc.1-x86_64-linux-musl.gem",
             "stogas-1.2.3rc1-cp310-abi3-musllinux_1_2_x86_64.whl",
         }
-        with self.assertRaisesRegex(ValueError, "missing stogas-container-v1.2.3-rc.1.tar"):
-            check_artifact_families(names, targets, self.VERSION)
-        check_artifact_families(names | {"stogas-container-v1.2.3-rc.1.tar"}, targets, self.VERSION)
+        image = {"stogas-container-v1.2.3-rc.1.tar", "stogas-container-v1.2.3-rc.1.cdx.json"}
+        for name in image:
+            with self.assertRaisesRegex(ValueError, f"^Release is missing {name}$"):
+                check_artifact_families(names | image - {name}, targets, self.VERSION)
+        check_artifact_families(names | image, targets, self.VERSION)
 
     def test_wheels_carry_the_release_version(self):
         # PyPI takes a release's version from its wheel names.
@@ -419,12 +428,10 @@ class ShippedCliTests(unittest.TestCase):
             (layer,) = json.loads(built["manifests"][item["digest"]])["layers"]
             compressed = recompressed[layer["digest"]]
             layers[item["platform"]["architecture"]] = (gzip.decompress(compressed), compressed)
-        path.write_bytes(
-            channels.oci_archive(
-                self.VERSION,
-                channels.image(self.VERSION, release_manifest()["source"], layers),
-                1793664000,
-            )
+        write_image(
+            self.directory,
+            self.VERSION,
+            channels.image(self.VERSION, release_manifest()["source"], layers),
         )
         check_container(self.directory, release_manifest())
         # An image of other CLIs, or an archive that differs in any other way, is refused.
@@ -437,6 +444,13 @@ class ShippedCliTests(unittest.TestCase):
             check_container(self.directory, release_manifest())
         path.write_bytes(channels.oci_archive(self.VERSION, built, 1793664001))
         with self.assertRaisesRegex(ValueError, "is not the image of the release's musl CLIs$"):
+            check_container(self.directory, release_manifest())
+        # The dependency list must be this image's.
+        write_image(self.directory, self.VERSION, built)
+        check_container(self.directory, release_manifest())
+        other = image_list(built_image(clis=(ARM64_CLI, ARM64_CLI)))
+        write_json(self.directory / channels.container_list(self.VERSION), other)
+        with self.assertRaisesRegex(ValueError, "is not the dependency list of"):
             check_container(self.directory, release_manifest())
 
     def test_each_wheel_installs_its_platform_cli(self):

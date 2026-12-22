@@ -101,6 +101,7 @@ def assemble(build_directory, output):
             shutil.copyfile(source / name, work / name)
         shutil.copyfile(source / "package.json", work / "package.json")
         shutil.copytree(source / "release", work / "release")
+        shutil.copytree(source, work / "source")
         shutil.copytree(source / "go", work / "go")
         for name in LICENSES:
             shutil.copyfile(source / name, work / "go" / name)
@@ -179,15 +180,18 @@ def assemble(build_directory, output):
                     [f"STOGAS_RUBY_PLATFORM={target['ruby']}"],
                 )
                 shutil.copyfile(work / gem, claim(output, gem))
-        if channels.IMAGE_TARGETS <= set(platforms):
-            # The container image holds the static musl CLIs, written in the pinned packer image
-            # like every other archive.
+        if channels.IMAGE_TARGETS | {"portable"} <= set(platforms):
+            # The container image holds the static musl CLIs, and its dependency list names the
+            # crates' archives. The pinned packer image writes both, like every other archive.
             (work / "image").mkdir()
-            for platform in sorted(channels.IMAGE_TARGETS):
-                shutil.copyfile(
-                    output / f"stogas-cli-v{version}-{platform}.tar.gz",
-                    work / "image" / f"stogas-cli-v{version}-{platform}.tar.gz",
-                )
+            for name in (
+                *(
+                    f"stogas-cli-v{version}-{platform}.tar.gz"
+                    for platform in channels.IMAGE_TARGETS
+                ),
+                *(path.name for path in output.glob("*.crate")),
+            ):
+                shutil.copyfile(output / name, work / "image" / name)
             container(
                 PACKER,
                 work,
@@ -195,7 +199,7 @@ def assemble(build_directory, output):
                     "python3",
                     "release/channels.py",
                     "image",
-                    "image/container.tar",
+                    "source",
                     "--version",
                     version,
                     "--commit",
@@ -204,10 +208,11 @@ def assemble(build_directory, output):
                     str(epoch),
                 ],
                 epoch,
+                # The workflow's number of retries, when it sets one.
+                ["CARGO_NET_RETRY"],
             )
-            shutil.copyfile(
-                work / "image/container.tar", claim(output, channels.container_archive(version))
-            )
+            for name in (channels.container_archive(version), channels.container_list(version)):
+                shutil.copyfile(work / "image" / name, claim(output, name))
         packages = {
             kind
             for platform in platforms
@@ -318,7 +323,6 @@ def assemble(build_directory, output):
             pack_archive(
                 work, work / "go", claim(output, f"stogas-go-v{version}.tar.gz"), epoch, "go"
             )
-        shutil.copytree(source, work / "source")
         pack_archive(
             work,
             work / "source",

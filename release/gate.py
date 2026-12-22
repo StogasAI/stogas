@@ -4,6 +4,7 @@ A preview is a pre-release that passes every offline case, runs no live case and
 no Stogas signature. Every other release passes every case."""
 
 import gzip
+import hashlib
 import json
 import re
 import sys
@@ -286,8 +287,9 @@ def check_wheel_cli(directory, targets, version):
 
 def check_container(directory, manifest):
     """Refuse a container image that is not the release's static musl CLIs in the image that
-    channels.py writes. Only the layers' compression depends on the zlib that wrote them, so the
-    check takes each from the archive once it expands to the expected layer."""
+    channels.py writes, or a dependency list of another image. Only the layers' compression depends
+    on the zlib that wrote them, so the check takes each from the archive once it expands to the
+    expected layer."""
     version, source = manifest["version"], manifest["source"]
     name = channels.container_archive(version)
     data = (Path(directory) / name).read_bytes()
@@ -311,6 +313,12 @@ def check_container(directory, manifest):
         raise ValueError(f"{name} is not the image of the release's musl CLIs: {error}") from None
     if expected != data:
         raise ValueError(f"{name} is not the image of the release's musl CLIs")
+    listed = channels.container_list(version)
+    image = read_document(Path(directory) / listed)["metadata"]["component"]
+    if image["hashes"] != [
+        {"alg": "SHA-256", "content": hashlib.sha256(found["index"]).hexdigest()}
+    ]:
+        raise ValueError(f"{listed} is not the dependency list of {name}")
 
 
 def check_artifact_families(names, targets, version):
@@ -335,7 +343,7 @@ def check_artifact_families(names, targets, version):
         ],
     }
     if channels.IMAGE_TARGETS <= targets.keys():
-        expected.add(channels.container_archive(version))
+        expected |= {channels.container_archive(version), channels.container_list(version)}
     for platform, target in targets.items():
         extension = "zip" if target["os"] == "windows" else "tar.gz"
         expected |= {
