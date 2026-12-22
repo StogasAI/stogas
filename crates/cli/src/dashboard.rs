@@ -378,6 +378,78 @@ pub fn printable(text: &str) -> String {
 }
 
 #[cfg(test)]
+pub mod fake {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use tokio::{
+        io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+        net::TcpListener,
+    };
+
+    /// What a dashboard was asked: each request's method and path, and its body, in which a form
+    /// is an object of its fields.
+    pub type Asked = Arc<Mutex<Vec<(String, Value)>>>;
+
+    /// A dashboard that gives each answer in turn. None closes the connection without one, as a
+    /// network that fails after the request arrived does.
+    pub async fn answering(answers: Vec<Option<(u16, Value)>>) -> (Dashboard, Asked) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Asked::default();
+        let seen = Arc::clone(&asked);
+        tokio::spawn(async move {
+            for answer in answers {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                let (mut request, mut header, mut length) = (String::new(), String::new(), 0);
+                socket.read_line(&mut request).await.unwrap();
+                while socket.read_line(&mut header).await.unwrap() > 2 {
+                    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:")
+                    {
+                        length = value.trim().parse().unwrap();
+                    }
+                    header.clear();
+                }
+                let mut body = vec![0; length];
+                socket.read_exact(&mut body).await.unwrap();
+                seen.lock().unwrap().push((
+                    request.trim_end_matches(" HTTP/1.1\r\n").to_owned(),
+                    read(&body),
+                ));
+                let Some((status, answer)) = answer else {
+                    continue;
+                };
+                let answer = answer.to_string();
+                let length = answer.len();
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\n\
+                             Content-Length: {length}\r\nConnection: close\r\n\r\n{answer}"
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+        let dashboard = Dashboard::new(&origin, None, Network::direct()).unwrap();
+        (dashboard, asked)
+    }
+
+    fn read(body: &[u8]) -> Value {
+        if body.is_empty() {
+            return Value::Null;
+        }
+        serde_json::from_slice(body).unwrap_or_else(|_| {
+            url::form_urlencoded::parse(body)
+                .map(|(name, value)| (name.into_owned(), Value::from(value)))
+                .collect()
+        })
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

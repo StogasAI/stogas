@@ -2,8 +2,9 @@
 //! payment with a saved card, and the reload that charges the cards when the balance is low.
 
 use crate::{
-    account::{default_organization, read_line, signed_in},
+    account::{read_line, signed_in},
     dashboard::{Dashboard, printable},
+    organizations::default_organization,
     topup::{self, Next, Payment},
 };
 use anyhow::{Context as _, Result, bail};
@@ -768,11 +769,8 @@ fn parse_cents(value: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
-    use tokio::{
-        io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
-        net::TcpListener,
-    };
+    use crate::dashboard::fake::answering;
+    use std::sync::Mutex;
 
     fn card(id: &str, brand: &str, last4: &str) -> Card {
         Card {
@@ -1089,56 +1087,6 @@ mod tests {
                 "Removed Visa ending in 4242."
             );
         }
-    }
-
-    /// What a dashboard was asked: each request's method and path, and its body.
-    type Asked = Arc<Mutex<Vec<(String, Value)>>>;
-
-    /// A dashboard that gives each answer in turn. None closes the connection without one, as a
-    /// network that fails after the request arrived does.
-    async fn answering(answers: Vec<Option<(u16, Value)>>) -> (Dashboard, Asked) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let asked = Asked::default();
-        let seen = Arc::clone(&asked);
-        tokio::spawn(async move {
-            for answer in answers {
-                let (socket, _) = listener.accept().await.unwrap();
-                let mut socket = BufReader::new(socket);
-                let (mut request, mut header, mut length) = (String::new(), String::new(), 0);
-                socket.read_line(&mut request).await.unwrap();
-                while socket.read_line(&mut header).await.unwrap() > 2 {
-                    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:")
-                    {
-                        length = value.trim().parse().unwrap();
-                    }
-                    header.clear();
-                }
-                let mut body = vec![0; length];
-                socket.read_exact(&mut body).await.unwrap();
-                seen.lock().unwrap().push((
-                    request.trim_end_matches(" HTTP/1.1\r\n").to_owned(),
-                    serde_json::from_slice(&body).unwrap_or(Value::Null),
-                ));
-                let Some((status, answer)) = answer else {
-                    continue;
-                };
-                let answer = answer.to_string();
-                let length = answer.len();
-                socket
-                    .write_all(
-                        format!(
-                            "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\n\
-                             Content-Length: {length}\r\nConnection: close\r\n\r\n{answer}"
-                        )
-                        .as_bytes(),
-                    )
-                    .await
-                    .unwrap();
-            }
-        });
-        let dashboard = Dashboard::new(&origin, None, Network::direct()).unwrap();
-        (dashboard, asked)
     }
 
     /// The price of $25 of credit with this much sales tax.

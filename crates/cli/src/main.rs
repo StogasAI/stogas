@@ -27,6 +27,7 @@ mod customer_encryption;
 mod dashboard;
 mod encryption_key;
 mod evidence_archive;
+mod organizations;
 mod policy;
 mod policy_check;
 mod proof_key;
@@ -223,23 +224,14 @@ enum Command {
     Register,
     /// Sign this machine in.
     ///
-    /// Enter your password, and your authenticator or recovery code when your account has an
-    /// authenticator app. An account whose only second factor is a passkey, and single sign-on,
-    /// approve the sign-in in a browser instead. Afterwards the command names the organizations
-    /// that refuse the new token, and why.
-    Login {
-        /// Approve the sign-in in a browser instead of entering your password here.
-        ///
-        /// A browser opens on this computer. Over SSH, through Tor, or without a display, the
-        /// command prints a code to enter on any device instead.
-        #[arg(long)]
-        web: bool,
-        /// Approve the sign-in on any device with a code that the command prints.
-        #[arg(long, conflicts_with = "web")]
-        device_code: bool,
-    },
+    /// Enter your password, and an authenticator or recovery code when your account has a second
+    /// factor. The command saves an access token for all your organizations, and names those that
+    /// refuse it. Only single sign-on and a passkey need a browser.
+    Login(account::Login),
     /// Sign this machine out and delete its access token.
     Logout,
+    /// List your organizations and whether this machine is signed in to each.
+    Organizations(organizations::Args),
     /// Print an access token for this workload.
     ///
     /// The API key that --api-key-id names must trust the workload's platform token.
@@ -706,10 +698,9 @@ async fn run() -> Result<()> {
     let dashboard = || network(Environment::Production);
     match command {
         Command::Register => account::register_account(&dashboard()?).await?,
-        Command::Login { web, device_code } => {
-            account::login(&dashboard()?, web, device_code, route.onion).await?;
-        }
+        Command::Login(args) => account::login(args, &dashboard()?, route.onion).await?,
         Command::Logout => account::logout(&dashboard()?).await?,
+        Command::Organizations(args) => organizations::run(&args, &dashboard()?).await?,
         Command::Token(args) => workload::run(args, dashboard()?).await?,
         Command::Api(args) => api::run(args, &dashboard()?).await?,
         Command::Topup(args) => topup::run(args, &dashboard()?, route.onion).await?,
@@ -1120,7 +1111,7 @@ async fn fetch_log_proof(input: &ProofArgs, id: &str, network: &Network) -> Resu
     let dashboard = account::signed_in(network).await?;
     let organization = match &input.organization {
         Some(organization) => organization.clone(),
-        None => account::default_organization(&dashboard).await?,
+        None => organizations::default_organization(&dashboard).await?,
     };
     let proof: serde_json::Value = dashboard
         .get(&format!(

@@ -8,6 +8,7 @@ use crate::route::VerifiedGateway;
 use crate::{
     account, credentials, customer_encryption,
     dashboard::{Dashboard, gateway_refusal, printable},
+    organizations,
     topup::{parse_organization, uuid},
 };
 use anyhow::{Context as _, Result, bail};
@@ -258,7 +259,7 @@ pub async fn run(args: CheckArgs, network: &Network, gateway: TransportOptions) 
     let named = args.organization.is_some();
     let organization = match args.organization {
         Some(organization) => organization,
-        None => account::default_organization(&dashboard).await?,
+        None => organizations::default_organization(&dashboard).await?,
     };
     let keys = Keys::new(
         args.key_file

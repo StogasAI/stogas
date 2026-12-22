@@ -8,6 +8,7 @@ use crate::{
     customer_encryption::{self, Opened, OrganizationKey},
     dashboard::{ApiError, Dashboard, printable},
     encryption_key::{self, parse_label},
+    organizations,
     policy_check::{self, CheckGateway, GrantApi},
     topup::{parse_organization, uuid},
 };
@@ -163,7 +164,7 @@ pub async fn run(command: Command, network: &Network, gateway: TransportOptions)
     let dashboard = account::signed_in(network).await?;
     let organization = match organization {
         Some(organization) => organization,
-        None => account::default_organization(&dashboard).await?,
+        None => organizations::default_organization(&dashboard).await?,
     };
     let id = id.unwrap_or_else(|| organization.clone());
     let mut keys = Vec::new();

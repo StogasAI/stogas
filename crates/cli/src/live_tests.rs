@@ -5,14 +5,16 @@
 use crate::{
     account,
     dashboard::{ApiError, Dashboard},
+    organizations::{self, Access},
     policy::{self, Outcome, PolicyApi, SCHEMA, Saved, tests::run_edit},
-    sign_in::{self, Machine, PasswordSignIn},
+    sign_in::{self, Machine, PasswordSignIn, Request},
     topup,
 };
 use http::{Method, StatusCode};
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::Mutex};
 use stogas::network::Network;
+use zeroize::Zeroizing;
 
 #[tokio::test]
 #[ignore = "needs a test dashboard and a payer"]
@@ -21,31 +23,9 @@ async fn signs_up_tops_up_and_signs_out() {
     let guest = Dashboard::new(&origin, None, Network::direct()).unwrap();
     let password = account::register(&guest).await.unwrap();
     assert_eq!(password.len(), 64);
-    let machine = Machine {
-        name: "live-test".into(),
-        platform: "Linux x64".into(),
-    };
-    // A new account has no second factor, so its password alone signs the CLI in.
-    let PasswordSignIn::Token(signed_in) =
-        sign_in::with_password(&guest, &machine, None, &password, |_| {
-            panic!("a new account has no second factor")
-        })
-        .await
-        .unwrap()
-    else {
-        panic!("a new account signs in without a browser");
-    };
-    // The CLI's token works for 90 days.
-    assert!(
-        signed_in
-            .expires_in
-            .is_some_and(|left| (89 * 86_400..=90 * 86_400).contains(&left))
-    );
-    let token = signed_in.token;
-    assert!(token.starts_with("pat_stogas_v1_"));
+    let token = signs_in(&guest, &password).await;
     let dashboard = Dashboard::new(&origin, Some(token.clone()), Network::direct()).unwrap();
-    // Sign-up creates an organization in which the account is the only member.
-    let organization = account::default_organization(&dashboard).await.unwrap();
+    let organization = works_in_its_organization(&dashboard).await;
     let base = &format!("/api/{organization}/funding");
 
     // A new account has no billing location, so this asks for one first.
@@ -117,6 +97,67 @@ async fn signs_up_tops_up_and_signs_out() {
     );
 }
 
+/// `stogas login` with the password of a new account, which has no second factor. A token works for
+/// 90 days unless the CLI asks for others, and each sign-in replaces the last one's token.
+async fn signs_in(guest: &Dashboard, password: &str) -> Zeroizing<String> {
+    let machine = Machine {
+        name: "live-test".into(),
+        platform: "Linux x64".into(),
+    };
+    let mut token: Option<Zeroizing<String>> = None;
+    for (expires_in, days) in [
+        (None, Some(90)),
+        (Some("7"), Some(7)),
+        (Some("never"), None),
+    ] {
+        let request = Request {
+            machine: &machine,
+            previous: token.as_deref().map(String::as_str),
+            expires_in,
+        };
+        let PasswordSignIn::Token(signed_in) =
+            sign_in::with_password(guest, request, password, |_, _| {
+                panic!("a new account has no second factor")
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("a new account signs in without a browser");
+        };
+        assert_eq!(
+            signed_in
+                .expires_in
+                .map(|seconds| (seconds + 43_200) / 86_400),
+            days
+        );
+        assert!(signed_in.token.starts_with("pat_stogas_v1_"));
+        token = Some(signed_in.token);
+    }
+    token.unwrap()
+}
+
+/// `stogas login --organization` and `stogas organizations` in the organization that sign-up
+/// creates, which lets the token in.
+async fn works_in_its_organization(dashboard: &Dashboard) -> String {
+    let organization = organizations::default_organization(dashboard)
+        .await
+        .unwrap();
+    let access = Access::read(dashboard, &organization).await.unwrap();
+    organizations::sign_in(dashboard, access, false)
+        .await
+        .unwrap();
+    let mut listed = Vec::new();
+    organizations::list(dashboard, None, |organization, default| {
+        listed.push(organizations::listed(organization, default));
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].starts_with(&organization) && listed[0].ends_with(": signed in, default"));
+    organization
+}
+
 /// Saves through the dashboard, after someone else's save of `first` on the first try.
 struct Overtaken<'a> {
     remote: policy::Remote<'a>,
@@ -144,7 +185,9 @@ impl PolicyApi for Overtaken<'_> {
 /// `stogas policy edit organization` on the first organization: a save, a save that someone
 /// else's overtook, and a policy that the dashboard refuses until it is fixed.
 async fn edits_the_organization_policy(dashboard: &Dashboard) {
-    let organization = account::default_organization(dashboard).await.unwrap();
+    let organization = organizations::default_organization(dashboard)
+        .await
+        .unwrap();
     let remote = || policy::Remote::new(dashboard, &organization, "organization", &organization);
     let initial = remote().read().await.unwrap().revision;
 
@@ -217,7 +260,9 @@ async fn checks_an_encrypted_credential(dashboard: &Dashboard) {
     use stogas::{Environment, SecurityMode, TransportOptions};
 
     const REFUSED: &str = "OpenAI did not accept this API key or configuration";
-    let organization = account::default_organization(dashboard).await.unwrap();
+    let organization = organizations::default_organization(dashboard)
+        .await
+        .unwrap();
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random).unwrap();
     let directory = std::env::temp_dir().join(format!("stogas-live-byok-{}", hex::encode(random)));
@@ -309,7 +354,9 @@ async fn checks_plugin_settings_before_encrypting_them(dashboard: &Dashboard) {
     use crate::policy_check::{self, Verified};
     use stogas::{Environment, SecurityMode, TransportOptions};
 
-    let organization = account::default_organization(dashboard).await.unwrap();
+    let organization = organizations::default_organization(dashboard)
+        .await
+        .unwrap();
     for security in [SecurityMode::Tls, SecurityMode::E2ee] {
         let gateway = Verified(crate::route::VerifiedGateway::new(TransportOptions {
             environment: Environment::Staging,
@@ -351,7 +398,9 @@ async fn edits_a_policy_with_an_organization_key(dashboard: &Dashboard) {
     use crate::{customer_encryption, policy::Opening, policy_check::Verified};
     use stogas::{Environment, SecurityMode, TransportOptions};
 
-    let organization = account::default_organization(dashboard).await.unwrap();
+    let organization = organizations::default_organization(dashboard)
+        .await
+        .unwrap();
     let key = customer_encryption::generate().unwrap();
     let registration = format!("/api/{organization}/encryption-keys/{}", key.id);
     let _: Value = dashboard

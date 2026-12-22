@@ -2,9 +2,10 @@
 //! the payment's progress.
 
 use crate::{
-    account::{default_organization, read_line, signed_in},
+    account::{read_line, signed_in},
     cards,
     dashboard::{ApiError, Dashboard, printable},
+    organizations::default_organization,
 };
 use anyhow::{Context as _, Result, bail};
 use http::StatusCode;

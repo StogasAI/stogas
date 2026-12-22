@@ -3,7 +3,7 @@
 use crate::{
     account,
     dashboard::{self, Dashboard, Reply},
-    topup,
+    organizations, topup,
 };
 use anyhow::{Context as _, Result, bail};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
@@ -213,7 +213,7 @@ async fn prepare(args: &Args, method: &Method, dashboard: &Dashboard) -> Result<
     let organization = match (names_organization, &args.organization) {
         (false, _) => None,
         (true, Some(organization)) => Some(organization.clone()),
-        (true, None) => Some(account::default_organization(dashboard).await?),
+        (true, None) => Some(organizations::default_organization(dashboard).await?),
     };
     let substitute = |text: &str| {
         organization.as_ref().map_or_else(

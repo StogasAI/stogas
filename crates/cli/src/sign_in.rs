@@ -65,6 +65,31 @@ impl Machine {
     }
 }
 
+/// The access token that a sign-in asks for, whichever way its owner approves it.
+#[derive(Clone, Copy)]
+pub struct Request<'a> {
+    pub machine: &'a Machine,
+    /// The token that the new one replaces.
+    pub previous: Option<&'a str>,
+    /// The days until it expires, or `never`; the dashboard's default when none.
+    pub expires_in: Option<&'a str>,
+}
+
+impl<'a> Request<'a> {
+    /// The fields that each kind of sign-in sends, with its proof of work.
+    fn fields(&self, altcha: &'a str) -> Vec<(&'static str, &'a str)> {
+        let mut fields = vec![
+            ("client_id", CLIENT_ID),
+            ("altcha", altcha),
+            ("machine_name", self.machine.name.as_str()),
+            ("machine_platform", self.machine.platform.as_str()),
+        ];
+        fields.extend(self.previous.map(|previous| ("previous_token", previous)));
+        fields.extend(self.expires_in.map(|days| ("token_days", days)));
+        fields
+    }
+}
+
 /// An access token that the dashboard made for this machine.
 pub struct Token {
     pub token: Zeroizing<String>,
@@ -79,6 +104,9 @@ pub struct Refusal {
     pub description: Option<String>,
     /// The session that a terminal sign-in's next step continues.
     pub auth_session: Option<String>,
+    /// The second factors that the next step takes: `otp`, `recovery_code`, and `passkey` in a
+    /// browser.
+    pub second_factors: Vec<String>,
 }
 
 impl fmt::Display for Refusal {
@@ -127,20 +155,20 @@ fn browser_available_with(set: impl Fn(&str) -> bool) -> bool {
 /// How a sign-in with the password ended.
 pub enum PasswordSignIn {
     Token(Token),
-    /// The account's only second factor is a passkey, so a person approves the sign-in in a
-    /// browser; the refusal says so.
-    InBrowser(Refusal),
+    /// Only a passkey finishes the sign-in, which takes a browser: the account has no other second
+    /// factor, as the refusal says, or its owner chose the passkey.
+    InBrowser(Option<Refusal>),
 }
 
 /// Signs in with the account's password, then with the code that `second_factor` reads when the
-/// account has an authenticator app. `second_factor` gets the dashboard's reason when it asks
-/// again, such as a wrong code.
+/// account has a second factor. `second_factor` gets the dashboard's reason when it asks again,
+/// such as a wrong code, and the factors that the dashboard takes. It returns none to use a
+/// passkey in a browser instead.
 pub async fn with_password(
     dashboard: &Dashboard,
-    machine: &Machine,
-    previous: Option<&str>,
+    request: Request<'_>,
     password: &str,
-    mut second_factor: impl FnMut(Option<&str>) -> Result<Zeroizing<String>>,
+    mut second_factor: impl FnMut(Option<&str>, &[String]) -> Result<Option<Zeroizing<String>>>,
 ) -> Result<PasswordSignIn> {
     #[derive(Deserialize)]
     struct Issued {
@@ -149,7 +177,7 @@ pub async fn with_password(
     let verifier = Zeroizing::new(random_text(32)?);
     let challenge = challenge(&verifier);
     let altcha = proof_of_work(dashboard).await?;
-    let mut fields = request_fields(machine, previous, &altcha);
+    let mut fields = request.fields(&altcha);
     fields.extend([
         ("response_type", "code"),
         ("code_challenge", challenge.as_str()),
@@ -158,17 +186,17 @@ pub async fn with_password(
     ]);
     let mut step: Option<(String, Zeroizing<String>)> = None;
     loop {
-        let mut request: Vec<(&str, &str)> = fields.clone();
+        let mut sent: Vec<(&str, &str)> = fields.clone();
         if let Some((session, code)) = &step {
             // The session proves the work, so a later step leaves the spent proof out.
-            request.retain(|(name, _)| *name != "altcha");
-            request.extend([
+            sent.retain(|(name, _)| *name != "altcha");
+            sent.extend([
                 ("auth_session", session.as_str()),
                 (second_factor_field(code), code.as_str()),
             ]);
         }
         let refusal =
-            match call::<Issued>(dashboard, "/api/auth/authorize-challenge", &request).await? {
+            match call::<Issued>(dashboard, "/api/auth/authorize-challenge", &sent).await? {
                 Ok(issued) => {
                     let code = Zeroizing::new(issued.authorization_code);
                     return Ok(PasswordSignIn::Token(
@@ -184,9 +212,12 @@ pub async fn with_password(
                     .clone()
                     .context("the dashboard asked for a second factor without a session")?;
                 let reason = step.is_some().then(|| refusal.to_string());
-                step = Some((session, second_factor(reason.as_deref())?));
+                let Some(code) = second_factor(reason.as_deref(), &refusal.second_factors)? else {
+                    return Ok(PasswordSignIn::InBrowser(None));
+                };
+                step = Some((session, code));
             }
-            "redirect_to_web" => return Ok(PasswordSignIn::InBrowser(refusal)),
+            "redirect_to_web" => return Ok(PasswordSignIn::InBrowser(Some(refusal))),
             _ => return Err(refusal.into()),
         }
     }
@@ -204,11 +235,7 @@ fn second_factor_field(code: &str) -> &'static str {
 
 /// Signs in through a browser on this computer. Returns `None` when no browser opens, so the
 /// caller can sign in with a code instead.
-pub async fn in_browser(
-    dashboard: &Dashboard,
-    machine: &Machine,
-    previous: Option<&str>,
-) -> Result<Option<Token>> {
+pub async fn in_browser(dashboard: &Dashboard, request: Request<'_>) -> Result<Option<Token>> {
     #[derive(Deserialize)]
     struct Pushed {
         request_uri: String,
@@ -228,7 +255,7 @@ pub async fn in_browser(
     let challenge = challenge(&verifier);
     let state = random_text(16)?;
     let altcha = proof_of_work(dashboard).await?;
-    let mut fields = request_fields(machine, previous, &altcha);
+    let mut fields = request.fields(&altcha);
     fields.extend([
         ("response_type", "code"),
         ("redirect_uri", redirect_uri.as_str()),
@@ -279,11 +306,7 @@ pub async fn in_browser(
 }
 
 /// Signs in with a code that a person enters on any device.
-pub async fn with_code(
-    dashboard: &Dashboard,
-    machine: &Machine,
-    previous: Option<&str>,
-) -> Result<Token> {
+pub async fn with_code(dashboard: &Dashboard, request: Request<'_>) -> Result<Token> {
     #[derive(Deserialize)]
     struct Authorization {
         device_code: String,
@@ -293,8 +316,8 @@ pub async fn with_code(
         interval: Option<u64>,
     }
     let altcha = proof_of_work(dashboard).await?;
-    let fields = request_fields(machine, previous, &altcha);
-    let authorization: Authorization = call(dashboard, "/api/auth/device/code", &fields).await??;
+    let authorization: Authorization =
+        call(dashboard, "/api/auth/device/code", &request.fields(&altcha)).await??;
     let device_code = Zeroizing::new(authorization.device_code);
     // The page to open is the dashboard's own, whatever the answer says.
     let page = Url::parse(&authorization.verification_uri)
@@ -347,25 +370,6 @@ pub async fn with_code(
             }
         }
     }
-}
-
-/// The fields that both kinds of request send: which client asks, its proof of work, this machine
-/// and the token that the new one replaces.
-fn request_fields<'a>(
-    machine: &'a Machine,
-    previous: Option<&'a str>,
-    altcha: &'a str,
-) -> Vec<(&'static str, &'a str)> {
-    let mut fields = vec![
-        ("client_id", CLIENT_ID),
-        ("altcha", altcha),
-        ("machine_name", machine.name.as_str()),
-        ("machine_platform", machine.platform.as_str()),
-    ];
-    if let Some(previous) = previous {
-        fields.push(("previous_token", previous));
-    }
-    fields
 }
 
 #[derive(Deserialize)]
@@ -429,6 +433,8 @@ fn answer<T: DeserializeOwned>(status: StatusCode, body: &[u8]) -> Result<Result
         error: String,
         error_description: Option<String>,
         auth_session: Option<String>,
+        #[serde(default)]
+        second_factors: Vec<String>,
     }
     if status.is_success() {
         return serde_json::from_slice(body)
@@ -442,6 +448,7 @@ fn answer<T: DeserializeOwned>(status: StatusCode, body: &[u8]) -> Result<Result
                 error: body.error,
                 description: body.error_description,
                 auth_session: body.auth_session,
+                second_factors: body.second_factors,
             }))
         },
     )
@@ -538,6 +545,7 @@ fn parse_callback(head: &str, state: &str) -> Option<Outcome> {
             error,
             description,
             auth_session: None,
+            second_factors: Vec::new(),
         })),
         _ => None,
     }
@@ -562,7 +570,7 @@ async fn respond(stream: &mut TcpStream, status: &str, location: Option<&Url>) -
 }
 
 /// Opens the page in the default browser. Returns false when no opener starts, or each fails.
-async fn open_browser(url: &str) -> bool {
+pub async fn open_browser(url: &str) -> bool {
     let browser = env::var("BROWSER").ok();
     for (program, arguments) in openers(url, browser.as_deref()) {
         let Ok(mut child) = Command::new(&program)
@@ -663,6 +671,8 @@ fn platform(system: &str, architecture: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dashboard::fake::answering;
+    use serde_json::{Value, json};
 
     #[test]
     fn makes_the_challenge_of_rfc_7636_appendix_b() {
@@ -796,26 +806,181 @@ mod tests {
         assert_eq!(platform("haiku", "riscv64"), "haiku riscv64");
     }
 
-    #[test]
-    fn sends_the_previous_token_only_when_there_is_one() {
+    /// A proof of work that the first counter solves.
+    fn challenge_answer() -> Value {
+        json!({ "parameters": {
+            "algorithm": "PBKDF2/SHA-256", "cost": 1, "expiresAt": 4_102_444_800_u64,
+            "keyLength": 1, "keyPrefix": "", "nonce": "00", "salt": "00",
+        } })
+    }
+
+    fn asks(reason: &str, factors: &[&str]) -> Value {
+        json!({
+            "error": "insufficient_authorization", "error_description": reason,
+            "auth_session": "session", "second_factors": factors,
+        })
+    }
+
+    /// A code for each time that the dashboard asks for a second factor, or none for a passkey.
+    async fn password_sign_in(
+        answers: Vec<(u16, Value)>,
+        codes: &[Option<&str>],
+    ) -> (
+        Result<PasswordSignIn>,
+        Vec<(String, Value)>,
+        Vec<(Option<String>, Vec<String>)>,
+    ) {
+        let (dashboard, asked) = answering(answers.into_iter().map(Some).collect()).await;
         let machine = Machine {
             name: "build-01".into(),
             platform: "Linux x64".into(),
         };
-        let fields = request_fields(&machine, None, "proof");
+        let request = Request {
+            machine: &machine,
+            previous: None,
+            expires_in: Some("30"),
+        };
+        let mut codes = codes.iter();
+        let mut questions = Vec::new();
+        let result = with_password(&dashboard, request, "password", |reason, factors| {
+            questions.push((reason.map(ToOwned::to_owned), factors.to_vec()));
+            Ok(codes
+                .next()
+                .expect("no more questions")
+                .map(|code| Zeroizing::new(code.to_owned())))
+        })
+        .await;
+        let asked = asked.lock().unwrap().clone();
+        (result, asked, questions)
+    }
+
+    #[tokio::test]
+    async fn signs_in_with_the_password_and_the_factor_that_works() {
+        let (result, asked, questions) = password_sign_in(
+            vec![
+                (200, challenge_answer()),
+                (
+                    403,
+                    asks("Enter the code of a second factor.", &["otp", "recovery_code"]),
+                ),
+                (403, asks("The code is incorrect.", &["recovery_code"])),
+                (200, json!({ "authorization_code": "a.b" })),
+                (
+                    200,
+                    json!({ "access_token": "pat", "token_type": "bearer", "expires_in": 2_592_000 }),
+                ),
+            ],
+            &[Some("123456"), Some("abcd-efgh")],
+        )
+        .await;
+        let Ok(PasswordSignIn::Token(token)) = result else {
+            panic!("the codes sign the CLI in");
+        };
         assert_eq!(
-            fields,
+            (token.token.as_str(), token.expires_in),
+            ("pat", Some(2_592_000))
+        );
+        // The first question needs no reason, since the CLI asks it by itself.
+        assert_eq!(
+            questions,
             [
-                ("client_id", "stogas-cli"),
-                ("altcha", "proof"),
-                ("machine_name", "build-01"),
-                ("machine_platform", "Linux x64"),
+                (None, vec!["otp".to_owned(), "recovery_code".to_owned()]),
+                (
+                    Some("The code is incorrect.".to_owned()),
+                    vec!["recovery_code".to_owned()]
+                ),
             ]
         );
-        let replacing = request_fields(&machine, Some("pat_stogas_v1_old"), "proof");
+        let paths: Vec<_> = asked.iter().map(|(path, _)| path.as_str()).collect();
         assert_eq!(
-            replacing.last(),
-            Some(&("previous_token", "pat_stogas_v1_old"))
+            paths,
+            [
+                "GET /api/auth/challenge",
+                "POST /api/auth/authorize-challenge",
+                "POST /api/auth/authorize-challenge",
+                "POST /api/auth/authorize-challenge",
+                "POST /api/auth/token",
+            ]
+        );
+        // Each step names the same token, and only the first one proves the work.
+        for (step, (_, form)) in asked[1..4].iter().enumerate() {
+            assert_eq!(form["password"], "password");
+            assert_eq!(form["token_days"], "30");
+            assert_eq!(form["altcha"].is_string(), step == 0);
+            assert_eq!(form["auth_session"].is_string(), step > 0);
+        }
+        assert_eq!(asked[2].1["otp"], "123456");
+        assert_eq!(asked[3].1["recovery_code"], "abcd-efgh");
+        assert!(asked[3].1["otp"].is_null());
+        assert_eq!(asked[4].1["code"], "a.b");
+        assert_eq!(
+            asked[1].1["code_challenge"],
+            challenge(asked[4].1["code_verifier"].as_str().unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn leaves_a_passkey_to_the_browser() {
+        // The person picks the passkey, so no code goes out.
+        let (result, asked, questions) = password_sign_in(
+            vec![
+                (200, challenge_answer()),
+                (403, asks("Enter a code.", &["recovery_code", "passkey"])),
+            ],
+            &[None],
+        )
+        .await;
+        assert!(matches!(result, Ok(PasswordSignIn::InBrowser(None))));
+        assert_eq!((asked.len(), questions.len()), (2, 1));
+
+        // The account has nothing else left, so nobody is asked.
+        let (result, _, questions) = password_sign_in(
+            vec![
+                (200, challenge_answer()),
+                (
+                    403,
+                    json!({ "error": "redirect_to_web", "error_description": "Use your passkey." }),
+                ),
+            ],
+            &[],
+        )
+        .await;
+        let Ok(PasswordSignIn::InBrowser(Some(refusal))) = result else {
+            panic!("a passkey alone needs a browser");
+        };
+        assert_eq!(refusal.to_string(), "Use your passkey.");
+        assert_eq!(questions, Vec::new());
+    }
+
+    #[test]
+    fn sends_the_previous_token_and_the_days_only_when_there_are_any() {
+        let machine = Machine {
+            name: "build-01".into(),
+            platform: "Linux x64".into(),
+        };
+        let request = Request {
+            machine: &machine,
+            previous: None,
+            expires_in: None,
+        };
+        let always = [
+            ("client_id", "stogas-cli"),
+            ("altcha", "proof"),
+            ("machine_name", "build-01"),
+            ("machine_platform", "Linux x64"),
+        ];
+        assert_eq!(request.fields("proof"), always);
+        let replacing = Request {
+            previous: Some("pat_stogas_v1_old"),
+            expires_in: Some("never"),
+            ..request
+        };
+        assert_eq!(
+            replacing.fields("proof")[always.len()..],
+            [
+                ("previous_token", "pat_stogas_v1_old"),
+                ("token_days", "never")
+            ]
         );
     }
 
@@ -832,13 +997,14 @@ mod tests {
     fn keeps_the_session_that_the_next_step_continues() {
         let asked = answer::<Granted>(
             StatusCode::FORBIDDEN,
-            br#"{"error":"insufficient_authorization","error_description":"Enter the code from your authenticator app.","auth_session":"abc.def"}"#,
+            br#"{"error":"insufficient_authorization","error_description":"Enter the code of a second factor.","auth_session":"abc.def","second_factors":["recovery_code","passkey"]}"#,
         )
         .unwrap()
         .err()
         .unwrap();
         assert_eq!(asked.error, "insufficient_authorization");
         assert_eq!(asked.auth_session.as_deref(), Some("abc.def"));
+        assert_eq!(asked.second_factors, ["recovery_code", "passkey"]);
         let web = answer::<Granted>(
             StatusCode::FORBIDDEN,
             br#"{"error":"redirect_to_web","error_description":"Approve the sign-in in a browser, where you can use your passkey."}"#,
