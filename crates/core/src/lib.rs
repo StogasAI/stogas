@@ -15,6 +15,7 @@ pub mod format;
 #[cfg(feature = "gateway")]
 pub mod gateway;
 pub mod log_batch;
+pub mod platform;
 pub mod receipt;
 pub mod sdk_release;
 pub mod secret_release;
@@ -338,9 +339,12 @@ fn validate_gateway_release_manifest(manifest: &GatewayReleaseManifest) -> Resul
         ));
     }
     validate_gateway_release_build(&manifest.build)?;
-    validate_gateway_launch_policies(&manifest.sev_snp.launch_policies)?;
+    let Some(sev_snp) = &manifest.platforms.sev_snp else {
+        return Ok(());
+    };
+    validate_gateway_launch_policies(&sev_snp.launch_policies)?;
     let launch_policies = canonical_json(
-        &serde_json::to_value(&manifest.sev_snp.launch_policies).map_err(|error| {
+        &serde_json::to_value(&sev_snp.launch_policies).map_err(|error| {
             Error::InvalidEvidence(format!("launch policy serialization: {error}"))
         })?,
     )?;
@@ -358,8 +362,21 @@ fn validate_gateway_release_manifest(manifest: &GatewayReleaseManifest) -> Resul
     Ok(())
 }
 
+fn sev_snp_launch_is_valid(sev_snp: &GatewayReleaseSevSnp) -> bool {
+    sev_snp.check_kvm
+        && sev_snp.vmm == "qemu-kvm"
+        && sev_snp.measurement_command == "igvmmeasure --check-kvm gateway.igvm measure"
+        && sev_snp.measurement_tool == "igvmmeasure"
+        && !sev_snp.measurement_tool_version.is_empty()
+        && sev_snp.measurement_tool_version.len() <= 100
+        && is_lower_hex(&sev_snp.measurement_tool_sha512, 64)
+        && is_lower_hex(&sev_snp.launch_measurement, 48)
+        && sev_snp.vcpu_count > 0
+        && sev_snp.vcpu_count <= 1024
+        && sev_snp.memory_mib > 0
+}
+
 fn gateway_release_manifest_shape_is_valid(manifest: &GatewayReleaseManifest) -> bool {
-    let sev_snp = &manifest.sev_snp;
     let build = &manifest.build;
     manifest.schema == GATEWAY_RELEASE_SCHEMA
         && manifest.source.repository == GATEWAY_BUILDERS.repository
@@ -373,18 +390,11 @@ fn gateway_release_manifest_shape_is_valid(manifest: &GatewayReleaseManifest) ->
         && manifest.artifacts.others.iter().all(|(name, file)| {
             sdk_release::valid_file(name, &file.sha256, &file.sha512, file.size_bytes)
         })
-        && sev_snp.check_kvm
-        && sev_snp.platform == "SEV_SNP"
-        && sev_snp.vmm == "qemu-kvm"
-        && sev_snp.measurement_command == "igvmmeasure --check-kvm gateway.igvm measure"
-        && sev_snp.measurement_tool == "igvmmeasure"
-        && !sev_snp.measurement_tool_version.is_empty()
-        && sev_snp.measurement_tool_version.len() <= 100
-        && is_lower_hex(&sev_snp.measurement_tool_sha512, 64)
-        && is_lower_hex(&sev_snp.launch_measurement, 48)
-        && sev_snp.vcpu_count > 0
-        && sev_snp.vcpu_count <= 1024
-        && sev_snp.memory_mib > 0
+        && manifest
+            .platforms
+            .sev_snp
+            .as_ref()
+            .is_none_or(sev_snp_launch_is_valid)
         && build.environment.lc_all == "C"
         && build.environment.source_date_epoch == "1"
         && build.environment.tz == "UTC"
@@ -636,10 +646,8 @@ fn verify_gateway_release(
         github_logged_at_unix_ms: proofs.github_logged_at_unix_ms,
         gitlab_logged_at_unix_ms: proofs.gitlab_logged_at_unix_ms,
         igvm_sha512: manifest.artifacts.gateway_igvm.sha512.clone(),
-        launch_policies: manifest.sev_snp.launch_policies.clone(),
-        measurement: manifest.sev_snp.launch_measurement.clone(),
-        memory_mib: manifest.sev_snp.memory_mib,
         minimum_catalog_sequence: manifest.minimum_catalog_sequence,
+        platforms: manifest.platforms.clone(),
         provenance: proofs.provenance,
         release_manifest_sha256: manifest_digest,
         release_tag: manifest.source.tag.clone(),
@@ -647,7 +655,6 @@ fn verify_gateway_release(
         source_commit: manifest.source.commit.clone(),
         source_repository: manifest.source.repository.clone(),
         source_sha512: manifest.source.sha512.clone(),
-        vcpu_count: manifest.sev_snp.vcpu_count,
     })
 }
 
@@ -1314,9 +1321,7 @@ mod tests {
                     "tag": "v0.0.1"
                 },
                 "minimum_catalog_sequence": 1,
-                "schema": "stogas.gateway.release.v1",
-                "sequence": 1,
-                "sev_snp": {
+                "platforms": { "sev_snp": {
                     "check_kvm": true,
                     "launch_measurement": "55".repeat(48),
                     "launch_policies": launch_policies,
@@ -1325,13 +1330,18 @@ mod tests {
                     "measurement_tool_sha512": "66".repeat(64),
                     "measurement_tool_version": "0.3.1",
                     "memory_mib": 16384,
-                    "platform": "SEV_SNP",
                     "vcpu_count": 4,
                     "vmm": "qemu-kvm"
-                }
+                } },
+                "schema": "stogas.gateway.release.v1",
+                "sequence": 1
             }
         }))
         .unwrap()
+    }
+
+    fn sev_snp(release: &mut AllowedIgvm) -> &mut GatewayReleaseSevSnp {
+        release.document.platforms.sev_snp.as_mut().unwrap()
     }
 
     pub fn catalog_fixture() -> AllowedCatalog {
@@ -1399,12 +1409,12 @@ mod tests {
 
     #[test]
     fn release_launch_policies_follow_the_rules_of_their_amd_product() {
-        let manifest = release_fixture().document;
-        let milan = manifest.sev_snp.launch_policies.policies[0].clone();
+        let launch_policies = sev_snp(&mut release_fixture()).launch_policies.clone();
+        let milan = launch_policies.policies[0].clone();
         let with = |policies: Vec<AmdSevSnpLaunchPolicy>| {
             validate_gateway_launch_policies(&LaunchPolicies {
                 policies,
-                schema: manifest.sev_snp.launch_policies.schema.clone(),
+                schema: launch_policies.schema.clone(),
             })
         };
         let product = |name: &str, policy: &str| {
@@ -1470,7 +1480,7 @@ mod tests {
     #[test]
     fn release_manifest_rejects_nonzero_vmpl() {
         let mut release = release_fixture();
-        release.document.sev_snp.launch_policies.policies[0]
+        sev_snp(&mut release).launch_policies.policies[0]
             .launch
             .vmpl = 1;
         let error = validate_gateway_release_manifest(&release.document).unwrap_err();
@@ -1489,13 +1499,13 @@ mod tests {
         assert!(valid(&|_| {}));
         // The image fixes the guest's memory, so a release must state it.
         assert!(!valid(&|manifest| {
-            manifest["sev_snp"]
+            manifest["platforms"]["sev_snp"]
                 .as_object_mut()
                 .unwrap()
                 .remove("memory_mib");
         }));
         assert!(!valid(
-            &|manifest| manifest["sev_snp"]["memory_mib"] = 0.into()
+            &|manifest| manifest["platforms"]["sev_snp"]["memory_mib"] = 0.into()
         ));
         assert!(!valid(
             &|manifest| manifest["build"]["initramfs_sha512"] = "24".repeat(32).into()
@@ -1510,6 +1520,36 @@ mod tests {
         assert!(!valid(
             &|manifest| manifest["build"]["ovmf_sha512"] = "24".repeat(64).into()
         ));
+    }
+
+    #[test]
+    fn a_release_may_start_on_platforms_that_this_version_does_not_know() {
+        let document = serde_json::to_value(release_fixture().document).unwrap();
+        let read = |platforms: Value| {
+            let mut changed = document.clone();
+            changed["platforms"] = platforms;
+            let manifest: GatewayReleaseManifest = serde_json::from_value(changed.clone()).ok()?;
+            validate_gateway_release_manifest(&manifest).ok()?;
+            // The digest that build proofs name covers every platform.
+            assert_eq!(serde_json::to_value(&manifest).unwrap(), changed);
+            Some(manifest)
+        };
+        let sev_snp = document["platforms"]["sev_snp"].clone();
+        let tdx = serde_json::json!({ "mrtd": "11".repeat(48), "any": [1, null] });
+        for (platforms, starts) in [
+            (serde_json::json!({ "sev_snp": sev_snp, "tdx": tdx }), true),
+            (serde_json::json!({ "tdx": tdx }), false),
+        ] {
+            let manifest = read(platforms).unwrap();
+            assert_eq!(manifest.platforms.sev_snp.is_some(), starts);
+        }
+        // What this version knows stays strict beside a platform that it does not.
+        let mut invalid = sev_snp;
+        invalid["vcpu_count"] = 0.into();
+        assert!(read(serde_json::json!({ "sev_snp": invalid, "tdx": tdx })).is_none());
+        let mut outside = document.clone();
+        outside["tdx"] = tdx;
+        assert!(serde_json::from_value::<GatewayReleaseManifest>(outside).is_err());
     }
 
     #[test]

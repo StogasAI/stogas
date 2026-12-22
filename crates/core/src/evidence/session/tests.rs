@@ -30,6 +30,17 @@ fn fixture() -> (super::super::Verifier, Value, Vec<u8>, [u8; 32], i64) {
     )
 }
 
+const fn hardware_policies(
+    document: &mut crate::authority::EvidenceDocument,
+) -> &mut Vec<crate::AmdSevSnpPolicy> {
+    &mut document
+        .platforms
+        .sev_snp
+        .as_mut()
+        .unwrap()
+        .hardware_policies
+}
+
 /// Appraise with already authenticated evidence whose hardware policies a test changed.
 fn install(snapshot: &mut Snapshot, evidence: crate::authority::VerifiedEvidence) {
     snapshot.platforms = evidence.verify_hardware_policies().unwrap();
@@ -129,14 +140,14 @@ fn registered_facts_recheck_current_policy_collateral_and_release_membership() {
     install(
         &mut snapshot,
         original.clone().edited(|document| {
-            document.hardware_policies[0].minimum_tcb.snp = 255;
+            hardware_policies(document)[0].minimum_tcb.snp = 255;
         }),
     );
     assert!(snapshot.appraise_registered_boot(&facts, now).is_err());
     install(
         &mut snapshot,
         original.clone().edited(|document| {
-            document.hardware_policies[0].required_current_mitigation_mask =
+            hardware_policies(document)[0].required_current_mitigation_mask =
                 "0xffffffffffffffff".into();
         }),
     );
@@ -166,12 +177,13 @@ fn hardware_alternatives_apply_to_quotes_registered_facts_and_fresh_sessions() {
     let original = snapshot.evidence.clone();
     let alternatives = |policies: Vec<crate::AmdSevSnpPolicy>| {
         original.clone().edited(|document| {
-            document.hardware_policies = policies;
+            *hardware_policies(document) = policies;
         })
     };
-    let mut smt_on = original.document().hardware_policies[0].clone();
+    let policy = hardware_policies(&mut original.document().clone())[0].clone();
+    let mut smt_on = policy.clone();
     smt_on.required_platform_info_mask = "0x0000000000000025".into();
-    let mut smt_off = original.document().hardware_policies[0].clone();
+    let mut smt_off = policy;
     smt_off.forbidden_platform_info_mask = "0x0000000000000001".into();
     install(
         &mut snapshot,
@@ -331,6 +343,64 @@ fn genuine_hardware_boot_and_fresh_native_evidence_verify_as_one_guest() {
             .verify_logged_boot(parsed.evidence.boot_document, &damaged, now)
             .is_err()
     );
+}
+
+#[test]
+fn a_gateway_on_another_platform_asks_for_a_newer_version() {
+    let (mut verifier, evidence, certificate, challenge, now) = fixture();
+    let snapshot = verifier
+        .refresh(&serde_json::to_vec(&evidence).unwrap(), now)
+        .unwrap();
+    // The first place that names a platform is the session evidence's own.
+    let name = b"sev_snp";
+    let place = certificate
+        .windows(name.len())
+        .position(|window| window == name)
+        .unwrap();
+    let with = |name: &[u8]| {
+        let mut changed = certificate.clone();
+        changed[place..place + name.len()].copy_from_slice(name);
+        snapshot
+            .verify_native_certificate(&changed, challenge, now)
+            .unwrap_err()
+    };
+    assert_eq!(with(b"tdx_1_5").code(), "newer_format");
+    assert_eq!(with(b"SEV_SNP").code(), "invalid_attestation");
+}
+
+#[test]
+fn a_quote_needs_its_platform_in_the_release_and_in_the_evidence() {
+    let (mut verifier, evidence, certificate, challenge, now) = fixture();
+    let snapshot = verifier
+        .refresh(&serde_json::to_vec(&evidence).unwrap(), now)
+        .unwrap();
+    let peer = snapshot
+        .verify_native_certificate(&certificate, challenge, now)
+        .unwrap();
+    let id = peer.boot().record().gateway_release_id.clone();
+    drop((verifier, peer));
+    let mut snapshot = Arc::try_unwrap(snapshot).ok().unwrap();
+    let refused = |snapshot: &Snapshot| {
+        snapshot
+            .verify_native_certificate(&certificate, challenge, now)
+            .unwrap_err()
+            .to_string()
+    };
+    let signed = snapshot.evidence.clone();
+    let elsewhere = signed.clone().edited(|document| {
+        let sev_snp = document.platforms.sev_snp.take().unwrap();
+        let part = serde_json::to_value(sev_snp).unwrap();
+        document.platforms.others.insert("tdx".into(), part);
+    });
+    install(&mut snapshot, elsewhere);
+    assert!(refused(&snapshot).contains("no platform rule names this platform"));
+    install(&mut snapshot, signed);
+    snapshot
+        .verify_native_certificate(&certificate, challenge, now)
+        .unwrap();
+    let release = snapshot.gateways.get_mut(&id).unwrap();
+    Arc::get_mut(&mut release.value).unwrap().platforms.sev_snp = None;
+    assert!(refused(&snapshot).contains("the gateway release has no AMD SEV-SNP launch"));
 }
 
 #[test]

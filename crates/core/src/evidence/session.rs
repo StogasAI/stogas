@@ -1,6 +1,8 @@
 use super::{Error, Snapshot, Validity, VerifiedSnpReport, boot::VerifiedBoot};
 use crate::attestation::{
-    batch_signature_message, certificate::ParsedNativeCertificate, evidence::SessionEvidence,
+    batch_signature_message,
+    certificate::{self, ParsedNativeCertificate},
+    evidence::{self, SessionEvidence},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use std::sync::Arc;
@@ -18,6 +20,7 @@ pub struct VerifiedSession {
 #[derive(Debug)]
 struct Artifacts {
     report: Box<[u8]>,
+    report_data: [u8; 64],
     boot_document: Box<[u8]>,
     boot_inclusion: Box<[u8]>,
 }
@@ -83,7 +86,10 @@ impl Snapshot {
         challenge: [u8; 32],
         now_unix_ms: i64,
     ) -> Result<VerifiedSession, Error> {
-        let parsed = ParsedNativeCertificate::parse(certificate).map_err(invalid)?;
+        let parsed = ParsedNativeCertificate::parse(certificate).map_err(|error| match error {
+            certificate::Error::Evidence(evidence::Error::Platform(error)) => error.into(),
+            error => invalid(error),
+        })?;
         parsed.valid_at(now_unix_ms).map_err(invalid)?;
         parsed
             .evidence
@@ -102,9 +108,11 @@ impl Snapshot {
         evidence: &SessionEvidence<'_>,
         now_unix_ms: i64,
     ) -> Result<VerifiedSession, Error> {
+        let report_data = *evidence.report_data().map_err(invalid)?;
         let session = self.appraise_session(
             Arc::new(Artifacts {
                 report: evidence.report.into(),
+                report_data,
                 boot_document: evidence.boot_document.into(),
                 boot_inclusion: evidence.boot_inclusion.into(),
             }),
@@ -116,14 +124,9 @@ impl Snapshot {
         let key = URL_SAFE_NO_PAD
             .decode(&session.boot.record().report_data.signing_public_key)
             .map_err(invalid)?;
-        let report_data = evidence
-            .report
-            .get(0x50..0x90)
-            .and_then(|data| data.try_into().ok())
-            .ok_or_else(|| invalid("report length"))?;
         crate::signing::verify(
             &key,
-            &batch_signature_message(report_data),
+            &batch_signature_message(&report_data),
             evidence.boot_signature,
         )
         .map_err(|_| invalid("boot key did not sign this report data"))?;
@@ -140,15 +143,9 @@ impl Snapshot {
             &artifacts.boot_inclusion,
             now_unix_ms,
         )?;
-        let commitment = artifacts
-            .report
-            .get(0x50..0x90)
-            .ok_or_else(|| invalid("report length"))?
-            .try_into()
-            .map_err(invalid)?;
         let live = self.verify_snp_report(
             &artifacts.report,
-            &commitment,
+            &artifacts.report_data,
             &boot.record().gateway_release_id,
             now_unix_ms,
         )?;

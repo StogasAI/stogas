@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
 
 use super::{Error, Snapshot, VerifiedSnpReport};
-use crate::authority::Environment;
+use crate::{authority::Environment, platform::Platform};
 
 pub const BOOT_SCHEMA: &str = "stogas.node-boot.v1";
 pub const BOOT_PUBLICATION_SCHEMA: &str = "stogas.node-registration.v1";
@@ -94,8 +94,10 @@ pub struct BootReportData {
 #[serde(deny_unknown_fields)]
 pub struct BootRecord {
     pub schema: String,
+    /// The hardware that made the report.
+    pub platform: Platform,
     pub gateway_release_id: String,
-    /// Canonical unpadded base64url of the raw 1184-byte SNP report.
+    /// Canonical unpadded base64url of the platform's raw report.
     pub report: String,
     pub report_data: BootReportData,
 }
@@ -426,13 +428,14 @@ impl Snapshot {
         if record.report_data.environment != self.evidence.document().environment {
             return Err(Error::Authority(crate::authority::Error::Authority));
         }
-        let report = decode(&record.report, 0x4a0)?;
-        let hardware = self.verify_snp_report(
-            &report,
-            &record.report_data.commitment()?,
-            &record.gateway_release_id,
-            now_unix_ms,
-        )?;
+        let hardware = match record.platform {
+            Platform::SevSnp => self.verify_snp_report(
+                &decode(&record.report, stogas_sev_snp::REPORT_SIZE)?,
+                &record.report_data.commitment()?,
+                &record.gateway_release_id,
+                now_unix_ms,
+            )?,
+        };
         Ok(VerifiedRegistration {
             record,
             hardware,
@@ -447,6 +450,10 @@ fn parse_record(document: &[u8]) -> Result<BootRecord, Error> {
     }
     let value = crate::strict_json::from_slice(document).map_err(invalid)?;
     crate::format::check(&value, BOOT_SCHEMA)?;
+    // The record's own check below refuses a missing name and text that names no platform.
+    if let Some(name) = value.get("platform").and_then(serde_json::Value::as_str) {
+        Platform::named(name)?;
+    }
     // One byte identity is used by the log, archive and live-session commitment.
     if crate::canonical_json(&value).map_err(invalid)?.as_bytes() != document {
         return Err(invalid("noncanonical boot document"));

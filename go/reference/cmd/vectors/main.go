@@ -234,9 +234,9 @@ func certificate(out string) {
 	batch.Write([]byte("stogas.quote-batch.v1\x00"))
 	batch.Write([]byte{0, 1})
 	batch.Write(leaf[:])
-	payload := make([]byte, ref.ReportBytes)
-	copy(payload[0x50:0x90], batch.Sum(nil))
-	payload = append(payload, ref.PlaceholderSignature...)
+	report := make([]byte, ref.ReportBytes)
+	copy(report[0x50:0x90], batch.Sum(nil))
+	payload := append(ref.PlatformReport(report), ref.PlaceholderSignature...)
 	payload = append(payload, 0, 4, 0, 1, 0, 0)
 	for _, field := range []string{boot, inclusion} {
 		payload = binary.BigEndian.AppendUint32(payload, uint32(len(field)))
@@ -301,11 +301,11 @@ func sessionEvidence(boot, inclusion []byte, bootHash, transcript [64]byte) []by
 	batch.Write([]byte("stogas.quote-batch.v1\x00"))
 	batch.Write([]byte{0, 1})
 	batch.Write(leaf[:])
-	evidence := make([]byte, ref.ReportBytes)
-	binary.LittleEndian.PutUint32(evidence, 3)
-	binary.LittleEndian.PutUint32(evidence[0x34:], 1)
-	copy(evidence[0x50:0x90], batch.Sum(nil))
-	evidence = append(evidence, ref.PlaceholderSignature...)
+	report := make([]byte, ref.ReportBytes)
+	binary.LittleEndian.PutUint32(report, 3)
+	binary.LittleEndian.PutUint32(report[0x34:], 1)
+	copy(report[0x50:0x90], batch.Sum(nil))
+	evidence := append(ref.PlatformReport(report), ref.PlaceholderSignature...)
 	evidence = append(evidence, 0, 4, 0, 1, 0, 0)
 	for _, field := range [][]byte{boot, inclusion} {
 		evidence = binary.BigEndian.AppendUint32(evidence, uint32(len(field)))
@@ -557,7 +557,7 @@ func boot(out string) {
 	commitment := sha512.Sum512(canonical(data))
 	report := make([]byte, ref.ReportBytes)
 	copy(report[0x50:0x90], commitment[:])
-	record := map[string]any{"schema": "stogas.node-boot.v1", "gateway_release_id": hx(filled(0x11)), "report": b64(report), "report_data": data}
+	record := map[string]any{"schema": "stogas.node-boot.v1", "platform": ref.Platform, "gateway_release_id": hx(filled(0x11)), "report": b64(report), "report_data": data}
 	document := sha256.Sum256(append(canonical(record), '\n'))
 	const node, issued = "amber-beacon-0100000000000000000000000000000000000000000000000000000000000000", int64(1789980000000)
 	message := append([]byte("stogas.certificate-renewal.v1\x00"+node+"\x00"), binary.BigEndian.AppendUint64(nil, uint64(issued))...)

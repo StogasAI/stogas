@@ -2,11 +2,10 @@
 //! Parsing supplies untrusted bytes; hardware, boot and current evidence appraisal follow.
 
 use super::BatchProof;
-use crate::signing::signature_length;
+use crate::{format::FormatError, platform::Platform, signing::signature_length};
 use thiserror::Error;
 
 pub const MAX_EVIDENCE_BYTES: usize = 56 * 1024;
-pub(crate) const REPORT_BYTES: usize = 1184;
 
 #[derive(Debug, Error)]
 pub enum Error {
@@ -14,12 +13,17 @@ pub enum Error {
     TooLarge,
     #[error("invalid session evidence framing")]
     Framing,
+    /// The gateway runs on a platform that this version does not know.
+    #[error(transparent)]
+    Platform(#[from] FormatError),
     #[error("invalid session evidence proof: {0}")]
     Proof(#[from] super::Error),
 }
 
 #[derive(Debug)]
 pub struct SessionEvidence<'a> {
+    /// The hardware that made the report.
+    pub platform: Platform,
     pub report: &'a [u8],
     /// The boot key's signature over the report data. The hardware signature on the report is
     /// classical, so a session must not rest on it alone.
@@ -33,12 +37,20 @@ impl<'a> SessionEvidence<'a> {
     /// Borrow payload bytes and allocate only the bounded proof path.
     ///
     /// # Errors
-    /// Rejects excessive, truncated, empty or trailing fields and invalid proofs.
+    /// Rejects a platform that this version does not know, excessive, truncated, empty or trailing
+    /// fields and invalid proofs.
     pub fn from_bytes(mut payload: &'a [u8]) -> Result<Self, Error> {
         if payload.len() > MAX_EVIDENCE_BYTES {
             return Err(Error::TooLarge);
         }
-        let report = take(&mut payload, REPORT_BYTES)?;
+        // The platform comes first, because its hardware decides what the rest holds.
+        let length = usize::from(take(&mut payload, 1)?[0]);
+        let name = std::str::from_utf8(take(&mut payload, length)?).map_err(|_| Error::Framing)?;
+        let platform = Platform::named(name)?.ok_or(Error::Framing)?;
+        let report = take_field(&mut payload)?;
+        if platform.read_report_data(report).is_none() {
+            return Err(Error::Framing);
+        }
         // A composite signature states its own length.
         let length = signature_length(payload).ok_or(Error::Framing)?;
         let boot_signature = take(&mut payload, length)?;
@@ -51,6 +63,7 @@ impl<'a> SessionEvidence<'a> {
             return Err(Error::Framing);
         }
         Ok(Self {
+            platform,
             report,
             boot_signature,
             proof,
@@ -61,27 +74,42 @@ impl<'a> SessionEvidence<'a> {
 }
 
 impl SessionEvidence<'_> {
+    /// The 64 bytes that the guest had its hardware sign with the report.
+    ///
+    /// # Errors
+    /// Rejects a report of another size than the platform's.
+    pub(crate) fn report_data(&self) -> Result<&[u8; 64], Error> {
+        self.platform
+            .read_report_data(self.report)
+            .ok_or(Error::Framing)
+    }
+
     /// The framing read by `from_bytes`.
     ///
     /// # Errors
     /// Rejects reports of another size, empty boot fields and oversized evidence.
     #[cfg(feature = "gateway")]
     pub fn encode(
+        platform: Platform,
         report: &[u8],
         boot_signature: &[u8],
         proof: &BatchProof,
         boot_document: &[u8],
         boot_inclusion: &[u8],
     ) -> Result<Vec<u8>, Error> {
+        let name = platform.name().as_bytes();
         let proof = proof.to_bytes();
-        if report.len() != REPORT_BYTES
+        if platform.read_report_data(report).is_none()
             || signature_length(boot_signature) != Some(boot_signature.len())
             || boot_document.is_empty()
             || boot_inclusion.is_empty()
         {
             return Err(Error::Framing);
         }
-        let size = REPORT_BYTES
+        let size = 1
+            + name.len()
+            + 4
+            + report.len()
             + boot_signature.len()
             + 2
             + proof.len()
@@ -93,7 +121,9 @@ impl SessionEvidence<'_> {
             return Err(Error::TooLarge);
         }
         let mut payload = Vec::with_capacity(size);
-        payload.extend_from_slice(report);
+        payload.push(u8::try_from(name.len()).map_err(|_| Error::Framing)?);
+        payload.extend_from_slice(name);
+        put_field(&mut payload, report)?;
         payload.extend_from_slice(boot_signature);
         payload.extend_from_slice(
             &u16::try_from(proof.len())
@@ -101,16 +131,18 @@ impl SessionEvidence<'_> {
                 .to_be_bytes(),
         );
         payload.extend_from_slice(&proof);
-        for field in [boot_document, boot_inclusion] {
-            payload.extend_from_slice(
-                &u32::try_from(field.len())
-                    .map_err(|_| Error::Framing)?
-                    .to_be_bytes(),
-            );
-            payload.extend_from_slice(field);
-        }
+        put_field(&mut payload, boot_document)?;
+        put_field(&mut payload, boot_inclusion)?;
         Ok(payload)
     }
+}
+
+#[cfg(feature = "gateway")]
+fn put_field(payload: &mut Vec<u8>, field: &[u8]) -> Result<(), Error> {
+    let length = u32::try_from(field.len()).map_err(|_| Error::Framing)?;
+    payload.extend_from_slice(&length.to_be_bytes());
+    payload.extend_from_slice(field);
+    Ok(())
 }
 
 fn take<'a>(input: &mut &'a [u8], length: usize) -> Result<&'a [u8], Error> {

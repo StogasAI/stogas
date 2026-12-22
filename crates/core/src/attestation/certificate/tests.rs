@@ -1,5 +1,4 @@
 use super::*;
-use crate::attestation::evidence::REPORT_BYTES;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 
@@ -11,6 +10,11 @@ struct Vector {
     boot_document: String,
     boot_inclusion: String,
 }
+
+/// Where a payload starts in an extension, and its report in a payload.
+const PAYLOAD: usize = 4 + 3 + MEDIA_TYPE.len() + 3;
+const REPORT: usize = 1 + "sev_snp".len() + 4;
+const REPORT_BYTES: usize = stogas_sev_snp::REPORT_SIZE;
 
 fn vector() -> Vector {
     serde_json::from_str(include_str!(
@@ -85,14 +89,16 @@ fn framing_rejects_all_truncations_trailing_bytes_and_length_overflows() {
             "accepted header mutation at {index}"
         );
     }
-    let payload = 4 + 3 + MEDIA_TYPE.len() + 3;
+    let signature = PAYLOAD + REPORT + REPORT_BYTES;
     let signature_bytes = SessionEvidence::from_extension(&extension)
         .unwrap()
         .boot_signature
         .len();
     for (index, width) in [
-        (payload + REPORT_BYTES + signature_bytes, 2),
-        (payload + REPORT_BYTES + signature_bytes + 2 + 4, 4),
+        (PAYLOAD, 1),
+        (PAYLOAD + REPORT - 4, 4),
+        (signature + signature_bytes, 2),
+        (signature + signature_bytes + 2 + 4, 4),
     ] {
         let mut changed = extension.clone();
         changed[index..index + width].fill(255);
@@ -105,6 +111,53 @@ fn framing_rejects_all_truncations_trailing_bytes_and_length_overflows() {
 }
 
 #[test]
+fn a_report_belongs_to_the_platform_that_the_evidence_names() {
+    let extension = URL_SAFE_NO_PAD.decode(vector().extension).unwrap();
+    let payload = &extension[PAYLOAD..];
+    let evidence = SessionEvidence::from_bytes(payload).unwrap();
+    assert_eq!(evidence.platform, crate::platform::Platform::SevSnp);
+    assert_eq!(evidence.report.len(), REPORT_BYTES);
+    assert_eq!(
+        &evidence.report_data().unwrap()[..],
+        &evidence.report[0x50..0x90]
+    );
+    let rest = &payload[REPORT + REPORT_BYTES..];
+    let with = |name: &[u8], report: &[u8]| {
+        [
+            &[u8::try_from(name.len()).unwrap()],
+            name,
+            &u32::try_from(report.len()).unwrap().to_be_bytes(),
+            report,
+            rest,
+        ]
+        .concat()
+    };
+    assert_eq!(with(b"sev_snp", evidence.report), payload);
+    // Another platform's report may have any size, and its data another place.
+    for report in [evidence.report, b"quote".as_slice(), &[7; 5000]] {
+        let Err(super::super::evidence::Error::Platform(error)) =
+            SessionEvidence::from_bytes(&with(b"tdx", report))
+        else {
+            panic!("read a platform that this version does not know");
+        };
+        assert_eq!(error.code(), "newer_format");
+    }
+    for bytes in [
+        with(b"", evidence.report),
+        with(b"SEV_SNP", evidence.report),
+        with(b"\xff", evidence.report),
+        with(b"sev_snp", b""),
+        with(b"sev_snp", &evidence.report[1..]),
+        with(b"sev_snp", &[evidence.report, b"\0"].concat()),
+    ] {
+        assert!(matches!(
+            SessionEvidence::from_bytes(&bytes),
+            Err(super::super::evidence::Error::Framing)
+        ));
+    }
+}
+
+#[test]
 fn altered_boot_and_report_are_not_valid_channel_bindings() {
     let extension = URL_SAFE_NO_PAD.decode(vector().extension).unwrap();
     let key: [u8; 64] = hex::decode(vector().signer_spki_sha512)
@@ -113,14 +166,14 @@ fn altered_boot_and_report_are_not_valid_channel_bindings() {
         .unwrap();
     let mut challenge = [0; 32];
     challenge[0] = 1;
-    let payload = 4 + 3 + MEDIA_TYPE.len() + 3;
+    let report = PAYLOAD + REPORT;
     let signature_bytes = SessionEvidence::from_extension(&extension)
         .unwrap()
         .boot_signature
         .len();
     for index in [
-        payload + 0x50,
-        payload + REPORT_BYTES + signature_bytes + 2 + 4 + 4,
+        report + 0x50,
+        report + REPORT_BYTES + signature_bytes + 2 + 4 + 4,
     ] {
         let mut changed = extension.clone();
         changed[index] ^= 1;

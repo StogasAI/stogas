@@ -532,7 +532,7 @@ impl Verifier {
         let platforms = evidence.verify_hardware_policies()?;
         checked(VerificationStep::HardwarePolicy, None, false);
         let collateral = collateral::Store::verify(
-            &evidence.document().vendor_collateral,
+            evidence.document().platforms.vendor_collateral(),
             prior.map(|snapshot| &snapshot.collateral),
             Arc::clone(&self.revocations),
         )?;

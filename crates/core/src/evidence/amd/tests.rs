@@ -23,7 +23,11 @@ fn document(crls: &[&[u8]]) -> Value {
         .iter()
         .map(|der| serde_json::json!({"collateral_type": "crl", "der_base64url": URL_SAFE_NO_PAD.encode(der)}))
         .collect();
-    serde_json::json!({ "vendor_collateral": rows })
+    with_rows(&Value::Array(rows))
+}
+
+fn with_rows(rows: &Value) -> Value {
+    serde_json::json!({ "platforms": { "sev_snp": { "vendor_collateral": rows } } })
 }
 
 #[test]
@@ -83,13 +87,16 @@ fn a_crl_that_is_not_valid_yet_or_was_changed_teaches_nothing() {
 
 #[test]
 fn a_malformed_row_does_not_hide_an_authentic_crl() {
-    let authentic = document(&[&crl("amd-kds/genoa.crl")])["vendor_collateral"][0].clone();
+    let authentic = document(&[&crl("amd-kds/genoa.crl")])
+        .pointer("/platforms/sev_snp/vendor_collateral/0")
+        .unwrap()
+        .clone();
     let invalid = serde_json::json!({"collateral_type": "crl", "der_base64url": "bad"});
     for rows in [[invalid.clone(), authentic.clone()], [authentic, invalid]] {
         let state = Revocations::default();
         assert!(
             state
-                .observe(&serde_json::json!({ "vendor_collateral": rows }), NOW)
+                .observe(&with_rows(&serde_json::json!(rows)), NOW)
                 .is_err()
         );
         assert!(matches!(
@@ -174,7 +181,8 @@ fn collateral() -> Vec<crate::AmdCollateral> {
         "../../../../../tests/fixtures/hardware-session-v1.json"
     ))
     .unwrap();
-    serde_json::from_value(fixture["evidence"]["document"]["vendor_collateral"].clone()).unwrap()
+    let document = &fixture["evidence"]["document"];
+    serde_json::from_value(document["platforms"]["sev_snp"]["vendor_collateral"].clone()).unwrap()
 }
 
 type Edit<'a> = &'a dyn Fn(&mut Vec<crate::AmdCollateral>);

@@ -171,6 +171,7 @@ mod tests {
         for (pointer, schema) in [
             ("/document/schema", "stogas.node-registration.v2"),
             ("/document/boot/schema", "stogas.node-boot.v2"),
+            ("/document/boot/platform", "tdx"),
         ] {
             let mut changed = archive.clone();
             *changed.pointer_mut(pointer).unwrap() = json!(schema);

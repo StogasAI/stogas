@@ -51,6 +51,13 @@ fn keys(generation: u64, seed: u8, retired: &[u8]) -> KeyManifest {
     }
 }
 
+fn hardware_policies() -> Value {
+    serde_json::from_str(include_str!(
+        "../../tests/fixtures/milan-hardware-policy.json"
+    ))
+    .unwrap()
+}
+
 fn document(keys: &KeyManifest, revision: u64) -> EvidenceDocument {
     EvidenceDocument {
         schema: EVIDENCE_SCHEMA.into(),
@@ -64,11 +71,11 @@ fn document(keys: &KeyManifest, revision: u64) -> EvidenceDocument {
         sigstore: sigstore_fixture().0.clone(),
         gateways: vec![crate::tests::release_fixture()],
         catalogs: vec![crate::tests::catalog_fixture()],
-        hardware_policies: serde_json::from_str(include_str!(
-            "../../tests/fixtures/milan-hardware-policy.json"
-        ))
+        platforms: serde_json::from_value(serde_json::json!({ "sev_snp": {
+            "hardware_policies": hardware_policies(),
+            "vendor_collateral": []
+        } }))
         .unwrap(),
-        vendor_collateral: vec![],
         onion_services: None,
     }
 }
@@ -602,7 +609,10 @@ fn signatures_are_bound_to_the_active_key_document_and_purpose() {
     );
     let edits: [fn(&mut EvidenceDocument); 4] = [
         |document| document.revision += 1,
-        |document| document.hardware_policies[0].minimum_tcb.snp -= 1,
+        |document| {
+            let sev_snp = document.platforms.sev_snp.as_mut().unwrap();
+            sev_snp.hardware_policies[0].minimum_tcb.snp -= 1;
+        },
         |document| document.gateways.clear(),
         |document| document.keys.signature.signature.clear(),
     ];
@@ -630,6 +640,42 @@ fn signatures_are_bound_to_the_active_key_document_and_purpose() {
             .unwrap_err(),
             Error::Invalid("verified keys or Sigstore files differ".into())
         );
+    }
+}
+
+#[test]
+fn platforms_that_this_version_does_not_know_are_signed_and_never_used() {
+    let keys = keys(1, 2, &[]);
+    let known = document(&keys, 1);
+    let tdx = serde_json::json!({ "hardware_policies": [{ "any": [1, null] }] });
+    let mut beside = known.clone();
+    beside.platforms.others.insert("tdx".into(), tdx.clone());
+    let mut alone = beside.clone();
+    alone.platforms.sev_snp = None;
+    let rules = |document: &EvidenceDocument| {
+        check(document.clone())
+            .unwrap()
+            .verify_hardware_policies()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(rules(&beside), rules(&known));
+    // Without rules no AMD SEV-SNP report passes.
+    assert_eq!(rules(&alone), 0);
+    for original in [beside, alone] {
+        // What arrives and what the digest covers are the same, whatever this version reads.
+        let value = serde_json::to_value(&original).unwrap();
+        assert_eq!(value["platforms"]["tdx"], tdx);
+        let received: EvidenceDocument = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&received).unwrap(), value);
+        let mut tampered = received.clone();
+        tampered.platforms.others.clear();
+        let verify = |document| {
+            verify_proof(&mut check(document).unwrap(), sign(&value, 2), Value::Null).unwrap_err()
+        };
+        // The signature passes; only the absent unit-test log entry remains.
+        assert!(matches!(verify(received), Error::Transparency(_)));
+        assert_eq!(verify(tampered), Error::Signature);
     }
 }
 

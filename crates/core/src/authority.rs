@@ -17,10 +17,11 @@ use stogas_sigstore::{DocumentEntry, TrustedRoot};
 use thiserror::Error;
 
 use crate::{
-    AllowedCatalog, AllowedIgvm, AmdCollateral, AmdSevSnpPolicy, CATALOG_RELEASE_SCHEMA,
-    GATEWAY_RELEASE_SCHEMA, LAUNCH_POLICIES_SCHEMA, MAX_INPUT_BYTES, STOGAS_SIGNATURE_DOMAIN,
-    StogasSignature, VerifiedCatalogRelease, VerifiedRelease, canonical_json,
+    AllowedCatalog, AllowedIgvm, CATALOG_RELEASE_SCHEMA, GATEWAY_RELEASE_SCHEMA,
+    LAUNCH_POLICIES_SCHEMA, MAX_INPUT_BYTES, STOGAS_SIGNATURE_DOMAIN, StogasSignature,
+    VerifiedCatalogRelease, VerifiedRelease, canonical_json,
     format::{self, FormatError},
+    platform::EvidencePlatforms,
     strict_json,
 };
 
@@ -218,8 +219,7 @@ pub struct EvidenceDocument {
     pub gateways: Vec<AllowedIgvm>,
     /// Ordered by strictly increasing catalog sequence.
     pub catalogs: Vec<AllowedCatalog>,
-    pub hardware_policies: Vec<AmdSevSnpPolicy>,
-    pub vendor_collateral: Vec<AmdCollateral>,
+    pub platforms: EvidencePlatforms,
     /// Absent when the environment signs no onion addresses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onion_services: Option<OnionServices>,
@@ -526,14 +526,18 @@ impl VerifiedEvidence {
         Ok(verified)
     }
 
-    /// The hardware policy's groups as platform rules.
+    /// The hardware policy's groups as platform rules. Evidence without AMD SEV-SNP has none, and
+    /// a report that no rule names fails.
     ///
     /// # Errors
     /// Rejects invalid hardware rules.
     pub(crate) fn verify_hardware_policies(
         &self,
     ) -> Result<Vec<stogas_sev_snp::PlatformRule>, Error> {
-        crate::validate_hardware_policies(&self.document.hardware_policies)
+        self.document
+            .platforms
+            .hardware_policies()
+            .map_or_else(|| Ok(Vec::new()), crate::validate_hardware_policies)
             .map_err(|error| Error::Evidence(error.to_string()))
     }
 
@@ -770,7 +774,7 @@ pub(crate) fn check_formats(document: &Value) -> Result<(), FormatError> {
     format::check(&document["keys"]["document"], KEY_MANIFEST_SCHEMA)?;
     for release in document["gateways"].as_array().into_iter().flatten() {
         format::check(&release["document"], GATEWAY_RELEASE_SCHEMA)?;
-        let policies = &release["document"]["sev_snp"]["launch_policies"];
+        let policies = &release["document"]["platforms"]["sev_snp"]["launch_policies"];
         format::check(policies, LAUNCH_POLICIES_SCHEMA)?;
     }
     for release in document["catalogs"].as_array().into_iter().flatten() {

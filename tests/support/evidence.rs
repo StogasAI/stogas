@@ -22,8 +22,10 @@ pub fn framed(boot: &[u8], transcript: &[u8]) -> Vec<u8> {
         ]
         .concat(),
     );
-    let mut evidence = vec![0_u8; 1184];
-    evidence[0x50..0x90].copy_from_slice(&report_data);
+    let mut report = vec![0_u8; 1184];
+    report[0x50..0x90].copy_from_slice(&report_data);
+    let mut evidence = b"\x07sev_snp\0\0\x04\xa0".to_vec();
+    evidence.extend_from_slice(&report);
     // The shape of one composite signature: ML-DSA-87, then a DER ECDSA signature.
     evidence.extend_from_slice(&[0; 4627]);
     evidence.extend_from_slice(&[0x30, 6, 2, 1, 1, 2, 1, 1]);

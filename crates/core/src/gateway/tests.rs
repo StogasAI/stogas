@@ -107,7 +107,7 @@ fn boot_documents_commit_the_quote_and_boot_requests_verify_under_the_boot_key()
     let report_data = keys
         .report_data(Environment::Production, &spki, &challenge)
         .unwrap();
-    let mut report = vec![0; REPORT_BYTES];
+    let mut report = vec![0; stogas_sev_snp::REPORT_SIZE];
     report[0x50..0x90].copy_from_slice(&report_data);
     let document = keys
         .boot_document(
@@ -122,6 +122,7 @@ fn boot_documents_commit_the_quote_and_boot_requests_verify_under_the_boot_key()
     let value = serde_json::to_value(&record).unwrap();
     assert_eq!(crate::canonical_json(&value).unwrap().as_bytes(), document);
     assert_eq!(record.report_data.commitment().unwrap(), report_data);
+    assert_eq!(value["platform"], "sev_snp");
     report[0x50] ^= 1;
     assert!(
         keys.boot_document(

@@ -115,7 +115,6 @@ impl<'a> SessionEvidence<'a> {
         challenge: [u8; 32],
         signer_spki_sha512: [u8; 64],
     ) -> Result<(), Error> {
-        let report_data = self.report.get(0x50..0x90).ok_or(Error::Framing)?;
         self.proof.verify(
             &Binding::NativeTls {
                 environment,
@@ -123,7 +122,7 @@ impl<'a> SessionEvidence<'a> {
                 signer_spki_sha512,
                 boot_evidence_sha512: Sha512::digest(self.boot_document).into(),
             },
-            report_data.try_into().map_err(|_| Error::Framing)?,
+            self.report_data()?,
         )?;
         Ok(())
     }

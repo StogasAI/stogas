@@ -3,14 +3,12 @@
 //! Only the gateway's native build enables this module.
 
 use crate::{
-    attestation::{
-        BatchProof, Binding, MAX_BATCH_LEAVES,
-        evidence::{REPORT_BYTES, SessionEvidence},
-    },
+    attestation::{BatchProof, Binding, MAX_BATCH_LEAVES, evidence::SessionEvidence},
     authority::Environment,
     evidence::boot::{self, BootRecord, BootReportData, BootRequestPurpose},
     kem::{MlKem1024P384, PrivateKey},
     log_batch::{self, Batch},
+    platform::Platform,
     receipt::{self, ContentDigest, Receipt, Salt, Salts, Side, SignedReceipt, canonical},
     secret_release,
     signing::{self, SigningKey, mldsa},
@@ -109,11 +107,14 @@ impl NodeKeys {
         let commitment = data
             .commitment()
             .map_err(|_| Error::Input("boot report data"))?;
-        if report.len() != REPORT_BYTES || report[0x50..0x90] != commitment {
+        // The report that this build's guest reads from its hardware.
+        let platform = Platform::SevSnp;
+        if platform.read_report_data(report) != Some(&commitment) {
             return Err(Error::Input("boot quote commits other report data"));
         }
         let record = BootRecord {
             schema: boot::BOOT_SCHEMA.into(),
+            platform,
             gateway_release_id: hex::encode(gateway_release_id),
             report: URL_SAFE_NO_PAD.encode(report),
             report_data: data,
@@ -402,6 +403,7 @@ pub fn session_evidence(
 ) -> Result<Vec<u8>, Error> {
     let proof = BatchProof::from_bytes(proof).map_err(|_| Error::Input("quote proof"))?;
     let payload = SessionEvidence::encode(
+        Platform::SevSnp,
         report,
         boot_signature,
         &proof,

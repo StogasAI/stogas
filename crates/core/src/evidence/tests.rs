@@ -141,7 +141,8 @@ mod staging {
         assert!(second.compatible_catalog(&"0".repeat(64)).is_none());
 
         let mut altered = next;
-        altered["document"]["hardware_policies"][0]["minimum_tcb"]["snp"] = json!(0);
+        let sev_snp = &mut altered["document"]["platforms"]["sev_snp"];
+        sev_snp["hardware_policies"][0]["minimum_tcb"]["snp"] = json!(0);
         checks.clear();
         assert!(
             verifier
@@ -240,7 +241,7 @@ mod staging {
         ))
         .unwrap();
         let mut document = evidence["document"].clone();
-        document["vendor_collateral"]
+        document["platforms"]["sev_snp"]["vendor_collateral"]
             .as_array_mut()
             .unwrap()
             .push(json!({
@@ -379,7 +380,7 @@ mod staging {
                 "newer_format",
             ),
             (
-                "/document/gateways/0/document/sev_snp/launch_policies/schema",
+                "/document/gateways/0/document/platforms/sev_snp/launch_policies/schema",
                 "stogas.snp-launch-policies.v2",
                 "newer_format",
             ),
@@ -455,7 +456,7 @@ mod staging {
         let (mut verifier, evidence, now) = fixture();
         for pointer in [
             "/document/gateways/0/document/sequence",
-            "/document/hardware_policies/0/cpuid_family",
+            "/document/platforms/sev_snp/hardware_policies/0/cpuid_family",
             "/document/revision",
         ] {
             let mut bad = evidence.clone();
@@ -505,8 +506,8 @@ mod staging {
         let id = gateway_id(&next);
         assert!(second.compatible_catalog(&id).is_some());
         assert_eq!(
-            first.gateway(&id).unwrap().measurement,
-            second.gateway(&id).unwrap().measurement
+            first.gateway(&id).unwrap().release_manifest_sha256,
+            second.gateway(&id).unwrap().release_manifest_sha256
         );
         // Already-running requests retain their original evidence; new work uses the current set.
         assert_eq!(
@@ -623,7 +624,7 @@ mod staging {
         let tcb = hex::encode(&report[0x180..0x188]);
         let accepted = |edit: &dyn Fn(&mut Value)| {
             let mut document = evidence["document"].clone();
-            edit(&mut document["hardware_policies"][0]);
+            edit(&mut document["platforms"]["sev_snp"]["hardware_policies"][0]);
             verifier
                 .check_unsigned(&encode(&document), now)
                 .unwrap()

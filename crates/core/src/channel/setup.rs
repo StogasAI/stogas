@@ -239,13 +239,23 @@ pub enum SetupError {
     #[error("encrypted setup failed: {0}")]
     Protocol(#[from] Error),
     #[error("encrypted setup evidence failed: {0}")]
-    Evidence(#[from] crate::attestation::evidence::Error),
+    Evidence(crate::attestation::evidence::Error),
     #[error("encrypted setup binding failed: {0}")]
     Binding(#[from] crate::attestation::Error),
     #[error("encrypted setup verification failed: {0}")]
     Verification(#[from] crate::Error),
     #[error("encrypted setup appraisal failed: {0}")]
     Appraisal(#[from] crate::evidence::Error),
+}
+
+impl From<crate::attestation::evidence::Error> for SetupError {
+    fn from(error: crate::attestation::evidence::Error) -> Self {
+        match error {
+            // Keeps the code that tells callers to update.
+            crate::attestation::evidence::Error::Platform(error) => Self::Appraisal(error.into()),
+            error => Self::Evidence(error),
+        }
+    }
 }
 
 /// The private key of a hello's HPKE recipient.
@@ -331,9 +341,7 @@ impl PendingSetup {
                 boot_evidence_sha512: Sha512::digest(parsed.evidence.boot_document).into(),
                 transcript_sha512: transcript,
             },
-            parsed.evidence.report[0x50..0x90]
-                .try_into()
-                .map_err(|_| Error::Record)?,
+            parsed.evidence.report_data()?,
         )?;
         Ok(parsed)
     }

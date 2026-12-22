@@ -1,3 +1,4 @@
+use crate::platform::GatewayReleasePlatforms;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -82,10 +83,10 @@ pub struct GatewayReleaseManifest {
     pub artifacts: GatewayReleaseArtifacts,
     pub build: GatewayReleaseBuild,
     pub minimum_catalog_sequence: u64,
+    pub platforms: GatewayReleasePlatforms,
     pub source: ReleaseSource,
     pub schema: String,
     pub sequence: u64,
-    pub sev_snp: GatewayReleaseSevSnp,
 }
 
 /// Every file of a gateway release except the manifest itself and the proofs of its build.
@@ -133,6 +134,7 @@ pub struct GatewayReleaseBuildEnvironment {
     pub umask: String,
 }
 
+/// How a release starts on AMD SEV-SNP.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatewayReleaseSevSnp {
@@ -145,7 +147,6 @@ pub struct GatewayReleaseSevSnp {
     pub measurement_tool_version: String,
     /// The memory that the image's memory map describes to the guest.
     pub memory_mib: u32,
-    pub platform: String,
     pub vcpu_count: u16,
     pub vmm: String,
 }
@@ -245,10 +246,9 @@ pub struct VerifiedRelease {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gitlab_logged_at_unix_ms: Option<i64>,
     pub igvm_sha512: String,
-    pub launch_policies: LaunchPolicies,
-    pub measurement: String,
-    pub memory_mib: u32,
     pub minimum_catalog_sequence: u64,
+    /// How the release starts on each platform that its image supports.
+    pub platforms: GatewayReleasePlatforms,
     pub provenance: ReleaseProvenance,
     pub release_tag: String,
     pub release_manifest_sha256: String,
@@ -256,7 +256,6 @@ pub struct VerifiedRelease {
     pub source_commit: String,
     pub source_repository: String,
     pub source_sha512: String,
-    pub vcpu_count: u16,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

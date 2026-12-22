@@ -48,7 +48,7 @@ impl Revocations {
     }
 
     pub(in crate::evidence) fn observe(&self, document: &Value, now: i64) -> Result<(), Error> {
-        let Some(rows) = document.get("vendor_collateral").and_then(Value::as_array) else {
+        let Some(rows) = document["platforms"]["sev_snp"]["vendor_collateral"].as_array() else {
             return Ok(());
         };
         if rows.len() > crate::MAX_VENDOR_COLLATERAL {

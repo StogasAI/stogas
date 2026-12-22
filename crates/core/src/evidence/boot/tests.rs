@@ -204,6 +204,21 @@ fn boot_parser_rejects_alternate_bytes_unknown_fields_and_invalid_sizes() {
     record["schema"] = json!("stogas.node-boot.v2");
     let newer = parse_record(crate::canonical_json(&record).unwrap().as_bytes()).unwrap_err();
     assert_eq!(newer.code(), "newer_format");
+    for (platform, code) in [
+        (json!("tdx"), "newer_format"),
+        (json!("SEV_SNP"), "invalid_attestation"),
+        (json!(1), "invalid_attestation"),
+        (Value::Null, "invalid_attestation"),
+    ] {
+        let mut record = vector["record"].clone();
+        record["platform"] = platform;
+        let error = parse_record(crate::canonical_json(&record).unwrap().as_bytes()).unwrap_err();
+        assert_eq!(error.code(), code, "{}", record["platform"]);
+    }
+    let mut record = vector["record"].clone();
+    record.as_object_mut().unwrap().remove("platform");
+    let missing = parse_record(crate::canonical_json(&record).unwrap().as_bytes()).unwrap_err();
+    assert_eq!(missing.code(), "invalid_attestation");
     let mut record = vector["record"].clone();
     record["node_id"] = json!("untrusted alias");
     assert!(parse_record(crate::canonical_json(&record).unwrap().as_bytes()).is_err());

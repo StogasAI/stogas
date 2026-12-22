@@ -14,6 +14,8 @@ import (
 // tests use it to check what the Rust producer emits for each channel.
 
 const (
+	// Platform names the hardware that makes the reports, AMD SEV-SNP.
+	Platform             = "sev_snp"
 	ReportBytes          = 1184
 	batchSignatureDomain = "stogas.quote-batch-signature.v1\x00"
 	MediaType            = "application/vnd.stogas.native-tls.v1"
@@ -103,18 +105,28 @@ type SessionEvidence struct {
 	Report, BootSignature, Proof, Document, Inclusion []byte
 }
 
-// ParseSessionEvidence decodes report, boot signature, proof and the two length-prefixed
-// boot fields.
+// PlatformReport starts session evidence: the platform's name after its length in one byte, and
+// the report after its length in four.
+func PlatformReport(report []byte) []byte {
+	start := append([]byte{byte(len(Platform))}, Platform...)
+	return append(binary.BigEndian.AppendUint32(start, uint32(len(report))), report...)
+}
+
+// ParseSessionEvidence decodes the platform's report, boot signature, proof and the two
+// length-prefixed boot fields.
 func ParseSessionEvidence(payload []byte) (SessionEvidence, error) {
-	if len(payload) < ReportBytes {
+	start := PlatformReport(make([]byte, ReportBytes))
+	prefix := start[:len(start)-ReportBytes]
+	if len(payload) < len(start) || !bytes.HasPrefix(payload, prefix) {
+		return SessionEvidence{}, errors.New("truncated evidence or another platform")
+	}
+	evidence := SessionEvidence{Report: payload[len(prefix):len(start)]}
+	payload = payload[len(start):]
+	signature, err := SignatureLength(payload)
+	if err != nil || len(payload) < signature+2 {
 		return SessionEvidence{}, errors.New("truncated evidence")
 	}
-	signature, err := SignatureLength(payload[ReportBytes:])
-	if err != nil || len(payload) < ReportBytes+signature+2 {
-		return SessionEvidence{}, errors.New("truncated evidence")
-	}
-	evidence := SessionEvidence{Report: payload[:ReportBytes], BootSignature: payload[ReportBytes : ReportBytes+signature]}
-	payload = payload[ReportBytes+signature:]
+	evidence.BootSignature, payload = payload[:signature], payload[signature:]
 	length := int(binary.BigEndian.Uint16(payload))
 	if len(payload) < 2+length {
 		return SessionEvidence{}, errors.New("truncated proof")

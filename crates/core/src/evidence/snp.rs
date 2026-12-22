@@ -66,6 +66,10 @@ impl Snapshot {
         let release = self.gateway(release_id).ok_or(Error::Authority(
             crate::authority::Error::NotApproved("gateway"),
         ))?;
+        let release =
+            release.platforms.sev_snp.as_ref().ok_or_else(|| {
+                attestation_error("the gateway release has no AMD SEV-SNP launch")
+            })?;
         let report = Report::parse(report).map_err(attestation_error)?;
         let report_id = *report.report_id();
         let node_id = crate::attestation::snp_node_id(&report_id);
@@ -80,7 +84,7 @@ impl Snapshot {
             .map_err(rejected)?;
         let launch = crate::compatible_launch_policy(&release.launch_policies, verified.product())
             .map_err(attestation_error)?;
-        launch_policy(&release.measurement, launch, expected_report_data)?
+        launch_policy(&release.launch_measurement, launch, expected_report_data)?
             .check(&verified)
             .map_err(rejected)?;
         let facts = verified.facts();

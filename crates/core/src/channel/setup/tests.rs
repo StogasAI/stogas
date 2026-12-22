@@ -223,6 +223,31 @@ fn every_key_exchange_establishes_a_session_that_carries_a_request() {
 }
 
 #[test]
+fn a_gateway_on_another_platform_asks_for_a_newer_version() {
+    for exchange in KeyExchange::ALL {
+        let (mut pending, _, response) = exchanged(exchange);
+        // The evidence follows the prefix, the confirmation and its own length.
+        let start = exchange.server_prefix_bytes() + 32 + 4;
+        assert_eq!(&response[start..start + 8], b"\x07sev_snp");
+        for (name, code) in [(b"tdx_1_5", Some("newer_format")), (b"SEV_SNP", None)] {
+            let mut changed = response.clone();
+            changed[start + 1..start + 8].copy_from_slice(name);
+            let error = pending
+                .complete(&changed, |_| panic!("evidence of another platform"))
+                .err()
+                .unwrap();
+            match error {
+                SetupError::Appraisal(error) => assert_eq!(Some(error.code()), code),
+                SetupError::Evidence(_) => assert_eq!(code, None),
+                error => panic!("{error}"),
+            }
+        }
+        // The refusal keeps the pending setup, as any evidence failure does.
+        pending.complete(&response, accept).unwrap();
+    }
+}
+
+#[test]
 fn a_change_to_any_field_of_the_response_ends_the_setup() {
     for vector in vectors() {
         let exchange = vector.exchange();
