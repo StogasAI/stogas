@@ -557,8 +557,8 @@ fn print_instructions(
         )?,
     }
     match credit_minutes {
-        1 => out!("The credit is added about a minute after you send.")?,
-        minutes => out!("The credit is added about {minutes} minutes after you send.")?,
+        1 => out!("We add the credit about a minute after you send the payment.")?,
+        minutes => out!("We add the credit about {minutes} minutes after you send the payment.")?,
     }
     Ok(())
 }
@@ -764,7 +764,9 @@ pub fn describe(payment: &Payment) -> (String, Next) {
         ),
         "crediting" => (format!("{received}. Adding the credit."), Next::Wait),
         "pricing" => (
-            format!("{received}. The credit is added once two price sources agree on the price."),
+            format!(
+                "{received}. We will add the credit once two price sources agree on the price."
+            ),
             Next::Wait,
         ),
         "pending" => (
@@ -1098,7 +1100,7 @@ mod tests {
             (
                 "pricing",
                 false,
-                "Received 5.1 USDT. The credit is added once two price sources agree on the price.",
+                "Received 5.1 USDT. We will add the credit once two price sources agree on the price.",
                 Next::Wait,
             ),
             (

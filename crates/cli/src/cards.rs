@@ -104,6 +104,8 @@ struct Card {
     problem: Option<String>,
     /// When banks declined the card as often as card networks allow, the time it can pay again.
     retry_at: Option<String>,
+    /// When the automatic reload that is on can charge the card again after a decline.
+    reload_retry_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -609,19 +611,21 @@ fn listing(state: &State) -> Vec<String> {
         .map(name)
         .collect::<Vec<_>>()
         .join(", then ");
+    let (amount, threshold) = (money(&reload.amount_usd), money(&reload.threshold_usd));
     // A reload that is off or paused keeps its settings, which `stogas cards reload on` takes again.
-    let does = format!(
-        "It {} {} when the balance {} below {}{}.",
-        if on { "adds" } else { "last added" },
-        money(&reload.amount_usd),
-        if on { "falls" } else { "fell" },
-        money(&reload.threshold_usd),
-        match (charged.is_empty(), on) {
-            (true, _) => String::new(),
-            (false, true) => format!(" and charges {charged}"),
-            (false, false) => format!(" and charged {charged}"),
+    let does = match (on, charged.is_empty()) {
+        (true, true) => format!("It adds {amount} when the balance falls below {threshold}."),
+        (true, false) => format!(
+            "It adds {amount} when the balance falls below {threshold} and charges {charged}."
+        ),
+        (false, true) => {
+            format!("Saved settings: add {amount} when the balance falls below {threshold}.")
         }
-    );
+        (false, false) => format!(
+            "Saved settings: add {amount} when the balance falls below {threshold} and charge \
+             {charged}."
+        ),
+    };
     match (reload.state.as_str(), reload.reason.as_deref()) {
         ("on", _) => {
             lines.push(format!("Automatic reload is on. {does}"));
@@ -629,7 +633,7 @@ fn listing(state: &State) -> Vec<String> {
                 reload
                     .starts_at
                     .as_deref()
-                    .map(|at| format!("  These settings apply from {}.", minute(at))),
+                    .map(|at| format!("  These settings will apply from {}.", minute(at))),
             );
             lines.extend(
                 reload
@@ -654,13 +658,10 @@ fn listing(state: &State) -> Vec<String> {
 /// payments states.
 const CARD_CREDIT_PER_DAY: &str = "$10,000";
 
-/// How long automatic reload skips a card after its bank declined it or Stripe could not charge
-/// it, as the dashboard API's description of saved cards states.
-const RELOAD_CARD_REST_HOURS: u32 = 72;
-
 /// A card's status and what a member can do about it, as the Balance page states them, or nothing
 /// while it can pay. A card that its bank declined as often as card networks allow says when it
-/// can pay again, unless it needs replacing whatever declined it.
+/// can pay again, unless it needs replacing whatever declined it, and one that only the automatic
+/// reload leaves out says until when.
 fn status(card: &Card) -> Option<String> {
     let replace = matches!(
         card.problem.as_deref(),
@@ -688,11 +689,13 @@ fn status(card: &Card) -> Option<String> {
         "Confirm this card by paying once with it (`stogas topup --saved`) or by adding it again \
          (`stogas cards add`)."
             .to_owned()
-    } else {
+    } else if let Some(at) = card.reload_retry_at.as_deref() {
         format!(
-            "You can still pay with this card, and we skip it in automatic reload for \
-             {RELOAD_CARD_REST_HOURS} hours."
+            "You can still pay with this card, and we skip it in automatic reload until {}.",
+            minute(at)
         )
+    } else {
+        "You can still pay with this card.".to_owned()
     };
     Some(format!("{label}. {hint}"))
 }
@@ -783,6 +786,7 @@ mod tests {
             exp_year: Some(2031),
             problem: None,
             retry_at: None,
+            reload_retry_at: None,
         }
     }
 
@@ -861,8 +865,7 @@ mod tests {
             card.retry_at = retry_at.map(str::to_owned);
             status(&card)
         };
-        let still = "You can still pay with this card, and we skip it in automatic reload for 72 \
-                     hours.";
+        let still = "You can still pay with this card.";
         let replace = "You can't pay with this card. Remove it and add another.";
         let again = "You can use this card again after 2026-12-18 10:04 UTC.";
         for (problem, retry_at, expected) in [
@@ -928,6 +931,16 @@ mod tests {
                 "{problem:?} {retry_at:?}"
             );
         }
+        let mut resting = card("a", "visa", "4242");
+        resting.problem = Some("card_declined".to_owned());
+        resting.reload_retry_at = Some(at.to_owned());
+        assert_eq!(
+            status(&resting).as_deref(),
+            Some(
+                "Declined. You can still pay with this card, and we skip it in automatic reload \
+                 until 2026-12-18 10:04 UTC."
+            )
+        );
     }
 
     #[test]
@@ -938,6 +951,7 @@ mod tests {
             card("c", "unknown", "0005"),
         ];
         cards[1].problem = Some("card_declined".to_owned());
+        cards[1].reload_retry_at = Some("2026-12-25T10:04:31.123Z".to_owned());
         cards[1].name = Some("Backup".to_owned());
         cards[2].exp_month = None;
         let state = State {
@@ -955,8 +969,8 @@ mod tests {
         let cards = [
             "Visa ending in 4242, expires 03/2031  a",
             "Backup ending in 4444, expires 03/2031  b",
-            "  Declined. You can still pay with this card, and we skip it in automatic reload for \
-             72 hours.",
+            "  Declined. You can still pay with this card, and we skip it in automatic reload \
+             until 2026-12-25 10:04 UTC.",
             "Card ending in 0005  c",
         ];
         let reload = |state: &State| listing(state)[cards.len()..].to_vec();
@@ -965,8 +979,8 @@ mod tests {
             reload(&state),
             [
                 "Automatic reload is paused. No selected card could be charged.",
-                "  It last added $1,000.00 when the balance fell below $5.00 and charged Backup \
-                 ending in 4444, then Visa ending in 4242.",
+                "  Saved settings: add $1,000.00 when the balance falls below $5.00 and charge \
+                 Backup ending in 4444, then Visa ending in 4242.",
             ]
         );
         let mut state = state;
@@ -991,7 +1005,7 @@ mod tests {
         assert_eq!(
             reload(&state)[1..],
             [
-                "  These settings apply from 2026-12-22 15:42 UTC.",
+                "  These settings will apply from 2026-12-22 15:42 UTC.",
                 "  The next reload is held until a selected card is below its limit of $10,000 of \
                  credit in 24 hours.",
             ]
