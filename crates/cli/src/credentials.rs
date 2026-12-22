@@ -119,11 +119,14 @@ async fn keychain<T: Send + 'static>(
     .context("could not use the system keychain")
 }
 
-// Unit tests keep secrets in memory, never in the keychain of the machine that runs them.
+// Tests keep secrets in memory, never in the keychain of the machine that runs them, and a harness
+// can run commands as on a server, which has none.
 #[cfg(test)]
-#[allow(clippy::unnecessary_wraps)]
 fn system_store() -> keyring_core::Result<Arc<CredentialStore>> {
     static STORE: std::sync::OnceLock<Arc<keyring_core::mock::Store>> = std::sync::OnceLock::new();
+    if env::var_os("STOGAS_CLI_TEST_NO_KEYCHAIN").is_some() {
+        return Err(Error::NotSupportedByStore("no keychain".into()));
+    }
     Ok(STORE
         .get_or_init(|| keyring_core::mock::Store::new().expect("an in-memory store"))
         .clone())

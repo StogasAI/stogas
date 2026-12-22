@@ -97,6 +97,11 @@ impl Dashboard {
     /// that verified evidence names, so the access token and the account's data never cross a
     /// Tor exit. Evidence that names no address leaves the clearnet dashboard, through the exit.
     pub async fn open(token: Option<Zeroizing<String>>, network: &Network) -> Result<Self> {
+        // A harness runs whole commands against its own dashboard.
+        #[cfg(test)]
+        if let Ok(origin) = std::env::var("STOGAS_CLI_TEST_ORIGIN") {
+            return Self::new(&origin, token, network.clone());
+        }
         let origin = stogas::app_origin(Environment::Production, network)
             .await
             .context("current evidence, which names the onion address, is unavailable")?;

@@ -1,20 +1,40 @@
-//! The account, top-up and policy requests against a live dashboard. A harness that can reach a
-//! test dashboard sets `STOGAS_CLI_TEST_ORIGIN`, runs these with `--ignored`, answers the billing
-//! location questions on standard input, and pays the deposit address that the test prints.
+//! The account, top-up and policy requests against a live dashboard, and whole commands in a
+//! terminal. A harness that can reach a test dashboard sets `STOGAS_CLI_TEST_ORIGIN` and runs one of
+//! these with `--ignored`. It answers the billing location questions on standard input and pays the
+//! deposit address that `signs_up_tops_up_and_signs_out` prints, and types what the commands of
+//! `runs_commands` ask for.
 
 use crate::{
-    account,
+    Cli, account,
     dashboard::{ApiError, Dashboard},
+    explain,
     organizations::{self, Access},
     policy::{self, Outcome, PolicyApi, SCHEMA, Saved, tests::run_edit},
     sign_in::{self, Machine, PasswordSignIn, Request},
     topup,
 };
+use clap::CommandFactory as _;
 use http::{Method, StatusCode};
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::Mutex};
 use stogas::network::Network;
 use zeroize::Zeroizing;
+
+/// Runs the commands in `STOGAS_CLI_TEST_COMMANDS`, a JSON array of the arguments of each, as a
+/// person types them one after another. They share this process, whose keychain is in memory.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a test dashboard and a terminal"]
+async fn runs_commands() {
+    let commands = std::env::var("STOGAS_CLI_TEST_COMMANDS").unwrap();
+    for arguments in serde_json::from_str::<Vec<Vec<String>>>(&commands).unwrap() {
+        eprintln!("$ stogas {}", arguments.join(" "));
+        let arguments = std::iter::once("stogas".to_owned()).chain(arguments);
+        let matches = Cli::command().get_matches_from(arguments);
+        if let Err(error) = Box::pin(crate::run(&matches)).await {
+            eprintln!("Error: {}", explain(&error));
+        }
+    }
+}
 
 #[tokio::test]
 #[ignore = "needs a test dashboard and a payer"]
@@ -98,37 +118,36 @@ async fn signs_up_tops_up_and_signs_out() {
 }
 
 /// `stogas login` with the password of a new account, which has no second factor. A token works for
-/// 90 days unless the CLI asks for others, and each sign-in replaces the last one's token.
+/// 90 days unless the CLI asks for another time, and each sign-in replaces the last one's token.
 async fn signs_in(guest: &Dashboard, password: &str) -> Zeroizing<String> {
     let machine = Machine {
         name: "live-test".into(),
         platform: "Linux x64".into(),
     };
     let mut token: Option<Zeroizing<String>> = None;
-    for (expires_in, days) in [
-        (None, Some(90)),
-        (Some("7"), Some(7)),
+    for (lifetime, hours) in [
+        (None, Some(90 * 24)),
+        (Some("28800"), Some(8)),
         (Some("never"), None),
     ] {
         let request = Request {
             machine: &machine,
             previous: token.as_deref().map(String::as_str),
-            expires_in,
+            lifetime,
         };
-        let PasswordSignIn::Token(signed_in) =
-            sign_in::with_password(guest, request, password, |_, _| {
-                panic!("a new account has no second factor")
-            })
-            .await
-            .unwrap()
+        let PasswordSignIn::Token {
+            token: signed_in, ..
+        } = sign_in::with_password(guest, request, password, |_, _| {
+            panic!("a new account has no second factor")
+        })
+        .await
+        .unwrap()
         else {
             panic!("a new account signs in without a browser");
         };
         assert_eq!(
-            signed_in
-                .expires_in
-                .map(|seconds| (seconds + 43_200) / 86_400),
-            days
+            signed_in.expires_in.map(|seconds| seconds.div_ceil(3_600)),
+            hours
         );
         assert!(signed_in.token.starts_with("pat_stogas_v1_"));
         token = Some(signed_in.token);

@@ -224,9 +224,10 @@ enum Command {
     Register,
     /// Sign this machine in.
     ///
-    /// Enter your password, and an authenticator or recovery code when your account has a second
-    /// factor. The command saves an access token for all your organizations, and names those that
-    /// refuse it. Only single sign-on and a passkey need a browser.
+    /// Enter your password, and then the code from your authenticator app if your account has one.
+    /// Press Enter instead of the password to sign in with a browser, which a passkey and single
+    /// sign-on need. The command saves an access token for all your organizations, and names those
+    /// that refuse it.
     Login(account::Login),
     /// Sign this machine out and delete its access token.
     Logout,
@@ -570,10 +571,11 @@ struct ServeArgs {
 }
 
 fn main() -> Result<()> {
+    let matches = <Cli as clap::CommandFactory>::command().get_matches();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let result = runtime.block_on(Box::pin(run()));
+    let result = runtime.block_on(Box::pin(run(&matches)));
     // Dropping the runtime would wait for every blocking task, such as an address lookup that the
     // system resolver still holds after a deadline gave up on it, so the command would end, and
     // print its error, only when the lookup does.
@@ -584,7 +586,7 @@ fn main() -> Result<()> {
             Ok(Usage(message)) => {
                 let mut cli = <Cli as clap::CommandFactory>::command();
                 cli.build();
-                let mut command = used(&cli, &cli.clone().get_matches());
+                let mut command = used(&cli, &matches);
                 clap::Error::raw(ErrorKind::ArgumentConflict, message)
                     .format(&mut command)
                     .exit()
@@ -686,8 +688,7 @@ async fn choose_route(
     route::resolve(tor, proxy, onion, |name| std::env::var(name).ok()).await
 }
 
-async fn run() -> Result<()> {
-    let matches = <Cli as clap::CommandFactory>::command().get_matches();
+async fn run(matches: &clap::ArgMatches) -> Result<()> {
     let Cli {
         tor,
         proxy,
@@ -696,9 +697,9 @@ async fn run() -> Result<()> {
         key_exchange,
         requirements,
         command,
-    } = <Cli as clap::FromArgMatches>::from_arg_matches(&matches)
+    } = <Cli as clap::FromArgMatches>::from_arg_matches(matches)
         .unwrap_or_else(|error| error.exit());
-    refuse_unused_gateway_options(&matches, &command)?;
+    refuse_unused_gateway_options(matches, &command)?;
     let requirements = match requirements {
         Some(file) => Some(read_requirements(&file).await?),
         None => None,

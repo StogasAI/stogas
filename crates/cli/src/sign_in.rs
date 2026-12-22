@@ -71,8 +71,8 @@ pub struct Request<'a> {
     pub machine: &'a Machine,
     /// The token that the new one replaces.
     pub previous: Option<&'a str>,
-    /// The days until it expires, or `never`; the dashboard's default when none.
-    pub expires_in: Option<&'a str>,
+    /// The seconds until it expires, or `never`; the dashboard's default when none.
+    pub lifetime: Option<&'a str>,
 }
 
 impl<'a> Request<'a> {
@@ -85,7 +85,7 @@ impl<'a> Request<'a> {
             ("machine_platform", self.machine.platform.as_str()),
         ];
         fields.extend(self.previous.map(|previous| ("previous_token", previous)));
-        fields.extend(self.expires_in.map(|days| ("token_days", days)));
+        fields.extend(self.lifetime.map(|lifetime| ("token_lifetime", lifetime)));
         fields
     }
 }
@@ -154,7 +154,11 @@ fn browser_available_with(set: impl Fn(&str) -> bool) -> bool {
 
 /// How a sign-in with the password ended.
 pub enum PasswordSignIn {
-    Token(Token),
+    Token {
+        token: Token,
+        /// How many recovery codes the account has left, when one of them signed it in.
+        recovery_codes_left: Option<u32>,
+    },
     /// Only a passkey finishes the sign-in, which takes a browser: the account has no other second
     /// factor, as the refusal says, or its owner chose the passkey.
     InBrowser(Option<Refusal>),
@@ -173,6 +177,7 @@ pub async fn with_password(
     #[derive(Deserialize)]
     struct Issued {
         authorization_code: String,
+        recovery_codes_left: Option<u32>,
     }
     let verifier = Zeroizing::new(random_text(32)?);
     let challenge = challenge(&verifier);
@@ -199,9 +204,10 @@ pub async fn with_password(
             match call::<Issued>(dashboard, "/api/auth/authorize-challenge", &sent).await? {
                 Ok(issued) => {
                     let code = Zeroizing::new(issued.authorization_code);
-                    return Ok(PasswordSignIn::Token(
-                        redeem(dashboard, &code, None, &verifier).await?,
-                    ));
+                    return Ok(PasswordSignIn::Token {
+                        token: redeem(dashboard, &code, None, &verifier).await?,
+                        recovery_codes_left: issued.recovery_codes_left,
+                    });
                 }
                 Err(refusal) => refusal,
             };
@@ -838,7 +844,7 @@ mod tests {
         let request = Request {
             machine: &machine,
             previous: None,
-            expires_in: Some("30"),
+            lifetime: Some("2592000"),
         };
         let mut codes = codes.iter();
         let mut questions = Vec::new();
@@ -864,7 +870,7 @@ mod tests {
                     asks("Enter the code of a second factor.", &["otp", "recovery_code"]),
                 ),
                 (403, asks("The code is incorrect.", &["recovery_code"])),
-                (200, json!({ "authorization_code": "a.b" })),
+                (200, json!({ "authorization_code": "a.b", "recovery_codes_left": 9 })),
                 (
                     200,
                     json!({ "access_token": "pat", "token_type": "bearer", "expires_in": 2_592_000 }),
@@ -873,12 +879,16 @@ mod tests {
             &[Some("123456"), Some("abcd-efgh")],
         )
         .await;
-        let Ok(PasswordSignIn::Token(token)) = result else {
+        let Ok(PasswordSignIn::Token {
+            token,
+            recovery_codes_left,
+        }) = result
+        else {
             panic!("the codes sign the CLI in");
         };
         assert_eq!(
-            (token.token.as_str(), token.expires_in),
-            ("pat", Some(2_592_000))
+            (token.token.as_str(), token.expires_in, recovery_codes_left),
+            ("pat", Some(2_592_000), Some(9))
         );
         // The first question needs no reason, since the CLI asks it by itself.
         assert_eq!(
@@ -905,7 +915,7 @@ mod tests {
         // Each step names the same token, and only the first one proves the work.
         for (step, (_, form)) in asked[1..4].iter().enumerate() {
             assert_eq!(form["password"], "password");
-            assert_eq!(form["token_days"], "30");
+            assert_eq!(form["token_lifetime"], "2592000");
             assert_eq!(form["altcha"].is_string(), step == 0);
             assert_eq!(form["auth_session"].is_string(), step > 0);
         }
@@ -953,7 +963,7 @@ mod tests {
     }
 
     #[test]
-    fn sends_the_previous_token_and_the_days_only_when_there_are_any() {
+    fn sends_the_previous_token_and_the_lifetime_only_when_there_are_any() {
         let machine = Machine {
             name: "build-01".into(),
             platform: "Linux x64".into(),
@@ -961,7 +971,7 @@ mod tests {
         let request = Request {
             machine: &machine,
             previous: None,
-            expires_in: None,
+            lifetime: None,
         };
         let always = [
             ("client_id", "stogas-cli"),
@@ -972,14 +982,14 @@ mod tests {
         assert_eq!(request.fields("proof"), always);
         let replacing = Request {
             previous: Some("pat_stogas_v1_old"),
-            expires_in: Some("never"),
+            lifetime: Some("never"),
             ..request
         };
         assert_eq!(
             replacing.fields("proof")[always.len()..],
             [
                 ("previous_token", "pat_stogas_v1_old"),
-                ("token_days", "never")
+                ("token_lifetime", "never")
             ]
         );
     }

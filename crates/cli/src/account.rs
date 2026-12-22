@@ -43,11 +43,11 @@ pub async fn register_account(network: &Network) -> Result<()> {
     let request = Request {
         machine: &Machine::this(),
         previous: previous.as_deref().map(String::as_str),
-        expires_in: None,
+        lifetime: None,
     };
     let signed_in = sign_in::with_password(&dashboard, request, &password, |_, _| Ok(None)).await;
     let token = match signed_in.context("could not sign in; run `stogas login`")? {
-        PasswordSignIn::Token(token) => token,
+        PasswordSignIn::Token { token, .. } => token,
         PasswordSignIn::InBrowser(_) => bail!("a new account has no second factor"),
     };
     save(token, previous, &dashboard).await
@@ -63,8 +63,10 @@ pub struct Login {
     /// this machine already has stays the same.
     #[arg(long, value_parser = parse_organization)]
     organization: Option<String>,
-    /// The days until the access token expires: 1 to 366, or `never` [default: 90]
-    #[arg(long, value_name = "DAYS", value_parser = parse_days)]
+    /// How long the access token works, such as `8h`, `30d` or `12w`, or `never` [default: 90d]
+    ///
+    /// It works for 1 hour to 366 days. The dashboard's Account page changes this later.
+    #[arg(long, value_name = "TIME", value_parser = parse_lifetime)]
     expires_in: Option<String>,
     /// Approve the sign-in in a browser instead of entering your password here.
     ///
@@ -85,17 +87,36 @@ impl Login {
     }
 }
 
-/// The days that the dashboard takes for a token, in the form that it takes them.
-fn parse_days(value: &str) -> Result<String, String> {
+const HOUR: u64 = 3_600;
+const DAY: u64 = 24 * HOUR;
+
+/// How long a token works, as the dashboard takes it: in seconds, or `never`. A number needs its
+/// unit, because other commands count seconds, minutes or days in an option like this one.
+fn parse_lifetime(value: &str) -> Result<String, String> {
     if value == "never" {
         return Ok(value.to_owned());
     }
-    value
-        .parse::<u16>()
-        .ok()
-        .filter(|days| (1..=366).contains(days))
-        .map(|days| days.to_string())
-        .ok_or_else(|| "give 1 to 366 days, or never".to_owned())
+    let seconds = value
+        .split_at_checked(value.len().saturating_sub(1))
+        .and_then(|(count, unit)| {
+            let unit = match unit {
+                "h" => HOUR,
+                "d" => DAY,
+                "w" => 7 * DAY,
+                _ => return None,
+            };
+            // `parse` alone would also take a plus sign.
+            if !count.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            count.parse::<u64>().ok()?.checked_mul(unit)
+        });
+    seconds
+        .filter(|seconds| (HOUR..=366 * DAY).contains(seconds))
+        .map(|seconds| seconds.to_string())
+        .ok_or_else(|| {
+            "give hours, days or weeks, such as 8h, 30d or 12w, up to 366d, or never".to_owned()
+        })
 }
 
 /// Signs this machine in, and then in to the organization that `args` name, or without one names
@@ -122,24 +143,36 @@ pub async fn login(args: Login, network: &Network, tor: bool) -> Result<()> {
     let request = Request {
         machine: &machine,
         previous: previous.as_deref().map(String::as_str),
-        expires_in: args.expires_in.as_deref(),
+        lifetime: args.expires_in.as_deref(),
     };
-    let token = if args.web || args.device_code {
-        approve(&dashboard, request, browser).await?
-    } else {
-        let password = read_secret("Password (hidden): ")?;
-        match sign_in::with_password(&dashboard, request, &password, read_second_factor).await? {
-            PasswordSignIn::Token(token) => token,
-            PasswordSignIn::InBrowser(refusal) => {
-                if let Some(refusal) = refusal {
-                    eprintln!("{refusal}");
+    let in_browser = args.web || args.device_code;
+    let password = if in_browser { None } else { read_password()? };
+    let (token, recovery_codes_left) = match password {
+        None => (approve(&dashboard, request, browser).await?, None),
+        Some(password) => {
+            let mut second_factor = SecondFactor::default();
+            let ask = |reason: Option<&str>, factors: &[String]| {
+                second_factor.read(reason, factors, read_line)
+            };
+            match sign_in::with_password(&dashboard, request, &password, ask).await? {
+                PasswordSignIn::Token {
+                    token,
+                    recovery_codes_left,
+                } => (token, recovery_codes_left),
+                PasswordSignIn::InBrowser(refusal) => {
+                    if let Some(refusal) = refusal {
+                        eprintln!("{refusal}");
+                    }
+                    (approve(&dashboard, request, browser).await?, None)
                 }
-                approve(&dashboard, request, browser).await?
             }
         }
     };
     let signed_in = dashboard.with_token(token.token.clone());
     save(token, previous, &dashboard).await?;
+    if let Some(left) = recovery_codes_left {
+        eprintln!("{}", codes_left(left));
+    }
     match &args.organization {
         Some(organization) => {
             let access = Access::read(&signed_in, organization).await?;
@@ -214,13 +247,26 @@ pub async fn register(dashboard: &Dashboard) -> Result<Zeroizing<String>> {
     Ok(Zeroizing::new(account.token))
 }
 
-/// How long a token works, in whole days as the dashboard offers them, or hours under a day.
+fn count(value: u64, thing: &str) -> String {
+    format!("{value} {thing}{}", if value == 1 { "" } else { "s" })
+}
+
+/// How long a token works, in days when they are whole and in hours otherwise. A token made a
+/// moment ago has a little less left than it was given.
 fn lifetime(seconds: u64) -> String {
-    let count =
-        |value: u64, unit: &str| format!("{value} {unit}{}", if value == 1 { "" } else { "s" });
-    match (seconds + 43_200) / 86_400 {
-        0 => count(seconds.div_ceil(3_600).max(1), "hour"),
-        days => count(days, "day"),
+    match seconds.div_ceil(HOUR).max(1) {
+        hours if hours.is_multiple_of(24) => count(hours / 24, "day"),
+        hours => count(hours, "hour"),
+    }
+}
+
+/// What to do about the recovery codes after one signed the account in, as the Account page says.
+fn codes_left(left: u32) -> String {
+    let codes = count(left.into(), "recovery code");
+    match left {
+        0 => "No recovery codes left. Replace them on the Account page now.".to_owned(),
+        1..=3 => format!("{codes} left. Replace your codes on the Account page soon."),
+        _ => format!("{codes} left."),
     }
 }
 
@@ -266,56 +312,100 @@ pub async fn revoke(dashboard: &Dashboard, token: Zeroizing<String>) -> Result<(
         .map(drop)
 }
 
-/// Reads a secret without echoing it, or one line of standard input when that is no terminal.
-fn read_secret(prompt: &str) -> Result<Zeroizing<String>> {
-    if io::stdin().is_terminal() {
-        return Ok(Zeroizing::new(rpassword::prompt_password(prompt)?));
-    }
-    let mut line = Zeroizing::new(String::new());
-    if io::stdin().lock().read_line(&mut line)? == 0 {
+/// Reads the password without echoing it, or one line of standard input when that is no terminal.
+/// None means a browser, which someone without the password needs: a member who signs in through
+/// their company, someone with a passkey, and someone who lost the password.
+fn read_password() -> Result<Option<Zeroizing<String>>> {
+    let mut typed = Zeroizing::new(String::new());
+    let terminal = io::stdin().is_terminal();
+    if terminal {
+        typed = Zeroizing::new(rpassword::prompt_password(
+            "Password (hidden), or Enter to use a browser: ",
+        )?);
+    } else if io::stdin().lock().read_line(&mut typed)? == 0 {
         bail!("the input ended before the password");
     }
-    Ok(Zeroizing::new(line.trim().to_owned()))
+    let password = without_spaces(&typed);
+    Ok((!terminal || !password.is_empty()).then_some(password))
 }
 
-/// Reads the code of a second factor that the account has, after the reason when the dashboard
-/// asks again. An empty answer picks the account's passkey, which only a browser can use.
-fn read_second_factor(
-    reason: Option<&str>,
-    factors: &[String],
-) -> Result<Option<Zeroizing<String>>> {
-    if let Some(reason) = reason {
-        eprintln!("{reason}");
-    }
-    let (prompt, passkey) = second_factor_prompt(factors);
-    loop {
-        let typed = Zeroizing::new(read_line(&prompt)?);
-        let code: Zeroizing<String> = Zeroizing::new(typed.split_whitespace().collect());
-        if !code.is_empty() {
-            return Ok(Some(code));
-        }
-        if passkey {
-            return Ok(None);
-        }
-    }
+/// A pasted secret without the spaces and line ends that came with it, since none has any.
+fn without_spaces(typed: &str) -> Zeroizing<String> {
+    Zeroizing::new(typed.split_whitespace().collect())
 }
 
-/// The question for the second factors that the dashboard takes, and whether an empty answer
-/// picks a passkey.
-fn second_factor_prompt(factors: &[String]) -> (String, bool) {
-    let takes = |name: &str| factors.iter().any(|factor| factor == name);
-    let code = match (takes("otp"), takes("recovery_code")) {
-        (true, false) => "Authenticator code",
-        (false, true) => "Recovery code",
-        _ => "Authenticator or recovery code",
-    };
-    let passkey = takes("passkey");
-    let browser = if passkey {
-        ", or Enter to use your passkey in a browser"
-    } else {
-        ""
-    };
-    (format!("{code}{browser}: "), passkey)
+/// The second factor that a sign-in in the terminal asks for.
+#[derive(Default)]
+struct SecondFactor {
+    /// Whether the person lost the authenticator app and has a recovery code instead.
+    app_lost: bool,
+}
+
+/// What an empty answer does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Empty {
+    AskAgain,
+    /// Asks for the other of the authenticator code and a recovery code.
+    OtherCode,
+    /// Uses the account's passkey, which only a browser can.
+    Passkey,
+}
+
+impl SecondFactor {
+    /// Reads a code with `read_line`, after the reason when the dashboard asks again, or none to
+    /// use the account's passkey in a browser.
+    fn read(
+        &mut self,
+        reason: Option<&str>,
+        factors: &[String],
+        mut read_line: impl FnMut(&str) -> Result<String>,
+    ) -> Result<Option<Zeroizing<String>>> {
+        if let Some(reason) = reason {
+            eprintln!("{reason}");
+        }
+        loop {
+            let (prompt, empty) = self.question(factors);
+            let code = without_spaces(&Zeroizing::new(read_line(prompt)?));
+            if !code.is_empty() {
+                return Ok(Some(code));
+            }
+            match empty {
+                Empty::AskAgain => {}
+                Empty::OtherCode => self.app_lost = !self.app_lost,
+                Empty::Passkey => return Ok(None),
+            }
+        }
+    }
+
+    /// The question for the factors that the dashboard takes. A recovery code stands in for a lost
+    /// app or passkey, so the question names it only after them. An account with both an app and a
+    /// passkey needs one only when both are lost, and the browser asks for it then.
+    fn question(&self, factors: &[String]) -> (&'static str, Empty) {
+        let takes = |name: &str| factors.iter().any(|factor| factor == name);
+        match (takes("otp"), takes("passkey"), takes("recovery_code")) {
+            (true, true, _) => (
+                "Authenticator code, or Enter to use your passkey in a browser: ",
+                Empty::Passkey,
+            ),
+            // A dashboard that names no factor that this CLI knows gets either code.
+            (true, false, true) | (false, false, false) => {
+                if self.app_lost {
+                    ("Recovery code: ", Empty::OtherCode)
+                } else {
+                    (
+                        "Authenticator code, or Enter to use a recovery code: ",
+                        Empty::OtherCode,
+                    )
+                }
+            }
+            (true, false, false) => ("Authenticator code: ", Empty::AskAgain),
+            (false, true, _) => (
+                "Press Enter to use your passkey in a browser, or type a recovery code: ",
+                Empty::Passkey,
+            ),
+            (false, false, true) => ("Recovery code: ", Empty::AskAgain),
+        }
+    }
 }
 
 /// Asks a yes or no question, where an empty answer means yes.
@@ -342,47 +432,183 @@ mod tests {
     use crate::dashboard::fake::answering;
 
     #[test]
-    fn takes_the_days_that_the_dashboard_takes() {
-        for (value, days) in [
-            ("1", "1"),
-            ("366", "366"),
-            ("030", "30"),
+    fn takes_a_lifetime_with_its_unit() {
+        for (value, lifetime) in [
+            ("1h", "3600"),
+            ("8h", "28800"),
+            ("36h", "129600"),
+            ("30d", "2592000"),
+            ("030d", "2592000"),
+            ("12w", "7257600"),
+            ("366d", "31622400"),
+            ("8784h", "31622400"),
             ("never", "never"),
         ] {
-            assert_eq!(parse_days(value).as_deref(), Ok(days), "{value}");
+            assert_eq!(parse_lifetime(value).as_deref(), Ok(lifetime), "{value}");
         }
-        for value in ["", "0", "367", "-1", "1.5", "90 days", "Never", "65536"] {
-            assert!(parse_days(value).is_err(), "{value}");
+        for value in [
+            "",
+            "d",
+            // Seconds, minutes and days are all what a bare number means somewhere else.
+            "30",
+            "3600",
+            "0h",
+            "0d",
+            "367d",
+            "8785h",
+            "53w",
+            "1.5d",
+            "-1d",
+            "+1d",
+            "30 d",
+            "30D",
+            "30m",
+            "1y",
+            "1d12h",
+            "Never",
+            "99999999999999999999d",
+            "3074457345618258603w",
+            "٣d",
+            "3д",
+        ] {
+            assert!(parse_lifetime(value).is_err(), "{value}");
+        }
+    }
+
+    /// The questions of one sign-in, and what it sends for each time that the dashboard asks.
+    fn answers(asked: &[&[&str]], typed: &[&str]) -> (Vec<String>, Vec<Option<String>>) {
+        let mut second_factor = SecondFactor::default();
+        let mut typed = typed.iter();
+        let mut questions = Vec::new();
+        let sent = asked
+            .iter()
+            .map(|factors| {
+                let factors: Vec<_> = factors.iter().map(ToString::to_string).collect();
+                second_factor
+                    .read(None, &factors, |question| {
+                        questions.push(question.trim_end_matches(": ").to_owned());
+                        Ok((*typed.next().expect("no more questions")).to_owned())
+                    })
+                    .unwrap()
+                    .map(|code| code.to_string())
+            })
+            .collect();
+        assert!(typed.next().is_none(), "every answer has its question");
+        (questions, sent)
+    }
+
+    #[test]
+    fn asks_for_the_second_factor_that_the_account_has() {
+        const APP: &str = "Authenticator code";
+        const APP_OR_CODE: &str = "Authenticator code, or Enter to use a recovery code";
+        const APP_OR_PASSKEY: &str =
+            "Authenticator code, or Enter to use your passkey in a browser";
+        const PASSKEY: &str =
+            "Press Enter to use your passkey in a browser, or type a recovery code";
+        const CODE: &str = "Recovery code";
+        for (factors, typed, questions, sent) in [
+            (
+                &["otp", "recovery_code"][..],
+                &["123 456"][..],
+                &[APP_OR_CODE][..],
+                Some("123456"),
+            ),
+            // Enter goes to the recovery code and back.
+            (
+                &["otp", "recovery_code"],
+                &["", " ABCD-EFGH-JKMN-PQRS "],
+                &[APP_OR_CODE, CODE],
+                Some("ABCD-EFGH-JKMN-PQRS"),
+            ),
+            (
+                &["otp", "recovery_code"],
+                &["", "", "123456"],
+                &[APP_OR_CODE, CODE, APP_OR_CODE],
+                Some("123456"),
+            ),
+            // The recovery codes ran out.
+            (&["otp"], &["", "123456"], &[APP, APP], Some("123456")),
+            // Wrong authenticator codes locked the app.
+            (
+                &["recovery_code"],
+                &["", "ABCD"],
+                &[CODE, CODE],
+                Some("ABCD"),
+            ),
+            (
+                &["otp", "recovery_code", "passkey"],
+                &["123456"],
+                &[APP_OR_PASSKEY],
+                Some("123456"),
+            ),
+            (
+                &["otp", "recovery_code", "passkey"],
+                &[""],
+                &[APP_OR_PASSKEY],
+                None,
+            ),
+            (&["otp", "passkey"], &[""], &[APP_OR_PASSKEY], None),
+            (&["recovery_code", "passkey"], &[""], &[PASSKEY], None),
+            (
+                &["recovery_code", "passkey"],
+                &["ABCD"],
+                &[PASSKEY],
+                Some("ABCD"),
+            ),
+            // A dashboard that names no factor, or none that this CLI knows.
+            (&[], &["", "ABCD"], &[APP_OR_CODE, CODE], Some("ABCD")),
+            (&["sms"], &["123456"], &[APP_OR_CODE], Some("123456")),
+        ] {
+            assert_eq!(
+                answers(&[factors], typed),
+                (
+                    questions.iter().map(ToString::to_string).collect(),
+                    vec![sent.map(ToOwned::to_owned)]
+                ),
+                "{factors:?} {typed:?}"
+            );
         }
     }
 
     #[test]
-    fn asks_for_the_second_factors_that_the_account_has() {
-        let prompt = |factors: &[&str]| {
-            second_factor_prompt(&factors.iter().map(ToString::to_string).collect::<Vec<_>>())
-        };
-        for (factors, question, passkey) in [
+    fn keeps_asking_for_a_recovery_code_after_a_wrong_one() {
+        let both = &["otp", "recovery_code"][..];
+        let (questions, sent) = answers(&[both, both, &["otp"]], &["", "WRONG", "ABCD", "123456"]);
+        assert_eq!(
+            questions,
+            [
+                "Authenticator code, or Enter to use a recovery code",
+                "Recovery code",
+                "Recovery code",
+                // The last recovery code was used up elsewhere meanwhile.
+                "Authenticator code",
+            ]
+        );
+        assert_eq!(
+            sent.iter().map(Option::as_deref).collect::<Vec<_>>(),
+            [Some("WRONG"), Some("ABCD"), Some("123456")]
+        );
+    }
+
+    #[test]
+    fn says_how_many_recovery_codes_are_left() {
+        for (left, line) in [
+            (9, "9 recovery codes left."),
+            (4, "4 recovery codes left."),
             (
-                &["otp", "recovery_code"][..],
-                "Authenticator or recovery code: ",
-                false,
-            ),
-            (&["otp"], "Authenticator code: ", false),
-            (&["recovery_code"], "Recovery code: ", false),
-            (
-                &["otp", "recovery_code", "passkey"],
-                "Authenticator or recovery code, or Enter to use your passkey in a browser: ",
-                true,
+                3,
+                "3 recovery codes left. Replace your codes on the Account page soon.",
             ),
             (
-                &["recovery_code", "passkey"],
-                "Recovery code, or Enter to use your passkey in a browser: ",
-                true,
+                1,
+                "1 recovery code left. Replace your codes on the Account page soon.",
             ),
-            // A dashboard that names none, or one that this CLI does not know, takes either code.
-            (&[], "Authenticator or recovery code: ", false),
+            (
+                0,
+                "No recovery codes left. Replace them on the Account page now.",
+            ),
         ] {
-            assert_eq!(prompt(factors), (question.to_owned(), passkey));
+            assert_eq!(codes_left(left), line);
         }
     }
 
@@ -429,6 +655,7 @@ mod tests {
         // A token made a moment ago has a little less than its full lifetime left.
         assert_eq!(lifetime(90 * 86_400 - 5), "90 days");
         assert_eq!(lifetime(86_400), "1 day");
+        assert_eq!(lifetime(36 * 3_600 - 2), "36 hours");
         assert_eq!(lifetime(5 * 3_600), "5 hours");
         assert_eq!(lifetime(59), "1 hour");
         assert_eq!(lifetime(0), "1 hour");
