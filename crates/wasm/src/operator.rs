@@ -81,24 +81,20 @@ pub fn verify_sdk_builds(
     .map_err(|error| JsError::new(&error.to_string()))
 }
 
-/// Verify GitLab's build proof of a gateway release's files with Sigstore's keys from the given TUF
-/// files, as Stogas does before it publishes the release. `files_json` maps each release file
-/// other than the manifest and the image to its SHA-256.
+/// Verify GitLab's build proof of a gateway release's manifest and every file that it lists with
+/// Sigstore's keys from the given TUF files, as Stogas does before it publishes the release.
 ///
 /// # Errors
-/// Rejects invalid Sigstore files, an invalid manifest, a missing or unknown file, or a proof that
-/// does not name its tag, commit and files.
+/// Rejects invalid Sigstore files, an invalid manifest, or a proof that does not name its tag,
+/// commit and files.
 #[wasm_bindgen]
 pub fn verify_gateway_gitlab_build(
     manifest: &[u8],
-    files_json: &str,
     attestation: &[u8],
     sigstore_files_json: &str,
 ) -> Result<(), JsError> {
-    let files = serde_json::from_str(files_json)
-        .map_err(|error| JsError::new(&format!("invalid gateway release files: {error}")))?;
     let sigstore = verified_sigstore(sigstore_files_json)?;
-    stogas_core::verify_gateway_gitlab_build(manifest, &files, attestation, sigstore.trusted_root())
+    stogas_core::verify_gateway_gitlab_build(manifest, attestation, sigstore.trusted_root())
         .map_err(|error| JsError::new(&error.to_string()))
 }
 

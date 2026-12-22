@@ -88,11 +88,14 @@ pub struct GatewayReleaseManifest {
     pub sev_snp: GatewayReleaseSevSnp,
 }
 
+/// Every file of a gateway release except the manifest itself and the proofs of its build.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct GatewayReleaseArtifacts {
     #[serde(rename = "gateway.igvm")]
     pub gateway_igvm: ReleaseArtifact,
+    /// The files beside the image by name, such as the licenses and the bill of materials.
+    #[serde(flatten)]
+    pub others: BTreeMap<String, ReleaseArtifact>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

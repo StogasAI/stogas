@@ -27,9 +27,10 @@ use base64::{
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+#[cfg(feature = "staging")]
 use std::collections::BTreeMap;
 use stogas_sev_snp::{PlatformRule, Product, guest_policy};
-use stogas_sigstore::{BuildPolicy, Subject, TrustedRoot, verify_build_attestation_among};
+use stogas_sigstore::{BuildPolicy, Subject, TrustedRoot, verify_build_attestation};
 use thiserror::Error;
 
 /// Maximum serialized evidence accepted by public adapters.
@@ -365,6 +366,11 @@ fn gateway_release_manifest_shape_is_valid(manifest: &GatewayReleaseManifest) ->
         && is_lower_hex(&manifest.artifacts.gateway_igvm.sha256, 32)
         && manifest.artifacts.gateway_igvm.size_bytes > 0
         && manifest.artifacts.gateway_igvm.size_bytes <= 128 * 1024 * 1024
+        && manifest
+            .artifacts
+            .others
+            .iter()
+            .all(|(name, file)| sdk_release::valid_file(name, &file.sha256, file.size_bytes))
         && sev_snp.check_kvm
         && sev_snp.platform == "SEV_SNP"
         && sev_snp.vmm == "qemu-kvm"
@@ -593,33 +599,17 @@ fn verify_catalog_provenance(
 ) -> Result<(Option<i64>, ReleaseProvenance), Error> {
     let manifest = &catalog.document;
     let attestation_bytes = proof_bytes(&catalog.provenance)?;
+    let subjects = catalog_release_subjects(manifest, manifest_digest);
     #[cfg(feature = "staging")]
-    if is_staging_development_provenance(
-        &attestation_bytes,
-        &[
-            ("catalog-release.json", manifest_digest),
-            ("catalog.json", &manifest.artifacts.root.sha256),
-        ],
-    )? {
+    if is_staging_development_provenance(&attestation_bytes, &subjects)? {
         return staging_provenance(catalog.gitlab_provenance.as_ref());
     }
 
-    let subjects = [
-        Subject {
-            name: "catalog-release.json",
-            sha256: manifest_digest,
-        },
-        Subject {
-            name: "catalog.json",
-            sha256: &manifest.artifacts.root.sha256,
-        },
-    ];
     let reference = format!("refs/tags/{}", manifest.source.tag);
     let integrated_time = verify_github_provenance(
         trust,
         &attestation_bytes,
         &subjects,
-        &[],
         &BuildPolicy {
             repository: manifest.source.repository.clone(),
             workflow_identity: format!(
@@ -635,7 +625,6 @@ fn verify_catalog_provenance(
         trust,
         &gitlab_proof_bytes(catalog.gitlab_provenance.as_ref())?,
         &subjects,
-        &[],
         &gitlab_policy(
             CATALOG_GITLAB_REPOSITORY,
             reference,
@@ -644,6 +633,23 @@ fn verify_catalog_provenance(
     )
     .map_err(|error| Error::Release(format!("catalog GitLab provenance: {error}")))?;
     Ok((Some(integrated_time), ReleaseProvenance::Builders))
+}
+
+/// The files that each build proof of a catalog release names.
+fn catalog_release_subjects<'a>(
+    manifest: &'a CatalogReleaseManifest,
+    manifest_sha256: &'a str,
+) -> [Subject<'a>; 2] {
+    [
+        Subject {
+            name: "catalog-release.json",
+            sha256: manifest_sha256,
+        },
+        Subject {
+            name: "catalog.json",
+            sha256: &manifest.artifacts.root.sha256,
+        },
+    ]
 }
 
 fn verify_gateway_release(
@@ -681,35 +687,17 @@ fn verify_release_provenance(
 ) -> Result<(Option<i64>, ReleaseProvenance), Error> {
     let manifest = &release.document;
     let attestation_bytes = proof_bytes(&release.provenance)?;
+    let subjects = gateway_release_subjects(manifest, manifest_digest);
     #[cfg(feature = "staging")]
-    if is_staging_development_provenance(
-        &attestation_bytes,
-        &[
-            ("release-manifest.json", manifest_digest),
-            ("gateway.igvm", &manifest.artifacts.gateway_igvm.sha256),
-        ],
-    )? {
+    if is_staging_development_provenance(&attestation_bytes, &subjects)? {
         return staging_provenance(release.gitlab_provenance.as_ref());
     }
 
-    let subjects = [
-        Subject {
-            name: "release-manifest.json",
-            sha256: manifest_digest,
-        },
-        Subject {
-            name: "gateway.igvm",
-            sha256: &manifest.artifacts.gateway_igvm.sha256,
-        },
-    ];
     let reference = format!("refs/tags/{}", manifest.source.tag);
-    // Each builder's proof also names the release's other files, whose digests evidence does not
-    // hold.
     let integrated_time = verify_github_provenance(
         trust,
         &attestation_bytes,
         &subjects,
-        &GATEWAY_RELEASE_FILES,
         &BuildPolicy {
             repository: manifest.source.repository.clone(),
             workflow_identity: format!(
@@ -725,7 +713,6 @@ fn verify_release_provenance(
         trust,
         &gitlab_proof_bytes(release.gitlab_provenance.as_ref())?,
         &subjects,
-        &GATEWAY_RELEASE_FILES,
         &gitlab_policy(
             GATEWAY_GITLAB_REPOSITORY,
             reference,
@@ -736,17 +723,34 @@ fn verify_release_provenance(
     Ok((Some(integrated_time), ReleaseProvenance::Builders))
 }
 
+/// The files that each build proof of a gateway release names: the manifest and every file that
+/// it lists.
+fn gateway_release_subjects<'a>(
+    manifest: &'a GatewayReleaseManifest,
+    manifest_sha256: &'a str,
+) -> Vec<Subject<'a>> {
+    let artifacts = &manifest.artifacts;
+    [
+        Subject {
+            name: "release-manifest.json",
+            sha256: manifest_sha256,
+        },
+        Subject {
+            name: "gateway.igvm",
+            sha256: &artifacts.gateway_igvm.sha256,
+        },
+    ]
+    .into_iter()
+    .chain(artifacts.others.iter().map(|(name, file)| Subject {
+        name,
+        sha256: &file.sha256,
+    }))
+    .collect()
+}
+
 /// The GitLab projects whose hosted runners rebuild each gateway and catalog release.
 const GATEWAY_GITLAB_REPOSITORY: &str = "https://gitlab.com/stogasai/gateway";
 const CATALOG_GITLAB_REPOSITORY: &str = "https://gitlab.com/stogasai/catalog";
-/// The files of a gateway release beside its manifest and image, in byte order.
-const GATEWAY_RELEASE_FILES: [&str; 5] = [
-    "LICENSE",
-    "NOTICE",
-    "THIRD-PARTY-NOTICES",
-    "gpl-source.tar",
-    "sbom.cdx.json",
-];
 
 /// What GitLab's certificate must name: the project's CI file at the release tag and the commit
 /// that GitHub built.
@@ -767,10 +771,9 @@ pub(crate) fn verify_gitlab_build(
     trust: &TrustedRoot,
     bundle: &[u8],
     subjects: &[Subject<'_>],
-    other_names: &[&str],
     policy: &BuildPolicy,
 ) -> Result<(), stogas_sigstore::Error> {
-    match verify_build_attestation_among(trust, bundle, subjects, other_names, policy)?.rekor_v2 {
+    match verify_build_attestation(trust, bundle, subjects, policy)?.rekor_v2 {
         Some(_) => Ok(()),
         None => Err(stogas_sigstore::Error::Policy(
             "GitLab's build proof is not in Rekor v2".into(),
@@ -801,54 +804,28 @@ fn staging_provenance(gitlab: Option<&Value>) -> Result<(Option<i64>, ReleasePro
 /// Verify GitLab's build proof of a gateway release.
 ///
 /// GitLab's hosted runners must have built the tag that the manifest names and written the same
-/// release files: the manifest, the image and every other release file, whose SHA-256 `files`
-/// gives by name.
+/// manifest and every file that it lists.
 ///
 /// # Errors
-/// Rejects an invalid or oversized input, a missing or unknown file, and a proof from another
-/// builder, project, tag or commit, or for other bytes.
+/// Rejects an invalid or oversized input, and a proof from another builder, project, tag or
+/// commit, or for other files or bytes.
 pub fn verify_gateway_gitlab_build(
     manifest_bytes: &[u8],
-    files: &BTreeMap<String, String>,
     attestation: &[u8],
     trust: &TrustedRoot,
 ) -> Result<(), Error> {
-    if [manifest_bytes, attestation]
-        .iter()
-        .any(|input| input.len() > MAX_INPUT_BYTES)
-    {
+    if manifest_bytes.len() > MAX_INPUT_BYTES || attestation.len() > MAX_INPUT_BYTES {
         return Err(Error::Release("gateway release input is too large".into()));
-    }
-    if !files.keys().map(String::as_str).eq(GATEWAY_RELEASE_FILES) {
-        return Err(Error::Release(format!(
-            "gateway release files must be exactly {}",
-            GATEWAY_RELEASE_FILES.join(", ")
-        )));
     }
     let manifest: GatewayReleaseManifest = strict_json::from_slice(manifest_bytes)
         .and_then(serde_json::from_value)
         .map_err(|error| Error::Release(format!("invalid gateway release manifest: {error}")))?;
     validate_gateway_release_manifest(&manifest)?;
-    let manifest_digest = hex::encode(Sha256::digest(manifest_bytes));
-    let subjects: Vec<_> = [
-        Subject {
-            name: "release-manifest.json",
-            sha256: &manifest_digest,
-        },
-        Subject {
-            name: "gateway.igvm",
-            sha256: &manifest.artifacts.gateway_igvm.sha256,
-        },
-    ]
-    .into_iter()
-    .chain(files.iter().map(|(name, sha256)| Subject { name, sha256 }))
-    .collect();
     let reference = format!("refs/tags/{}", manifest.source.tag);
     verify_gitlab_build(
         trust,
         attestation,
-        &subjects,
-        &[],
+        &gateway_release_subjects(&manifest, &hex::encode(Sha256::digest(manifest_bytes))),
         &gitlab_policy(
             GATEWAY_GITLAB_REPOSITORY,
             reference,
@@ -882,17 +859,7 @@ pub fn verify_catalog_gitlab_build(
     verify_gitlab_build(
         trust,
         attestation,
-        &[
-            Subject {
-                name: "catalog-release.json",
-                sha256: &hex::encode(Sha256::digest(manifest_bytes)),
-            },
-            Subject {
-                name: "catalog.json",
-                sha256: &manifest.artifacts.root.sha256,
-            },
-        ],
-        &[],
+        &catalog_release_subjects(&manifest, &hex::encode(Sha256::digest(manifest_bytes))),
         &gitlab_policy(
             CATALOG_GITLAB_REPOSITORY,
             reference,
@@ -907,18 +874,11 @@ fn verify_github_provenance(
     trust: &TrustedRoot,
     attestation_bytes: &[u8],
     expected_subjects: &[Subject<'_>],
-    other_names: &[&str],
     policy: &BuildPolicy,
     context: &str,
 ) -> Result<i64, Error> {
-    let verified = verify_build_attestation_among(
-        trust,
-        attestation_bytes,
-        expected_subjects,
-        other_names,
-        policy,
-    )
-    .map_err(|error| Error::Release(format!("{context}: {error}")))?;
+    let verified = verify_build_attestation(trust, attestation_bytes, expected_subjects, policy)
+        .map_err(|error| Error::Release(format!("{context}: {error}")))?;
     verified
         .integrated_time
         .checked_mul(1000)
@@ -928,7 +888,7 @@ fn verify_github_provenance(
 #[cfg(feature = "staging")]
 fn is_staging_development_provenance(
     bytes: &[u8],
-    expected_subjects: &[(&str, &str)],
+    expected_subjects: &[Subject<'_>],
 ) -> Result<bool, Error> {
     let value: Value = serde_json::from_slice(bytes)
         .map_err(|error| Error::Release(format!("invalid provenance JSON: {error}")))?;
@@ -950,7 +910,7 @@ fn is_staging_development_provenance(
     }
     let expected = expected_subjects
         .iter()
-        .map(|(name, digest)| ((*name).to_owned(), (*digest).to_owned()))
+        .map(|subject| (subject.name.to_owned(), subject.sha256.to_owned()))
         .collect::<BTreeMap<_, _>>();
     let mut actual = BTreeMap::new();
     for subject in statement.subject {
@@ -1040,28 +1000,6 @@ mod tests {
             .try_into()
             .unwrap();
         PlatformRule::find(&rules, Product::Milan, &chip, facts).is_ok()
-    }
-
-    #[test]
-    fn gitlab_gateway_check_requires_every_release_file() {
-        let digest = "0".repeat(64);
-        let mut files: BTreeMap<_, _> = GATEWAY_RELEASE_FILES
-            .iter()
-            .map(|name| ((*name).to_owned(), digest.clone()))
-            .collect();
-        files.remove("gpl-source.tar");
-        let missing = verify_gateway_gitlab_build(b"{}", &files, b"{}", production());
-        files.insert("gpl-source.tar".into(), digest.clone());
-        files.insert("source.tar".into(), digest);
-        let unknown = verify_gateway_gitlab_build(b"{}", &files, b"{}", production());
-        for result in [missing, unknown] {
-            assert!(
-                result
-                    .unwrap_err()
-                    .to_string()
-                    .contains("gateway release files must be exactly")
-            );
-        }
     }
 
     #[test]
@@ -1313,7 +1251,9 @@ mod tests {
             "provenance": {},
             "document": {
                 "artifacts": {
+                    "LICENSE": { "sha256": "01".repeat(32), "size_bytes": 1 },
                     "gateway.igvm": { "sha256": "11".repeat(32), "size_bytes": 1 },
+                    "sbom.cdx.json": { "sha256": "02".repeat(32), "size_bytes": 1 }
                 },
                 "build": {
                     "environment": { "lc_all": "C", "source_date_epoch": "1", "tz": "UTC", "umask": "022" },
@@ -1382,6 +1322,42 @@ mod tests {
             }
         }))
         .unwrap()
+    }
+
+    /// The placeholder proof of a local staging build, which names the release document, stored as
+    /// `file`, and every file that it lists.
+    pub fn placeholder_proof(document: &impl serde::Serialize, file: &str) -> Value {
+        let document = serde_json::to_value(document).unwrap();
+        let digest = hex::encode(Sha256::digest(canonical_json(&document).unwrap()));
+        let mut subject = vec![serde_json::json!({ "name": file, "digest": { "sha256": digest } })];
+        subject.extend(document["artifacts"].as_object().unwrap().iter().map(
+            |(name, file)| serde_json::json!({ "name": name, "digest": { "sha256": file["sha256"] } }),
+        ));
+        serde_json::json!({
+            "_type": "https://in-toto.io/Statement/v1",
+            "predicateType": "https://stogas.ai/attestations/staging-development/v1",
+            "predicate": { "environment": "staging" },
+            "subject": subject
+        })
+    }
+
+    #[cfg(feature = "staging")]
+    fn assert_exact_subjects(proof: &Value, accepts: impl Fn(Value) -> bool) {
+        assert!(accepts(proof.clone()));
+        for subject in 0..proof["subject"].as_array().unwrap().len() {
+            let mut changed = proof.clone();
+            changed["subject"][subject]["digest"]["sha256"] = "00".repeat(32).into();
+            assert!(!accepts(changed));
+            let mut missing = proof.clone();
+            missing["subject"].as_array_mut().unwrap().remove(subject);
+            assert!(!accepts(missing));
+        }
+        let mut extra = proof.clone();
+        extra["subject"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({ "name": "extra", "digest": { "sha256": "00".repeat(32) } }));
+        assert!(!accepts(extra));
     }
 
     #[test]
@@ -1506,6 +1482,55 @@ mod tests {
     }
 
     #[test]
+    fn release_manifest_lists_every_file_with_its_digest_and_size() {
+        let document = serde_json::to_value(release_fixture().document).unwrap();
+        let parse = |document: Value| {
+            serde_json::from_value::<GatewayReleaseManifest>(document)
+                .ok()
+                .filter(|manifest| validate_gateway_release_manifest(manifest).is_ok())
+        };
+        let digest = "ab".repeat(32);
+        let file =
+            |digest: &str, size: u64| serde_json::json!({ "sha256": digest, "size_bytes": size });
+        let list = |name: &str, file: Value| {
+            let mut changed = document.clone();
+            changed["artifacts"][name] = file;
+            changed
+        };
+        // A client hashes the document that it parsed, so no listed file may get lost.
+        let listed = list("gpl-source.tar", file(&digest, 2 * 1024 * 1024 * 1024));
+        let parsed = parse(listed.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), listed);
+
+        for (name, file) in [
+            ("release-manifest.json", file(&digest, 1)),
+            ("github-attestation.jsonl", file(&digest, 1)),
+            ("gitlab-attestation.jsonl", file(&digest, 1)),
+            ("", file(&digest, 1)),
+            ("../NOTICE", file(&digest, 1)),
+            ("NOTICE", file(&"AB".repeat(32), 1)),
+            ("NOTICE", file(&"ab".repeat(31), 1)),
+            ("NOTICE", file(&digest, 0)),
+            ("NOTICE", file(&digest, 2 * 1024 * 1024 * 1024 + 1)),
+            ("NOTICE", serde_json::json!({ "sha256": digest })),
+            (
+                "NOTICE",
+                serde_json::json!({ "sha256": digest, "size_bytes": 1, "url": "" }),
+            ),
+            ("NOTICE", Value::Null),
+            ("gateway.igvm", file(&digest, 128 * 1024 * 1024 + 1)),
+        ] {
+            assert!(parse(list(name, file.clone())).is_none(), "{name} = {file}");
+        }
+        let mut without_image = document.clone();
+        without_image["artifacts"]
+            .as_object_mut()
+            .unwrap()
+            .remove("gateway.igvm");
+        assert!(parse(without_image).is_none());
+    }
+
+    #[test]
     fn release_evidence_rejects_ambiguous_envelopes_and_unsupported_documents() {
         for (document, gateway) in [
             (serde_json::to_value(release_fixture()).unwrap(), true),
@@ -1550,33 +1575,20 @@ mod tests {
     #[test]
     fn staging_release_policy_is_fixed_by_the_compiled_artifact() {
         let mut release = release_fixture();
-        let canonical = canonical_json(&serde_json::to_value(&release.document).unwrap()).unwrap();
-        let manifest_digest = hex::encode(Sha256::digest(canonical.as_bytes()));
-        release.provenance = serde_json::json!({
-            "_type": "https://in-toto.io/Statement/v1",
-            "predicateType": "https://stogas.ai/attestations/staging-development/v1",
-            "predicate": { "environment": "staging" },
-            "subject": [
-                { "name": "release-manifest.json", "digest": { "sha256": manifest_digest } },
-                { "name": "gateway.igvm", "digest": { "sha256": release.document.artifacts.gateway_igvm.sha256 } }
-            ]
-        });
+        release.provenance = placeholder_proof(&release.document, "release-manifest.json");
 
         #[cfg(feature = "staging")]
         {
             let verified = verify_gateway_release(&release, production()).unwrap();
             assert!(verified.github_integrated_time_unix_ms.is_none());
             assert!(matches!(verified.provenance, ReleaseProvenance::Staging));
-
-            for subject in 0..2 {
-                let mut changed = release.clone();
-                changed.provenance["subject"][subject]["digest"]["sha256"] =
-                    Value::String("00".repeat(32));
-                assert!(verify_gateway_release(&changed, production()).is_err());
-            }
-            let mut missing = release;
-            missing.provenance["subject"].as_array_mut().unwrap().pop();
-            assert!(verify_gateway_release(&missing, production()).is_err());
+            assert_exact_subjects(&release.provenance, |provenance| {
+                let changed = AllowedIgvm {
+                    provenance,
+                    ..release.clone()
+                };
+                verify_gateway_release(&changed, production()).is_ok()
+            });
         }
         #[cfg(not(feature = "staging"))]
         assert!(verify_gateway_release(&release, production()).is_err());
@@ -1585,33 +1597,20 @@ mod tests {
     #[test]
     fn staging_catalog_policy_is_fixed_by_the_compiled_artifact() {
         let mut catalog = catalog_fixture();
-        let canonical = canonical_json(&serde_json::to_value(&catalog.document).unwrap()).unwrap();
-        let manifest_digest = hex::encode(Sha256::digest(canonical.as_bytes()));
-        catalog.provenance = serde_json::json!({
-            "_type": "https://in-toto.io/Statement/v1",
-            "predicateType": "https://stogas.ai/attestations/staging-development/v1",
-            "predicate": { "environment": "staging" },
-            "subject": [
-                { "name": "catalog-release.json", "digest": { "sha256": manifest_digest } },
-                { "name": "catalog.json", "digest": { "sha256": &catalog.document.artifacts.root.sha256 } }
-            ]
-        });
+        catalog.provenance = placeholder_proof(&catalog.document, "catalog-release.json");
 
         #[cfg(feature = "staging")]
         {
             let verified = verify_catalog_release(&catalog, production()).unwrap();
             assert!(verified.github_integrated_time_unix_ms.is_none());
             assert!(matches!(verified.provenance, ReleaseProvenance::Staging));
-
-            for subject in 0..2 {
-                let mut changed = catalog.clone();
-                changed.provenance["subject"][subject]["digest"]["sha256"] =
-                    Value::String("00".repeat(32));
-                assert!(verify_catalog_release(&changed, production()).is_err());
-            }
-            let mut missing = catalog;
-            missing.provenance["subject"].as_array_mut().unwrap().pop();
-            assert!(verify_catalog_release(&missing, production()).is_err());
+            assert_exact_subjects(&catalog.provenance, |provenance| {
+                let changed = AllowedCatalog {
+                    provenance,
+                    ..catalog.clone()
+                };
+                verify_catalog_release(&changed, production()).is_ok()
+            });
         }
         #[cfg(not(feature = "staging"))]
         assert!(verify_catalog_release(&catalog, production()).is_err());
@@ -1680,16 +1679,7 @@ mod tests {
     #[test]
     fn a_placeholder_proof_excludes_gitlabs_proof() {
         let mut catalog = catalog_fixture();
-        let canonical = canonical_json(&serde_json::to_value(&catalog.document).unwrap()).unwrap();
-        catalog.provenance = serde_json::json!({
-            "_type": "https://in-toto.io/Statement/v1",
-            "predicateType": "https://stogas.ai/attestations/staging-development/v1",
-            "predicate": { "environment": "staging" },
-            "subject": [
-                { "name": "catalog-release.json", "digest": { "sha256": hex::encode(Sha256::digest(canonical.as_bytes())) } },
-                { "name": "catalog.json", "digest": { "sha256": &catalog.document.artifacts.root.sha256 } }
-            ]
-        });
+        catalog.provenance = placeholder_proof(&catalog.document, "catalog-release.json");
         catalog.gitlab_provenance = built_catalog().gitlab_provenance;
         let error = verify_catalog_release(&catalog, production())
             .unwrap_err()

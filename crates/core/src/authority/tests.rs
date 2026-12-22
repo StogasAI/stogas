@@ -820,26 +820,9 @@ fn strict_boundary_rejects_unknown_duplicate_trailing_and_oversized_inputs() {
 fn staging_capable_verifier_rejects_placeholders_in_a_production_context() {
     let mut gateway = crate::tests::release_fixture();
     let mut catalog = crate::tests::catalog_fixture();
-    let file_sha256 =
-        |document: Value| hex::encode(Sha256::digest(canonical_json(&document).unwrap()));
-    gateway.provenance = json!({
-        "_type": "https://in-toto.io/Statement/v1",
-        "predicateType": "https://stogas.ai/attestations/staging-development/v1",
-        "predicate": { "environment": "staging" },
-        "subject": [
-            { "name": "release-manifest.json", "digest": { "sha256": file_sha256(serde_json::to_value(&gateway.document).unwrap()) } },
-            { "name": "gateway.igvm", "digest": { "sha256": gateway.document.artifacts.gateway_igvm.sha256 } }
-        ]
-    });
-    catalog.provenance = json!({
-        "_type": "https://in-toto.io/Statement/v1",
-        "predicateType": "https://stogas.ai/attestations/staging-development/v1",
-        "predicate": { "environment": "staging" },
-        "subject": [
-            { "name": "catalog-release.json", "digest": { "sha256": file_sha256(serde_json::to_value(&catalog.document).unwrap()) } },
-            { "name": "catalog.json", "digest": { "sha256": &catalog.document.artifacts.root.sha256 } }
-        ]
-    });
+    gateway.provenance =
+        crate::tests::placeholder_proof(&gateway.document, "release-manifest.json");
+    catalog.provenance = crate::tests::placeholder_proof(&catalog.document, "catalog-release.json");
     for (environment, allowed) in [
         (Environment::Staging, true),
         (Environment::Production, false),

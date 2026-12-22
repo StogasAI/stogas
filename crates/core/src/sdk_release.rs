@@ -198,7 +198,6 @@ pub fn verify_builds(
                 trust,
                 bundle,
                 &subjects,
-                &[],
                 &built(
                     GITLAB_REPOSITORY,
                     format!("{GITLAB_REPOSITORY}//.gitlab-ci.yml@{reference}"),
@@ -294,17 +293,23 @@ fn validate_manifest(manifest: &Manifest) -> Result<(), authority::Error> {
             .artifacts
             .windows(2)
             .any(|pair| pair[0].name >= pair[1].name)
-        || manifest.artifacts.iter().any(|artifact| {
-            !safe_name(&artifact.name)
-                || METADATA.contains(&artifact.name.as_str())
-                || !sha256(&artifact.sha256)
-                || artifact.size == 0
-                || artifact.size > 2 * 1024 * 1024 * 1024
-        })
+        || manifest
+            .artifacts
+            .iter()
+            .any(|artifact| !valid_file(&artifact.name, &artifact.sha256, artifact.size))
     {
         return Err(invalid("invalid production SDK release manifest"));
     }
     Ok(())
+}
+
+/// Whether a release manifest may list a file with this name, SHA-256 and size. GitHub takes
+/// files of up to 2 GiB.
+pub(crate) fn valid_file(name: &str, digest: &str, size: u64) -> bool {
+    safe_name(name)
+        && !METADATA.contains(&name)
+        && sha256(digest)
+        && (1..=2 * 1024 * 1024 * 1024).contains(&size)
 }
 
 fn safe_name(value: &str) -> bool {
