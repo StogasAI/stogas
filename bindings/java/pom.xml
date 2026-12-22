@@ -4,7 +4,7 @@
   <name>Stogas SDK</name><description>Verified confidential HTTP transport backed by Rust.</description>
   <url>https://github.com/StogasAI/stogas</url>
   <scm><connection>scm:git:https://github.com/StogasAI/stogas.git</connection><url>https://github.com/StogasAI/stogas</url></scm>
-  <developers><developer><id>StogasAI</id><name>Stogas</name><url>https://stogas.ai</url></developer></developers>
+  <developers><developer><id>StogasAI</id><name>Stogas LLC</name><url>https://stogas.ai</url></developer></developers>
   <licenses><license><name>Apache-2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0</url></license></licenses>
   <properties><maven.compiler.release>17</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
   <dependencies>

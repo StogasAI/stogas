@@ -7,8 +7,13 @@
     <Version>0.1.0-alpha.18</Version>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageId>Stogas</PackageId>
+    <Authors>Stogas LLC</Authors>
     <Description>Verified confidential HTTP transport backed by the Stogas Rust verifier.</Description>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/StogasAI/stogas</PackageProjectUrl>
+    <PackageReleaseNotes>https://github.com/StogasAI/stogas/releases/tag/v$(Version)</PackageReleaseNotes>
+    <PackageTags>attestation confidential-computing e2ee llm sev-snp</PackageTags>
+    <RepositoryType>git</RepositoryType>
     <RepositoryUrl>https://github.com/StogasAI/stogas</RepositoryUrl>
   </PropertyGroup>
   <ItemGroup>

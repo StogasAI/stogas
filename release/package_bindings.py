@@ -291,6 +291,7 @@ def assemble(build_directory, output):
                     "/build/nuget",
                     "-p:ContinuousIntegrationBuild=true",
                     "-p:Deterministic=true",
+                    f"-p:RepositoryCommit={metadata['source']['commit']}",
                     "-p:PathMap=/build=/stogas",
                 ],
                 epoch,

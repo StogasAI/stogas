@@ -11,6 +11,7 @@
 		"webassembly"
 	],
 	"license": "Apache-2.0",
+	"author": "Stogas LLC (https://stogas.ai)",
 	"repository": {
 		"type": "git",
 		"url": "git+https://github.com/StogasAI/stogas.git"

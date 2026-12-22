@@ -8,6 +8,7 @@ description = "Stogas SDK for verified confidential AI connections and evidence"
 requires-python = ">=3.10"
 dynamic = ["version"]
 license = "Apache-2.0"
+authors = [{ name = "Stogas LLC" }]
 readme = "../../README.md"
 classifiers = [
   "Development Status :: 3 - Alpha",
@@ -15,9 +16,11 @@ classifiers = [
   "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Rust",
   "Topic :: Security :: Cryptography",
+  "Typing :: Typed",
 ]
 
 [project.urls]
+Changelog = "https://github.com/StogasAI/stogas/releases"
 Documentation = "https://stogas.ai/docs/verification"
 Issues = "https://github.com/StogasAI/stogas/issues"
 Repository = "https://github.com/StogasAI/stogas"

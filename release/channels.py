@@ -342,11 +342,13 @@ def image(version, source, layers):
     labels = {
         "org.opencontainers.image.created": created,
         "org.opencontainers.image.description": DESCRIPTION,
+        "org.opencontainers.image.documentation": f"{HOMEPAGE}/docs/cli",
         "org.opencontainers.image.licenses": "Apache-2.0",
         "org.opencontainers.image.revision": source["commit"],
         "org.opencontainers.image.source": REPOSITORY,
         "org.opencontainers.image.title": "stogas",
         "org.opencontainers.image.url": HOMEPAGE,
+        "org.opencontainers.image.vendor": PRODUCER["name"],
         "org.opencontainers.image.version": version,
     }
     blobs = {}
