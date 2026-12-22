@@ -6,7 +6,7 @@ import { Exchange, record, response } from './channel-fixture.mjs';
 
 function fixture({
 	fetchResponse,
-	maxSessions = 1,
+	connections = 1,
 	verify = () => {},
 	request = () => {},
 	fetchSetup,
@@ -68,7 +68,7 @@ function fixture({
 		evidence,
 		environment: 'staging',
 		endpoint: 'https://e2ee.example/v1/session',
-		maxSessions,
+		connections,
 		fetch: async (url, options) => {
 			assert.equal(url, 'https://e2ee.example/v1/session');
 			assert.equal(options.headers.authorization, undefined);
@@ -234,8 +234,13 @@ test('a session in steady use takes requests however long it has been open', asy
 	}
 });
 
-const pending = () =>
-	Object.assign(new Error('pending'), { name: 'EncryptedChannelError', code: 'pending' });
+async function until(condition) {
+	for (let turns = 0; !condition(); turns++) {
+		assert.ok(turns < 10_000, 'the condition never held');
+		await new Promise((resolve) => setImmediate(resolve));
+	}
+}
+
 const refusal = () =>
 	response([
 		record(4),
@@ -248,15 +253,10 @@ const admitted = () =>
 
 test('a refused request goes once through a new session and retires every session on the refusing gateway', async () => {
 	let output;
+	let draining = false;
 	const state = fixture({
-		maxSessions: 3,
+		connections: 2,
 		nodeID: (index) => (index < 2 ? 'draining' : 'other'),
-		// Each draining session takes one request, so the second request opens another.
-		request(_snapshot, core) {
-			if (core.node_id !== 'draining') return;
-			if (core.taken) throw pending();
-			core.taken = true;
-		},
 		fetchResponse(options, count) {
 			if (count === 1)
 				return new Response(
@@ -268,18 +268,22 @@ test('a refused request goes once through a new session and retires every sessio
 					}),
 					{ headers: { 'content-type': SESSION_CONTENT_TYPE } }
 				);
-			return options.headers['Stogas-Node-ID'] === 'draining' ? refusal() : admitted();
+			return draining && options.headers['Stogas-Node-ID'] === 'draining' ? refusal() : admitted();
 		}
 	});
 	const open = await state.send();
+	// The first response is still open, so the second request opens another session beside it.
+	await (await state.send()).text();
+	await until(() => state.cores.length === 2);
+	draining = true;
 	const phases = [];
 	const resent = await state.send(undefined, (phase) => phases.push(phase));
 	assert.equal(resent.status, 200);
 	assert.equal(await resent.text(), 'admitted');
-	assert.deepEqual(state.nodes, ['draining', 'draining', 'other']);
+	assert.deepEqual(state.nodes, ['draining', 'draining', 'draining', 'other']);
 	assert.equal(state.setups, 3);
 	// The resend carries the same request, and progress reports each phase once.
-	assert.deepEqual(state.exchanges[2].sealed, state.exchanges[1].sealed);
+	assert.deepEqual(state.exchanges[3].sealed, state.exchanges[2].sealed);
 	assert.deepEqual(phases, ['securing', 'encrypting', 'sending', 'acknowledged']);
 	assert.deepEqual(
 		state.cores.map((core) => [core.closed, core.freed]),
@@ -454,35 +458,19 @@ test('midstream failure retires only future use while admitted responses keep th
 	await state.transport.close();
 });
 
-test('session growth follows actual replay-window pressure and honors the caller maximum', async () => {
-	const pending = new Set();
+test('a session with no number left leaves the request to a new one', async () => {
+	let last;
 	const state = fixture({
-		maxSessions: 2,
 		request(_snapshot, owner) {
-			if (pending.has(owner.node_id))
-				throw Object.assign(new Error('pending'), {
-					name: 'EncryptedChannelError',
-					code: 'pending'
-				});
+			if (owner === last)
+				throw Object.assign(new Error('limit'), { name: 'EncryptedChannelError', code: 'limit' });
 		}
 	});
 	await (await state.send()).text();
-	pending.add('node-0');
-	await (await state.send()).text();
+	last = state.cores[0];
+	assert.deepEqual(await (await state.send()).json(), { ok: true });
 	assert.equal(state.setups, 2);
-	pending.add('node-1');
-	const cancel = new AbortController();
-	let returned = false;
-	const waiting = state.send(cancel.signal).finally(() => {
-		returned = true;
-	});
-	await new Promise((resolve) => setImmediate(resolve));
-	assert.equal(returned, false);
-	cancel.abort();
-	await assert.rejects(waiting, { submission: 'not_sent' });
-	assert.equal(state.requests, 2);
-	assert.equal(state.setups, 2);
-	pending.clear();
+	assert.equal(state.cores[0].freed, true);
 	await state.transport.close();
 });
 
@@ -509,22 +497,93 @@ function openStreams() {
 	};
 }
 
-test('a session that carries 256 requests leaves the next one to a new session, and takes it at the maximum', async () => {
-	for (const maxSessions of [1, 2]) {
+test('one session carries every request, however many wait for their responses', async () => {
+	const streams = openStreams();
+	const state = fixture({ fetchResponse: streams.fetchResponse });
+	const open = await Promise.all(Array.from({ length: 1_000 }, () => state.send()));
+	assert.equal(state.setups, 1);
+	streams.end();
+	await Promise.all(open.map((response) => response.text()));
+	await state.transport.close();
+});
+
+test('sessions that share the requests open while all before them are busy, and no request waits for one', async () => {
+	const setups = [];
+	const streams = openStreams();
+	const state = fixture({
+		connections: 3,
+		fetchResponse: streams.fetchResponse,
+		fetchSetup: () =>
+			new Promise((resolve) => {
+				setups.push(() =>
+					resolve(
+						new Response(new Uint8Array([12]), {
+							headers: { 'content-type': SESSION_CONTENT_TYPE }
+						})
+					)
+				);
+			})
+	});
+	const first = state.send();
+	await until(() => setups.length === 1);
+	setups[0]();
+	const open = [await first];
+	assert.equal(state.setups, 1, 'an idle session opens no other');
+	// One setup runs at a time, while the only open session takes the requests.
+	open.push(await state.send(), await state.send());
+	assert.equal(state.setups, 2);
+	assert.deepEqual(state.nodes, ['node-0', 'node-0', 'node-0']);
+	setups[1]();
+	await until(() => state.cores.length === 2);
+	open.push(await state.send());
+	assert.equal(state.nodes.at(-1), 'node-1', 'the least busy session takes the request');
+	assert.equal(state.setups, 2, 'an idle session was left');
+	open.push(await state.send());
+	assert.equal(state.setups, 3);
+	setups[2]();
+	await until(() => state.cores.length === 3);
+	open.push(...(await Promise.all(Array.from({ length: 10 }, () => state.send()))));
+	assert.equal(state.setups, 3);
+	const shares = ['node-0', 'node-1', 'node-2'].map(
+		(node) => state.nodes.filter((name) => name === node).length
+	);
+	assert.deepEqual(shares, [5, 5, 5]);
+	streams.end();
+	await Promise.all(open.map((response) => response.text()));
+	await state.transport.close();
+});
+
+test('a session that fails to open beside another fails no request, and the next one tries after a pause', async () => {
+	const originalNow = performance.now;
+	let now = 100_000;
+	performance.now = () => now;
+	try {
 		const streams = openStreams();
-		const state = fixture({ maxSessions, fetchResponse: streams.fetchResponse });
-		const open = await Promise.all(Array.from({ length: 256 }, () => state.send()));
-		assert.equal(state.setups, 1);
-		open.push(await state.send());
-		assert.equal(state.setups, maxSessions);
-		assert.equal(state.nodes.at(-1), `node-${maxSessions - 1}`);
-		// The next request goes to the session that carries fewer.
-		open.push(await state.send());
-		assert.equal(state.setups, maxSessions);
-		assert.equal(state.nodes.at(-1), `node-${maxSessions - 1}`);
+		const state = fixture({
+			connections: 2,
+			fetchResponse: streams.fetchResponse,
+			fetchSetup: () =>
+				state.setups === 1
+					? new Response(new Uint8Array([12]), {
+							headers: { 'content-type': SESSION_CONTENT_TYPE }
+						})
+					: new Response(null, { status: 503 })
+		});
+		const open = [await state.send()];
+		for (const setups of [2, 3, 4]) {
+			for (let requests = 0; requests < 3; requests++) {
+				open.push(await state.send());
+				await until(() => state.setupFreed === setups);
+				assert.equal(state.setups, setups);
+			}
+			now += 5_000;
+		}
 		streams.end();
 		await Promise.all(open.map((response) => response.text()));
+		assert.equal(state.cores.length, 1);
 		await state.transport.close();
+	} finally {
+		performance.now = originalNow;
 	}
 });
 
@@ -561,60 +620,6 @@ test('sessions that only finish their responses do not hold back a new session',
 	} finally {
 		Date.now = originalNow;
 	}
-});
-
-test('an authenticated ACK releases pool capacity before provider headers or body completion', async () => {
-	let pending = false;
-	let output;
-	let started;
-	const entered = new Promise((resolve) => {
-		started = resolve;
-	});
-	const state = fixture({
-		request() {
-			if (pending)
-				throw Object.assign(new Error('pending'), {
-					name: 'EncryptedChannelError',
-					code: 'pending'
-				});
-			pending = true;
-		},
-		fetchResponse(_options, count) {
-			if (count !== 1) {
-				pending = false;
-				return response([record(1, '{"status":200,"headers":{}}'), record(3)]);
-			}
-			return new Response(
-				new ReadableStream({
-					start(controller) {
-						output = controller;
-						started();
-					}
-				}),
-				{ headers: { 'content-type': SESSION_CONTENT_TYPE } }
-			);
-		}
-	});
-	let firstReturned = false;
-	const first = state.send().then((response) => {
-		firstReturned = true;
-		return response;
-	});
-	await entered;
-	const second = state.send();
-	await new Promise((resolve) => setImmediate(resolve));
-	assert.equal(state.requests, 1);
-	pending = false;
-	output.enqueue(record(4));
-	await (await second).text();
-	assert.equal(state.requests, 2);
-	assert.equal(state.setups, 1);
-	assert.equal(firstReturned, false);
-	output.enqueue(record(1, '{"status":200,"headers":{}}'));
-	output.enqueue(record(3));
-	output.close();
-	await (await first).text();
-	await state.transport.close();
 });
 
 test('local cancellation after authenticated feedback keeps the session for independent requests', async () => {

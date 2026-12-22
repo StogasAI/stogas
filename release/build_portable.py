@@ -44,7 +44,8 @@ def build(output, epoch):
             "RUSTUP_TOOLCHAIN": tomllib.loads((ROOT / "rust-toolchain.toml").read_text())[
                 "toolchain"
             ]["channel"],
-            "RUSTFLAGS": "--remap-path-prefix=/build/portable=/stogas",
+            # The feature is the one that .cargo/config.toml gives to every other WebAssembly build.
+            "RUSTFLAGS": "--remap-path-prefix=/build/portable=/stogas -C target-feature=+simd128",
             "TZ": "UTC",
             "LC_ALL": "C.UTF-8",
         }
@@ -127,6 +128,8 @@ def build(output, epoch):
         "stogas-sev-snp",
         "-p",
         "stogas-sigstore",
+        "-p",
+        "stogas-sntrup",
         "-p",
         "stogas-core",
         "-p",

@@ -219,7 +219,7 @@ def qualify(source, packages, version, requested, cases):
                 for runtime in BROWSERS:
                     record("npm", f"{runtime}-{case}", PLAYWRIGHT, outcomes[runtime])
         if "rust" in selected:
-            crates = ("stogas-sev-snp", "stogas-sigstore", "stogas-core", "stogas")
+            crates = ("stogas-sev-snp", "stogas-sigstore", "stogas-sntrup", "stogas-core", "stogas")
             for name in crates:
                 unpack(packages / f"{name}-{version}.crate", work / name)
             (work / "src").mkdir()
@@ -237,7 +237,7 @@ def qualify(source, packages, version, requested, cases):
             shutil.copyfile(work / paths["stogas"] / "Cargo.lock", work / "Cargo.lock")
             shutil.copyfile(source / "release/consumers/rust.rs", work / "src/main.rs")
             # Cargo retains the shipped lock's dependency versions, adding the
-            # consumer and local overrides for the four unpublished archives.
+            # consumer and local overrides for the unpublished archives.
             run(RUST, ["cargo", "build", "--release"])
             for case in cases:
                 record(

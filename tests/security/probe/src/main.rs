@@ -11,11 +11,22 @@ use aes_gcm::{
 use frodo_kem::Algorithm::FrodoKem1344Aes as FRODO;
 use getrandom::SysRng;
 use hpke::rand_core::UnwrapErr;
-use libcrux_ml_kem::mlkem1024 as kem;
+use libcrux_ml_kem::mlkem1024;
 use std::hint::black_box;
 
 extern crate sha2 as sha2_v11;
 
+// The production crate exports no test hooks, so its private modules are compiled in here. The
+// probe uses a part of each.
+#[allow(dead_code)]
+#[path = "../../../../crates/core/src/curves.rs"]
+mod curves;
+#[allow(dead_code)]
+#[path = "../../../../crates/core/src/kem.rs"]
+mod kem;
+#[allow(dead_code)]
+#[path = "../../../../crates/core/src/mlkem.rs"]
+mod mlkem;
 mod records;
 mod setup;
 
@@ -46,13 +57,13 @@ fn main() {
     );
     let case = std::env::args()
         .nth(1)
-        .expect("aes|hkdf|records|mlkem|frodokem|x448|hybrid|p384|control");
+        .expect("aes|hkdf|records|mlkem|frodokem|sntrup|x448|hybrid|p384|control");
     match case.as_str() {
         "aes" => {
             let mut key = [42; 32];
             secret(&mut key);
             let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
-            for size in [0, 1, 15, 16, 17, 3249, 65515] {
+            for size in [0, 1, 15, 16, 17, 7211, 65515] {
                 let mut body = vec![0; size];
                 let mut tag = cipher
                     .encrypt_inout_detached(
@@ -73,7 +84,7 @@ fn main() {
             let mut output = [0; 96];
             hkdf::Hkdf::<sha2::Sha512>::new(Some(&key), &[3; 64])
                 .expand(
-                    b"stogas.e2ee.pqdr.v1_P384_MLKEM1024_HKDFSHA512_AES256GCM:Root",
+                    b"stogas.e2ee.ratchet.v1/mlkem1024-p384:Requests",
                     &mut output,
                 )
                 .unwrap();
@@ -82,29 +93,29 @@ fn main() {
             black_box(output);
         }
         "mlkem" => {
-            let pair = kem::generate_key_pair([3; 64]);
-            let (ciphertext, expected) = kem::encapsulate(pair.public_key(), [4; 32]);
+            let pair = mlkem1024::generate_key_pair([3; 64]);
+            let (ciphertext, expected) = mlkem1024::encapsulate(pair.public_key(), [4; 32]);
             let (mut key, _) = pair.into_parts();
             // Only the secret polynomial vector and implicit-rejection secret
             // are tainted. The embedded public key and its hash are public.
             secret(&mut key[..1536]);
             secret(&mut key[3136..3168]);
-            let mut actual = kem::decapsulate(&key, &ciphertext);
+            let mut actual = mlkem1024::decapsulate(&key, &ciphertext);
             public(&mut actual);
             assert_eq!(actual, expected);
             for index in [0, 31, 767, 1567] {
                 let mut changed = *ciphertext.as_slice();
                 changed[index] ^= 1;
-                let mut output = kem::decapsulate(&key, &changed.into());
+                let mut output = mlkem1024::decapsulate(&key, &changed.into());
                 public(&mut output);
                 black_box(output);
             }
             public(&mut key[..3168]);
         }
         "frodokem" => {
-            // The client of `mlkem1024-p384-frodokem-1344-x448` decapsulates. The key is the rejection
-            // secret, the public key, the secret matrix and the public key's hash; only the
-            // two secret parts are tainted.
+            // The client of a setup with FrodoKEM decapsulates. The key is the rejection secret,
+            // the public key, the secret matrix and the public key's hash; only the two secret
+            // parts are tainted.
             let (public_key, private_key) = FRODO.generate_keypair(&mut UnwrapErr(SysRng));
             let (ciphertext, expected) = FRODO
                 .encapsulate_with_rng(&public_key, &mut UnwrapErr(SysRng))
@@ -132,9 +143,34 @@ fn main() {
             }
             public(&mut bytes);
         }
+        "sntrup" => {
+            // Every random byte is tainted, so the private key and the message are too. The
+            // suppression file allows the one branch that key generation takes on them.
+            let random = |bytes: &mut [u8]| {
+                getrandom::fill(bytes)?;
+                secret(bytes);
+                Ok::<_, getrandom::Error>(())
+            };
+            let (key, mut own) = stogas_sntrup::generate(random).unwrap();
+            public(&mut own);
+            let (mut ciphertext, mut expected) = stogas_sntrup::encapsulate(&own, random).unwrap();
+            public(&mut ciphertext);
+            public(expected.as_mut());
+            let mut actual = key.decapsulate(&ciphertext);
+            public(actual.as_mut());
+            assert_eq!(actual, expected);
+            // A changed ciphertext or confirmation takes the implicit rejection path.
+            for index in [0, 1814, 1815, 1846] {
+                let mut changed = ciphertext;
+                changed[index] ^= 1;
+                let mut rejected = key.decapsulate(&changed);
+                public(rejected.as_mut());
+                assert_ne!(rejected, expected);
+            }
+        }
         "x448" => {
-            // Both sides of `mlkem1024-p384-frodokem-1344-x448` make a public key from a fresh
-            // secret and multiply the peer's key by it.
+            // Both sides of a setup and of a turn make a public key from a fresh secret and
+            // multiply the peer's key by it.
             let mut bytes = [42; 56];
             secret(&mut bytes);
             let key = x448::StaticSecret::from(bytes);
@@ -162,45 +198,43 @@ fn main() {
         "p384" => {
             use p384::{
                 ProjectivePoint, Scalar,
-                ecdh::diffie_hellman,
                 elliptic_curve::{
                     Group as _,
                     ops::{Invert, Reduce},
                     point::AffineCoordinates as _,
                 },
             };
-            let peer =
-                setup::point(&setup::encode_point(&setup::scalar(&[9; 48]).unwrap())).unwrap();
+            let peer = curves::encode_point(&curves::scalar(&[9; 48]).unwrap());
             for byte in [1, 42, 127, 254] {
                 // Setup and every ratchet turn multiply the peer's point by a secret scalar.
-                let mut scalar = setup::scalar(&[byte; 48]).unwrap();
-                secret(bytes_of(&mut scalar));
-                let mut shared = *diffie_hellman(&scalar, peer.as_affine()).raw_secret_bytes();
-                public(&mut shared);
+                let mut scalar = curves::scalar(&[byte; 48]).unwrap();
+                secret(bytes_of(&mut *scalar));
+                let mut shared = curves::ecdh(&scalar, &peer).unwrap();
+                public(shared.as_mut());
                 // A key pair's public point comes from the generator's precomputed table.
-                let mut own = ProjectivePoint::mul_by_generator(&*scalar).to_affine();
+                let mut own = ProjectivePoint::mul_by_generator(&**scalar).to_affine();
                 public(bytes_of(&mut own));
                 // ECDSA with this scalar as the key, in the steps of the signer: the nonce's
                 // point, its inverse, and the signature's second value. The signer draws its
                 // nonce again when one is outside the order, and refuses a zero value, which
                 // are public facts about a signature and stay out of this probe.
-                let mut nonce = setup::scalar(&[byte ^ 0x5a; 48]).unwrap();
-                secret(bytes_of(&mut nonce));
-                let x = ProjectivePoint::mul_by_generator(&*nonce).to_affine().x();
+                let mut nonce = curves::scalar(&[byte ^ 0x5a; 48]).unwrap();
+                secret(bytes_of(&mut *nonce));
+                let x = ProjectivePoint::mul_by_generator(&**nonce).to_affine().x();
                 let r = <Scalar as Reduce<p384::FieldBytes>>::reduce(&x);
                 let digest = <Scalar as Reduce<p384::FieldBytes>>::reduce(&[7; 48].into());
                 // The signer unwraps the inverse of its nonzero nonce, a check that never
                 // fails, so only that check becomes public here and the inverse stays secret.
-                let mut inverse = Invert::invert(&*nonce);
+                let mut inverse = Invert::invert(&**nonce);
                 public(bytes_of(&mut inverse));
                 let mut inverse = inverse.unwrap();
                 secret(bytes_of(&mut inverse));
-                let mut s = inverse * (digest + r * *scalar);
+                let mut s = inverse * (digest + r * **scalar);
                 let mut r = r;
                 public(bytes_of(&mut r));
                 public(bytes_of(&mut s));
-                public(bytes_of(&mut scalar));
-                public(bytes_of(&mut nonce));
+                public(bytes_of(&mut *scalar));
+                public(bytes_of(&mut *nonce));
                 black_box((shared, own, r, s));
             }
         }

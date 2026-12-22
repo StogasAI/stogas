@@ -57,6 +57,8 @@ Two parts of the core also work without Stogas, as crates and as WebAssembly pac
 | AMD SEV-SNP attestation reports      | [`stogas-sev-snp`](https://github.com/StogasAI/stogas/tree/main/crates/sev-snp)   | [`@stogas/sev-snp`](https://github.com/StogasAI/stogas/tree/main/packages/sev-snp)   |
 | GitHub and GitLab build attestations | [`stogas-sigstore`](https://github.com/StogasAI/stogas/tree/main/crates/sigstore) | [`@stogas/sigstore`](https://github.com/StogasAI/stogas/tree/main/packages/sigstore) |
 
+The core's implementation of the post-quantum algorithm NTRU Prime is a crate as well, [`stogas-sntrup`](https://github.com/StogasAI/stogas/tree/main/crates/sntrup).
+
 ## Verify a release
 
 Every file of a [release](https://github.com/StogasAI/stogas/releases) has a GitHub build attestation:

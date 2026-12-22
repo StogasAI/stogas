@@ -1,5 +1,5 @@
-//! Bounded HTTP/2 connections. The connector owns authentication. Submitted requests
-//! are never replayed, and channel selection respects the peer's stream capacity.
+//! HTTP/2 connections, as many as the requests need under the peer's stream limit. The connector
+//! owns authentication. Submitted requests are never replayed.
 use axum::http::{Request, Response};
 use futures_util::{future::BoxFuture, task::AtomicWaker};
 use http_body_util::Full;
@@ -25,21 +25,10 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
-/// Caller resource preferences, independent of gateway quotas. No permanent spare is opened.
-#[derive(Clone, Copy, Debug)]
-pub struct Limits {
-    pub connections: NonZeroUsize,
-    pub waiting_requests: NonZeroUsize,
-    pub waiting_bytes: NonZeroUsize,
-    /// The most time that opening one connection may take, however long the request may wait.
-    pub setup: Duration,
-}
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("HTTP/2 pool is closed")]
     Closed,
-    #[error("HTTP/2 pool wait budget is full")]
-    Capacity,
     #[error("HTTP/2 setup or wait deadline expired before submission")]
     Deadline,
     #[error("HTTP/2 response deadline expired; execution is unknown")]
@@ -61,24 +50,29 @@ pub enum Error {
     #[error("HTTP/2 close deadline expired")]
     CloseDeadline,
 }
+/// How long after a connection failed to open beside busy ones the next one tries.
+const PAUSE: Duration = Duration::from_secs(5);
+
 type Upload = OwnedBody<Full<Bytes>>;
 type Connect<M> =
     dyn Fn(Instant) -> BoxFuture<'static, Result<Arc<Channel<M>>, Error>> + Send + Sync;
 struct State<M> {
+    /// In the order in which they opened.
     channels: Vec<Arc<Channel<M>>>,
     connecting: bool,
+    /// The earliest time to open another connection beside busy ones.
+    spread_at: Instant,
     closed: bool,
-    waiting_requests: usize,
-    waiting_bytes: usize,
 }
 struct Inner<M> {
     state: Mutex<State<M>>,
     changed: Arc<Notify>,
     closing: Notify,
-    limits: Limits,
+    connections: NonZeroUsize,
+    setup: Duration,
     connect: Box<Connect<M>>,
 }
-/// Clones share setup and queue accounting. Dropping the last owner never blocks on network I/O.
+/// Clones share the connections. Dropping the last owner never blocks on network I/O.
 pub struct Pool<M> {
     inner: Arc<Inner<M>>,
 }
@@ -110,9 +104,20 @@ impl<M> Drop for Channel<M> {
         self.activity.force_close();
     }
 }
+/// What a request does next.
+enum Next<M> {
+    /// Send, while another connection opens for later requests if one should.
+    Send(Permit<M>, Option<Opening<M>>),
+    Open(Opening<M>),
+    Wait,
+}
 impl<M: Send + Sync + 'static> Pool<M> {
+    /// Spread requests over `connections`, each opened once all before it are busy. More open only
+    /// while each open one carries as many requests as its peer allows.
+    ///
     /// The connector must finish authentication before returning the stream and its context.
-    pub fn new<T, F, Fut>(limits: Limits, connect: F) -> Self
+    /// Opening one connection takes at most `setup`, however long a request may wait for it.
+    pub fn new<T, F, Fut>(connections: NonZeroUsize, setup: Duration, connect: F) -> Self
     where
         T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
         F: Fn(Instant) -> Fut + Send + Sync + 'static,
@@ -126,18 +131,18 @@ impl<M: Send + Sync + 'static> Pool<M> {
                 state: Mutex::new(State {
                     channels: Vec::new(),
                     connecting: false,
+                    spread_at: Instant::now(),
                     closed: false,
-                    waiting_requests: 0,
-                    waiting_bytes: 0,
                 }),
                 changed,
                 closing: Notify::new(),
-                limits,
+                connections,
+                setup,
                 connect: Box::new(move |deadline| {
                     let connect = Arc::clone(&connect);
                     let changed = Arc::clone(&notify);
                     Box::pin(async move {
-                        let deadline = deadline.min(Instant::now() + limits.setup);
+                        let deadline = deadline.min(Instant::now() + setup);
                         timeout_at(deadline, async {
                             let (io, metadata) = connect(deadline).await?;
                             Channel::open(io, metadata, changed, deadline).await
@@ -149,101 +154,78 @@ impl<M: Send + Sync + 'static> Pool<M> {
             }),
         }
     }
-    /// Reserve a stream before handing credentials or input to HTTP. Queue accounting includes
-    /// caller-retained input. Cancellation releases the wait and its establishment ownership.
+    /// Reserve a stream before handing credentials or input to HTTP. Cancellation releases the
+    /// wait and its establishment ownership.
     ///
     /// # Errors
-    /// Returns setup, queue capacity, closure or deadline errors before submission.
-    pub async fn acquire(
-        &self,
-        retained_bytes: usize,
-        deadline: Instant,
-    ) -> Result<Permit<M>, Error> {
+    /// Returns setup, closure or deadline errors before submission.
+    pub async fn acquire(&self, deadline: Instant) -> Result<Permit<M>, Error> {
         if Instant::now() >= deadline {
             return Err(Error::Deadline);
         }
-        let _waiting = Waiting::new(Arc::clone(&self.inner), retained_bytes)?;
         timeout_at(deadline, async {
             loop {
-                let notified = self.inner.changed.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                let closing = self.inner.closing.notified();
-                tokio::pin!(closing);
-                closing.as_mut().enable();
-                let establish = {
-                    let mut state = self.inner.state.lock().map_err(|_| Error::State)?;
-                    if state.closed {
-                        return Err(Error::Closed);
-                    }
-                    state
-                        .channels
-                        .retain(|channel| !channel.activity.finished.load(Ordering::Acquire));
-                    let mut eligible: Vec<_> = state
-                        .channels
-                        .iter()
-                        .filter(|channel| {
-                            !channel.activity.retired.load(Ordering::Acquire)
-                                && channel.activity.active.load(Ordering::Acquire)
-                                    < channel.activity.maximum.load(Ordering::Acquire)
-                        })
-                        .collect();
-                    eligible.sort_by_key(|channel| channel.activity.active.load(Ordering::Acquire));
-                    for channel in eligible {
-                        let sender = channel.sender.lock().map_err(|_| Error::State)?;
-                        if let Some(sender) = sender.as_ref().filter(|sender| !sender.is_closed()) {
-                            channel.activity.active.fetch_add(1, Ordering::AcqRel);
-                            return Ok(Permit {
-                                sender: sender.clone(),
-                                metadata: Arc::clone(&channel.metadata),
-                                lease: Lease {
-                                    activity: Arc::clone(&channel.activity),
-                                    context: channel.metadata.clone(),
-                                },
-                            });
+                let changed = self.inner.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                match self.next()? {
+                    Next::Send(permit, opening) => {
+                        if let Some(opening) = opening {
+                            // Its failure fails no request, and one after a pause tries again.
+                            tokio::spawn(opening.run(Instant::now() + self.inner.setup));
                         }
-                        drop(sender);
-                        channel.activity.retired.store(true, Ordering::Release);
+                        return Ok(permit);
                     }
-                    let serving = state
-                        .channels
-                        .iter()
-                        .filter(|channel| !channel.activity.retired.load(Ordering::Acquire))
-                        .count();
-                    if !state.connecting
-                        && serving < self.inner.limits.connections.get()
-                        && state.channels.len() <= self.inner.limits.connections.get()
-                    {
-                        state.connecting = true;
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if establish {
-                    let owner = Establishment {
-                        inner: Arc::clone(&self.inner),
-                    };
-                    let channel = tokio::select! {
-                        biased;
-                        () = &mut closing => return Err(Error::Closed),
-                        result = (self.inner.connect)(deadline) => result?,
-                    };
-                    {
-                        let mut state = self.inner.state.lock().map_err(|_| Error::State)?;
-                        if state.closed {
-                            return Err(Error::Closed);
-                        }
-                        state.channels.push(channel);
-                    }
-                    drop(owner);
-                } else {
-                    notified.await;
+                    Next::Open(opening) => opening.run(deadline).await?,
+                    Next::Wait => changed.await,
                 }
             }
         })
         .await
         .map_err(|_| Error::Deadline)?
+    }
+    fn next(&self) -> Result<Next<M>, Error> {
+        let mut state = self.inner.state.lock().map_err(|_| Error::State)?;
+        if state.closed {
+            return Err(Error::Closed);
+        }
+        state
+            .channels
+            .retain(|channel| !channel.activity.finished.load(Ordering::Acquire));
+        let mut open = Vec::with_capacity(state.channels.len());
+        for channel in &state.channels {
+            if let Some(sender) = channel.sender()? {
+                open.push((channel, sender));
+            }
+        }
+        // The requests share the first connections, the least busy first. The others take what
+        // those cannot, the oldest first, so that they go idle and close once the load falls.
+        let connections = self.inner.connections.get();
+        let (shared, others) = open.split_at(open.len().min(connections));
+        let free = |(channel, _): &&(&Arc<Channel<M>>, _)| channel.activity.has_room();
+        let active = |activity: &Activity| activity.active.load(Ordering::Acquire);
+        let selected = (shared.iter().filter(free))
+            .min_by_key(|(channel, _)| active(&channel.activity))
+            .or_else(|| others.iter().find(free));
+        let now = Instant::now();
+        let grow = !state.connecting
+            && selected.is_none_or(|(channel, _)| {
+                open.len() < connections && active(&channel.activity) > 0 && now >= state.spread_at
+            });
+        let permit = selected.map(|(channel, sender)| channel.permit(sender.clone()));
+        if grow {
+            state.connecting = true;
+            state.spread_at = now + PAUSE;
+        }
+        drop(state);
+        let opening = grow.then(|| Opening {
+            inner: Arc::clone(&self.inner),
+        });
+        Ok(match (permit, opening) {
+            (Some(permit), opening) => Next::Send(permit, opening),
+            (None, Some(opening)) => Next::Open(opening),
+            (None, None) => Next::Wait,
+        })
     }
     /// Stop assignments, let owned streams finish, then close TLS normally. The deadline aborts
     /// remaining connections; no background task or finalizer blocks the caller indefinitely.
@@ -294,6 +276,29 @@ impl<M: Send + Sync + 'static> Pool<M> {
     }
 }
 impl<M: Send + Sync + 'static> Channel<M> {
+    /// Its sender while it takes new streams.
+    fn sender(&self) -> Result<Option<http2::SendRequest<Upload>>, Error> {
+        if self.activity.retired.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let sender = self.sender.lock().map_err(|_| Error::State)?.clone();
+        let sender = sender.filter(|sender| !sender.is_closed());
+        if sender.is_none() {
+            self.activity.retired.store(true, Ordering::Release);
+        }
+        Ok(sender)
+    }
+    fn permit(&self, sender: http2::SendRequest<Upload>) -> Permit<M> {
+        self.activity.active.fetch_add(1, Ordering::AcqRel);
+        Permit {
+            sender,
+            metadata: Arc::clone(&self.metadata),
+            lease: Lease {
+                activity: Arc::clone(&self.activity),
+                context: self.metadata.clone(),
+            },
+        }
+    }
     async fn open<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         io: T,
         metadata: M,
@@ -372,6 +377,9 @@ struct OwnedIo<T> {
     activity: Arc<Activity>,
 }
 impl Activity {
+    fn has_room(&self) -> bool {
+        self.active.load(Ordering::Acquire) < self.maximum.load(Ordering::Acquire)
+    }
     fn force_close(&self) {
         self.force_close.store(true, Ordering::Release);
         self.read.wake();
@@ -442,45 +450,34 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for OwnedIo<T> {
     }
 }
 
-struct Waiting<M> {
-    inner: Arc<Inner<M>>,
-    bytes: usize,
-}
-impl<M> Waiting<M> {
-    fn new(inner: Arc<Inner<M>>, bytes: usize) -> Result<Self, Error> {
-        {
-            let mut state = inner.state.lock().map_err(|_| Error::State)?;
-            if state.closed {
-                return Err(Error::Closed);
-            }
-            if state.waiting_requests >= inner.limits.waiting_requests.get()
-                || bytes
-                    > inner
-                        .limits
-                        .waiting_bytes
-                        .get()
-                        .saturating_sub(state.waiting_bytes)
-            {
-                return Err(Error::Capacity);
-            }
-            state.waiting_requests += 1;
-            state.waiting_bytes += bytes;
-        }
-        Ok(Self { inner, bytes })
-    }
-}
-impl<M> Drop for Waiting<M> {
-    fn drop(&mut self) {
-        if let Ok(mut state) = self.inner.state.lock() {
-            state.waiting_requests -= 1;
-            state.waiting_bytes -= self.bytes;
-        }
-    }
-}
-struct Establishment<M> {
+/// The right to open the pool's next connection. One opens at a time.
+struct Opening<M> {
     inner: Arc<Inner<M>>,
 }
-impl<M> Drop for Establishment<M> {
+impl<M: Send + Sync + 'static> Opening<M> {
+    async fn run(self, deadline: Instant) -> Result<(), Error> {
+        let closing = self.inner.closing.notified();
+        tokio::pin!(closing);
+        closing.as_mut().enable();
+        if self.inner.state.lock().map_err(|_| Error::State)?.closed {
+            return Err(Error::Closed);
+        }
+        let channel = tokio::select! {
+            biased;
+            () = &mut closing => return Err(Error::Closed),
+            result = (self.inner.connect)(deadline) => result?,
+        };
+        let mut state = self.inner.state.lock().map_err(|_| Error::State)?;
+        if state.closed {
+            return Err(Error::Closed);
+        }
+        state.channels.push(channel);
+        state.spread_at = Instant::now();
+        drop(state);
+        Ok(())
+    }
+}
+impl<M> Drop for Opening<M> {
     fn drop(&mut self) {
         if let Ok(mut state) = self.inner.state.lock() {
             state.connecting = false;

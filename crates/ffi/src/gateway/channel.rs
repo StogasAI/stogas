@@ -6,8 +6,8 @@ use std::{
     ptr, slice,
 };
 use stogas_core::channel::{
-    Error, Kind, MAX_RECORD_BYTES, MAX_RECORD_PLAINTEXT, ServerReader, ServerSession, ServerWriter,
-    setup::{KeyExchange, prepare_server_setup},
+    Error, KeyExchange, Kind, MAX_RECORD_BYTES, MAX_RECORD_PLAINTEXT, ServerReader, ServerSession,
+    ServerWriter, setup::prepare_server_setup,
 };
 
 pub struct StogasChannelSession(ServerSession);
@@ -23,8 +23,7 @@ fn status(operation: impl FnOnce() -> Result<(), Error>) -> u32 {
             Error::Limit => 3,
             Error::Closed => 4,
             Error::Truncated => 5,
-            Error::Pending => 6,
-            Error::Crypto => 7,
+            Error::Crypto => 6,
         },
         Err(_) => 255,
     }
@@ -36,6 +35,13 @@ const unsafe fn record<'a>(data: *mut u8, len: usize) -> Result<&'a mut [u8], Er
     }
     // SAFETY: this API requires exclusive access to the caller's live buffer.
     Ok(unsafe { slice::from_raw_parts_mut(data, len) })
+}
+
+/// The size of the hello that opens a session with the key exchange of this number, which the
+/// hello's fifth byte holds. It is 0 for a number that this library does not have.
+#[unsafe(no_mangle)]
+pub extern "C" fn stogas_channel_client_setup_bytes(key_exchange: u8) -> usize {
+    KeyExchange::of_number(key_exchange).map_or(0, KeyExchange::client_setup_bytes)
 }
 
 /// # Safety
@@ -97,6 +103,29 @@ pub unsafe extern "C" fn stogas_channel_setup(
         }
         Ok(())
     })
+}
+
+/// Whether accepting this record as the start of a request runs a key exchange, which takes
+/// milliseconds where any other start takes microseconds.
+///
+/// # Safety
+/// Session is live and not in use by another call. The record holds `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stogas_channel_opens_turn(
+    session: *const StogasChannelSession,
+    number: u64,
+    data: *const u8,
+    len: usize,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        if data.is_null() || len > MAX_RECORD_BYTES {
+            return false;
+        }
+        // SAFETY: the caller provides a live session and a readable record of this length.
+        let (session, encoded) = unsafe { (session.as_ref(), slice::from_raw_parts(data, len)) };
+        session.is_some_and(|session| session.0.opens_turn(number, encoded))
+    }))
+    .unwrap_or(false)
 }
 
 /// # Safety

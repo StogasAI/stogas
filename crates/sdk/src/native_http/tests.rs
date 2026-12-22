@@ -30,26 +30,18 @@ async fn client(answers: Vec<Answer>) -> (Client, Arrivals, Arc<AtomicUsize>) {
     let observed = Arc::clone(&arrivals);
     let attempts = Arc::new(AtomicUsize::new(0));
     let opened = Arc::clone(&attempts);
-    let pool = Pool::new(
-        http2_pool::Limits {
-            connections: NonZeroUsize::MIN,
-            waiting_requests: NonZeroUsize::new(4).unwrap(),
-            waiting_bytes: NonZeroUsize::new(4096).unwrap(),
-            setup: Duration::from_secs(15),
-        },
-        move |_| {
-            let number = opened.fetch_add(1, Ordering::SeqCst);
-            let connection = answers.get(number).map(|&answer| {
-                let (client, server) = tokio::io::duplex(64 * 1024);
-                tokio::spawn(serve(server, number, answer, Arc::clone(&observed)));
-                (
-                    client,
-                    Channel::new(Arc::clone(&snapshot), Arc::clone(&session)),
-                )
-            });
-            async move { connection.ok_or_else(|| http2_pool::Error::Connect("no gateway".into())) }
-        },
-    );
+    let pool = Pool::new(NonZeroUsize::MIN, Duration::from_secs(15), move |_| {
+        let number = opened.fetch_add(1, Ordering::SeqCst);
+        let connection = answers.get(number).map(|&answer| {
+            let (client, server) = tokio::io::duplex(64 * 1024);
+            tokio::spawn(serve(server, number, answer, Arc::clone(&observed)));
+            (
+                client,
+                Channel::new(Arc::clone(&snapshot), Arc::clone(&session)),
+            )
+        });
+        async move { connection.ok_or_else(|| http2_pool::Error::Connect("no gateway".into())) }
+    });
     (Client { evidence, pool }, arrivals, attempts)
 }
 

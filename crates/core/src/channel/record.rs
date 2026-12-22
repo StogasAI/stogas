@@ -358,12 +358,12 @@ pub fn record_size(prefix: &[u8]) -> Result<usize, Error> {
     Ok(value)
 }
 
-// The framing accepts the header size of either suite; the session's ratchet then requires the
-// size of its own suite before it reads the header.
+// The framing accepts the header size of any key exchange; the session's ratchet then requires the
+// size of its own before it reads the header.
 fn header_size(length: usize) -> bool {
-    super::ratchet::Suite::ALL
-        .iter()
-        .any(|suite| suite.header_bytes() == length)
+    super::KeyExchange::ALL
+        .into_iter()
+        .any(|exchange| super::ratchet::header_bytes(exchange) == length)
 }
 
 pub(super) fn start_header(encoded: &[u8]) -> Result<&[u8], Error> {

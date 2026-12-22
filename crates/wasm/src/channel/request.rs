@@ -89,11 +89,10 @@ struct Operation {
 impl Operation {
     fn begin(owner: &Rc<RequestState>) -> Result<(Self, RequestIo), JsValue> {
         owner.check_open()?;
-        let io = owner
-            .io
-            .borrow_mut()
-            .take()
-            .ok_or_else(|| channel_error(&Error::Pending))?;
+        let io =
+            owner.io.borrow_mut().take().ok_or_else(|| {
+                js_sys::Error::new("another operation of this request is under way")
+            })?;
         Ok((
             Self {
                 owner: Rc::clone(owner),
@@ -286,23 +285,21 @@ impl EncryptedRequest {
             let mut callback_error = None;
             let result = operation
                 .owner
-                .run(
-                    decoder.push_async(&input, super::elapsed_ms()?, |kind, content| {
-                        if operation.owner.closed.get() {
-                            return Err(Error::Closed);
-                        }
-                        emit.call2(
-                            &JsValue::UNDEFINED,
-                            &JsValue::from(kind as u8),
-                            &Uint8Array::from(content),
-                        )
-                        .map(|_| ())
-                        .map_err(|error| {
-                            callback_error = Some(error);
-                            Error::Closed
-                        })
-                    }),
-                )
+                .run(decoder.push_async(&input, |kind, content| {
+                    if operation.owner.closed.get() {
+                        return Err(Error::Closed);
+                    }
+                    emit.call2(
+                        &JsValue::UNDEFINED,
+                        &JsValue::from(kind as u8),
+                        &Uint8Array::from(content),
+                    )
+                    .map(|_| ())
+                    .map_err(|error| {
+                        callback_error = Some(error);
+                        Error::Closed
+                    })
+                }))
                 .await;
             if let Some(error) = callback_error {
                 return Err(error);

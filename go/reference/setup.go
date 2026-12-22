@@ -9,71 +9,117 @@ import (
 	"errors"
 )
 
-// SetupPrefixBytes is the key exchange 1 server setup prefix before its possession
-// confirmation: the header, session ID, idle seconds, encapsulation and ratchet key.
-var SetupPrefixBytes = 6 + 32 + 4 + encapsulationBytes + P384MLKEM1024.PublicBytes()
+const (
+	frodoCiphertextBytes = 21696
 
-// One ML-KEM-1024 ciphertext, then an uncompressed P-384 point.
-const encapsulationBytes = 1568 + 97
+	setupInfoDomain         = "stogas.e2ee.setup.v1\x00"
+	setupTranscriptDomain   = "stogas.e2ee.transcript.v1\x00"
+	setupRootDomain         = "stogas.e2ee.root.v1\x00"
+	setupConfirmationDomain = "stogas.e2ee.confirmation.v1\x00"
+)
 
-// Setup is an independent client hello of key exchange 1. Go HPKE derives the session root that
-// the Rust server keeps private; no test needs a server-side key export.
-type Setup struct {
-	Hello []byte
-	key   hpke.PrivateKey
+// SetupPrefixBytes is the size of the server's answer before its confirmation: the header, the
+// session ID, the idle seconds, the encapsulation and the ratchet's first keys, then what answers
+// a second exchange, a FrodoKEM-1344 ciphertext and an X448 key.
+func (e Exchange) SetupPrefixBytes() int {
+	size := 6 + 32 + 4 + e.EncapsulationBytes() + e.PublicBytes()
+	if e == Full {
+		size += frodoCiphertextBytes + x448Bytes
+	}
+	return size
 }
 
-func NewSetup(environment byte, seed []byte) (*Setup, error) {
-	key, err := hpke.MLKEM1024P384().NewPrivateKey(seed)
+func (e Exchange) kem() hpke.KEM {
+	if e == MLKEM1024 {
+		return hpke.MLKEM1024()
+	}
+	return hpke.MLKEM1024P384()
+}
+
+// Setup is an independent client hello. Go's HPKE derives the session root that the server keeps
+// to itself. Go has no FrodoKEM, so this client cannot begin the full exchange.
+type Setup struct {
+	Hello    []byte
+	exchange Exchange
+	key      hpke.PrivateKey
+}
+
+// NewSetup derives the private key from a seed: 64 bytes for ML-KEM-1024 alone, else 32.
+func NewSetup(exchange Exchange, environment byte, seed []byte) (*Setup, error) {
+	if exchange == Full {
+		return nil, errors.New("Go has no FrodoKEM")
+	}
+	key, err := exchange.kem().NewPrivateKey(seed)
 	if err != nil {
 		return nil, err
 	}
-	hello := append([]byte("STGS\x01\x01"), environment)
 	challenge := sha256.Sum256(seed)
+	hello := append([]byte("STGS"), byte(exchange), 1, environment)
 	hello = append(hello, challenge[:]...)
-	return &Setup{Hello: append(hello, key.PublicKey().Bytes()...), key: key}, nil
+	return &Setup{Hello: append(hello, key.PublicKey().Bytes()...), exchange: exchange, key: key}, nil
 }
 
-// Session is one completed setup. Client returns a fresh reference initiator.
+// SetupInfo is what HPKE binds, and SetupTranscript what the exports and the quote bind.
+func SetupInfo(hello []byte) []byte {
+	hash := sha512.Sum512(hello)
+	return append([]byte(setupInfoDomain), hash[:]...)
+}
+
+func SetupTranscript(hello, prefix []byte, bootHash [64]byte) [64]byte {
+	hash := sha512.New()
+	hash.Write([]byte(setupTranscriptDomain))
+	hash.Write(hello)
+	hash.Write(prefix)
+	hash.Write(bootHash[:])
+	return [64]byte(hash.Sum(nil))
+}
+
+// SetupExports are the contexts of the session root and of the public confirmation.
+func SetupExports(transcript [64]byte) (root, confirmation string) {
+	return setupRootDomain + string(transcript[:]), setupConfirmationDomain + string(transcript[:])
+}
+
+// Session is one completed setup.
 type Session struct {
+	Exchange    Exchange
 	ID          [32]byte
 	IdleSeconds uint32
 	Transcript  [64]byte
 	Root        [32]byte
-	Initial     []byte
+	// Server holds the server's first public keys.
+	Server []byte
 }
 
-func (s *Session) Client() *Peer {
-	return New(s.Root[:], &Keys{Public: s.Initial}, true)
+// Client returns a fresh client of the session's ratchet.
+func (s *Session) Client() *Client {
+	return NewClient(s.Exchange, s.Root[:], s.Server, SystemRandom)
 }
 
-// Complete checks the transcript and possession confirmation of a server prefix. bootHash is the
-// boot document's SHA-512 hash.
+// Complete checks the confirmation of a server prefix. bootHash is the boot document's SHA-512
+// hash.
 func (s *Setup) Complete(prefix []byte, bootHash [64]byte) (*Session, error) {
-	if len(prefix) != SetupPrefixBytes+32 || string(prefix[:6]) != "STGS\x01\x02" {
+	end := s.exchange.SetupPrefixBytes()
+	if len(prefix) != end+32 || string(prefix[:6]) != "STGS"+string([]byte{byte(s.exchange), 2}) {
 		return nil, errors.New("invalid setup prefix")
 	}
-	transcript := sha512.New()
-	transcript.Write([]byte("stogas.e2ee.transcript.v1\x00"))
-	transcript.Write(s.Hello)
-	transcript.Write(prefix[:SetupPrefixBytes])
-	transcript.Write(bootHash[:])
+	keys := 42 + s.exchange.EncapsulationBytes()
 	session := &Session{
+		Exchange:    s.exchange,
 		ID:          [32]byte(prefix[6:38]),
 		IdleSeconds: binary.BigEndian.Uint32(prefix[38:42]),
-		Transcript:  [64]byte(transcript.Sum(nil)),
-		Initial:     append([]byte(nil), prefix[42+encapsulationBytes:SetupPrefixBytes]...),
+		Transcript:  SetupTranscript(s.Hello, prefix[:end], bootHash),
+		Server:      prefix[keys:end:end],
 	}
-	info := sha512.Sum512(s.Hello)
-	recipient, err := hpke.NewRecipient(prefix[42:42+encapsulationBytes], s.key, hpke.HKDFSHA512(), hpke.ExportOnly(), append([]byte("stogas.e2ee.setup.v1\x00"), info[:]...))
+	recipient, err := hpke.NewRecipient(prefix[42:keys], s.key, hpke.HKDFSHA512(), hpke.ExportOnly(), SetupInfo(s.Hello))
 	if err != nil {
 		return nil, err
 	}
-	confirmation, err := recipient.Export("stogas.e2ee.confirmation.v1\x00"+string(session.Transcript[:]), 32)
-	if err != nil || !hmac.Equal(confirmation, prefix[SetupPrefixBytes:]) {
+	rootContext, confirmationContext := SetupExports(session.Transcript)
+	confirmation, err := recipient.Export(confirmationContext, 32)
+	if err != nil || !hmac.Equal(confirmation, prefix[end:]) {
 		return nil, errors.New("incorrect possession confirmation")
 	}
-	root, err := recipient.Export("stogas.e2ee.root.v1\x00"+string(session.Transcript[:]), 32)
+	root, err := recipient.Export(rootContext, 32)
 	if err != nil {
 		return nil, err
 	}

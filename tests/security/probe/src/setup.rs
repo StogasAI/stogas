@@ -1,9 +1,12 @@
-// Compile the actual private HPKE adapter into this analysis binary. Instrument
-// its owned secrets here without exporting test hooks from the production crate.
-include!("../../../../crates/core/src/kem.rs");
-
-use super::{public, secret};
-use hpke::rand_core::{TryCryptoRng, TryRng, utils};
+//! The HPKE adapter of the hybrid KEM, whose own secrets this file marks.
+use super::{
+    kem::{MlKem1024P384, PrivateKey},
+    public, secret,
+};
+use hpke::{
+    Deserializable as _, Kem as _,
+    rand_core::{TryCryptoRng, TryRng, utils},
+};
 use std::convert::Infallible;
 
 struct Coins(u8);

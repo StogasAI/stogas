@@ -1,9 +1,8 @@
 use super::*;
+use crate::channel::{KeyExchange, ratchet};
 
 fn records(direction: Direction) -> Records {
-    let mut header = vec![0; crate::channel::ratchet::Suite::P384MlKem1024.header_bytes()];
-    header[48 + 15] = 1;
-    header[48 + 23] = 1;
+    let header = vec![1; ratchet::header_bytes(KeyExchange::MlKem1024P384)];
     Records::new(&[1; 32], &[2; 32], 42, direction, header).unwrap()
 }
 
@@ -216,21 +215,20 @@ fn every_key_context_component_is_required_and_first_header_has_one_encoding() {
         let mut decoder = Records::new(&key, &id, number, direction, header.clone()).unwrap();
         assert_eq!(decoder.open(&mut wire.clone()), Err(Error::Authentication));
     }
-    // The wire carries a header of key exchange 1. Each length is either no suite's header size
-    // or the other suite's, which moves the boundary of the authenticated prefix.
-    let sizes =
-        super::super::ratchet::Suite::ALL.map(|suite| u16::try_from(suite.header_bytes()).unwrap());
-    for length in [
-        0,
-        24,
-        26,
-        sizes[0] - 1,
-        sizes[0] + 1,
-        sizes[1] - 1,
-        sizes[1],
-        sizes[1] + 1,
-        u16::MAX,
-    ] {
+    // Each length is either no key exchange's header size or that of another one, which moves the
+    // boundary of the authenticated prefix.
+    let sizes = KeyExchange::ALL.map(ratchet::header_bytes);
+    let own = ratchet::header_bytes(KeyExchange::MlKem1024P384);
+    for length in [0, 24, 26, usize::from(u16::MAX)]
+        .into_iter()
+        .chain(
+            sizes
+                .into_iter()
+                .flat_map(|size| [size - 1, size, size + 1]),
+        )
+        .filter(|length| *length != own)
+    {
+        let length = u16::try_from(length).unwrap();
         let mut changed = wire.clone();
         changed[4..6].copy_from_slice(&length.to_be_bytes());
         assert!(records(Direction::Request).open(&mut changed).is_err());

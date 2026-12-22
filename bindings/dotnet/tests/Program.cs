@@ -7,7 +7,7 @@ foreach (var options in new[] {
     new TransportOptions { Security = "unsupported" },
     new TransportOptions { KeyExchange = "mlkem1024-p384" },
     new TransportOptions { Environment = "unsupported" },
-    new TransportOptions { MaxConnections = 0 },
+    new TransportOptions { Connections = 0 },
 })
 {
     try

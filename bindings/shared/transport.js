@@ -22,7 +22,7 @@ const KEYED = new Set([
 const isCatalogRead = (path) =>
 	path === '/v1/catalog' ||
 	path === '/v1/models' ||
-	/^\/v1\/catalog\/parts\/[0-9a-f]{64}$/.test(path);
+	/^\/v1\/catalog\/parts\/[0-9a-f]{128}$/.test(path);
 // The gateway ignores a catalog read's query, such as the `limit` that Anthropic's SDKs add to a
 // model list, and reads the `beta=true` that they add to a Messages request from their beta methods
 // as no query. The transport sends neither, since E2EE carries no query.
@@ -32,7 +32,7 @@ const OPTIONS = new Set([
 	'environment',
 	'keyExchange',
 	'baseURL',
-	'maxConnections',
+	'connections',
 	'fetch',
 	'proxied',
 	'encryptionKeys',
@@ -139,7 +139,7 @@ export function createTransportClass({
 	const keyExchangeName = (name) => {
 		if (name !== undefined && typeof name !== 'string')
 			throw new TypeError(
-				'keyExchange must be mlkem1024-p384 or mlkem1024-p384-frodokem-1344-x448'
+				'keyExchange must be mlkem1024, mlkem1024-p384 or mlkem1024-p384-x448-frodokem1344-sntrup1277'
 			);
 		return EncryptedSetup.keyExchange(name);
 	};
@@ -181,9 +181,9 @@ export function createTransportClass({
 				Object.keys(options).some((key) => !OPTIONS.has(key))
 			)
 				throw new TypeError('Unsupported transport option');
-			const maximum = options.maxConnections ?? 4;
-			if (!Number.isSafeInteger(maximum) || maximum < 1)
-				throw new RangeError('maxConnections must be a positive safe integer');
+			const connections = options.connections ?? 1;
+			if (!Number.isSafeInteger(connections) || connections < 1)
+				throw new RangeError('connections must be a positive safe integer');
 			const fetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
 			if (typeof fetch !== 'function') throw new TypeError('fetch must be a function');
 			const proxied = options.proxied ?? proxiedByDefault;
@@ -231,7 +231,7 @@ export function createTransportClass({
 				environment: config.environment,
 				endpoint: `${this.#baseURL}/session`,
 				fetch,
-				maxSessions: maximum,
+				connections,
 				patience
 			};
 			this.#sessionsFor(this.#keyExchange);

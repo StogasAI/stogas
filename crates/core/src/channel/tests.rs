@@ -2,11 +2,8 @@
 mod async_tests;
 
 use super::{
-    Direction, Error, Kind,
-    ratchet::{InitialKey, Suite},
-    record::Records,
-    record_size,
-    session::ClientSession,
+    ClientSession, Direction, Error, KeyExchange, Kind, ServerSession, ratchet::KeyPair,
+    record::Records, record_size,
 };
 use serde::Deserialize;
 use zeroize::Zeroizing;
@@ -51,18 +48,19 @@ fn header() -> Vec<u8> {
     hex::decode(fixture().header_hex).unwrap()
 }
 
-// Sessions of the default key exchange's suite.
-fn sessions(root: [u8; 32], id: [u8; 32]) -> (ClientSession, super::ServerSession) {
-    let suite = Suite::P384X448MlKem1024;
-    let initial = InitialKey::from_bytes(suite, Zeroizing::new([3; 32]));
-    let client =
-        ClientSession::new(Zeroizing::new(root), id, 600, suite, initial.public_key()).unwrap();
-    let server = super::ServerSession::new(Zeroizing::new(root), id, initial);
-    (client, server)
+fn sessions_of(exchange: KeyExchange) -> (ClientSession, ServerSession) {
+    let (root, id) = (Zeroizing::new([1; 32]), [2; 32]);
+    let keys = KeyPair::generate(exchange).unwrap();
+    let client = ClientSession::new(&root, id, 600, exchange, keys.public_key()).unwrap();
+    (client, ServerSession::new(&root, id, keys))
+}
+
+fn sessions() -> (ClientSession, ServerSession) {
+    sessions_of(KeyExchange::default())
 }
 
 fn response_records(
-    server: &mut super::ServerSession,
+    server: &mut ServerSession,
     request: &mut super::ClientRequest,
 ) -> super::ServerWriter {
     let mut start = request.seal(Kind::Metadata, b"request").unwrap();
@@ -254,102 +252,65 @@ fn record_mutation_order_and_truncation_fail_closed() {
 }
 
 #[test]
-fn client_bounds_unacknowledged_distance_and_never_reuses_numbers() {
-    let (mut session, mut server_session) = sessions([1; 32], [2; 32]);
-    let mut requests: Vec<_> = (0..256).map(|_| session.request().unwrap()).collect();
-    assert!(matches!(session.request(), Err(Error::Pending)));
-    // Later acknowledgements cannot let the sender retire a delayed first start.
-    let mut response = response_records(&mut server_session, requests.last_mut().unwrap());
-    let mut keepalive = response.seal(Kind::Keepalive, &[]).unwrap();
-    requests
-        .last_mut()
-        .unwrap()
-        .open(&mut keepalive, 0)
-        .unwrap();
-    assert!(matches!(session.request(), Err(Error::Pending)));
-    let mut response = response_records(&mut server_session, requests.first_mut().unwrap());
-    let mut keepalive = response.seal(Kind::Keepalive, &[]).unwrap();
-    requests
-        .first_mut()
-        .unwrap()
-        .open(&mut keepalive, 0)
-        .unwrap();
-    let next = session.request().unwrap();
-    assert_eq!(next.number(), 256);
-    assert!(matches!(session.request(), Err(Error::Pending)));
-    drop(requests);
-    drop(next);
-    assert_eq!(session.request().unwrap().number(), 257);
+fn abandoned_and_failed_requests_leave_the_session_as_it_was() {
+    let (mut session, mut server) = sessions();
+    // Far more requests than any window of the past allowed, and none of them is answered.
+    for number in 0..2_000 {
+        assert_eq!(session.request().unwrap().number(), number);
+    }
+    let mut invalid = session.request().unwrap();
+    let mut truncated = session.request().unwrap();
+    let mut late = response_records(&mut server, &mut truncated);
+    // Arbitrary bytes close their own request only.
+    assert!(invalid.open(&mut [0; 21]).is_err());
+    assert_eq!(invalid.open(&mut [0; 21]), Err(Error::Closed));
+    assert_eq!(invalid.complete(), Err(Error::Closed));
+    assert_eq!(truncated.complete(), Err(Error::Truncated));
+    assert_eq!(
+        truncated.open(&mut late.seal(Kind::Metadata, b"late").unwrap()),
+        Err(Error::Closed),
+    );
+    assert_eq!(truncated.complete(), Err(Error::Closed));
+    let mut answered = session.request().unwrap();
+    assert_eq!(answered.number(), 2_002);
+    let mut response = response_records(&mut server, &mut answered);
+    let mut metadata = response.seal(Kind::Metadata, b"status=200").unwrap();
+    assert_eq!(answered.open(&mut metadata).unwrap().1, b"status=200");
     session.close();
     assert!(matches!(session.request(), Err(Error::Closed)));
 }
 
 #[test]
-fn invalid_response_cannot_acknowledge_and_active_keys_survive_close() {
-    let (mut session, _) = sessions([1; 32], [2; 32]);
-    let mut first = session.request().unwrap();
-    assert!(first.open(&mut [0; 21], 0).is_err());
-    for _ in 1..256 {
-        drop(session.request().unwrap());
+fn a_request_under_way_reads_its_response_after_the_session_closed() {
+    for exchange in KeyExchange::ALL {
+        let (mut session, mut server) = sessions_of(exchange);
+        let mut admitted = session.request().unwrap();
+        session.close();
+        let mut response = response_records(&mut server, &mut admitted);
+        let mut metadata = response.seal(Kind::Metadata, b"status=200").unwrap();
+        assert_eq!(admitted.open(&mut metadata).unwrap().1, b"status=200");
+        let mut end = response.seal(Kind::Finished, &[]).unwrap();
+        admitted.open(&mut end).unwrap();
+        assert_eq!(admitted.complete(), Ok(()));
     }
-    assert!(matches!(session.request(), Err(Error::Limit)));
-    drop(first);
-    assert!(matches!(session.request(), Err(Error::Limit)));
-    let (mut session, mut server_session) = sessions([1; 32], [2; 32]);
-    let mut admitted = session.request().unwrap();
-    session.close();
-    let mut response = response_records(&mut server_session, &mut admitted);
-    let mut metadata = response.seal(Kind::Metadata, b"status=200").unwrap();
-    assert_eq!(admitted.open(&mut metadata, 0).unwrap().1, b"status=200");
-    let mut end = response.seal(Kind::Finished, &[]).unwrap();
-    admitted.open(&mut end, 0).unwrap();
-    assert_eq!(admitted.complete(), Ok(()));
-}
-
-#[test]
-fn eof_before_first_response_closes_the_reader_and_releases_pending_capacity() {
-    let (mut session, mut server) = sessions([1; 32], [2; 32]);
-    let mut abandoned = session.request().unwrap();
-    let mut late = response_records(&mut server, &mut abandoned);
-    let mut pending: Vec<_> = (1..256).map(|_| session.request().unwrap()).collect();
-    let mut last = response_records(&mut server, pending.last_mut().unwrap());
-    pending
-        .last_mut()
-        .unwrap()
-        .open(&mut last.seal(Kind::Keepalive, &[]).unwrap(), 0)
-        .unwrap();
-    assert!(matches!(session.request(), Err(Error::Pending)));
-
-    assert_eq!(abandoned.complete(), Err(Error::Truncated));
-    assert_eq!(session.request().unwrap().number(), 256);
-    assert_eq!(
-        abandoned.open(&mut late.seal(Kind::Metadata, b"late").unwrap(), 0),
-        Err(Error::Closed),
-    );
-    assert_eq!(abandoned.complete(), Err(Error::Closed));
 }
 
 #[test]
 fn split_request_preserves_independent_owners_during_early_response() {
-    let (mut session, mut server_session) = sessions([1; 32], [2; 32]);
+    let (mut session, mut server_session) = sessions();
     let (mut upload, mut response) = session.request().unwrap().split();
-    for _ in 1..256 {
-        drop(session.request().unwrap());
-    }
-    assert!(matches!(session.request(), Err(Error::Pending)));
     let mut encoded = upload.seal(Kind::Metadata, b"credentials").unwrap();
     let (mut incoming, mut server, metadata) =
         server_session.accept_start(0, &mut encoded, 0).unwrap();
     assert_eq!(metadata, b"credentials");
     let rejection = server.seal(Kind::Metadata, b"status=429").unwrap();
     response
-        .push(&rejection, 0, |kind, bytes| {
+        .push(&rejection, |kind, bytes| {
             assert_eq!(kind, Kind::Metadata);
             assert_eq!(bytes, b"status=429");
             Ok(())
         })
         .unwrap();
-    assert_eq!(session.request().unwrap().number(), 256);
     session.close();
     // The admitted directions outlive both session owners.
     server_session.close();
@@ -365,18 +326,13 @@ fn split_request_preserves_independent_owners_during_early_response() {
 #[test]
 fn response_stream_accepts_all_fragment_boundaries_and_rejects_every_truncation() {
     let vector = fixture();
-    let root: [u8; 32] = hex::decode(&vector.root_hex).unwrap().try_into().unwrap();
-    let id: [u8; 32] = hex::decode(&vector.session_id_hex)
-        .unwrap()
-        .try_into()
-        .unwrap();
     let stream = vector
         .streams
         .iter()
         .find(|stream| stream.direction == 2 && stream.number == "0")
         .unwrap();
     let exchange = || {
-        let (mut session, mut server) = sessions(root, id);
+        let (session, mut server) = sessions_of(KeyExchange::MlKem1024);
         let mut request = session.request().unwrap();
         let mut peer = response_records(&mut server, &mut request);
         let encoded: Vec<u8> = stream
@@ -410,29 +366,29 @@ fn response_stream_accepts_all_fragment_boundaries_and_rejects_every_truncation(
             events.push((kind, data.to_vec()));
             Ok(())
         };
-        reader.push(&encoded[..split], 0, &mut receive).unwrap();
-        reader.push(&[], 0, &mut receive).unwrap();
-        reader.push(&encoded[split..], 0, &mut receive).unwrap();
+        reader.push(&encoded[..split], &mut receive).unwrap();
+        reader.push(&[], &mut receive).unwrap();
+        reader.push(&encoded[split..], &mut receive).unwrap();
         reader.finish().unwrap();
         assert_eq!(events, expected, "split {split}");
     }
     let (mut reader, encoded) = exchange();
     for byte in &encoded {
-        reader.push(&[*byte], 0, |_, _| Ok(())).unwrap();
+        reader.push(&[*byte], |_, _| Ok(())).unwrap();
     }
     reader.finish().unwrap();
     for length in 0..length {
         let (mut reader, encoded) = exchange();
-        reader.push(&encoded[..length], 0, |_, _| Ok(())).unwrap();
+        reader.push(&encoded[..length], |_, _| Ok(())).unwrap();
         assert_eq!(reader.finish(), Err(Error::Truncated), "length {length}");
     }
     for split_extra in [false, true] {
         let (mut reader, encoded) = exchange();
         let result = if split_extra {
-            reader.push(&encoded, 0, |_, _| Ok(())).unwrap();
-            reader.push(&[0], 0, |_, _| Ok(()))
+            reader.push(&encoded, |_, _| Ok(())).unwrap();
+            reader.push(&[0], |_, _| Ok(()))
         } else {
-            reader.push(&[encoded.as_slice(), &[0]].concat(), 0, |_, _| Ok(()))
+            reader.push(&[encoded.as_slice(), &[0]].concat(), |_, _| Ok(()))
         };
         assert_eq!(result, Err(Error::Record));
         assert_eq!(reader.finish(), Err(Error::Closed));
@@ -442,11 +398,6 @@ fn response_stream_accepts_all_fragment_boundaries_and_rejects_every_truncation(
 #[test]
 fn response_stream_bad_lengths_tags_and_consumer_errors_permanently_close_it() {
     let vector = fixture();
-    let root: [u8; 32] = hex::decode(&vector.root_hex).unwrap().try_into().unwrap();
-    let id: [u8; 32] = hex::decode(&vector.session_id_hex)
-        .unwrap()
-        .try_into()
-        .unwrap();
     let first = vector
         .streams
         .iter()
@@ -454,7 +405,7 @@ fn response_stream_bad_lengths_tags_and_consumer_errors_permanently_close_it() {
         .unwrap();
     let record = &first.records[0];
     let exchange = || {
-        let (mut session, mut server) = sessions(root, id);
+        let (session, mut server) = sessions_of(KeyExchange::MlKem1024);
         let mut request = session.request().unwrap();
         let mut peer = response_records(&mut server, &mut request);
         let encoded = peer
@@ -468,20 +419,20 @@ fn response_stream_bad_lengths_tags_and_consumer_errors_permanently_close_it() {
     for length in [0_u32, 20, 65537, u32::MAX] {
         let (mut reader, first) = exchange();
         assert_eq!(
-            reader.push(&length.to_be_bytes(), 0, |_, _| panic!(
+            reader.push(&length.to_be_bytes(), |_, _| panic!(
                 "invalid length emitted data"
             )),
             Err(Error::Record)
         );
         assert_eq!(
-            reader.push(&first, 0, |_, _| panic!("failed decoder revived")),
+            reader.push(&first, |_, _| panic!("failed decoder revived")),
             Err(Error::Closed)
         );
     }
     let (mut reader, mut corrupted) = exchange();
     *corrupted.last_mut().unwrap() ^= 1;
     assert_eq!(
-        reader.push(&corrupted, 0, |_, _| panic!(
+        reader.push(&corrupted, |_, _| panic!(
             "unauthenticated plaintext escaped"
         )),
         Err(Error::Authentication)
@@ -489,20 +440,18 @@ fn response_stream_bad_lengths_tags_and_consumer_errors_permanently_close_it() {
     assert_eq!(reader.finish(), Err(Error::Closed));
     let (mut reader, first) = exchange();
     assert_eq!(
-        reader.push(&first, 0, |_, _| Err(Error::Record)),
+        reader.push(&first, |_, _| Err(Error::Record)),
         Err(Error::Record)
     );
     assert_eq!(
-        reader.push(&first, 0, |_, _| panic!("consumer failure was ignored")),
+        reader.push(&first, |_, _| panic!("consumer failure was ignored")),
         Err(Error::Closed)
     );
 }
 
 #[test]
 fn response_stream_reuses_one_record_buffer_across_large_and_small_records() {
-    let root = [1; 32];
-    let id = [2; 32];
-    let (mut session, mut server) = sessions(root, id);
+    let (session, mut server) = sessions();
     let mut request = session.request().unwrap();
     let mut encoder = response_records(&mut server, &mut request);
     let mut reader = super::ResponseDecoder::new(request);
@@ -517,7 +466,7 @@ fn response_stream_reuses_one_record_buffer_across_large_and_small_records() {
         let mut events = 0;
         for fragment in record.chunks(517) {
             reader
-                .push(fragment, 0, |seen_kind, plaintext| {
+                .push(fragment, |seen_kind, plaintext| {
                     events += 1;
                     assert_eq!(seen_kind, kind);
                     assert_eq!(plaintext, data);
@@ -531,40 +480,28 @@ fn response_stream_reuses_one_record_buffer_across_large_and_small_records() {
 }
 
 #[test]
-fn an_admitted_late_response_survives_key_expiry_and_later_recovery_epochs() {
-    let (mut session, mut server) = sessions([1; 32], [2; 32]);
+fn a_response_that_starts_after_many_later_turns_is_readable() {
+    let (mut session, mut server) = sessions();
     let mut pending = session.request().unwrap();
     let mut delayed = response_records(&mut server, &mut pending);
     for round in 1..=80 {
         let mut request = session.request().unwrap();
-        let mut response = response_records(&mut server, &mut request);
+        let mut start = request.seal(Kind::Metadata, b"request").unwrap();
+        let (_, mut response, _) = server
+            .accept_start(request.number(), &mut start, round * 1_000)
+            .unwrap();
         let mut metadata = response.seal(Kind::Metadata, b"quick").unwrap();
-        request.open(&mut metadata, round * 1000).unwrap();
+        request.open(&mut metadata).unwrap();
         let mut end = response.seal(Kind::Finished, b"").unwrap();
-        request.open(&mut end, round * 1000).unwrap();
+        request.open(&mut end).unwrap();
         request.complete().unwrap();
-        session.expire(round * 1000).unwrap();
     }
-    session.expire(180_000).unwrap();
+    server.expire(180_000);
     session.close();
     server.close();
     let mut metadata = delayed.seal(Kind::Metadata, b"late inference").unwrap();
-    assert_eq!(
-        pending.open(&mut metadata, 180_000).unwrap().1,
-        b"late inference"
-    );
+    assert_eq!(pending.open(&mut metadata).unwrap().1, b"late inference");
     let mut end = delayed.seal(Kind::Finished, b"").unwrap();
-    pending.open(&mut end, 180_000).unwrap();
+    pending.open(&mut end).unwrap();
     pending.complete().unwrap();
-}
-
-#[test]
-fn dropped_starts_require_session_renewal() {
-    let (mut session, _) = sessions([1; 32], [2; 32]);
-    for number in 0..256 {
-        let request = session.request().unwrap();
-        assert_eq!(request.number(), number);
-        drop(request);
-    }
-    assert!(matches!(session.request(), Err(Error::Limit)));
 }

@@ -1,17 +1,18 @@
 use super::*;
 use axum::{Router, body::to_bytes, routing::post};
 use sha2::{Digest as _, Sha256};
-use std::time::Duration;
+use std::{sync::atomic::AtomicUsize, time::Duration};
 use stogas_core::{authority::Environment, channel::setup::PendingSetup};
+use tokio::{sync::Notify, task::JoinSet};
 
 mod clients;
 
 #[path = "../../../../tests/support/channel.rs"]
 mod channel_fixture;
 
-/// A session of the default key exchange, whose ratchet adds X448 to every turn.
+/// A session of the default key exchange, which uses every algorithm.
 pub fn session() -> (channel::ClientSession, channel::ServerSession) {
-    channel_fixture::session(stogas_core::channel::setup::KeyExchange::default())
+    channel_fixture::session(channel::KeyExchange::default())
 }
 
 // These tests exercise HTTP carriage against the real server implementation.
@@ -79,8 +80,8 @@ fn tls() -> rustls::ClientConfig {
     .with_no_client_auth()
 }
 /// The SDK's own carriage.
-fn http() -> HttpsClient {
-    HttpsClient::new(crate::network::Network::direct(), tls())
+fn http() -> Carriage {
+    Carriage::new(HttpsClient::new(crate::network::Network::direct(), tls()))
 }
 /// An application's own HTTP client, which calls the local fixtures.
 fn caller() -> reqwest::Client {
@@ -188,14 +189,15 @@ pub async fn hardware_session() -> (
 #[tokio::test]
 async fn acknowledged_response_waits_for_provider_status_and_preserves_retry_headers() {
     for (status, refused) in [(200, false), (429, false), (503, false), (503, true)] {
-        let (mut session, server) = session();
+        let (session, server) = session();
         let server = shared(server);
         let provider = Arc::new(Notify::new());
-        let waiting = Arc::clone(&provider);
+        let acknowledged = Arc::new(Notify::new());
+        let (waiting, sent) = (Arc::clone(&provider), Arc::clone(&acknowledged));
         let server = Server::new(Router::new().route(
             "/v1/session",
             post(move |request: Request<Body>| {
-                let waiting = Arc::clone(&waiting);
+                let (waiting, sent) = (Arc::clone(&waiting), Arc::clone(&sent));
                 async move {
                     let wire = to_bytes(request.into_body(), 1024 * 1024).await.unwrap();
                     let mut records = Records::from_request(&server, &wire);
@@ -208,6 +210,7 @@ async fn acknowledged_response_waits_for_provider_status_and_preserves_retry_hea
                     let (output, receiver) = tokio::sync::mpsc::channel(1);
                     tokio::spawn(async move {
                         output.send(Ok::<_, std::io::Error>(ack)).await.unwrap();
+                        sent.notify_one();
                         waiting.notified().await;
                         for (kind, bytes) in [
                             (Kind::Keepalive, &[][..]),
@@ -225,11 +228,9 @@ async fn acknowledged_response_waits_for_provider_status_and_preserves_retry_hea
                 }
             }),
         )).await;
-        let acknowledged = Arc::new(Notify::new());
-        let ack = Arc::clone(&acknowledged);
         let endpoint = server.endpoint.clone();
         let exchange = session.request().unwrap();
-        let sending = tokio::spawn(async move {
+        let mut sending = tokio::spawn(async move {
             send(
                 &http(),
                 endpoint,
@@ -241,7 +242,6 @@ async fn acknowledged_response_waits_for_provider_status_and_preserves_retry_hea
                     .body(Bytes::from_static(br#"{"stream":true}"#))
                     .unwrap(),
                 deadline(),
-                Some(ack),
             )
             .await
         });
@@ -249,8 +249,10 @@ async fn acknowledged_response_waits_for_provider_status_and_preserves_retry_hea
             .await
             .unwrap();
         assert!(
-            !sending.is_finished(),
-            "an ACK must not expose an HTTP status"
+            tokio::time::timeout(Duration::from_millis(50), &mut sending)
+                .await
+                .is_err(),
+            "an acknowledgement must not expose an HTTP status"
         );
         provider.notify_one();
         let response = sending.await.unwrap().unwrap();
@@ -272,7 +274,7 @@ async fn acknowledged_response_waits_for_provider_status_and_preserves_retry_hea
 
 #[tokio::test]
 async fn binary_upload_streams_bounded_records_and_authenticates_fragmented_response() {
-    let (mut session, server) = session();
+    let (session, server) = session();
     let id = *session.id();
     let server = shared(server);
     let request_body = Bytes::from(vec![33; 3 * MAX_RECORD_PLAINTEXT + 13]);
@@ -353,7 +355,6 @@ async fn binary_upload_streams_bounded_records_and_authenticates_fragmented_resp
         session.request().unwrap(),
         request,
         deadline(),
-        None,
     )
     .await
     .unwrap();
@@ -363,6 +364,138 @@ async fn binary_upload_streams_bounded_records_and_authenticates_fragmented_resp
         to_bytes(response.into_body(), 1024).await.unwrap(),
         "verified content"
     );
+}
+
+/// Holds every request until `release` lets it finish, and counts what arrived.
+#[derive(Clone)]
+struct Held {
+    connections: Arc<AtomicUsize>,
+    requests: Arc<AtomicUsize>,
+    release: Arc<tokio::sync::Semaphore>,
+}
+impl Held {
+    fn new() -> Self {
+        Self {
+            connections: Arc::default(),
+            requests: Arc::default(),
+            release: Arc::new(tokio::sync::Semaphore::new(1)),
+        }
+    }
+    async fn arrive(&self) {
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        self.release.acquire().await.unwrap().forget();
+    }
+    /// Sends one request, as a session's setup does, then `count` at once, and returns once all of
+    /// them wait at the server.
+    async fn fill(&self, carriage: &Arc<Carriage>, endpoint: &Url, count: usize) -> JoinSet<()> {
+        let request = || {
+            let (carriage, endpoint) = (Arc::clone(carriage), endpoint.clone());
+            async move {
+                let (http, _held) = carriage.client();
+                let body = https::empty();
+                let response = http.fetch(Method::POST, &endpoint, HeaderMap::new(), body);
+                assert_eq!(response.await.unwrap().status(), StatusCode::OK);
+            }
+        };
+        request().await;
+        let mut running = JoinSet::new();
+        for _ in 0..count {
+            running.spawn(request());
+        }
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while self.requests.load(Ordering::SeqCst) != count + 1 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("a request waited for another one to end");
+        running
+    }
+}
+
+#[tokio::test]
+async fn requests_past_the_limit_of_one_http2_connection_open_another() {
+    let key = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![key.cert.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(key.signing_key.serialize_der()).into(),
+        )
+        .unwrap();
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("https://{}/v1/session", listener.local_addr().unwrap());
+    let endpoint = Url::parse(&endpoint).unwrap();
+    let held = Held::new();
+    let server = held.clone();
+    let mut serving = JoinSet::new();
+    serving.spawn(async move {
+        loop {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let (acceptor, server) = (acceptor.clone(), server.clone());
+            server.connections.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let tls = acceptor.accept(tcp).await.unwrap();
+                let mut connection = h2::server::Builder::new()
+                    .max_concurrent_streams(100)
+                    .handshake::<_, Bytes>(tls)
+                    .await
+                    .unwrap();
+                while let Some(Ok((_, mut response))) = connection.accept().await {
+                    let server = server.clone();
+                    tokio::spawn(async move {
+                        server.arrive().await;
+                        response.send_response(Response::new(()), true).unwrap();
+                    });
+                }
+            });
+        }
+    });
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(key.cert.der().clone()).unwrap();
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    let http = HttpsClient::new(crate::network::Network::direct(), tls);
+    let carriage = Arc::new(Carriage::new(http));
+    let running = held.fill(&carriage, &endpoint, 250).await;
+    // The requests that started at once opened no more connections than they needed.
+    assert_eq!(held.connections.load(Ordering::SeqCst), 3);
+    held.release.add_permits(250);
+    running.join_all().await;
+    // The first connection takes the next requests, so the others go idle.
+    held.release.add_permits(1);
+    let (http, load) = carriage.client();
+    assert!(Arc::ptr_eq(&load, &carriage.0.lock().unwrap()[0].1));
+    drop(http);
+    assert_eq!(held.connections.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn an_http1_server_gets_a_connection_for_each_request_from_one_client() {
+    let held = Held::new();
+    let server = held.clone();
+    let server = Server::new(Router::new().route(
+        "/v1/session",
+        post(move || {
+            let server = server.clone();
+            async move { server.arrive().await }
+        }),
+    ))
+    .await;
+    let carriage = Arc::new(http());
+    let running = held.fill(&carriage, &server.endpoint, 250).await;
+    assert_eq!(carriage.0.lock().unwrap().len(), 1);
+    held.release.add_permits(250);
+    running.join_all().await;
 }
 
 #[tokio::test]
@@ -378,7 +511,7 @@ async fn failures_never_return_successful_eof_or_repeat_submission() {
         "outer-type",
         "stall",
     ] {
-        let (mut session, server) = session();
+        let (session, server) = session();
         let server = shared(server);
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let observed = Arc::clone(&calls);
@@ -446,7 +579,6 @@ async fn failures_never_return_successful_eof_or_repeat_submission() {
             session.request().unwrap(),
             request,
             limit,
-            None,
         )
         .await;
         if case == "stall" {
@@ -533,7 +665,7 @@ where
     F: Fn() -> Fut + Clone + Send + Sync + 'static,
     Fut: std::future::Future<Output = Result<channel::ClientRequest, Response<Body>>> + Send,
 {
-    let http = http();
+    let http = Arc::new(http());
     let mut capability = [0_u8; 32];
     getrandom::fill(&mut capability).unwrap();
     let prefix = format!("/{}", hex::encode(capability));
@@ -544,7 +676,7 @@ where
             let acquire = acquire.clone();
             let endpoint = endpoint.clone();
             let node_id = node_id.clone();
-            let http = http.clone();
+            let http = Arc::clone(&http);
             let prefix = prefix.clone();
             async move {
                 let (mut parts, body) = request.into_parts();
@@ -570,7 +702,6 @@ where
                     exchange,
                     Request::from_parts(parts, bytes),
                     Instant::now() + Duration::from_mins(1),
-                    None,
                 )
                 .await
                 .unwrap_or_else(|_| {
@@ -594,11 +725,8 @@ async fn client_fixture_request(
     endpoint: Url,
     fixture: Value,
 ) -> Result<channel::ClientRequest, Response<Body>> {
-    let mut pending = PendingSetup::new(
-        Environment::Production,
-        stogas_core::channel::setup::KeyExchange::MlKem1024P384,
-    )
-    .unwrap();
+    let mut pending =
+        PendingSetup::new(Environment::Production, channel::KeyExchange::MlKem1024P384).unwrap();
     let response = caller()
         .post(endpoint.clone())
         .header(header::CONTENT_TYPE, CONTENT_TYPE)
@@ -618,11 +746,8 @@ async fn client_fixture_request(
         return Err(response.body(Body::from(body)).unwrap());
     }
     let response = response.bytes().await.unwrap();
-    assert!(
-        response.len()
-            <= stogas_core::channel::setup::KeyExchange::MlKem1024P384.max_server_setup_bytes()
-    );
-    let mut session = pending
+    assert!(response.len() <= channel::KeyExchange::MlKem1024P384.max_server_setup_bytes());
+    let session = pending
         .complete(&response, |evidence| {
             assert_eq!(
                 hex::encode(Sha256::digest(evidence.boot_document)),
@@ -748,12 +873,12 @@ async fn sse_that_ends_after_an_error_event_ends_without_a_terminal_event() {
         b"data: {\"error\":{\"message\":\"overloaded\"}}\n\n".as_slice(),
         b"event: error\ndata: {\"type\":\"error\"}\n\n",
     ] {
-        let (mut session, server) = session();
+        let (session, server) = session();
         let server = shared(server);
         let app = Router::new().route(
             "/v1/session",
             post(move |request: Request<Body>| async move {
-                let incoming = to_bytes(request.into_body(), 4096).await.unwrap();
+                let incoming = to_bytes(request.into_body(), 65536).await.unwrap();
                 let mut records = Records::from_request(&server, &incoming);
                 let wire = [
                     records.seal(
@@ -780,7 +905,6 @@ async fn sse_that_ends_after_an_error_event_ends_without_a_terminal_event() {
                 .body(Bytes::from_static(b"{}"))
                 .unwrap(),
             deadline(),
-            None,
         )
         .await
         .unwrap();
@@ -793,7 +917,7 @@ async fn sse_that_ends_after_an_error_event_ends_without_a_terminal_event() {
 async fn sse_terminal_waits_for_authenticated_completion_without_receipt_opt_in() {
     use http_body_util::BodyExt as _;
     for fault in ["none", "truncated", "tag", "trailing", "stall"] {
-        let (mut session, server) = session();
+        let (session, server) = session();
         let server = shared(server);
         let release = Arc::new(tokio::sync::Semaphore::new(0));
         let gate = Arc::clone(&release);
@@ -802,7 +926,7 @@ async fn sse_terminal_waits_for_authenticated_completion_without_receipt_opt_in(
             post(move |request: Request<Body>| {
                 let gate = Arc::clone(&gate);
                 async move {
-                    let incoming = to_bytes(request.into_body(), 4096).await.unwrap();
+                    let incoming = to_bytes(request.into_body(), 65536).await.unwrap();
                     let mut records = Records::from_request(&server, &incoming);
                     let initial = [
                         records.seal(
@@ -854,7 +978,6 @@ async fn sse_terminal_waits_for_authenticated_completion_without_receipt_opt_in(
                 .body(Bytes::from_static(b"{}"))
                 .unwrap(),
             limit,
-            None,
         )
         .await
         .unwrap();

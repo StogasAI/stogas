@@ -3,10 +3,7 @@ pub use request::EncryptedRequest;
 use std::sync::Arc;
 
 use stogas_core::{
-    channel::{
-        ClientSession, Error,
-        setup::{KeyExchange, PendingSetup},
-    },
+    channel::{ClientSession, Error, KeyExchange, setup::PendingSetup},
     evidence::{Snapshot, VerifiedSession},
 };
 use wasm_bindgen::prelude::*;
@@ -26,7 +23,10 @@ pub struct EncryptedSetup {
 fn key_exchange(name: Option<&str>) -> Result<KeyExchange, JsError> {
     name.map_or(Ok(KeyExchange::default()), |name| {
         name.parse().map_err(|()| {
-            JsError::new("keyExchange must be mlkem1024-p384 or mlkem1024-p384-frodokem-1344-x448")
+            JsError::new(
+                "keyExchange must be mlkem1024, mlkem1024-p384 or \
+                 mlkem1024-p384-x448-frodokem1344-sntrup1277",
+            )
         })
     })
 }
@@ -150,9 +150,6 @@ impl EncryptedSession {
             self.appraisal = Arc::new(appraisal);
             self.snapshot = Arc::clone(&snapshot.core);
         }
-        self.core
-            .expire(elapsed_ms()?)
-            .map_err(|error| channel_error(&error))?;
         let request = self
             .core
             .request_with::<crate::host_cipher::HostCipher>()
@@ -275,7 +272,6 @@ fn channel_error(error: &Error) -> JsValue {
     let value = js_sys::Error::new(&error.to_string());
     value.set_name("EncryptedChannelError");
     let code = match error {
-        Error::Pending => "pending",
         Error::Closed => "closed",
         Error::Limit => "limit",
         Error::Record => "record",
@@ -285,23 +281,4 @@ fn channel_error(error: &Error) -> JsValue {
     };
     let _ = js_sys::Reflect::set(&value, &JsValue::from_str("code"), &JsValue::from_str(code));
     value.into()
-}
-
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(js_namespace = performance, js_name = now)]
-    fn monotonic_now() -> f64;
-}
-
-fn elapsed_ms() -> Result<u64, JsValue> {
-    let now = monotonic_now();
-    if !(0.0..=9_007_199_254_740_991.0).contains(&now) {
-        return Err(js_sys::Error::new("monotonic clock is unavailable").into());
-    }
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "finite nonnegative safe integer range checked above"
-    )]
-    Ok(now as u64)
 }

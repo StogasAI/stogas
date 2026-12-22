@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use stogas_core::{
     authority::Environment,
     channel::{
-        ClientSession,
-        setup::{KeyExchange, PendingSetup, SetupError},
+        ClientSession, KeyExchange,
+        setup::{PendingSetup, SetupError},
     },
     evidence::{self, Snapshot, VerifiedSession},
 };

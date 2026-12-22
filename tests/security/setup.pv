@@ -5,18 +5,20 @@
    key, and registration, which admits a boot on hardware attestation, is
    outside this model. The network is hostile; clients and servers have
    unbounded concurrent instances.
-   Hybrid KEM is abstracted as two independent encapsulations and a combiner.
-   Key exchange two adds a second exchange, FrodoKEM with X448, whose secret
-   keys the same combiner as HPKE's pre-shared key (RFC 9180, section 5.1.2);
-   its public keys are in the hello and what the server sends for it in the
-   server prefix, as in the bytes. That exchange is one encapsulation to a
-   key with two private parts, and opening it takes both parts: the hash that
-   makes the pre-shared key from both secrets is assumed to hide it while one
-   of them is secret, as the hybrid KEM's combiner is.
+   A client chooses one of the three key exchanges, and a server answers any of
+   them. The first is ML-KEM-1024 alone. The second adds P-384: the hybrid KEM
+   is abstracted as two independent encapsulations and a combiner. The third
+   also adds FrodoKEM with X448, whose secret keys the same combiner as HPKE's
+   pre-shared key (RFC 9180, section 5.1.2); its public keys are in the hello
+   and what the server sends for it in the server prefix, as in the bytes. That
+   part is one encapsulation to a key with two private halves, and opening it
+   takes both: the hash that makes the pre-shared key from both secrets is
+   assumed to hide it while one of them is secret, as the hybrid KEM's combiner
+   is.
    Classical recipient secrets are disclosed: the PQ components must suffice.
-   The queries are, in order: the secrecy of a session of key exchange one, the
-   secrecy of a session of key exchange two, and agreement on the transcript
-   and key, which holds the key exchange that the client chose.
+   The queries are, in order: the secrecy of a session of each key exchange,
+   and agreement on the transcript and key, which holds the key exchange that
+   the client chose.
    run-models.py also breaks ML-KEM, FrodoKEM or both, keeps one curve or
    both undisclosed while both lattice schemes are broken, breaks hardware
    attestation, the boot key or both, aliases exporters, and removes transcript
@@ -44,77 +46,107 @@ reduc forall m:bitstring,k:bitstring; open(seal(m,k),k) = m.
 fun hello(bitstring,bitstring,bitstring,pk,pk,pk): bitstring.
 fun prefix(bitstring,bitstring,bitstring,bitstring,bitstring,bitstring): bitstring.
 fun transcript(bitstring,bitstring,bitstring): bitstring.
-free environment, idle, boot, one, two, none: bitstring.
+free environment, idle, boot, one, two, three, none: bitstring.
 free absent: pk.
-free payload1, payload2: bitstring [private].
+free payload1, payload2, payload3: bitstring [private].
 event issued(bitstring,bitstring).
 event accepted(bitstring,bitstring).
 query attacker(payload1).
 query attacker(payload2).
+query attacker(payload3).
 query t:bitstring,k:bitstring; inj-event(accepted(t,k)) ==> inj-event(issued(t,k)).
 
 let client1(attestation:pk, bootkey:pk) =
-  new classical:sk; new pq:sk; new challenge:bitstring;
-  let h = hello(one,environment,challenge,public(classical),public(pq),absent) in
-  out(net,(one,environment,challenge,public(classical),public(pq),absent));
-  out(net,classical);
+  new pq:sk; new challenge:bitstring;
+  let h = hello(one,environment,challenge,public(pq),absent,absent) in
+  out(net,(one,environment,challenge,public(pq),absent,absent));
   (* BREAK_MLKEM *)
-  in(net,(sid:bitstring,expiry:bitstring,ec:bitstring,ep:bitstring,
+  in(net,(sid:bitstring,expiry:bitstring,ep:bitstring,
           ratchet:bitstring,quote:bitstring,signed:bitstring,confirmation:bitstring));
-  let p = prefix(sid,expiry,ec,ep,none,ratchet) in
+  let p = prefix(sid,expiry,ep,none,none,ratchet) in
   let t = transcript(h,p,boot) in
   if check(quote,attestation) = t then
   if check(signed,bootkey) = t then
-  let exporter = combine(decaps(ec,classical),decaps(ep,pq),none,h) in
+  let exporter = combine(decaps(ep,pq),none,none,h) in
   if confirmation = confirm(exporter,t) then
   let key = root(exporter,t) in
   event accepted((h,p,boot),key);
   out(net,seal(payload1,key)).
 
 let client2(attestation:pk, bootkey:pk) =
-  new classical:sk; new pq:sk; new frodo:sk; new dh:sk; new challenge:bitstring;
-  let h = hello(two,environment,challenge,public(classical),public(pq),public2(frodo,dh)) in
-  out(net,(two,environment,challenge,public(classical),public(pq),public2(frodo,dh)));
+  new classical:sk; new pq:sk; new challenge:bitstring;
+  let h = hello(two,environment,challenge,public(pq),public(classical),absent) in
+  out(net,(two,environment,challenge,public(pq),public(classical),absent));
   out(net,classical);
-  out(net,dh);
   (* BREAK_MLKEM *)
-  (* BREAK_FRODOKEM *)
-  in(net,(sid:bitstring,expiry:bitstring,ec:bitstring,ep:bitstring,ef:bitstring,
+  in(net,(sid:bitstring,expiry:bitstring,ep:bitstring,ec:bitstring,
           ratchet:bitstring,quote:bitstring,signed:bitstring,confirmation:bitstring));
-  let p = prefix(sid,expiry,ec,ep,ef,ratchet) in
+  let p = prefix(sid,expiry,ep,ec,none,ratchet) in
   let t = transcript(h,p,boot) in
   if check(quote,attestation) = t then
   if check(signed,bootkey) = t then
-  let exporter = combine(decaps(ec,classical),decaps(ep,pq),decaps2(ef,frodo,dh),h) in
+  let exporter = combine(decaps(ep,pq),decaps(ec,classical),none,h) in
   if confirmation = confirm(exporter,t) then
   let key = root(exporter,t) in
   event accepted((h,p,boot),key);
   out(net,seal(payload2,key)).
 
+let client3(attestation:pk, bootkey:pk) =
+  new classical:sk; new pq:sk; new frodo:sk; new dh:sk; new challenge:bitstring;
+  let h = hello(three,environment,challenge,public(pq),public(classical),public2(frodo,dh)) in
+  out(net,(three,environment,challenge,public(pq),public(classical),public2(frodo,dh)));
+  out(net,classical);
+  out(net,dh);
+  (* BREAK_MLKEM *)
+  (* BREAK_FRODOKEM *)
+  in(net,(sid:bitstring,expiry:bitstring,ep:bitstring,ec:bitstring,ef:bitstring,
+          ratchet:bitstring,quote:bitstring,signed:bitstring,confirmation:bitstring));
+  let p = prefix(sid,expiry,ep,ec,ef,ratchet) in
+  let t = transcript(h,p,boot) in
+  if check(quote,attestation) = t then
+  if check(signed,bootkey) = t then
+  let exporter = combine(decaps(ep,pq),decaps(ec,classical),decaps2(ef,frodo,dh),h) in
+  if confirmation = confirm(exporter,t) then
+  let key = root(exporter,t) in
+  event accepted((h,p,boot),key);
+  out(net,seal(payload3,key)).
+
 let server(attestation:sk, bootkey:sk) =
-  in(net,(exchange:bitstring,env:bitstring,challenge:bitstring,pc:pk,pp:pk,pf:pk));
+  in(net,(exchange:bitstring,env:bitstring,challenge:bitstring,pp:pk,pc:pk,pf:pk));
   if env = environment then
-  new rc:coins; new rp:coins; new sid:bitstring; new ratchet:bitstring;
-  let ec = encaps(pc,rc) in let ep = encaps(pp,rp) in
+  new rp:coins; new sid:bitstring; new ratchet:bitstring;
+  let ep = encaps(pp,rp) in
   if exchange = one then (
-    if pf = absent then
-    let h = hello(one,env,challenge,pc,pp,absent) in
-    let p = prefix(sid,idle,ec,ep,none,ratchet) in
+    if pc = absent then if pf = absent then
+    let h = hello(one,env,challenge,pp,absent,absent) in
+    let p = prefix(sid,idle,ep,none,none,ratchet) in
     let t = transcript(h,p,boot) in
-    let exporter = combine(shared(pc,rc),shared(pp,rp),none,h) in
+    let exporter = combine(shared(pp,rp),none,none,h) in
     let key = root(exporter,t) in
     event issued((h,p,boot),key);
-    out(net,(sid,idle,ec,ep,ratchet,signature(t,attestation),signature(t,bootkey),confirm(exporter,t)))
+    out(net,(sid,idle,ep,ratchet,signature(t,attestation),signature(t,bootkey),confirm(exporter,t)))
   ) else if exchange = two then (
-    new rf:coins;
-    let ef = encaps(pf,rf) in
-    let h = hello(two,env,challenge,pc,pp,pf) in
-    let p = prefix(sid,idle,ec,ep,ef,ratchet) in
+    if pf = absent then
+    new rc:coins;
+    let ec = encaps(pc,rc) in
+    let h = hello(two,env,challenge,pp,pc,absent) in
+    let p = prefix(sid,idle,ep,ec,none,ratchet) in
     let t = transcript(h,p,boot) in
-    let exporter = combine(shared(pc,rc),shared(pp,rp),shared(pf,rf),h) in
+    let exporter = combine(shared(pp,rp),shared(pc,rc),none,h) in
     let key = root(exporter,t) in
     event issued((h,p,boot),key);
-    out(net,(sid,idle,ec,ep,ef,ratchet,signature(t,attestation),signature(t,bootkey),confirm(exporter,t)))
+    out(net,(sid,idle,ep,ec,ratchet,signature(t,attestation),signature(t,bootkey),confirm(exporter,t)))
+  ) else if exchange = three then (
+    new rc:coins; new rf:coins;
+    let ec = encaps(pc,rc) in
+    let ef = encaps(pf,rf) in
+    let h = hello(three,env,challenge,pp,pc,pf) in
+    let p = prefix(sid,idle,ep,ec,ef,ratchet) in
+    let t = transcript(h,p,boot) in
+    let exporter = combine(shared(pp,rp),shared(pc,rc),shared(pf,rf),h) in
+    let key = root(exporter,t) in
+    event issued((h,p,boot),key);
+    out(net,(sid,idle,ep,ec,ef,ratchet,signature(t,attestation),signature(t,bootkey),confirm(exporter,t)))
   ).
 
 process new attestation:sk; new bootkey:sk;
@@ -122,4 +154,4 @@ process new attestation:sk; new bootkey:sk;
   (* BREAK_HARDWARE *)
   (* BREAK_BOOT_KEY *)
   ((!client1(public(attestation),public(bootkey))) | (!client2(public(attestation),public(bootkey)))
-   | (!server(attestation,bootkey)))
+   | (!client3(public(attestation),public(bootkey))) | (!server(attestation,bootkey)))

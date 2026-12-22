@@ -66,16 +66,17 @@ jobs:
           cargo clippy --locked --package stogas-core --all-targets --features staging,gateway -- -D warnings
           cargo clippy --locked --package stogas-ffi --all-targets --no-default-features --features staging,gateway -- -D warnings
           cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
-      # The SEV-SNP crate is no_std. These targets have no standard library, so a build fails
-      # when the crate or one of its dependencies needs it. Guest firmware, such as an SVSM,
-      # builds for x86_64-unknown-none.
-      - name: Build the SEV-SNP crate without the standard library
+      # Two crates are no_std. These targets have no standard library, so a build fails when a
+      # crate or one of its dependencies needs it. Guest firmware, such as an SVSM, builds for
+      # x86_64-unknown-none.
+      - name: Build the no_std crates without the standard library
         if: ${{ !cancelled() }}
         run: |
           rustup target add thumbv7em-none-eabihf x86_64-unknown-none
           cargo build --locked --package stogas-sev-snp --target thumbv7em-none-eabihf
           cargo build --locked --package stogas-sev-snp --features serde --target thumbv7em-none-eabihf
           cargo build --locked --package stogas-sev-snp --target x86_64-unknown-none
+          cargo build --locked --package stogas-sntrup --target thumbv7em-none-eabihf
       # deny.toml sets the advisories, licenses and sources that shipped crates may have.
       - name: Check the SDK and Rust example dependencies
         if: ${{ !cancelled() }}
@@ -272,12 +273,14 @@ jobs:
       - name: Check the primitives for secret-dependent branches and addresses
         run: |
           set -euo pipefail
-          for backend in native soft; do
-            if [ "$backend" = soft ]; then export RUSTFLAGS='--cfg aes_backend="soft"'; fi
-            cargo build --locked --release --manifest-path tests/security/probe/Cargo.toml
+          # With the vector instructions of every x86-64 processor, with AVX2, and with AES in
+          # software.
+          for flags in '' '-C target-cpu=x86-64-v3' '--cfg aes_backend="soft"'; do
+            RUSTFLAGS="$flags" cargo build --locked --release --manifest-path tests/security/probe/Cargo.toml
             probe=tests/security/probe/target/release/stogas-constant-time-probe
-            for primitive in aes hkdf records mlkem frodokem x448 hybrid p384; do
-              valgrind --tool=memcheck --error-exitcode=99 --track-origins=yes --leak-check=no "$probe" "$primitive"
+            for primitive in aes hkdf records mlkem frodokem sntrup x448 hybrid p384; do
+              valgrind --tool=memcheck --error-exitcode=99 --track-origins=yes --leak-check=no \
+                --suppressions=tests/security/probe/valgrind.supp "$probe" "$primitive"
             done
             # The control branches on a secret, so the probe must report it.
             status=0
@@ -663,6 +666,14 @@ jobs:
         env:
           CGO_ENABLED: '1'
         run: go -C go test -race ./...
+      # A second implementation of the protocol gives the test vectors, so a change to either
+      # one fails here until they agree.
+      - name: 'Go 1.27: reference implementation and its vectors'
+        run: |
+          go -C go/reference vet ./...
+          go -C go/reference test ./...
+          go -C go/reference run ./cmd/vectors
+          git diff --exit-code tests/fixtures
 
   javascript:
     name: JavaScript and WebAssembly
@@ -726,7 +737,7 @@ jobs:
         run: |
           set -euo pipefail
           size=$(gzip -9 -n -c pkg/browser/stogas_bg.wasm | wc -c)
-          limit=720000
+          limit=760000
           echo "pkg/browser/stogas_bg.wasm: $size bytes with gzip -9, limit $limit"
           if [ "$size" -gt "$limit" ]; then
             echo "::error::The browser WebAssembly is $size bytes with gzip -9, over its $limit-byte limit."

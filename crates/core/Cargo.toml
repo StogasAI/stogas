@@ -29,7 +29,7 @@ hex.workspace = true
 hkdf = "0.13.0"
 # Enable erasure for HKDF's HMAC state through Cargo feature unification.
 hmac = { version = "0.13.0", features = ["zeroize"] }
-# hpke requires one built-in KEM feature; kem.rs supplies MLKEM1024-P384 over libcrux's ML-KEM.
+# hpke requires one built-in KEM feature; kem.rs supplies both KEMs over libcrux's ML-KEM.
 hpke = { version = "0.14.1", default-features = false, features = ["alloc", "getrandom", "aes", "nistp"] }
 frodo-kem = { version = "0.1.0", default-features = false, features = ["frodo1344aes"] }
 hybrid-array = { version = "0.4.15", features = ["extra-sizes"] }
@@ -37,8 +37,8 @@ libcrux-ml-dsa = { version = "0.0.13", default-features = false, features = ["ml
 libcrux-ml-kem = { version = "0.0.13", default-features = false, features = ["mlkem1024"] }
 libcrux-sha3 = { version = "0.0.13", default-features = false }
 p384 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa", "precomputed-tables", "std"] }
-# RustCrypto has released no stable X448. A flaw here leaves key exchange 2 as strong as its other
-# parts, because its secret enters only the pre-shared key.
+# RustCrypto has released no stable X448. A flaw here leaves the key exchange that has it as strong
+# as its other parts, because every secret enters the same derivation.
 x448 = { version = "0.14.0-pre.12", default-features = false, features = ["static_secrets"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
@@ -47,13 +47,14 @@ sha2 = { workspace = true, features = ["zeroize"] }
 spki = "0.8.1"
 stogas-sev-snp = { workspace = true, features = ["serde"] }
 stogas-sigstore.workspace = true
+stogas-sntrup.workspace = true
 subtle = { version = "2.6.1", default-features = false }
 thiserror.workspace = true
 x509-cert = { version = "0.3.0", default-features = false }
 zeroize.workspace = true
 
 [dev-dependencies]
-# hpke's own MLKEM1024-P384, on RustCrypto's ML-KEM, checks kem.rs.
+# hpke's own KEMs, on RustCrypto's ML-KEM, check kem.rs.
 hpke = { version = "0.14.1", default-features = false, features = ["mlkem"] }
 ml-kem = { version = "=0.3.2", default-features = false, features = ["zeroize"] }
 # Signs as the Rekor submitter in tests; the Sigstore crate verifies that key.
@@ -63,6 +64,10 @@ stogas-alloc-probe = { path = "../alloc-probe" }
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 getrandom = { workspace = true, features = ["wasm_js"] }
 wasm-bindgen-test = "=0.3.80"
+
+[[bench]]
+name = "sessions"
+harness = false
 
 [package.metadata.cargo-machete]
 ignored = ["ghash", "hmac"]

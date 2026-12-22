@@ -2,6 +2,7 @@
 //! record layer; application credentials are released only after verified setup.
 
 pub mod cipher;
+mod exchange;
 mod plaintext;
 mod ratchet;
 mod record;
@@ -10,6 +11,7 @@ mod session;
 pub mod setup;
 mod stream;
 
+pub use exchange::KeyExchange;
 pub use plaintext::PlaintextBuffer;
 pub use record::{
     MAX_RECORD_BYTES, MAX_RECORD_PLAINTEXT, MAX_REQUEST_WIRE_BYTES, MAX_RESPONSE_WIRE_BYTES,
@@ -33,8 +35,6 @@ pub enum Error {
     Closed,
     #[error("encrypted stream ended without completion")]
     Truncated,
-    #[error("encrypted session awaits request-start acknowledgements")]
-    Pending,
     #[error("encrypted session key derivation failed")]
     Crypto,
 }

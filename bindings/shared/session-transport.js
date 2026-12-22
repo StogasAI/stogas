@@ -5,10 +5,8 @@ import { wantsReceipt } from './receipt-response.js';
 
 // The gateway's refusal is a fixed error object of about 100 bytes.
 const MAX_REFUSAL_BYTES = 1024;
-// Below the pool's maximum, a session that carries this many requests leaves new ones to another
-// session, as an HTTP/2 client opens another connection once each carries its server's stream
-// limit. It equals the start window of a session's ratchet. At the maximum, sessions take more.
-const SESSION_REQUESTS = 256;
+// How long after a session failed to open beside busy ones the next one tries.
+const PAUSE_MS = 5_000;
 
 // The injected setup constructor is the fixed Rust verification implementation.
 // This module only schedules requests and owns HTTP/session lifetimes.
@@ -19,16 +17,17 @@ export class SessionTransport {
 	#keyExchange;
 	#endpoint;
 	#fetch;
-	#maximum;
+	#connections;
 	#setupTimeout;
 	#sessions = [];
 	#opening;
+	// The earliest time, on the monotonic clock, to open another session beside busy ones.
+	#spreadAt = 0;
 	#closing;
 	#closed = false;
 	#shutdown = new AbortController();
-	#changed = {};
-	#waiters = new Set();
 
+	// Requests spread over `connections` sessions, each opened once all before it are busy.
 	constructor({
 		Setup,
 		evidence,
@@ -36,19 +35,16 @@ export class SessionTransport {
 		keyExchange,
 		endpoint,
 		fetch,
-		maxSessions = 1,
+		connections = 1,
 		patience = 1
 	}) {
-		if (!Number.isSafeInteger(maxSessions) || maxSessions <= 0)
-			throw new RangeError('maxSessions must be a positive safe integer');
-
 		this.#Setup = Setup;
 		this.#evidence = evidence;
 		this.#environment = environment;
 		this.#keyExchange = keyExchange;
 		this.#endpoint = endpoint;
 		this.#fetch = fetch;
-		this.#maximum = maxSessions;
+		this.#connections = connections;
 		this.#setupTimeout = SETUP_TIMEOUT_MS * patience;
 	}
 
@@ -115,10 +111,7 @@ export class SessionTransport {
 				for (const other of [...this.#sessions])
 					if (other.core.node_id === nodeID) this.#retire(other);
 			},
-			onProgress: (phase) => {
-				if (phase === 'acknowledged') this.#notify();
-				notifyRequestProgress(onProgress, phase);
-			}
+			onProgress
 		});
 		return { response, refused };
 	}
@@ -130,86 +123,82 @@ export class SessionTransport {
 		);
 		try {
 			for (;;) {
-				const changed = this.#changed;
 				deadline.signal.throwIfAborted();
 				if (this.#closed) throw new Error('Transport closed');
 				// The gateway counts the idle hint from the end of each request, so a session
 				// stops taking requests an idle hint after the last one began. A clock that
 				// moved back cannot show that the session is still fresh.
 				const now = Date.now();
-				for (const owner of this.#sessions.filter((owner) => !owner.retired)) {
+				for (const owner of this.#usable()) {
 					if (now < owner.dispatched || now - owner.dispatched >= owner.core.idle_seconds * 1_000)
 						this.#retire(owner);
 				}
-				const eligible = this.#sessions
-					.filter((owner) => !owner.retired)
-					.sort((a, b) => a.active - b.active);
-				const canOpen = !this.#opening && eligible.length < this.#maximum;
-				for (const owner of eligible) {
-					// The sessions are sorted, so every later one is at least as busy.
-					if (canOpen && owner.active >= SESSION_REQUESTS) break;
+				const usable = this.#usable();
+				if (!usable.length) {
+					await waitWithSignal(this.#opening ?? this.#setup(), deadline.signal);
+					continue;
+				}
+				// The least busy session takes the request, which holds it from here: one that
+				// retires while evidence loads is not freed under the request.
+				const owner = usable.reduce((least, next) => (next.active < least.active ? next : least));
+				const busy = owner.active++ > 0;
+				let exchange;
+				try {
+					const allocate = (snapshot) => owner.core.request(snapshot, receipt);
 					try {
-						const allocate = (snapshot) => owner.core.request(snapshot, receipt);
-						let exchange;
-						try {
-							exchange = this.#evidence.check(allocate);
-							owner.active++;
-						} catch (error) {
-							if (error.name === 'EncryptedChannelError') throw error;
-							// The request holds the session while evidence loads, so a session that
-							// retires in that time is not freed under it.
-							owner.active++;
-							try {
-								exchange = await this.#evidence.acquire(deadline.signal, allocate);
-							} catch (error) {
-								this.#release(owner);
-								throw error;
-							}
-						}
-						if (this.#closed || owner.retired) {
-							exchange.free();
-							this.#release(owner);
-							if (this.#closed) throw new Error('Transport closed during setup');
-							continue;
-						}
-						owner.dispatched = now;
-						this.#notify();
-						return { owner, exchange };
+						exchange = this.#evidence.check(allocate);
 					} catch (error) {
-						if (error.name === 'EncryptedChannelError' && error.code === 'pending') {
-							continue;
-						}
-						// A session ends when it is used up or when current evidence refuses its
-						// gateway. A failed download or a cancelled request says nothing about it.
-						const ended =
-							error.name === 'EncryptedChannelError' && ['closed', 'limit'].includes(error.code);
-						if (ended || error.name === 'EvidenceVerificationError') this.#retire(owner);
-						if (!ended) throw error;
+						if (error.name === 'EncryptedChannelError') throw error;
+						exchange = await this.#evidence.acquire(deadline.signal, allocate);
 					}
-				}
-				if (this.#opening) {
-					await waitWithSignal(this.#opening, deadline.signal);
+				} catch (error) {
+					this.#release(owner);
+					// A session ends when it is used up or when current evidence refuses its
+					// gateway. A failed download or a cancelled request says nothing about it.
+					const ended =
+						error.name === 'EncryptedChannelError' && ['closed', 'limit'].includes(error.code);
+					if (ended || error.name === 'EvidenceVerificationError') this.#retire(owner);
+					if (!ended) throw error;
 					continue;
 				}
-				// Retired sessions only finish their responses, so they never hold back a new session.
-				if (this.#sessions.filter((owner) => !owner.retired).length >= this.#maximum) {
-					await this.#wait(changed, deadline.signal);
+				if (this.#closed || owner.retired) {
+					exchange.free();
+					this.#release(owner);
 					continue;
 				}
-				// Setup belongs to the transport. Canceling one waiter must not
-				// cancel a shared handshake needed by another request.
-				const setupDeadline = deadlineSignal(this.#shutdown.signal, this.#setupTimeout);
-				const opening = this.#open(setupDeadline.signal).finally(() => {
-					setupDeadline.dispose();
-					if (this.#opening === opening) this.#opening = undefined;
-					this.#notify();
-				});
-				this.#opening = opening;
-				await waitWithSignal(opening, deadline.signal);
+				owner.dispatched = now;
+				// Another session opens for later requests. Its failure fails none of them, and one
+				// after a pause tries again.
+				if (
+					busy &&
+					!this.#opening &&
+					this.#usable().length < this.#connections &&
+					performance.now() >= this.#spreadAt
+				)
+					this.#setup().catch(() => {
+						this.#spreadAt = performance.now() + PAUSE_MS;
+					});
+				return { owner, exchange };
 			}
 		} finally {
 			deadline.dispose();
 		}
+	}
+
+	// A retired session only finishes its responses, so it holds back no new one.
+	#usable() {
+		return this.#sessions.filter((owner) => !owner.retired);
+	}
+
+	// Setup belongs to the transport. Canceling one waiter must not cancel a shared handshake
+	// needed by another request.
+	#setup() {
+		const deadline = deadlineSignal(this.#shutdown.signal, this.#setupTimeout);
+		this.#opening = this.#open(deadline.signal).finally(() => {
+			deadline.dispose();
+			this.#opening = undefined;
+		});
+		return this.#opening;
 	}
 
 	async #open(signal) {
@@ -266,7 +255,6 @@ export class SessionTransport {
 		owner.retired = true;
 		owner.core.close();
 		if (owner.active === 0) this.#remove(owner);
-		this.#notify();
 	}
 	#remove(owner) {
 		const index = this.#sessions.indexOf(owner);
@@ -277,35 +265,6 @@ export class SessionTransport {
 	#release(owner) {
 		owner.active--;
 		if (owner.active === 0 && owner.retired) this.#remove(owner);
-		this.#notify();
-	}
-
-	#notify() {
-		this.#changed = {};
-		const next = this.#waiters.values().next().value;
-		if (next) {
-			this.#waiters.delete(next);
-			next();
-		}
-	}
-
-	async #wait(changed, signal) {
-		if (changed !== this.#changed) return;
-		let notify;
-		const available = new Promise((resolve) => {
-			notify = resolve;
-		});
-		this.#waiters.add(notify);
-		try {
-			await waitWithSignal(available, signal);
-		} catch (error) {
-			// A cancelled waiter must not consume another request's wakeup.
-			this.#waiters.delete(notify);
-			this.#notify();
-			throw error;
-		} finally {
-			this.#waiters.delete(notify);
-		}
 	}
 
 	// Explicit close erases local chains immediately after creating each optional

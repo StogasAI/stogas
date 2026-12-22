@@ -27,10 +27,13 @@ class Transport:
         environment: str = "prod",
         security: Literal["tls", "e2ee"] = "tls",
         key_exchange: Literal[
-            "secp384r1mlkem1024", "mlkem1024-p384", "mlkem1024-p384-frodokem-1344-x448"
+            "secp384r1mlkem1024",
+            "mlkem1024",
+            "mlkem1024-p384",
+            "mlkem1024-p384-x448-frodokem1344-sntrup1277",
         ]
         | None = None,
-        max_connections: int = 4,
+        connections: int = 1,
         base_url: str | None = None,
         proxy: str | None = None,
         onion: bool = False,
@@ -38,7 +41,10 @@ class Transport:
         requirements: dict[str, Any] | None = None,
         workload_identity: dict[str, str] | None = None,
     ) -> Transport:
-        """`requirements` are requirements of your own that every gateway's hardware report must
+        """`connections` is how many connections, or E2EE sessions, share the requests. Each stays
+        on the gateway that it reached, so more of them spread a heavy load over more gateways. It
+        is no limit: the transport opens further connections by itself when requests need them.
+        `requirements` are requirements of your own that every gateway's hardware report must
         meet, on top of what signed evidence requires. `workload_identity` signs the transport in
         as a workload: `api_key_id` names the API key that trusts it, `identity_token_file` is a
         file with the platform's token, and `audience` is for the token that GitHub Actions gives

@@ -1,8 +1,8 @@
 //! Reusable native E2EE sessions. HTTP sockets carry ciphertext and need no affinity.
 use crate::{
-    encrypted_http, encrypted_setup,
+    encrypted_http::{self, Carriage},
+    encrypted_setup,
     evidence_client::{self, EvidenceClient, wall_clock_ms},
-    https::HttpsClient,
     native_http::{self, Channel, RequestContext},
     network::SETUP_BUDGET,
     receipt_http,
@@ -19,7 +19,7 @@ use std::{
 };
 use stogas_core::{
     authority::Environment,
-    channel::{self, ClientRequest, ClientSession, setup::KeyExchange},
+    channel::{self, ClientRequest, ClientSession, KeyExchange},
 };
 use tokio::{
     sync::Notify,
@@ -27,18 +27,13 @@ use tokio::{
 };
 use url::Url;
 
-/// Below the pool's maximum, a session that carries this many requests leaves new ones to another
-/// session, as an HTTP/2 client opens another connection once each carries its server's stream
-/// limit. It equals the start window of a session's ratchet. At the maximum, sessions take more.
-const SESSION_REQUESTS: usize = 256;
-
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("encrypted transport is closed; request was not sent")]
     Closed,
     #[error("encrypted session state is unavailable; request was not sent")]
     State,
-    #[error("encrypted session capacity or setup deadline expired; request was not sent")]
+    #[error("encrypted session setup deadline expired; request was not sent")]
     Deadline,
     #[error("encrypted transport close deadline expired")]
     CloseDeadline,
@@ -81,17 +76,20 @@ impl Error {
     }
 }
 
+/// How long after a session failed to open beside busy ones the next one tries.
+const PAUSE: Duration = Duration::from_secs(5);
+
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<Inner>,
 }
 struct Inner {
     evidence: Arc<EvidenceClient>,
-    http: HttpsClient,
+    http: Carriage,
     endpoint: Url,
     environment: Environment,
     exchange: KeyExchange,
-    maximum: NonZeroUsize,
+    sessions: NonZeroUsize,
     state: Mutex<State>,
     changed: Arc<Notify>,
     closing: Notify,
@@ -100,6 +98,8 @@ struct Inner {
 struct State {
     owners: Vec<Arc<Owner>>,
     opening: bool,
+    /// The earliest time to open another session beside busy ones.
+    spread_at: Instant,
     closed: bool,
 }
 struct Owner {
@@ -124,14 +124,51 @@ struct Lease {
     // The session's last dispatch before this selection.
     previous: SystemTime,
 }
-enum Selection {
-    Ready(Box<(Lease, ClientRequest)>),
-    Opening(Opening),
+/// What a request does next.
+enum Next {
+    /// Send, while another session opens for later requests if one should.
+    Send(Box<(Lease, ClientRequest)>, Option<Opening>),
+    Open(Opening),
     Wait,
 }
 
+/// The right to open the client's next session. One opens at a time.
 struct Opening {
     inner: Arc<Inner>,
+}
+impl Opening {
+    async fn run(self, deadline: Instant) -> Result<(), Error> {
+        let inner = &self.inner;
+        let closing = inner.closing.notified();
+        tokio::pin!(closing);
+        closing.as_mut().enable();
+        if inner.state.lock().map_err(|_| Error::State)?.closed {
+            return Err(Error::Closed);
+        }
+        let started = SystemTime::now();
+        let (http, _held) = inner.http.client();
+        let connection = tokio::select! {
+            biased;
+            () = &mut closing => return Err(Error::Closed),
+            result = encrypted_setup::connect(
+                &inner.evidence,
+                &http,
+                inner.endpoint.clone(),
+                inner.environment,
+                inner.exchange,
+                deadline,
+            ) => result?,
+        };
+        let owner = Owner::new(connection, Arc::clone(&inner.changed), started);
+        let mut state = inner.state.lock().map_err(|_| Error::State)?;
+        if state.closed {
+            return Err(Error::Closed);
+        }
+        state.owners.push(Arc::new(owner));
+        state.spread_at = Instant::now();
+        drop(state);
+        Ok(())
+    }
 }
 impl Drop for Opening {
     fn drop(&mut self) {
@@ -209,27 +246,28 @@ impl Drop for Inner {
 }
 
 impl Client {
-    /// Open the first session on demand, and another while each open session carries
-    /// `SESSION_REQUESTS` requests or has no start left in its window, up to `maximum`.
-    /// The fixed evidence client supplies the credential-free outer HTTP configuration.
+    /// Spread requests over `sessions`, each opened once all before it are busy. A session takes
+    /// any number of requests. The fixed evidence client supplies the credential-free outer HTTP
+    /// configuration.
     pub fn new(
         evidence: Arc<EvidenceClient>,
         endpoint: Url,
         environment: Environment,
         exchange: KeyExchange,
-        maximum: NonZeroUsize,
+        sessions: NonZeroUsize,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
-                http: evidence.carriage(),
+                http: Carriage::new(evidence.carriage()),
                 evidence,
                 endpoint,
                 environment,
                 exchange,
-                maximum,
+                sessions,
                 state: Mutex::new(State {
                     owners: Vec::new(),
                     opening: false,
+                    spread_at: Instant::now(),
                     closed: false,
                 }),
                 changed: Arc::new(Notify::new()),
@@ -297,7 +335,6 @@ impl Client {
             exchange,
             request,
             deadline,
-            Some(Arc::clone(&lease.owner.changed)),
         )
         .await;
         match &response {
@@ -329,55 +366,60 @@ impl Client {
         &self,
         deadline: Instant,
     ) -> Result<(Lease, ClientRequest, Arc<RequestContext>), Error> {
-        let setup_deadline =
-            deadline.min(Instant::now() + self.inner.http.network().patient(SETUP_BUDGET));
-        timeout_at(setup_deadline, async {
+        let setup_deadline = Instant::now() + self.inner.evidence.network().patient(SETUP_BUDGET);
+        timeout_at(deadline.min(setup_deadline), async {
             loop {
                 let changed = self.inner.changed.notified();
                 tokio::pin!(changed);
                 changed.as_mut().enable();
-                let closing = self.inner.closing.notified();
-                tokio::pin!(closing);
-                closing.as_mut().enable();
-                match self.select()? {
-                    Selection::Ready(selected) => {
-                        let (lease, exchange) = *selected;
-                        let context = lease.owner.channel.prepare(&self.inner.evidence, setup_deadline, wall_clock_ms).await;
-                        let context = match context {
-                            Ok(context) => context,
-                            Err(error) => {
-                                if error.refuses_gateway() {
-                                    lease.owner.retire();
-                                } else {
-                                    // Nothing was sent, so the gateway's idle count did not start again.
-                                    let mut session = lease.owner.state.lock().map_err(|_| Error::State)?;
-                                    session.dispatched = session.dispatched.min(lease.previous);
-                                }
-                                return Err(error.into());
-                            }
-                        };
-                        if self.inner.state.lock().map_err(|_| Error::State)?.closed { return Err(Error::Closed); }
-                        return Ok((lease, exchange, context));
+                match self.next()? {
+                    Next::Send(selected, opening) => {
+                        if let Some(opening) = opening {
+                            // Its failure fails no request, and one after a pause tries again.
+                            tokio::spawn(opening.run(setup_deadline));
+                        }
+                        return self.prepare(*selected, deadline.min(setup_deadline)).await;
                     }
-                    Selection::Opening(_opening) => {
-                        let started = SystemTime::now();
-                        let connection = tokio::select! {
-                            biased;
-                            () = &mut closing => return Err(Error::Closed),
-                            result = encrypted_setup::connect(&self.inner.evidence, &self.inner.http, self.inner.endpoint.clone(), self.inner.environment, self.inner.exchange, setup_deadline) => result?,
-                        };
-                        let owner = Arc::new(Owner::new(connection, Arc::clone(&self.inner.changed), started));
-                        let mut state = self.inner.state.lock().map_err(|_| Error::State)?;
-                        if state.closed { return Err(Error::Closed); }
-                        state.owners.push(owner);
-                    }
-                    Selection::Wait => changed.await,
+                    Next::Open(opening) => opening.run(deadline.min(setup_deadline)).await?,
+                    Next::Wait => changed.await,
                 }
             }
-        }).await.map_err(|_| Error::Deadline)?
+        })
+        .await
+        .map_err(|_| Error::Deadline)?
     }
 
-    fn select(&self) -> Result<Selection, Error> {
+    /// Check the session's gateway against current evidence before the request uses it.
+    async fn prepare(
+        &self,
+        (lease, exchange): (Lease, ClientRequest),
+        deadline: Instant,
+    ) -> Result<(Lease, ClientRequest, Arc<RequestContext>), Error> {
+        let context = lease
+            .owner
+            .channel
+            .prepare(&self.inner.evidence, deadline, wall_clock_ms)
+            .await;
+        let context = match context {
+            Ok(context) => context,
+            Err(error) => {
+                if error.refuses_gateway() {
+                    lease.owner.retire();
+                } else {
+                    // Nothing was sent, so the gateway's idle count did not start again.
+                    let mut session = lease.owner.state.lock().map_err(|_| Error::State)?;
+                    session.dispatched = session.dispatched.min(lease.previous);
+                }
+                return Err(error.into());
+            }
+        };
+        if self.inner.state.lock().map_err(|_| Error::State)?.closed {
+            return Err(Error::Closed);
+        }
+        Ok((lease, exchange, context))
+    }
+
+    fn next(&self) -> Result<Next, Error> {
         let mut state = self.inner.state.lock().map_err(|_| Error::State)?;
         if state.closed {
             return Err(Error::Closed);
@@ -406,63 +448,51 @@ impl Client {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .active
         });
-        let serving = |owners: &[Arc<Owner>]| {
-            owners
-                .iter()
-                .filter(|owner| {
-                    !owner
-                        .state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .retired
-                })
-                .count()
-        };
-        let can_open = !state.opening && serving(&state.owners) < self.inner.maximum.get();
+        // The least busy session takes the request. A retired one only finishes its responses, so
+        // it never holds back a new session.
+        let mut selected = None;
+        let mut busy = false;
+        let mut open = 0;
         for owner in &state.owners {
             let mut session = owner.state.lock().map_err(|_| Error::State)?;
-            if session.retired {
-                continue;
-            }
-            // The owners are sorted, so every later session is at least as busy.
-            if can_open && session.active >= SESSION_REQUESTS {
-                break;
-            }
-            session
-                .core
-                .expire(crate::encrypted_http::elapsed_ms())
-                .map_err(|_| Error::State)?;
-            match session.core.request() {
-                Ok(request) => {
-                    session.active += 1;
-                    let previous = std::mem::replace(&mut session.dispatched, SystemTime::now());
-                    return Ok(Selection::Ready(Box::new((
-                        Lease {
+            if !session.retired && selected.is_none() {
+                match session.core.request() {
+                    Ok(request) => {
+                        busy = session.active > 0;
+                        session.active += 1;
+                        let previous =
+                            std::mem::replace(&mut session.dispatched, SystemTime::now());
+                        let lease = Lease {
                             owner: Arc::clone(owner),
                             previous,
-                        },
-                        request,
-                    ))));
+                        };
+                        selected = Some(Box::new((lease, request)));
+                    }
+                    Err(channel::Error::Limit | channel::Error::Closed) => {
+                        session.retired = true;
+                        session.core.close();
+                    }
+                    Err(error) => return Err(error.into()),
                 }
-                Err(channel::Error::Pending) => {}
-                Err(channel::Error::Limit | channel::Error::Closed) => {
-                    session.retired = true;
-                    session.core.close();
-                }
-                Err(error) => return Err(error.into()),
             }
+            open += usize::from(!session.retired);
         }
-        // Retired sessions only finish their responses, so they never hold back a new session.
-        let opening = if !state.opening && serving(&state.owners) < self.inner.maximum.get() {
+        let now = Instant::now();
+        let spread = busy && open < self.inner.sessions.get() && now >= state.spread_at;
+        let grow = !state.opening && (selected.is_none() || spread);
+        if grow {
             state.opening = true;
-            drop(state);
-            Selection::Opening(Opening {
-                inner: Arc::clone(&self.inner),
-            })
-        } else {
-            Selection::Wait
-        };
-        Ok(opening)
+            state.spread_at = now + PAUSE;
+        }
+        drop(state);
+        let opening = grow.then(|| Opening {
+            inner: Arc::clone(&self.inner),
+        });
+        Ok(match (selected, opening) {
+            (Some(selected), opening) => Next::Send(selected, opening),
+            (None, Some(opening)) => Next::Open(opening),
+            (None, None) => Next::Wait,
+        })
     }
 
     /// Stop new work, finish active responses, then send one authenticated close per session.
@@ -516,7 +546,6 @@ impl Client {
                         exchange,
                         request,
                         deadline,
-                        None,
                     )
                     .await?;
                     axum::body::to_bytes(response.into_body(), 0)

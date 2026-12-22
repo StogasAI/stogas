@@ -1,118 +1,82 @@
 use super::{
     Direction, Error, Kind,
-    ratchet::{InitialKey, MAX_SKIPPED_KEYS, Peer},
+    ratchet::{KeyPair, MAX_SESSION_REQUESTS, Server},
     record::{Records, start_header},
 };
 use zeroize::Zeroizing;
 
-const REPLAY_WINDOW: u64 = MAX_SKIPPED_KEYS as u64;
-// Cryptographic lifetime, not an abuse/rate policy. Includes failed starts that
-// reconstruct the same key. The bound calculation is tested below.
-const MAX_SESSION_STARTS: u32 = 1 << 29;
-
 /// Server-side request admission. The caller serializes access to this owner;
 /// accepted requests have independent upload and response cipher owners.
 pub struct ServerSession {
-    peer: Option<Peer>,
+    ratchet: Option<Server>,
     id: [u8; 32],
-    next: u64,
-    accepted: [u64; MAX_SKIPPED_KEYS / 64],
-    remaining_starts: u32,
+    /// The starts that the session still authenticates. Forged ones count, because this bounds how
+    /// often its header keys are tried and is not a rate limit.
+    remaining_starts: u64,
 }
 
 impl ServerSession {
     /// Construct from the root exported by the authenticated server setup.
-    pub(super) fn new(root: Zeroizing<[u8; 32]>, id: [u8; 32], initial: InitialKey) -> Self {
-        let peer = Peer::responder(&root, initial);
-        drop(root);
+    pub(super) fn new(root: &Zeroizing<[u8; 32]>, id: [u8; 32], keys: KeyPair) -> Self {
         Self {
-            peer: Some(peer),
+            ratchet: Some(Server::new(root, keys)),
             id,
-            next: 0,
-            accepted: [0; MAX_SKIPPED_KEYS / 64],
-            remaining_starts: MAX_SESSION_STARTS,
+            remaining_starts: MAX_SESSION_REQUESTS,
         }
+    }
+
+    /// Whether this start opens a turn of the ratchet, whose key exchange takes milliseconds where
+    /// any other start takes microseconds. A server that many clients share can so limit how many
+    /// key exchanges run at once. A start that is malformed or forged opens none.
+    #[must_use]
+    pub fn opens_turn(&self, number: u64, encoded: &[u8]) -> bool {
+        self.ratchet.as_ref().is_some_and(|ratchet| {
+            start_header(encoded).is_ok_and(|header| ratchet.opens_turn(number, header))
+        })
     }
 
     /// Authenticate the first record before consuming a request number or key.
     /// The returned plaintext borrows the caller's record buffer.
     ///
     /// # Errors
-    /// Rejects replay, expiry, excessive gaps, malformed records or closed state.
+    /// Rejects replayed, late, malformed and forged records, and any start of a closed session.
     pub fn accept_start<'a>(
         &mut self,
         number: u64,
         encoded: &'a mut [u8],
         now_ms: u64,
     ) -> Result<(ServerReader, ServerWriter, &'a [u8]), Error> {
-        self.peer.as_ref().ok_or(Error::Closed)?;
-        let position = (number % REPLAY_WINDOW) as usize;
-        if number < self.next {
-            if self.next - number > REPLAY_WINDOW
-                || self.accepted[position / 64] & (1 << (position % 64)) != 0
-            {
-                return Err(Error::Record);
-            }
-        } else if number == u64::MAX || number - self.next >= REPLAY_WINDOW {
-            return Err(Error::Limit);
-        }
+        let ratchet = self.ratchet.as_mut().ok_or(Error::Closed)?;
         let header = start_header(encoded)?.to_vec();
-        // Cheap framing/replay failures do not use keys or spend this budget.
-        // Never roll it back when a candidate fails authentication.
         self.remaining_starts = self.remaining_starts.checked_sub(1).ok_or(Error::Closed)?;
-        let result = self.authenticate_start(number, encoded, &header, now_ms);
+        // A request's first record can only be its metadata.
+        let result = ratchet.accept(number, &header, now_ms, |secret| {
+            Records::authenticate_start(secret, &self.id, number, Direction::Request, encoded)
+        });
         if self.remaining_starts == 0 {
             self.close();
         }
-        result
-    }
-
-    fn authenticate_start<'a>(
-        &mut self,
-        number: u64,
-        encoded: &'a mut [u8],
-        header: &[u8],
-        now_ms: u64,
-    ) -> Result<(ServerReader, ServerWriter, &'a [u8]), Error> {
-        let peer = self.peer.as_mut().ok_or(Error::Closed)?;
-        let (incoming, _, metadata) = peer.receive(header, number, now_ms, |secret| {
-            let result =
-                Records::authenticate_start(secret, &self.id, number, Direction::Request, encoded)?;
-            if result.1 != Kind::Metadata {
-                return Err(Error::Record);
-            }
-            Ok(result)
-        })?;
-        let response = peer.send(number)?;
+        let ((incoming, _, metadata), reply) = result?;
         let outgoing = Records::new(
-            &response.secret,
+            &reply.secret,
             &self.id,
             number,
             Direction::Response,
-            response.header,
+            reply.header,
         )?;
-        if number >= self.next {
-            for stale in self.next..=number {
-                let position = (stale % REPLAY_WINDOW) as usize;
-                self.accepted[position / 64] &= !(1 << (position % 64));
-            }
-            self.next = number + 1;
-        }
-        let position = (number % REPLAY_WINDOW) as usize;
-        self.accepted[position / 64] |= 1 << (position % 64);
         Ok((ServerReader(incoming), ServerWriter(outgoing), metadata))
     }
 
-    /// Erase delayed-start keys when their bounded lifetime ends.
+    /// Erase the keys of requests that would now arrive too late.
     pub fn expire(&mut self, now_ms: u64) {
-        if let Some(peer) = &mut self.peer {
-            peer.expire(now_ms);
+        if let Some(ratchet) = &mut self.ratchet {
+            ratchet.expire(now_ms);
         }
     }
 
     /// Erase session secrets. Already admitted requests retain their own keys.
     pub fn close(&mut self) {
-        self.peer = None;
+        self.ratchet = None;
     }
 }
 
@@ -152,277 +116,191 @@ impl ServerWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::channel::{ClientSession, ratchet::Suite};
+    use crate::channel::{
+        ClientRequest, ClientSession, KeyExchange,
+        ratchet::{Client, DELAY_MS, header_bytes},
+        record::Phase,
+    };
+    use std::sync::{Arc, Mutex};
+
+    fn sessions(exchange: KeyExchange) -> (ClientSession, ServerSession) {
+        let (root, id) = (Zeroizing::new([1; 32]), [2; 32]);
+        let keys = KeyPair::generate(exchange).unwrap();
+        let client = ClientSession::new(&root, id, 600, exchange, keys.public_key()).unwrap();
+        (client, ServerSession::new(&root, id, keys))
+    }
+
+    fn start(client: &ClientSession, metadata: &[u8]) -> (ClientRequest, Vec<u8>) {
+        let mut request = client.request().unwrap();
+        let start = request.seal(Kind::Metadata, metadata).unwrap();
+        (request, start)
+    }
+
+    fn respond(request: &mut ClientRequest, writer: &mut ServerWriter) {
+        for (kind, content) in [
+            (Kind::Metadata, b"status=200".as_slice()),
+            (Kind::Data, b"response"),
+            (Kind::Finished, b""),
+        ] {
+            let mut record = writer.seal(kind, content).unwrap();
+            assert_eq!(request.open(&mut record).unwrap(), (kind, content));
+        }
+        request.complete().unwrap();
+    }
+
+    fn upload(request: &mut ClientRequest, reader: &mut ServerReader) {
+        for (kind, content) in [(Kind::Data, b"body".as_slice()), (Kind::Finished, b"")] {
+            let mut record = request.seal(kind, content).unwrap();
+            assert_eq!(reader.open(&mut record).unwrap(), (kind, content));
+        }
+        reader.complete().unwrap();
+    }
 
     #[test]
-    fn authentication_budget_survives_failure_and_erases_only_session_owners() {
-        let root = Zeroizing::new([1; 32]);
-        let initial = InitialKey::from_bytes(Suite::P384X448MlKem1024, Zeroizing::new([3; 32]));
-        let mut client = ClientSession::new(
-            root.clone(),
-            [2; 32],
-            600,
-            Suite::P384X448MlKem1024,
-            initial.public_key(),
-        )
-        .unwrap();
-        let mut server = ServerSession::new(root, [2; 32], initial);
-        let mut request = client.request().unwrap();
-        let mut original = request.seal(Kind::Metadata, b"metadata").unwrap();
+    fn every_authentication_counts_and_the_last_one_closes_only_the_session() {
+        let (client, mut server) = sessions(KeyExchange::default());
+        let (mut request, mut original) = start(&client, b"metadata");
         server.remaining_starts = 3;
-        assert!(
-            server
-                .accept_start(REPLAY_WINDOW, &mut original.clone(), 0)
-                .is_err()
-        );
+        // A record without a header costs no authentication.
         assert!(server.accept_start(0, &mut [], 0).is_err());
         assert_eq!(server.remaining_starts, 3);
-        let mut forged = original.clone();
-        forged[6 + 31] ^= 1;
-        assert!(matches!(
-            server.accept_start(0, &mut forged, 0),
-            Err(Error::Authentication)
-        ));
-        assert_eq!(server.remaining_starts, 2);
-        let mut forged = original.clone();
-        *forged.last_mut().unwrap() ^= 1;
-        assert!(matches!(
-            server.accept_start(0, &mut forged, 0),
-            Err(Error::Authentication)
-        ));
+        for place in [6 + 31, original.len() - 1] {
+            let mut forged = original.clone();
+            forged[place] ^= 1;
+            assert!(matches!(
+                server.accept_start(0, &mut forged, 0),
+                Err(Error::Authentication)
+            ));
+        }
         assert_eq!(server.remaining_starts, 1);
         let (mut reader, mut writer, _) = server.accept_start(0, &mut original.clone(), 0).unwrap();
         assert_eq!(server.remaining_starts, 0);
-        assert!(server.peer.is_none());
+        assert!(server.ratchet.is_none());
         assert!(matches!(
             server.accept_start(0, &mut original, 0),
             Err(Error::Closed)
         ));
-        reader
-            .open(&mut request.seal(Kind::Finished, b"").unwrap())
-            .unwrap();
-        reader.complete().unwrap();
-        request
-            .open(&mut writer.seal(Kind::Metadata, b"response").unwrap(), 0)
-            .unwrap();
-        request
-            .open(&mut writer.seal(Kind::Finished, b"").unwrap(), 0)
-            .unwrap();
-        request.complete().unwrap();
-    }
+        upload(&mut request, &mut reader);
+        respond(&mut request, &mut writer);
 
-    #[test]
-    fn final_failed_authentication_closes_without_committing_the_candidate() {
-        let root = Zeroizing::new([1; 32]);
-        let initial = InitialKey::from_bytes(Suite::P384X448MlKem1024, Zeroizing::new([3; 32]));
-        let mut client = ClientSession::new(
-            root.clone(),
-            [2; 32],
-            600,
-            Suite::P384X448MlKem1024,
-            initial.public_key(),
-        )
-        .unwrap();
-        let mut server = ServerSession::new(root, [2; 32], initial);
-        let mut request = client.request().unwrap();
-        let mut encoded = request.seal(Kind::Metadata, b"metadata").unwrap();
+        // A forged start can be the last one as well.
+        let (client, mut server) = sessions(KeyExchange::default());
+        let (_, mut encoded) = start(&client, b"metadata");
         *encoded.last_mut().unwrap() ^= 1;
         server.remaining_starts = 1;
-        assert!(matches!(
-            server.accept_start(0, &mut encoded, 0),
-            Err(Error::Authentication)
-        ));
-        assert_eq!(server.next, 0);
-        assert_eq!(server.accepted, [0; MAX_SKIPPED_KEYS / 64]);
-        assert_eq!(server.remaining_starts, 0);
-        assert!(server.peer.is_none());
-        assert!(matches!(
-            server.accept_start(0, &mut encoded, 0),
-            Err(Error::Closed)
-        ));
+        for expected in [Error::Authentication, Error::Closed] {
+            assert_eq!(
+                server.accept_start(0, &mut encoded.clone(), 0).err(),
+                Some(expected)
+            );
+        }
+        assert!(server.ratchet.is_none());
     }
 
     #[test]
-    #[expect(
-        clippy::suboptimal_flops,
-        clippy::cast_precision_loss,
-        reason = "Keep the published bound recognizable; 2^24 is exact in f64."
-    )]
-    fn header_usage_bound_counts_every_start_and_retained_trial() {
-        // Iwata/Ohashi/Minematsu, CRYPTO 2012, Theorems 1/2 with 96-bit nonces:
-        // https://www.iacr.org/archive/crypto2012/74170032/74170032.pdf
-        // Unique request numbers give each header key unique nonces. A header
-        // of n ciphertext blocks with 4 AAD blocks takes n + 1 block-cipher
-        // calls to seal and an (n + 5)-block tag polynomial, where n is 204 in
-        // key exchange 1 and 207 in key exchange 2. Honest allocation bounds
-        // sends by admitted starts + 256, and each key's sends by its chain cap.
-        // Every start tries each of the 258 possible keys at most once. Squared
-        // terms are summed over keys through max(x) * sum(x). This is the
-        // ideal-cipher header component, excluding AES/HKDF advantage.
-        let retained = f64::from(u32::try_from(MAX_SKIPPED_KEYS).unwrap());
-        let chain = super::super::ratchet::MAX_CHAIN_MESSAGES as f64;
-        for (suite, blocks) in [(Suite::P384MlKem1024, 204), (Suite::P384X448MlKem1024, 207)] {
-            assert_eq!((suite.header_bytes() - 16).div_ceil(16), blocks);
-            assert_eq!(suite.protocol().len().div_ceil(16), 4);
-            let calls = f64::from(u32::try_from(blocks).unwrap() + 1);
-            let bound = |starts: u32| {
-                let starts = f64::from(starts);
-                let sends = starts + retained;
-                let trials = (retained + 2.0) * starts;
-                let denominator = 2_f64.powi(128);
-                let privacy = (calls * sends.min(chain) + 1.0) * ((calls + 1.0) * sends)
-                    / (2.0 * denominator);
-                let largest = calls * sends.min(chain) + starts + 1.0;
-                let integrity = largest * ((calls + 1.0) * sends + trials) / (2.0 * denominator)
-                    + trials * (calls + 4.0) / denominator;
-                2.0 * (privacy + integrity)
-            };
-            // The next power of two exceeds the 2^-57 TLS/QUIC integrity benchmark.
-            assert!(bound(MAX_SESSION_STARTS) < 2_f64.powi(-57), "{suite:?}");
-            assert!(bound(MAX_SESSION_STARTS * 2) > 2_f64.powi(-57), "{suite:?}");
+    fn a_change_to_any_part_of_a_start_uses_up_nothing() {
+        for exchange in KeyExchange::ALL {
+            let (client, mut server) = sessions(exchange);
+            let (_, mut original) = start(&client, b"metadata");
+            let header = header_bytes(exchange);
+            // The two lengths, the header's fields and tag, the sealed kind and content, the tag.
+            let places = (0..8)
+                .chain([6 + header / 2, 6 + header - 1])
+                .chain(6 + header..original.len());
+            for place in places {
+                let mut changed = original.clone();
+                changed[place] ^= 1;
+                assert!(server.accept_start(0, &mut changed, 0).is_err(), "{place}");
+            }
+            for length in [0, 5, 6, 6 + header, 6 + header + 17, original.len() - 1] {
+                let mut truncated = original[..length].to_vec();
+                assert!(server.accept_start(0, &mut truncated, 0).is_err());
+            }
+            for number in [1, u64::MAX] {
+                assert!(
+                    server
+                        .accept_start(number, &mut original.clone(), 0)
+                        .is_err()
+                );
+            }
+            let mut start = original.clone();
+            let (_, _, metadata) = server.accept_start(0, &mut start, 0).unwrap();
+            assert_eq!(metadata, b"metadata");
+            assert!(server.accept_start(0, &mut original, 0).is_err());
         }
     }
 
     #[test]
-    fn admission_rejects_forgery_and_replay_and_streams_outlive_the_session() {
-        let root = Zeroizing::new([1; 32]);
-        let initial = InitialKey::from_bytes(Suite::P384X448MlKem1024, Zeroizing::new([3; 32]));
-        let mut client = ClientSession::new(
-            root.clone(),
-            [2; 32],
-            600,
-            Suite::P384X448MlKem1024,
-            initial.public_key(),
-        )
-        .unwrap();
-        let mut server = ServerSession::new(root, [2; 32], initial);
-        let mut delayed = client.request().unwrap();
-        let mut request = client.request().unwrap();
-        let mut start = request.seal(Kind::Metadata, b"metadata").unwrap();
-        // A change to the encrypted ratchet header cannot be admitted.
-        let mut aliased = start.clone();
-        aliased[6 + 31] ^= 128;
-        assert!(matches!(
-            server.accept_start(request.number(), &mut aliased, 0),
-            Err(Error::Authentication)
-        ));
-        let mut forged = start.clone();
-        *forged.last_mut().unwrap() ^= 1;
-        assert!(
-            server
-                .accept_start(request.number(), &mut forged, 0)
-                .is_err()
-        );
-        let (mut reader, mut writer, metadata) = server
-            .accept_start(request.number(), &mut start.clone(), 0)
-            .map(|(r, w, m)| (r, w, m.to_vec()))
-            .unwrap();
-        assert_eq!(metadata, b"metadata");
-        assert!(
-            server
-                .accept_start(request.number(), &mut start, 0)
-                .is_err()
-        );
-        let mut delayed_start = delayed.seal(Kind::Metadata, b"delayed").unwrap();
-        assert!(
-            server
-                .accept_start(
-                    delayed.number(),
-                    &mut delayed_start,
-                    super::super::ratchet::SKIPPED_KEY_LIFETIME_MS
-                )
-                .is_err()
-        );
-        server.close();
-        let mut body = request.seal(Kind::Data, b"upload").unwrap();
-        assert_eq!(
-            reader.open(&mut body).unwrap(),
-            (Kind::Data, b"upload".as_slice())
-        );
-        reader
-            .open(&mut request.seal(Kind::Finished, b"").unwrap())
-            .unwrap();
-        reader.complete().unwrap();
-        let mut reply = writer.seal(Kind::Metadata, b"response").unwrap();
-        assert_eq!(
-            request.open(&mut reply, 0).unwrap(),
-            (Kind::Metadata, b"response".as_slice())
-        );
-        request
-            .open(&mut writer.seal(Kind::Finished, b"").unwrap(), 0)
-            .unwrap();
-        request.complete().unwrap();
-    }
-}
-
-#[cfg(test)]
-mod exchange_tests {
-    use super::*;
-    use crate::channel::{ClientSession, ratchet::Suite};
-
-    #[test]
-    fn concurrent_streams_authenticate_across_recovery_epochs_and_session_close() {
-        {
-            let root = Zeroizing::new([31; 32]);
-            let initial = InitialKey::from_bytes(Suite::P384X448MlKem1024, Zeroizing::new([3; 32]));
-            let mut client = ClientSession::new(
-                root.clone(),
-                [32; 32],
-                600,
-                Suite::P384X448MlKem1024,
-                initial.public_key(),
+    fn an_authentic_start_without_metadata_takes_no_step() {
+        let (root, id) = (Zeroizing::new([1; 32]), [2; 32]);
+        let keys = KeyPair::generate(KeyExchange::MlKem1024).unwrap();
+        let client = Client::new(KeyExchange::MlKem1024, &root, keys.public_key()).unwrap();
+        let (_, sent, _) = Client::request(&Arc::new(Mutex::new(client))).unwrap();
+        let mut server = ServerSession::new(&root, id, keys);
+        for (phase, kind, content, expected) in [
+            (
+                Phase::Body,
+                Kind::Data,
+                b"body".as_slice(),
+                Some(Error::Record),
+            ),
+            (Phase::Body, Kind::Finished, b"", Some(Error::Record)),
+            (Phase::Metadata, Kind::Metadata, b"metadata", None),
+        ] {
+            let mut records: Records = Records::new(
+                &sent.secret,
+                &id,
+                0,
+                Direction::Request,
+                sent.header.clone(),
             )
             .unwrap();
-            let mut server = ServerSession::new(root, [32; 32], initial);
-            for round in 0..100 {
-                let mut pending = Vec::new();
-                for index in 0..24 {
-                    let mut request = client.request().unwrap();
-                    let metadata = [u8::try_from(round).unwrap(), index];
-                    let start = request.seal(Kind::Metadata, &metadata).unwrap();
-                    pending.push((request, start, metadata));
-                }
+            records.phase = phase;
+            let mut start = records.seal(kind, content).unwrap();
+            assert_eq!(server.accept_start(0, &mut start, 0).err(), expected);
+        }
+    }
+
+    #[test]
+    fn a_late_start_is_refused_and_streams_outlive_both_sessions() {
+        let (mut client, mut server) = sessions(KeyExchange::default());
+        let (_, mut late) = start(&client, b"late");
+        let (mut delayed, mut in_time) = start(&client, b"in time");
+        let (mut request, mut newest) = start(&client, b"newest");
+        let (mut reader, mut writer, metadata) = server.accept_start(2, &mut newest, 0).unwrap();
+        assert_eq!(metadata, b"newest");
+        let (_, mut second, metadata) = server.accept_start(1, &mut in_time, DELAY_MS - 1).unwrap();
+        assert_eq!(metadata, b"in time");
+        assert!(server.accept_start(0, &mut late, DELAY_MS).is_err());
+        client.close();
+        server.close();
+        assert!(matches!(client.request(), Err(Error::Closed)));
+        upload(&mut request, &mut reader);
+        respond(&mut request, &mut writer);
+        respond(&mut delayed, &mut second);
+    }
+
+    #[test]
+    fn hundreds_of_parallel_streams_authenticate_across_turns() {
+        for exchange in KeyExchange::ALL {
+            let (client, mut server) = sessions(exchange);
+            for round in 0..20_u8 {
+                let started: Vec<_> = (0..64)
+                    .map(|index| (start(&client, &[round, index]), [round, index]))
+                    .collect();
                 let mut admitted = Vec::new();
-                for (request, mut start, metadata) in pending.into_iter().rev() {
-                    let (reader, writer, actual) = server
-                        .accept_start(request.number(), &mut start, round)
+                for ((request, mut start), expected) in started.into_iter().rev() {
+                    let (reader, writer, metadata) = server
+                        .accept_start(request.number(), &mut start, round.into())
                         .unwrap();
-                    assert_eq!(actual, metadata);
+                    assert_eq!(metadata, expected);
                     admitted.push((request, reader, writer));
                 }
-                if round == 99 {
-                    client.close();
-                    server.close();
-                }
                 for (mut request, mut reader, mut writer) in admitted.into_iter().rev() {
-                    let mut data = request.seal(Kind::Data, b"request").unwrap();
-                    assert_eq!(
-                        reader.open(&mut data).unwrap(),
-                        (Kind::Data, b"request".as_slice())
-                    );
-                    reader
-                        .open(&mut request.seal(Kind::Finished, b"").unwrap())
-                        .unwrap();
-                    reader.complete().unwrap();
-                    // Closing the session keeps only the owners required by
-                    // already allocated, not-yet-authenticated response starts.
-                    let mut response = writer.seal(Kind::Metadata, b"response metadata").unwrap();
-                    assert_eq!(
-                        request.open(&mut response, round).unwrap(),
-                        (Kind::Metadata, b"response metadata".as_slice())
-                    );
-                    let mut response = writer.seal(Kind::Data, b"response").unwrap();
-                    assert_eq!(
-                        request.open(&mut response, round).unwrap(),
-                        (Kind::Data, b"response".as_slice())
-                    );
-                    request
-                        .open(&mut writer.seal(Kind::Finished, b"").unwrap(), round)
-                        .unwrap();
-                    request.complete().unwrap();
+                    upload(&mut request, &mut reader);
+                    respond(&mut request, &mut writer);
                 }
             }
-            assert!(matches!(client.request(), Err(Error::Closed)));
         }
     }
 }

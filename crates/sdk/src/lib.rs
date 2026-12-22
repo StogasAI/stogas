@@ -32,8 +32,9 @@ mod receipt_http;
 mod upstream;
 pub mod workload;
 
+use rustls::crypto::{SupportedKxGroup, aws_lc_rs::kx_group};
 pub use stogas_core::authority::Environment;
-use stogas_core::channel::setup::KeyExchange as SessionKeyExchange;
+use stogas_core::channel::KeyExchange as SessionKeyExchange;
 
 /// The environment's current evidence, fetched from its evidence origins over `network` and
 /// verified from the compiled root as every transport verifies it.
@@ -232,54 +233,64 @@ impl SecurityMode {
 
 /// A transport's key exchange, under the name that options take.
 ///
-/// Each belongs to one security mode, and each mode has a default. An option selects another
-/// one, or holds a transport to its present one when a later release changes the default.
+/// Every algorithm that a name lists protects the connection, which stays private while one of them
+/// holds. Each security mode has a default; an option selects another one, or holds a transport to
+/// its present one when a later release changes the default.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KeyExchange {
-    /// Attested TLS: P-384 with ML-KEM-1024 (RFC 10024).
+    /// Attested TLS, its default: P-384 with ML-KEM-1024 (RFC 10024).
     SecP384r1MlKem1024,
-    /// E2EE: MLKEM1024-P384, which is P-384 with ML-KEM-1024.
+    /// Attested TLS or E2EE: ML-KEM-1024 alone, as the NSA's CNSA 2.0 prescribes.
+    MlKem1024,
+    /// E2EE: ML-KEM-1024 with P-384, both of which NIST has standardized.
     MlKem1024P384,
-    /// E2EE, the default: MLKEM1024-P384 with a second exchange that uses no NIST design,
-    /// FrodoKEM-1344 (a post-quantum scheme of another family) with X448. Each session setup
-    /// carries 43 KB more.
-    MlKem1024P384FrodoKem1344X448,
+    /// E2EE, its default: ML-KEM-1024, P-384 and X448, with `FrodoKEM-1344` in each session's setup
+    /// and `sntrup1277` in every turn after it. Neither the NSA nor NIST designed the last three.
+    /// A setup carries 45 KB more than with the exchange above, and each request and reply 4 KB.
+    Full,
 }
 
 impl KeyExchange {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::SecP384r1MlKem1024,
+        Self::MlKem1024,
         Self::MlKem1024P384,
-        Self::MlKem1024P384FrodoKem1344X448,
+        Self::Full,
     ];
 
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::SecP384r1MlKem1024 => "secp384r1mlkem1024",
+            Self::MlKem1024 => SessionKeyExchange::MlKem1024.name(),
             Self::MlKem1024P384 => SessionKeyExchange::MlKem1024P384.name(),
-            Self::MlKem1024P384FrodoKem1344X448 => {
-                SessionKeyExchange::MlKem1024P384FrodoKem1344X448.name()
-            }
+            Self::Full => SessionKeyExchange::Full.name(),
         }
     }
 
-    /// The security mode that this key exchange belongs to.
+    /// Whether a transport of this security mode can use the key exchange.
     #[must_use]
-    pub const fn security(self) -> SecurityMode {
+    pub const fn serves(self, security: SecurityMode) -> bool {
+        match security {
+            SecurityMode::Tls => self.group().is_some(),
+            SecurityMode::E2ee => self.session().is_some(),
+        }
+    }
+
+    const fn group(self) -> Option<&'static dyn SupportedKxGroup> {
         match self {
-            Self::SecP384r1MlKem1024 => SecurityMode::Tls,
-            Self::MlKem1024P384 | Self::MlKem1024P384FrodoKem1344X448 => SecurityMode::E2ee,
+            Self::SecP384r1MlKem1024 => Some(kx_group::SECP384R1MLKEM1024),
+            Self::MlKem1024 => Some(kx_group::MLKEM1024),
+            Self::MlKem1024P384 | Self::Full => None,
         }
     }
 
     const fn session(self) -> Option<SessionKeyExchange> {
         match self {
             Self::SecP384r1MlKem1024 => None,
+            Self::MlKem1024 => Some(SessionKeyExchange::MlKem1024),
             Self::MlKem1024P384 => Some(SessionKeyExchange::MlKem1024P384),
-            Self::MlKem1024P384FrodoKem1344X448 => {
-                Some(SessionKeyExchange::MlKem1024P384FrodoKem1344X448)
-            }
+            Self::Full => Some(SessionKeyExchange::Full),
         }
     }
 }
@@ -287,7 +298,8 @@ impl KeyExchange {
 /// A name that no key exchange has.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error(
-    "key exchange must be secp384r1mlkem1024, mlkem1024-p384 or mlkem1024-p384-frodokem-1344-x448"
+    "key exchange must be secp384r1mlkem1024, mlkem1024, mlkem1024-p384 or \
+     mlkem1024-p384-x448-frodokem1344-sntrup1277"
 )]
 pub struct UnknownKeyExchange;
 
@@ -308,8 +320,11 @@ pub struct TransportOptions {
     pub security: SecurityMode,
     /// A key exchange of the security mode, or `None` for the mode's default.
     pub key_exchange: Option<KeyExchange>,
-    /// Maximum reusable connections or E2EE sessions. Opened lazily under capacity pressure.
-    pub max_connections: usize,
+    /// How many connections, or E2EE sessions, share the requests: one by default. Each stays on
+    /// the gateway that it reached, so more of them spread a heavy load over more gateways. Each
+    /// opens once those before it are busy. This is no limit: a transport opens further
+    /// connections by itself when requests need them.
+    pub connections: usize,
     /// Optional HTTPS origin; compiled evidence authorities remain fixed.
     pub base_url: Option<String>,
     /// A `socks5h://` or `http://` proxy for every connection, such as Tor's
@@ -358,7 +373,7 @@ impl Default for TransportOptions {
             environment: Environment::Production,
             security: SecurityMode::Tls,
             key_exchange: None,
-            max_connections: 4,
+            connections: 1,
             base_url: None,
             proxy: None,
             onion: false,
@@ -371,12 +386,12 @@ impl Default for TransportOptions {
 }
 impl TransportOptions {
     fn validate(&self) -> Result<(), TransportError> {
-        if self.max_connections == 0 {
-            return Err(TransportError::options("max_connections must be positive"));
+        if self.connections == 0 {
+            return Err(TransportError::options("connections must be positive"));
         }
         // A key exchange of the other mode is an error, never a silent default.
         if let Some(exchange) = self.key_exchange
-            && exchange.security() != self.security
+            && !exchange.serves(self.security)
         {
             return Err(TransportError::options(format!(
                 "{} is not a key exchange of security mode {}",
@@ -692,11 +707,11 @@ mod tests {
     }
 
     #[test]
-    fn connection_preference_requires_a_positive_maximum() {
+    fn requests_need_at_least_one_connection_to_share() {
         assert!(TransportOptions::default().validate().is_ok());
         assert!(
             TransportOptions {
-                max_connections: 0,
+                connections: 0,
                 ..TransportOptions::default()
             }
             .validate()
@@ -705,16 +720,25 @@ mod tests {
     }
 
     #[test]
-    fn a_key_exchange_belongs_to_one_security_mode() {
-        for exchange in KeyExchange::ALL {
+    fn a_key_exchange_works_only_in_the_modes_that_offer_it() {
+        for (exchange, tls, e2ee) in [
+            (KeyExchange::SecP384r1MlKem1024, true, false),
+            (KeyExchange::MlKem1024, true, true),
+            (KeyExchange::MlKem1024P384, false, true),
+            (KeyExchange::Full, false, true),
+        ] {
             assert_eq!(exchange.name().parse(), Ok(exchange));
-            for security in [SecurityMode::Tls, SecurityMode::E2ee] {
+            for (security, offered) in [(SecurityMode::Tls, tls), (SecurityMode::E2ee, e2ee)] {
                 let options = TransportOptions {
                     security,
                     key_exchange: Some(exchange),
                     ..TransportOptions::default()
                 };
-                assert_eq!(options.validate().is_ok(), exchange.security() == security);
+                assert_eq!(
+                    options.validate().is_ok(),
+                    offered,
+                    "{exchange:?} {security:?}"
+                );
             }
         }
         assert_eq!("kyber".parse::<KeyExchange>(), Err(UnknownKeyExchange));

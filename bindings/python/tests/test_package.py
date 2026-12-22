@@ -126,7 +126,7 @@ class PackageTests(unittest.TestCase):
             {"security": "both"},
             {"key_exchange": "mlkem1024-p384"},
             {"security": "e2ee", "key_exchange": "kyber"},
-            {"max_connections": 0},
+            {"connections": 0},
             {"base_url": "http://api.example"},
             {"base_url": "https://key:secret@api.example"},
             {"base_url": "https://api.example/v1"},
@@ -165,8 +165,10 @@ class PackageTests(unittest.TestCase):
         }
         for security, key_exchange in (
             ("tls", None),
+            ("tls", "mlkem1024"),
             ("e2ee", None),
-            ("e2ee", "mlkem1024-p384-frodokem-1344-x448"),
+            ("e2ee", "mlkem1024-p384"),
+            ("e2ee", "mlkem1024"),
         ):
             with self.subTest(security=security, key_exchange=key_exchange):
                 transport = Transport(

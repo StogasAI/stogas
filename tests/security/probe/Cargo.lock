@@ -1398,6 +1398,7 @@ dependencies = [
  "p384",
  "sha2",
  "stogas-core",
+ "stogas-sntrup",
  "subtle",
  "x448",
  "zeroize",
@@ -1431,6 +1432,7 @@ dependencies = [
  "spki",
  "stogas-sev-snp",
  "stogas-sigstore",
+ "stogas-sntrup",
  "subtle",
  "thiserror",
  "x448",
@@ -1477,6 +1479,15 @@ dependencies = [
  "thiserror",
  "tls_codec",
  "x509-cert",
+]
+
+[[package]]
+name = "stogas-sntrup"
+version = "0.1.0-alpha.18"
+dependencies = [
+ "sha2",
+ "subtle",
+ "zeroize",
 ]
 
 [[package]]

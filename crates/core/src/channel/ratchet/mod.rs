@@ -1,79 +1,73 @@
-//! Double Ratchet with encrypted headers and a complete key exchange in every turn: P-384 with
-//! ML-KEM-1024, and X448 beside them in key exchange 2.
+//! The ratchet of a session: every turn has fresh keys, and its requests arrive in any order.
 //!
-//! State transitions follow PQ2HE; the wire encoding and domain-separated KDFs
-//! are Stogas-specific. No sparse KEM fragments or protocol negotiation.
+//! The first request of a turn brings fresh public keys of the client and ciphertexts for the
+//! server's newest keys. The first reply answers with fresh keys and ciphertexts of the server.
+//! Each of the two steps mixes its secrets into the root, which then gives the step's keys:
+//!
+//! - The client's step gives the keys of the turn's requests, and the key that encrypts the
+//!   headers of the replies.
+//! - The server's step gives the keys of the turn's replies, and the key that encrypts the headers
+//!   of the next turn's requests.
+//!
+//! The client's first request after a reply opens the next turn. All requests before a reply
+//! belong to one turn.
+//!
+//! This is the Double Ratchet with encrypted headers and a KEM beside its key agreement, as in
+//! `SimpleX`'s `PQDR`, with one change for requests that travel side by side: the keys of a turn's
+//! requests, and those of its replies, are the leaves of a tree and not the links of a chain. A
+//! message that overtakes others costs a path of the tree, however many it overtakes, and a used
+//! key still leaves nothing behind that could derive it again. A request and its reply have the
+//! same place in the two trees, so a reply needs no number of its own.
 
-use super::Error;
+use super::{Error, KeyExchange};
 use hkdf::Hkdf;
 use sha2::Sha512;
 use zeroize::Zeroizing;
 
+mod client;
 mod header;
 mod keys;
-mod peer;
+mod server;
+mod tree;
 
-pub(super) use keys::x448;
-pub use peer::{InitialKey, Peer};
+pub use client::{Client, Reply};
+pub use keys::KeyPair;
+pub use server::Server;
+pub use tree::TURN_REQUESTS;
 
-// These are one bound: outstanding starts, replay distance, and retained keys.
-pub const MAX_SKIPPED_KEYS: usize = 256;
-pub const SKIPPED_KEY_LIFETIME_MS: u64 = 60_000;
-// Caps encryption usage per header key; ServerSession also caps cumulative
-// authentication work. Both enter the tested GCM usage bound.
-pub(super) const MAX_CHAIN_MESSAGES: u64 = 1 << 24;
-/// The largest header of any suite, which bounds the wire size of a request or response.
-pub const MAX_HEADER_BYTES: usize = Suite::P384X448MlKem1024.header_bytes();
-type Secret = Zeroizing<[u8; 32]>;
+/// How long a request can arrive after a later one.
+pub const DELAY_MS: u64 = 60_000;
+/// The requests of a session, and the starts that its server authenticates, forged ones included.
+/// Both enter the tested GCM usage bound of the headers.
+pub const MAX_SESSION_REQUESTS: u64 = 1 << 30;
+/// The unused keys that the server keeps at most, in nodes of the two trees. Requests that arrive
+/// in a random order need about a third as many as there are requests under way.
+const MAX_UNUSED: usize = 2_048;
+/// The largest header, which bounds the wire size of a request or response.
+pub const MAX_HEADER_BYTES: usize = header_bytes(KeyExchange::Full);
 
-/// The exchanges of each turn. The setup's key exchange selects the suite: key exchange 1 keeps
-/// the registered pair alone, and key exchange 2 adds X448, as its setup does. Each suite has its
-/// own label in every derivation and header, so the two never share a key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Suite {
-    P384MlKem1024,
-    P384X448MlKem1024,
+/// Each header of a session has the same size, in both directions.
+pub const fn header_bytes(exchange: KeyExchange) -> usize {
+    header::header_bytes(exchange)
 }
 
-impl Suite {
-    pub const ALL: [Self; 2] = [Self::P384MlKem1024, Self::P384X448MlKem1024];
+type Secret = Zeroizing<[u8; 32]>;
 
-    pub(super) const fn protocol(self) -> &'static [u8] {
-        match self {
-            Self::P384MlKem1024 => b"stogas.e2ee.pqdr.v1_P384_MLKEM1024_HKDFSHA512_AES256GCM",
-            Self::P384X448MlKem1024 => {
-                b"stogas.e2ee.pqdr.v1_P384_X448_MLKEM1024_HKDFSHA512_AES256GCM"
-            }
-        }
-    }
-
-    const fn x448(self) -> bool {
-        matches!(self, Self::P384X448MlKem1024)
-    }
-
-    /// The uncompressed P-384 point, the ML-KEM-1024 key, then the X448 key of key exchange 2.
-    #[must_use]
-    pub const fn public_key_bytes(self) -> usize {
-        keys::POINT_BYTES
-            + keys::MLKEM_PUBLIC_KEY_BYTES
-            + if self.x448() { keys::X448_BYTES } else { 0 }
-    }
-
-    #[must_use]
-    pub const fn header_bytes(self) -> usize {
-        header::header_bytes(self)
-    }
+/// The header and the message key of a request or reply that is to be sent.
+pub struct Outgoing {
+    pub header: Vec<u8>,
+    pub secret: HeapSecret,
 }
 
 fn expand<const N: usize>(
-    suite: Suite,
-    salt: Option<&[u8]>,
+    exchange: KeyExchange,
+    salt: Option<&Secret>,
     input: &[u8],
     label: &[u8],
 ) -> Zeroizing<[u8; N]> {
     let mut output = Zeroizing::new([0; N]);
-    Hkdf::<Sha512>::new(salt, input)
-        .expand_multi_info(&[suite.protocol(), label], output.as_mut())
+    Hkdf::<Sha512>::new(salt.map(|salt| salt.as_slice()), input)
+        .expand_multi_info(&[exchange.protocol(), label], output.as_mut())
         .expect("fixed HKDF outputs are within SHA-512 bounds");
     output
 }
@@ -92,25 +86,22 @@ type HeapSecret = Box<Zeroizing<[u8; 32]>>;
     clippy::unnecessary_box_returns,
     reason = "The fixed heap allocation prevents container moves from copying secret bytes."
 )]
-fn heap_secret(secret: &[u8; 32]) -> HeapSecret {
+fn heap_secret(bytes: &[u8]) -> HeapSecret {
     let mut owned = Box::new(Zeroizing::new([0; 32]));
-    owned.copy_from_slice(secret);
+    owned.copy_from_slice(bytes);
     owned
 }
 
-// Admission deadlines apply to delayed request starts. Response keys belong
-// to outstanding request owners, which can legitimately wait much longer.
-#[derive(Clone, Copy)]
-pub(super) enum Retention {
-    Timed,
-    Owned,
+/// The root of the session, and the header key of its first turn's requests.
+fn initial(exchange: KeyExchange, setup: &Secret) -> (Secret, header::HeaderCipher) {
+    let material = expand::<64>(exchange, None, setup.as_ref(), b":Initialization");
+    (
+        secret(&material[..32]),
+        header::HeaderCipher::new(exchange, &material[32..]),
+    )
 }
 
-impl Retention {
-    const fn deadline(self, now: u64) -> Option<u64> {
-        match self {
-            Self::Timed => Some(now.saturating_add(SKIPPED_KEY_LIFETIME_MS)),
-            Self::Owned => None,
-        }
-    }
-}
+#[cfg(test)]
+pub mod test_support;
+#[cfg(test)]
+mod vectors;

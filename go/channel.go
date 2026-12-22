@@ -3,13 +3,16 @@
 package stogas
 
 /*
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 typedef struct StogasChannelSession StogasChannelSession;
 typedef struct StogasChannelReader StogasChannelReader;
 typedef struct StogasChannelWriter StogasChannelWriter;
 typedef struct StogasBuffer { uint8_t *data; size_t len; } StogasBuffer;
+size_t stogas_channel_client_setup_bytes(uint8_t);
 uint32_t stogas_channel_setup(uint8_t, uint32_t, const uint8_t *, size_t, const uint8_t *, StogasChannelSession **, uint8_t *, uint8_t *, StogasBuffer *);
+bool stogas_channel_opens_turn(const StogasChannelSession *, uint64_t, const uint8_t *, size_t);
 uint32_t stogas_channel_accept(StogasChannelSession *, uint64_t, uint8_t *, size_t, uint64_t, StogasChannelReader **, StogasChannelWriter **, size_t *, size_t *);
 uint32_t stogas_channel_session_expire(StogasChannelSession *, uint64_t);
 uint32_t stogas_channel_open(StogasChannelReader *, uint8_t *, size_t, uint8_t *, size_t *, size_t *);
@@ -42,14 +45,19 @@ func channelStatus(status C.uint32_t) error {
 		return ErrClosed
 	case 5:
 		return ErrChannelTruncated
-	case 6:
-		return ErrChannelPending
 	default:
 		return ErrChannelCrypto
 	}
 }
 
-// ChannelSession embeds the Rust server admission and hybrid ratchet.
+// ChannelClientSetupBytes returns the size of the hello that opens a session with the key exchange
+// of this number, which the hello's fifth byte holds. It is zero for a number that this release
+// does not have.
+func ChannelClientSetupBytes(keyExchange byte) int {
+	return int(C.stogas_channel_client_setup_bytes(C.uint8_t(keyExchange)))
+}
+
+// ChannelSession embeds the Rust server admission and ratchet.
 // It performs no I/O. Accepted streams have independent reader/writer owners.
 type ChannelSession struct {
 	mu      sync.Mutex
@@ -89,6 +97,14 @@ func (s *ChannelSession) elapsed(now time.Time) C.uint64_t {
 	return C.uint64_t(elapsed)
 }
 
+// OpensTurn reports whether accepting this start runs a key exchange, which takes milliseconds
+// where any other start takes microseconds. A server can so limit how many run at once.
+func (s *ChannelSession) OpensTurn(number uint64, encoded []byte) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.handle != nil && bool(C.stogas_channel_opens_turn(s.handle, C.uint64_t(number), bytePointer(encoded), C.size_t(len(encoded))))
+}
+
 // AcceptStart authenticates in place before committing the session. The returned
 // metadata borrows encoded. Close both owners when the accepted exchange ends.
 func (s *ChannelSession) AcceptStart(number uint64, encoded []byte) (*ChannelReader, *ChannelWriter, []byte, error) {
@@ -117,7 +133,8 @@ func (s *ChannelSession) AcceptStart(number uint64, encoded []byte) (*ChannelRea
 	return &ChannelReader{handle: reader}, &ChannelWriter{handle: writer}, encoded[int(offset):int(offset+length)], nil
 }
 
-// Expire erases old delayed-message keys during the embedding server's sweep.
+// Expire erases the keys of requests that would now arrive too late. Call it from the embedding
+// server's sweep.
 func (s *ChannelSession) Expire(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

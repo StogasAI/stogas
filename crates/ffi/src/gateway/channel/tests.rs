@@ -3,10 +3,7 @@ use crate::gateway::stogas_buffer_free;
 use sha2::{Digest as _, Sha512};
 use stogas_core::{
     authority::Environment,
-    channel::{
-        ClientSession,
-        setup::{KeyExchange, PendingSetup},
-    },
+    channel::{ClientSession, setup::PendingSetup},
 };
 
 #[path = "../../../../../tests/support/evidence.rs"]
@@ -53,12 +50,27 @@ fn established(exchange: KeyExchange) -> (ClientSession, *mut StogasChannelSessi
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "too slow under Miri; CI runs it under Valgrind")]
+fn a_hello_has_the_size_that_its_number_names() {
+    for exchange in KeyExchange::ALL {
+        let pending = PendingSetup::new(Environment::Production, exchange).unwrap();
+        assert_eq!(
+            stogas_channel_client_setup_bytes(pending.hello()[4]),
+            pending.hello().len()
+        );
+    }
+    for number in [0, 4, 255] {
+        assert_eq!(stogas_channel_client_setup_bytes(number), 0);
+    }
+}
+
+#[test]
 fn setup_abi_rejects_bad_inputs_without_publishing_owners() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../../tests/fixtures/channel-setup.json"
     ))
     .unwrap();
-    let hello = bytes(&fixture, "hello_hex");
+    let hello = bytes(&fixture["setups"][0], "hello_hex");
     let boot_hash = [0; 64];
     for (environment, idle, input, len, boot) in [
         (0, 600, hello.as_ptr(), hello.len(), boot_hash.as_ptr()),
@@ -123,8 +135,7 @@ fn setup_abi_rejects_bad_inputs_without_publishing_owners() {
     reason = "One ABI ownership lifecycle, including failure, replay and child handles outliving their session"
 )]
 fn binary_abi_authentication_ownership_and_fail_closed_boundaries() {
-    // The other test's sessions use MLKEM1024-P384 alone, so both key exchanges cross this boundary.
-    let (mut client, session) = established(KeyExchange::MlKem1024P384FrodoKem1344X448);
+    let (client, session) = established(KeyExchange::Full);
     let mut request = client.request().unwrap();
     let start = request.seal(Kind::Metadata, b"credentials").unwrap();
     // SAFETY: every pointer below refers to live owned storage, outputs are
@@ -134,6 +145,22 @@ fn binary_abi_authentication_ownership_and_fail_closed_boundaries() {
         let (mut offset, mut len) = (0, 0);
         let mut forged = start.clone();
         *forged.last_mut().unwrap() ^= 1;
+        // The first request of a session opens a turn, and so does a forged one with its header.
+        assert!(stogas_channel_opens_turn(
+            session,
+            0,
+            forged.as_ptr(),
+            forged.len()
+        ));
+        for (session, data, len) in [
+            (ptr::null_mut(), start.as_ptr(), start.len()),
+            (session, ptr::null(), start.len()),
+            (session, start.as_ptr(), 0),
+            (session, start.as_ptr(), 5),
+            (session, start.as_ptr(), usize::MAX),
+        ] {
+            assert!(!stogas_channel_opens_turn(session, 0, data, len));
+        }
         assert_eq!(
             stogas_channel_accept(
                 session,
@@ -166,6 +193,12 @@ fn binary_abi_authentication_ownership_and_fail_closed_boundaries() {
             0
         );
         assert_eq!(&encoded[offset..offset + len], b"credentials");
+        assert!(!stogas_channel_opens_turn(
+            session,
+            0,
+            start.as_ptr(),
+            start.len()
+        ));
         let (mut replay_reader, mut replay_writer) = (ptr::null_mut(), ptr::null_mut());
         let mut replay = start;
         assert_eq!(
@@ -228,7 +261,7 @@ fn binary_abi_authentication_ownership_and_fail_closed_boundaries() {
             );
             let mut encoded = slice::from_raw_parts(output.data, output.len).to_vec();
             stogas_buffer_free(output);
-            assert_eq!(request.open(&mut encoded, 0).unwrap(), (kind, content));
+            assert_eq!(request.open(&mut encoded).unwrap(), (kind, content));
         }
         request.complete().unwrap();
         let mut output = StogasBuffer {
@@ -251,8 +284,13 @@ fn binary_abi_authentication_ownership_and_fail_closed_boundaries() {
 #[cfg_attr(miri, ignore = "too slow under Miri; CI runs it under Valgrind")]
 fn invalid_binary_arguments_close_record_owners_and_panics_have_a_distinct_status() {
     assert_eq!(status(|| panic!("contained boundary panic")), 255);
-    for kind in [0, 5, 255] {
-        let (mut client, session) = established(KeyExchange::MlKem1024P384);
+    // Between this test and the one above, every key exchange crosses this boundary.
+    for (kind, exchange) in [
+        (0, KeyExchange::MlKem1024),
+        (5, KeyExchange::MlKem1024P384),
+        (255, KeyExchange::MlKem1024P384),
+    ] {
+        let (client, session) = established(exchange);
         let mut start = client
             .request()
             .unwrap()

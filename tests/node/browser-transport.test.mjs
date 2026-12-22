@@ -44,9 +44,14 @@ function binding(refresh, setups = []) {
 			}
 			free() {}
 			static keyExchange(name) {
-				if (name === undefined) return 'mlkem1024-p384-frodokem-1344-x448';
-				if (name === 'mlkem1024-p384' || name === 'mlkem1024-p384-frodokem-1344-x448') return name;
-				throw new Error('keyExchange must be mlkem1024-p384 or mlkem1024-p384-frodokem-1344-x448');
+				if (name === undefined) return 'mlkem1024-p384-x448-frodokem1344-sntrup1277';
+				if (
+					['mlkem1024', 'mlkem1024-p384', 'mlkem1024-p384-x448-frodokem1344-sntrup1277'].includes(
+						name
+					)
+				)
+					return name;
+				throw new Error('keyExchange must be one of three names');
 			}
 		}
 	});
@@ -61,9 +66,9 @@ function binding(refresh, setups = []) {
 test('options are explicit and confidential fetch never falls through to ordinary requests', async () => {
 	const { Transport } = binding();
 	for (const options of [
-		{ maxConnections: 0 },
-		{ maxConnections: 1.5 },
-		{ maxConnections: Infinity },
+		{ connections: 0 },
+		{ connections: 1.5 },
+		{ connections: Infinity },
 		{ bundleRefreshIntervalSeconds: 300 },
 		{ security: 'both' },
 		{ proxied: 'yes' },
@@ -108,6 +113,7 @@ test('options are explicit and confidential fetch never falls through to ordinar
 		'/v1/files',
 		'/v1/catalog/parts/',
 		`/v1/catalog/parts/${'0A'.repeat(64)}`,
+		`/v1/catalog/parts/${'0a'.repeat(32)}`,
 		'/v1/messages'
 	])
 		await assert.rejects(
@@ -116,13 +122,16 @@ test('options are explicit and confidential fetch never falls through to ordinar
 		);
 	assert.equal(calls, 0);
 	// A path that the transport carries asks for evidence before anything else.
-	for (const path of [
-		'/v1/chat/completions',
-		'/v1/responses',
-		'/v1/messages',
-		'/v1/policies/validate',
-		'/v1/policies/simulate',
-		'/v1/key/deployments'
+	for (const [method, path] of [
+		['POST', '/v1/chat/completions'],
+		['POST', '/v1/responses'],
+		['POST', '/v1/messages'],
+		['POST', '/v1/policies/validate'],
+		['POST', '/v1/policies/simulate'],
+		['POST', '/v1/key/deployments'],
+		['GET', '/v1/catalog'],
+		['GET', '/v1/models'],
+		['GET', `/v1/catalog/parts/${'0a'.repeat(64)}`]
 	]) {
 		let asked = 0;
 		const carrying = new Transport({
@@ -132,7 +141,10 @@ test('options are explicit and confidential fetch never falls through to ordinar
 			}
 		});
 		await assert.rejects(
-			carrying.fetch(`https://e2ee.example${path}`, { method: 'POST', body: '{}' })
+			carrying.fetch(`https://e2ee.example${path}`, {
+				method,
+				body: method === 'POST' ? '{}' : undefined
+			})
 		);
 		assert.ok(asked > 0, path);
 		await carrying.close();
@@ -350,10 +362,13 @@ test('each request may choose its key exchange, and every session uses the same 
 	await assert.rejects(send({ keyExchange: 'mlkem1024-p384' }), /Encrypted setup failed/);
 	// Naming the default is the same as naming none.
 	await assert.rejects(
-		send({ keyExchange: 'mlkem1024-p384-frodokem-1344-x448' }),
+		send({ keyExchange: 'mlkem1024-p384-x448-frodokem1344-sntrup1277' }),
 		/Encrypted setup failed/
 	);
-	assert.deepEqual([...new Set(setups)], ['mlkem1024-p384-frodokem-1344-x448', 'mlkem1024-p384']);
+	assert.deepEqual(
+		[...new Set(setups)],
+		['mlkem1024-p384-x448-frodokem1344-sntrup1277', 'mlkem1024-p384']
+	);
 	assert.deepEqual(evidence, ['https://r2.example/evidence']);
 	await assert.rejects(send({ keyExchange: 1 }), TypeError);
 	await assert.rejects(send({ keyExchange: 'x25519' }), /keyExchange must be/);

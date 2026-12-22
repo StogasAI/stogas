@@ -11,6 +11,7 @@ members = [
   "crates/sigstore",
   "crates/sigstore-conformance",
   "crates/sigstore-wasm",
+  "crates/sntrup",
   "crates/core",
   "crates/wasm",
 ]
@@ -43,6 +44,7 @@ stogas = { path = "crates/sdk", version = "=0.1.0-alpha.18" }
 stogas-core = { path = "crates/core", version = "=0.1.0-alpha.18" }
 stogas-sev-snp = { path = "crates/sev-snp", version = "=0.1.0-alpha.18" }
 stogas-sigstore = { path = "crates/sigstore", version = "=0.1.0-alpha.18" }
+stogas-sntrup = { path = "crates/sntrup", version = "=0.1.0-alpha.18" }
 thiserror = "2.0.16"
 tokio = "1.47.1"
 url = "2.5.7"
@@ -72,6 +74,10 @@ debug = "line-tables-only"
 # take 170 seconds instead of 15, and made evidence checks outlast the SDK's one-second hedge
 # delay on a busy machine. The workspace's own crates stay unoptimized for debugging.
 [profile.dev.package."*"]
+opt-level = 3
+
+# Each turn of an encrypted session makes two of its key pairs.
+[profile.dev.package.stogas-sntrup]
 opt-level = 3
 
 [profile.release]
@@ -116,3 +122,4 @@ polyval = { opt-level = 3 }
 primeorder = { opt-level = 3 }
 rsa = { opt-level = 3 }
 sha2 = { opt-level = 3 }
+stogas-sntrup = { opt-level = 3 }

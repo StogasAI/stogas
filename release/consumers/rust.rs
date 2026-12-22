@@ -20,7 +20,7 @@ fn main() {
 fn offline() {
     assert!(
         Transport::start(&TransportOptions {
-            max_connections: 0,
+            connections: 0,
             ..Default::default()
         })
         .is_err()

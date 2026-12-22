@@ -1,65 +1,94 @@
-(* Symbolic post-capture root/chain composition from ratchet/peer.rs, for the
-   suite of key exchange 2: each turn mixes a P-384 exchange, an X448 exchange
-   and an ML-KEM encapsulation, and binds both sides' public keys and the
-   ciphertext. Key exchange 1 has no X448 exchange, which is this model with
-   X448 broken. The old root and initial recipient are captured. First outgoing
-   fresh exchanges to that stolen recipient cannot heal; the reply to the new
-   recipient can. This checks confidentiality after an honest authenticated
-   reply, not authentication against a still-active state thief. Hybrid
-   primitives, HKDF and AEAD are ideal; queues, rollback, erasure and wire
-   parsing are outside this model and covered by executable tests. *)
+(* What a thief of the server's state reads of a session, from ratchet/keys.rs,
+   ratchet/tree.rs and their callers. The thief copies the whole state between
+   two turns, with the private keys that the next request answers, and again
+   after the reply of the second turn. Each step mixes ML-KEM-1024, P-384, X448
+   and sntrup1277 into the root, and binds both sides' public keys and the
+   ciphertexts. run-models.py discloses the fresh keys of every combination of
+   the four: ML-KEM-1024 with P-384 is this model with the other two broken, and
+   ML-KEM-1024 alone the one with the other three broken.
+   The first request goes to stolen keys, so the thief reads it. The server's
+   answer brings fresh keys, and everything from that reply on is secret again.
+   The second theft reads no message whose key was used, because the server then
+   keeps only the nodes beside the path to it, in the tree of the requests and
+   in that of the replies. The first turn needs both trees for this: the thief
+   knows every key of its requests.
+   This checks confidentiality after honest authenticated messages, not
+   authentication against a state thief who is still active. The primitives are
+   ideal, and the trees have two levels. Wire parsing, expiry and erasure are
+   outside this model and covered by executable tests. *)
 free net:channel.
 type sk.
 type pk.
 type coins.
 fun public(sk):pk.
-fun dh(sk,pk):bitstring.
-equation forall a:sk,b:sk; dh(a,public(b)) = dh(b,public(a)).
+(* The secret of a sender's and a receiver's key. Either private key gives it, with the other public one. *)
+fun dh(sk,sk):bitstring [private].
+reduc forall a:sk,b:sk; sending(a,public(b)) = dh(a,b).
+reduc forall a:sk,b:sk; receiving(b,public(a)) = dh(a,b).
 fun encaps(pk,coins):bitstring.
 fun shared(pk,coins):bitstring.
 reduc forall s:sk,r:coins; decaps(encaps(public(s),r),s) = shared(public(s),r).
-(* The old root, the three secrets, then the sender's keys, the receiver's keys and the ciphertext. *)
-fun nextroot(bitstring,bitstring,bitstring,bitstring,bitstring,bitstring,bitstring):bitstring.
-fun chain(bitstring,bitstring,bitstring,bitstring,bitstring,bitstring,bitstring):bitstring.
-fun keys(pk,pk,pk):bitstring.
-fun message(bitstring):bitstring.
-fun nextchain(bitstring):bitstring.
-fun record(bitstring,bitstring,bitstring,bitstring):bitstring.
+fun keys(pk,pk,pk,pk):bitstring.
+(* The old root, the four secrets, then the sender's keys, the receiver's keys and the ciphertexts. *)
+fun mix(bitstring,bitstring,bitstring,bitstring,bitstring,bitstring,bitstring,bitstring):bitstring.
+fun root(bitstring):bitstring.
+fun tree(bitstring):bitstring.
+fun left(bitstring):bitstring.
+fun right(bitstring):bitstring.
 fun seal(bitstring,bitstring):bitstring.
 reduc forall m:bitstring,k:bitstring; open(seal(m,k),k) = m.
-free request,response,session,number:bitstring.
-free first_payload,recovered_payload,earlier_payload:bitstring [private].
-query attacker(first_payload).
-query attacker(recovered_payload).
-query attacker(earlier_payload).
+free request1,reply1,request2,reply2:bitstring [private].
+query attacker(request1).
+query attacker(reply1).
+query attacker(request2).
+query attacker(reply2).
 
 process
-  new oldroot:bitstring; new olddh:sk; new oldx:sk; new oldkem:sk;
-  new clientdh:sk; new clientx:sk; new clientkem:sk; new r1:coins;
-  let oldkeys = keys(public(olddh),public(oldx),public(oldkem)) in
-  let clientkeys = keys(public(clientdh),public(clientx),public(clientkem)) in
-  out(net,(oldroot,olddh,oldx,oldkem,public(clientdh),public(clientx),public(clientkem)));
-  let dh1 = dh(clientdh,public(olddh)) in
-  let x1 = dh(clientx,public(oldx)) in
-  let kem1 = shared(public(oldkem),r1) in
-  let ct1 = encaps(public(oldkem),r1) in
-  out(net,ct1);
-  let root1 = nextroot(oldroot,dh1,x1,kem1,clientkeys,oldkeys,ct1) in
-  let chain1 = chain(oldroot,dh1,x1,kem1,clientkeys,oldkeys,ct1) in
-  out(net,seal(first_payload,record(message(chain1),session,number,request)));
-  new serverdh:sk; new serverx:sk; new serverkem:sk; new r2:coins;
-  let serverkeys = keys(public(serverdh),public(serverx),public(serverkem)) in
-  let ct2 = encaps(public(clientkem),r2) in
-  out(net,(public(serverdh),public(serverx),public(serverkem),ct2));
+  (* The first theft. *)
+  new root0:bitstring; new s0kem:sk; new s0dh:sk; new s0x:sk; new s0ntru:sk;
+  let s0 = keys(public(s0kem),public(s0dh),public(s0x),public(s0ntru)) in
+  out(net,(root0,s0kem,s0dh,s0x,s0ntru));
+  (* The client's step of the first turn. *)
+  new c1kem:sk; new c1dh:sk; new c1x:sk; new c1ntru:sk; new r1:coins; new q1:coins;
+  let c1 = keys(public(c1kem),public(c1dh),public(c1x),public(c1ntru)) in
+  let ct1 = (encaps(public(s0kem),r1),encaps(public(s0ntru),q1)) in
+  out(net,(public(c1kem),public(c1dh),public(c1x),public(c1ntru),ct1));
+  let step1 = mix(root0,shared(public(s0kem),r1),dh(c1dh,s0dh),dh(c1x,s0x),
+    shared(public(s0ntru),q1),c1,s0,ct1) in
+  let requests1 = tree(step1) in
+  out(net,seal(request1,left(left(requests1))));
+  (* The server's step of the first turn. *)
+  new s1kem:sk; new s1dh:sk; new s1x:sk; new s1ntru:sk; new r2:coins; new q2:coins;
+  let s1 = keys(public(s1kem),public(s1dh),public(s1x),public(s1ntru)) in
+  let ct2 = (encaps(public(c1kem),r2),encaps(public(c1ntru),q2)) in
+  out(net,(public(s1kem),public(s1dh),public(s1x),public(s1ntru),ct2));
+  let step2 = mix(root(step1),shared(public(c1kem),r2),dh(s1dh,c1dh),dh(s1x,c1x),
+    shared(public(c1ntru),q2),s1,c1,ct2) in
+  let replies1 = tree(step2) in
+  out(net,seal(reply1,left(left(replies1))));
+  (* The client's step of the second turn. *)
+  new c2kem:sk; new c2dh:sk; new c2x:sk; new c2ntru:sk; new r3:coins; new q3:coins;
+  let c2 = keys(public(c2kem),public(c2dh),public(c2x),public(c2ntru)) in
+  let ct3 = (encaps(public(s1kem),r3),encaps(public(s1ntru),q3)) in
+  out(net,(public(c2kem),public(c2dh),public(c2x),public(c2ntru),ct3));
+  let step3 = mix(root(step2),shared(public(s1kem),r3),dh(c2dh,s1dh),dh(c2x,s1x),
+    shared(public(s1ntru),q3),c2,s1,ct3) in
+  let requests2 = tree(step3) in
+  out(net,seal(request2,left(left(requests2))));
+  (* The server's step of the second turn. *)
+  new s2kem:sk; new s2dh:sk; new s2x:sk; new s2ntru:sk; new r4:coins; new q4:coins;
+  let s2 = keys(public(s2kem),public(s2dh),public(s2x),public(s2ntru)) in
+  let ct4 = (encaps(public(c2kem),r4),encaps(public(c2ntru),q4)) in
+  out(net,(public(s2kem),public(s2dh),public(s2x),public(s2ntru),ct4));
+  let step4 = mix(root(step3),shared(public(c2kem),r4),dh(s2dh,c2dh),dh(s2x,c2x),
+    shared(public(c2ntru),q4),s2,c2,ct4) in
+  let replies2 = tree(step4) in
+  out(net,seal(reply2,left(left(replies2))));
+  (* BREAK_MLKEM *)
   (* BREAK_P384 *)
   (* BREAK_X448 *)
-  (* BREAK_PQ *)
-  let dh2 = dh(serverdh,public(clientdh)) in
-  let x2 = dh(serverx,public(clientx)) in
-  let kem2 = shared(public(clientkem),r2) in
-  let root2 = nextroot(root1,dh2,x2,kem2,serverkeys,clientkeys,ct2) in
-  let chain2 = chain(root1,dh2,x2,kem2,serverkeys,clientkeys,ct2) in
-  out(net,seal(recovered_payload,record(message(chain2),session,number,response)));
-  (* A later symmetric-chain capture cannot derive an erased earlier key. *)
-  out(net,seal(earlier_payload,message(chain2)));
-  out(net,nextchain(chain2))
+  (* BREAK_SNTRUP *)
+  (* The second theft: the root, the private keys, and the nodes of unused keys of both turns. *)
+  out(net,(root(step4),s2kem,s2dh,s2x,s2ntru));
+  out(net,(right(left(requests1)),right(requests1),right(left(replies1)),right(replies1)));
+  out(net,(right(left(requests2)),right(requests2),right(left(replies2)),right(replies2)))

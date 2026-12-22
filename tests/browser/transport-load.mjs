@@ -8,14 +8,14 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Every runtime runs these, in browsers and in Node, Bun and Deno.
 export const LOAD_SCENARIOS = {
-	'wait for session capacity': {
-		maxConnections: 1,
-		concurrency: 257,
-		requests: 300,
+	'carry a thousand requests at once in one session': {
+		connections: 1,
+		concurrency: 1_000,
+		requests: 1_200,
 		ackDelayMs: 2
 	},
 	'stream many small records to slow readers': {
-		maxConnections: 4,
+		connections: 4,
 		concurrency: 32,
 		requests: 96,
 		stream: true,
@@ -24,14 +24,14 @@ export const LOAD_SCENARIOS = {
 		slowReaderMs: 1
 	},
 	'cancel after the acknowledgement': {
-		maxConnections: 1,
+		connections: 1,
 		concurrency: 16,
 		requests: 64,
 		providerDelayMs: 2,
 		cancelEvery: 3
 	},
 	'send again what a draining gateway refused': {
-		maxConnections: 1,
+		connections: 1,
 		concurrency: 16,
 		requests: 96,
 		responseBytes: 131072,
@@ -43,7 +43,7 @@ export const LOAD_SCENARIOS = {
 export async function runLoad(
 	api,
 	{
-		maxConnections = 4,
+		connections = 1,
 		concurrency = 4,
 		requests = 128,
 		requestBytes = 4096,
@@ -105,7 +105,7 @@ export async function runLoad(
 	}
 	const transport = new SessionTransport({
 		Setup,
-		maxSessions: maxConnections,
+		connections,
 		environment: 'staging',
 		endpoint: 'https://fixture.example/v1/session',
 		evidence: { check: (use) => use(undefined) },

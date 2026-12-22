@@ -9,7 +9,8 @@
    both signatures, and the signer signs the handshake transcript
    (CertificateVerify). The logged boot names the boot key; registration.pv
    covers how a boot key gets there.
-   The classical key share is disclosed: ML-KEM must suffice for secrecy.
+   The classical key share is disclosed: ML-KEM must suffice for secrecy. That
+   is also the key exchange of ML-KEM alone, which has no other share.
    Before any client starts, the server also runs connections whose signers
    the network learns afterwards, as theft of older signers would give it.
    The queries are, in order: the secrecy of what the client sends, and

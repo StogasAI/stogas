@@ -37,13 +37,13 @@ impl PythonTransport {
         clippy::too_many_arguments,
         reason = "one parameter for each Python keyword"
     )]
-    #[pyo3(signature = (*, environment = "prod", security = "tls", key_exchange = None, max_connections = 4, base_url = None, proxy = None, onion = false, encryption_keys = None, requirements = None, workload_identity = None))]
+    #[pyo3(signature = (*, environment = "prod", security = "tls", key_exchange = None, connections = 1, base_url = None, proxy = None, onion = false, encryption_keys = None, requirements = None, workload_identity = None))]
     fn new(
         py: Python<'_>,
         environment: &str,
         security: &str,
         key_exchange: Option<&str>,
-        max_connections: usize,
+        connections: usize,
         base_url: Option<String>,
         proxy: Option<String>,
         onion: bool,
@@ -63,7 +63,7 @@ impl PythonTransport {
                 .map(str::parse::<KeyExchange>)
                 .transpose()
                 .map_err(|error| PyValueError::new_err(error.to_string()))?,
-            max_connections,
+            connections,
             base_url,
             proxy,
             onion,

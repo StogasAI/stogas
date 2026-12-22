@@ -1,6 +1,12 @@
 use super::*;
 use rustls::{
     ServerConfig,
+    crypto::aws_lc_rs::{
+        cipher_suite::{
+            TLS13_AES_128_GCM_SHA256, TLS13_AES_256_GCM_SHA384, TLS13_CHACHA20_POLY1305_SHA256,
+        },
+        kx_group::{MLKEM1024, SECP384R1, SECP384R1MLKEM1024, X25519, X25519MLKEM768},
+    },
     server::{ClientHello, ResolvesServerCert},
     sign::CertifiedKey,
 };
@@ -29,36 +35,40 @@ fn snapshot() -> Arc<Snapshot> {
 }
 
 #[test]
-fn every_attempt_has_a_fresh_nonce_and_only_the_hybrid_tls13_profile() {
+fn every_attempt_has_a_fresh_nonce_and_offers_only_the_chosen_tls13_profile() {
     let snapshot = snapshot();
-    let first = Handshake::new(Arc::clone(&snapshot)).unwrap();
-    let second = Handshake::new(snapshot).unwrap();
-    assert_ne!(first.verifier.challenge, second.verifier.challenge);
-    for handshake in [first, second] {
-        let config = handshake.config;
-        assert_eq!(config.alpn_protocols[0].len(), 60);
-        assert_eq!(
-            config.alpn_protocols[0],
-            format!(
-                "stogas-attest-v1.{}",
-                URL_SAFE_NO_PAD.encode(handshake.verifier.challenge)
-            )
-            .as_bytes()
-        );
-        assert_eq!(
-            &config.alpn_protocols[1..],
-            &[b"h2".to_vec(), b"http/1.1".to_vec()]
-        );
-        assert!(!config.enable_early_data);
-        assert_eq!(config.crypto_provider().kx_groups.len(), 1);
-        assert_eq!(
-            config.crypto_provider().kx_groups[0].name(),
-            key_exchange::name()
-        );
-        assert_eq!(
-            handshake.verifier.supported_verify_schemes(),
-            [SignatureScheme::ML_DSA_87]
-        );
+    for exchange in [SECP384R1MLKEM1024, MLKEM1024] {
+        let first = Handshake::new(Arc::clone(&snapshot), exchange).unwrap();
+        let second = Handshake::new(Arc::clone(&snapshot), exchange).unwrap();
+        assert_ne!(first.verifier.challenge, second.verifier.challenge);
+        for handshake in [first, second] {
+            let config = handshake.config;
+            assert_eq!(config.alpn_protocols[0].len(), 60);
+            assert_eq!(
+                config.alpn_protocols[0],
+                format!(
+                    "stogas-attest-v1.{}",
+                    URL_SAFE_NO_PAD.encode(handshake.verifier.challenge)
+                )
+                .as_bytes()
+            );
+            assert_eq!(
+                &config.alpn_protocols[1..],
+                &[b"h2".to_vec(), b"http/1.1".to_vec()]
+            );
+            assert!(!config.enable_early_data);
+            let offered: Vec<_> = config
+                .crypto_provider()
+                .kx_groups
+                .iter()
+                .map(|group| group.name())
+                .collect();
+            assert_eq!(offered, [exchange.name()]);
+            assert_eq!(
+                handshake.verifier.supported_verify_schemes(),
+                [SignatureScheme::ML_DSA_87]
+            );
+        }
     }
 }
 
@@ -71,6 +81,7 @@ async fn absolute_setup_deadline_closes_an_unresponsive_peer_without_blocking_th
         let result = connect(
             client,
             ServerName::try_from("api.example.test").unwrap(),
+            SECP384R1MLKEM1024,
             Arc::clone(&snapshot),
             start + duration,
         )
@@ -99,19 +110,15 @@ impl ResolvesServerCert for CertificateResolver {
     }
 }
 
-#[tokio::test]
-async fn real_tls_rejects_unsupported_profiles_and_unattested_certificates_before_any_application_data()
- {
-    let snapshot = snapshot();
+/// A genuine ML-DSA certificate and key, but deliberately synthetic boot evidence.
+fn unattested_key() -> Arc<CertifiedKey> {
     let certificate: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/native-certificate-v1.json"
     ))
     .unwrap();
     let signer: serde_json::Value =
         serde_json::from_str(include_str!("../../../../tests/fixtures/mldsa87-v1.json")).unwrap();
-    // A genuine ML-DSA certificate/key pair, but deliberately synthetic boot
-    // evidence. The wire handshake must reach and fail hardware appraisal.
-    let key = Arc::new(CertifiedKey::new(
+    Arc::new(CertifiedKey::new(
         vec![CertificateDer::from(
             URL_SAFE_NO_PAD
                 .decode(certificate["certificate"].as_str().unwrap())
@@ -124,42 +131,56 @@ async fn real_tls_rejects_unsupported_profiles_and_unattested_certificates_befor
             .into(),
         )
         .unwrap(),
-    ));
-    for (version, group, suite, certificate_expected) in [
+    ))
+}
+
+#[tokio::test]
+async fn real_tls_rejects_unsupported_profiles_and_unattested_certificates_before_any_application_data()
+ {
+    let snapshot = snapshot();
+    // A completed wire handshake must reach and fail hardware appraisal.
+    let key = unattested_key();
+    let tls13 = &rustls::version::TLS13;
+    for (offered, version, group, suite, certificate_expected) in [
         (
+            SECP384R1MLKEM1024,
             &rustls::version::TLS12,
-            rustls::crypto::aws_lc_rs::kx_group::X25519,
+            X25519,
             None,
             false,
         ),
+        (SECP384R1MLKEM1024, tls13, X25519, None, false),
+        (SECP384R1MLKEM1024, tls13, X25519MLKEM768, None, false),
+        // Neither exchange falls back to the other, nor to a curve that it holds.
+        (SECP384R1MLKEM1024, tls13, MLKEM1024, None, false),
+        (SECP384R1MLKEM1024, tls13, SECP384R1, None, false),
+        (MLKEM1024, tls13, SECP384R1MLKEM1024, None, false),
         (
-            &rustls::version::TLS13,
-            rustls::crypto::aws_lc_rs::kx_group::X25519,
-            None,
+            SECP384R1MLKEM1024,
+            tls13,
+            SECP384R1MLKEM1024,
+            Some(TLS13_AES_128_GCM_SHA256),
             false,
         ),
         (
-            &rustls::version::TLS13,
-            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
-            None,
-            false,
-        ),
-        (
-            &rustls::version::TLS13,
-            key_exchange::SECP384R1MLKEM1024,
-            Some(rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256),
-            false,
-        ),
-        (
-            &rustls::version::TLS13,
-            key_exchange::SECP384R1MLKEM1024,
-            Some(rustls::crypto::aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256),
+            SECP384R1MLKEM1024,
+            tls13,
+            SECP384R1MLKEM1024,
+            Some(TLS13_CHACHA20_POLY1305_SHA256),
             true,
         ),
         (
-            &rustls::version::TLS13,
-            key_exchange::SECP384R1MLKEM1024,
-            Some(rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384),
+            SECP384R1MLKEM1024,
+            tls13,
+            SECP384R1MLKEM1024,
+            Some(TLS13_AES_256_GCM_SHA384),
+            true,
+        ),
+        (
+            MLKEM1024,
+            tls13,
+            MLKEM1024,
+            Some(TLS13_AES_256_GCM_SHA384),
             true,
         ),
     ] {
@@ -184,6 +205,7 @@ async fn real_tls_rejects_unsupported_profiles_and_unattested_certificates_befor
             connect(
                 client,
                 ServerName::try_from("api.example.test").unwrap(),
+                offered,
                 Arc::clone(&snapshot),
                 Instant::now() + Duration::from_secs(2)
             ),

@@ -53,8 +53,7 @@ pub struct TestChannel {
 impl TestChannel {
     #[wasm_bindgen(constructor)]
     pub fn create() -> Self {
-        let (client, server) =
-            channel_fixture::session(stogas_core::channel::setup::KeyExchange::default());
+        let (client, server) = channel_fixture::session(KeyExchange::default());
         let (snapshot, appraisal) = appraisal();
         Self {
             client,
@@ -64,7 +63,7 @@ impl TestChannel {
         }
     }
 
-    pub fn request(&mut self) -> Result<EncryptedRequest, JsValue> {
+    pub fn request(&self) -> Result<EncryptedRequest, JsValue> {
         let request = self
             .client
             .request_with::<crate::host_cipher::HostCipher>()

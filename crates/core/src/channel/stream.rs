@@ -37,17 +37,13 @@ impl<C: Cipher> ResponseDecoder<C> {
     pub async fn push_async(
         &mut self,
         input: &[u8],
-        now_ms: u64,
         mut emit: impl FnMut(Kind, &[u8]) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let mut operation = DecodeOperation::new(self);
         if operation.decoder.request.is_none() {
             return Err(Error::Closed);
         }
-        operation
-            .decoder
-            .read_async(input, now_ms, &mut emit)
-            .await?;
+        operation.decoder.read_async(input, &mut emit).await?;
         operation.completed = true;
         Ok(())
     }
@@ -55,7 +51,6 @@ impl<C: Cipher> ResponseDecoder<C> {
     async fn read_async(
         &mut self,
         mut input: &[u8],
-        now_ms: u64,
         emit: &mut impl FnMut(Kind, &[u8]) -> Result<(), Error>,
     ) -> Result<(), Error> {
         while self.fill(&mut input)? {
@@ -63,7 +58,7 @@ impl<C: Cipher> ResponseDecoder<C> {
                 .request
                 .as_mut()
                 .ok_or(Error::Closed)?
-                .open_async(&mut self.buffer, now_ms)
+                .open_async(&mut self.buffer)
                 .await?;
             self.finished = kind == Kind::Finished;
             emit(kind, content)?;
@@ -130,14 +125,13 @@ impl ResponseDecoder<SoftwareCipher> {
     pub fn push(
         &mut self,
         input: &[u8],
-        now_ms: u64,
         mut emit: impl FnMut(Kind, &[u8]) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let mut operation = DecodeOperation::new(self);
         if operation.decoder.request.is_none() {
             return Err(Error::Closed);
         }
-        operation.decoder.read(input, now_ms, &mut emit)?;
+        operation.decoder.read(input, &mut emit)?;
         operation.completed = true;
         Ok(())
     }
@@ -145,7 +139,6 @@ impl ResponseDecoder<SoftwareCipher> {
     fn read(
         &mut self,
         mut input: &[u8],
-        now_ms: u64,
         emit: &mut impl FnMut(Kind, &[u8]) -> Result<(), Error>,
     ) -> Result<(), Error> {
         while self.fill(&mut input)? {
@@ -153,7 +146,7 @@ impl ResponseDecoder<SoftwareCipher> {
                 .request
                 .as_mut()
                 .ok_or(Error::Closed)?
-                .open(&mut self.buffer, now_ms)?;
+                .open(&mut self.buffer)?;
             self.finished = kind == Kind::Finished;
             emit(kind, content)?;
             self.clear_buffer();

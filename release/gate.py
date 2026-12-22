@@ -37,7 +37,14 @@ CASES = ("offline", "live")
 PREVIEW_CASES = ("offline",)
 NPM_RUNTIMES = ("node", "node-minimum", "bun", "deno", "worker", "chromium", "firefox", "webkit")
 # In dependency order, which crates.io requires for a first upload.
-CRATES = ("stogas-sev-snp", "stogas-sigstore", "stogas-core", "stogas", "stogas-cli")
+CRATES = (
+    "stogas-sev-snp",
+    "stogas-sigstore",
+    "stogas-sntrup",
+    "stogas-core",
+    "stogas",
+    "stogas-cli",
+)
 # Each npm package's archive name and the path of its WebAssembly inside the package.
 NPM_MODULES = (
     ("stogas", "pkg/browser/stogas_bg.wasm"),

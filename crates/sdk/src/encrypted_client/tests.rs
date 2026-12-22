@@ -6,14 +6,14 @@ use axum::{Router, body::to_bytes, http::header, routing::post};
 use serde_json::Value;
 use stogas_core::channel::Kind;
 
-async fn fixture(maximum: usize) -> (Client, Arc<Owner>, SharedServer, Arc<RequestContext>) {
+async fn fixture(sessions: usize) -> (Client, Arc<Owner>, SharedServer, Arc<RequestContext>) {
     let (evidence, snapshot, appraisal) = hardware_session().await;
     let client = Client::new(
         evidence,
         Url::parse("https://example.test/v1/session").unwrap(),
         Environment::Staging,
         KeyExchange::MlKem1024P384,
-        NonZeroUsize::new(maximum).unwrap(),
+        NonZeroUsize::new(sessions).unwrap(),
     );
     let context = Arc::new(RequestContext {
         snapshot: Arc::clone(&snapshot),
@@ -56,20 +56,26 @@ fn add_owner(
     );
     node_id.clone_into(&mut owner.node_id);
     let owner = Arc::new(owner);
-    client
-        .inner
-        .state
-        .lock()
-        .unwrap()
-        .owners
-        .push(Arc::clone(&owner));
+    let mut state = client.inner.state.lock().unwrap();
+    state.owners.push(Arc::clone(&owner));
+    state.spread_at = Instant::now();
+    drop(state);
     (owner, shared(server))
 }
-fn ready(client: &Client) -> (Lease, ClientRequest) {
-    match client.select().unwrap() {
-        Selection::Ready(selected) => *selected,
-        _ => panic!("expected available session"),
+/// The next request's session, and whether another one opens beside it.
+fn next(client: &Client) -> (Lease, ClientRequest, Option<Opening>) {
+    match client.next().unwrap() {
+        Next::Send(selected, opening) => {
+            let (lease, request) = *selected;
+            (lease, request, opening)
+        }
+        _ => panic!("expected an open session"),
     }
+}
+fn ready(client: &Client) -> (Lease, ClientRequest) {
+    let (lease, request, opening) = next(client);
+    assert!(opening.is_none());
+    (lease, request)
 }
 fn request() -> Request<Bytes> {
     Request::post("/v1/responses")
@@ -191,12 +197,12 @@ async fn authenticated_refusal_preserves_inflight_bodies_and_only_replaces_futur
         );
         assert_eq!(owner.state.lock().unwrap().retired, refused);
         assert_eq!(owner.state.lock().unwrap().active, 2);
-        let future = client.select().unwrap();
+        let future = client.next().unwrap();
         if refused {
-            assert!(matches!(future, Selection::Opening(_)));
+            assert!(matches!(future, Next::Open(_)));
         } else {
             assert!(
-                matches!(future, Selection::Ready(_)),
+                matches!(future, Next::Send(..)),
                 "ordinary 503 must preserve the session"
             );
         }
@@ -308,65 +314,106 @@ async fn the_refusal_stands_when_no_other_session_can_start() {
 }
 
 #[tokio::test]
-async fn pool_respects_acknowledgement_capacity_idle_hints_and_setup_cancellation() {
+async fn one_session_takes_every_request_until_its_idle_hint() {
     let (client, owner, server, _) = fixture(1).await;
-    let mut requests: Vec<_> = (0..256).map(|_| ready(&client)).collect();
-    assert!(matches!(client.select().unwrap(), Selection::Wait));
-    // An authenticated response acknowledges the first start before inference ends.
-    let mut peer = Records::new(&server, 0);
-    peer.open(&requests[0].1.seal(Kind::Metadata, b"{}").unwrap());
-    requests[0]
+    // No reply has arrived, and nothing bounds the requests that wait for one.
+    let mut requests: Vec<_> = (0..1_000).map(|_| ready(&client)).collect();
+    assert_eq!(owner.state.lock().unwrap().active, 1_000);
+    let mut peer = Records::new(&server, 999);
+    peer.open(&requests[999].1.seal(Kind::Metadata, b"{}").unwrap());
+    requests[999]
         .1
-        .open(&mut peer.seal(Kind::Keepalive, &[]), 0)
+        .open(&mut peer.seal(Kind::Keepalive, &[]))
         .unwrap();
     owner.state.lock().unwrap().dispatched = SystemTime::now() - Duration::from_secs(599);
     let next = ready(&client);
-    assert_eq!(next.1.number(), 256);
+    assert_eq!(next.1.number(), 1_000);
     // Each request, not each response, renews the session.
     assert!(owner.state.lock().unwrap().dispatched.elapsed().unwrap() < Duration::from_secs(1));
     owner.state.lock().unwrap().dispatched = SystemTime::now() - Duration::from_mins(10);
     // The gateway counts from the end of each request, so the client stops first,
     // even while responses still arrive on the session.
-    let Selection::Opening(opening) = client.select().unwrap() else {
+    let Next::Open(opening) = client.next().unwrap() else {
         panic!("expired owner was reused")
     };
     assert!(owner.state.lock().unwrap().retired);
     assert_eq!(client.inner.state.lock().unwrap().owners.len(), 1);
-    assert!(matches!(client.select().unwrap(), Selection::Wait));
+    assert!(matches!(client.next().unwrap(), Next::Wait));
     drop(opening);
     assert!(!client.inner.state.lock().unwrap().opening);
     drop(next);
     drop(requests);
     assert_eq!(owner.state.lock().unwrap().active, 0);
-    assert!(matches!(client.select().unwrap(), Selection::Opening(_)));
+    assert!(matches!(client.next().unwrap(), Next::Open(_)));
     assert!(client.inner.state.lock().unwrap().owners.is_empty());
 }
 
 #[tokio::test]
-async fn a_session_that_carries_a_full_window_leaves_the_next_request_to_a_new_session() {
-    let (client, owner, _, context) = fixture(2).await;
-    // The gateway acknowledged every start, so the ratchet's window is empty.
-    owner.state.lock().unwrap().active = SESSION_REQUESTS - 1;
-    let last = ready(&client);
-    assert!(Arc::ptr_eq(&last.0.owner, &owner));
-    let Selection::Opening(opening) = client.select().unwrap() else {
-        panic!("a full session took a request below the maximum")
-    };
-    // One setup runs at a time, and no request waits for it while a session has room.
+async fn sessions_that_share_the_requests_open_while_all_before_them_are_busy() {
+    let (client, first, _, context) = fixture(3).await;
+    drop(ready(&client));
+    let a = ready(&client);
+    let (lease, _request, opening) = next(&client);
+    assert!(Arc::ptr_eq(&lease.owner, &first));
+    // One setup runs at a time, and no request waits for it.
+    let opening = opening.expect("every open session was busy");
     let during = ready(&client);
-    assert!(Arc::ptr_eq(&during.0.owner, &owner));
+    assert!(Arc::ptr_eq(&during.0.owner, &first));
     drop(opening);
+    // The idle session takes the next request, so no other one opens yet.
     let (second, _) = add_owner(&client, &context, "second");
-    // The emptier session takes each request.
-    second.state.lock().unwrap().active = SESSION_REQUESTS;
-    let next = ready(&client);
-    assert!(Arc::ptr_eq(&next.0.owner, &second));
-    // At the maximum, the least busy session takes more than a full window.
-    let more = ready(&client);
-    assert_eq!(
-        more.0.owner.state.lock().unwrap().active,
-        SESSION_REQUESTS + 2
+    let b = ready(&client);
+    assert!(Arc::ptr_eq(&b.0.owner, &second));
+    let (c, _request, opening) = next(&client);
+    assert!(
+        Arc::ptr_eq(&c.owner, &second),
+        "the least busy session takes the request"
     );
+    drop(opening.expect("a third session may share the requests"));
+    let (third, _) = add_owner(&client, &context, "third");
+    let held: Vec<_> = (0..9).map(|_| ready(&client)).collect();
+    let mut active = [&first, &second, &third].map(|owner| owner.state.lock().unwrap().active);
+    active.sort_unstable();
+    assert_eq!(
+        active,
+        [4, 5, 5],
+        "the three share the load, and a fourth never opens"
+    );
+    drop((a, lease, during, b, c, held));
+}
+
+#[tokio::test]
+async fn a_session_that_fails_to_open_beside_another_fails_no_request() {
+    let (mut client, owner, peer, _) = fixture(2).await;
+    let (server, arrivals) = gateway(vec![(id(&owner), peer)], |_, _| None).await;
+    Arc::get_mut(&mut client.inner).unwrap().endpoint = server.endpoint.clone();
+    let first = client.send(request(), deadline()).await.unwrap();
+    // The first response is still open, so another session opens beside this one.
+    let second = client.send(request(), deadline()).await.unwrap();
+    for response in [first, second] {
+        assert_eq!(
+            to_bytes(response.into_body(), 1024).await.unwrap(),
+            "admitted"
+        );
+    }
+    timeout_at(deadline(), async {
+        while client.inner.state.lock().unwrap().opening {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut arrivals = arrivals.lock().unwrap().clone();
+    arrivals.sort();
+    let sent = Some((0, owner.node_id.clone()));
+    assert_eq!(arrivals, [None, sent.clone(), sent]);
+    assert!(!owner.state.lock().unwrap().retired);
+    // Another session tries again only after a pause, while every open one is busy.
+    let held = [ready(&client), ready(&client)];
+    tokio::time::pause();
+    tokio::time::advance(PAUSE).await;
+    drop(next(&client).2.expect("the pause is over"));
+    drop(held);
 }
 
 #[tokio::test]
@@ -374,7 +421,7 @@ async fn sessions_that_only_finish_their_responses_do_not_hold_back_a_new_sessio
     let (client, first, _, context) = fixture(1).await;
     let streaming = ready(&client);
     first.retire();
-    let Selection::Opening(opening) = client.select().unwrap() else {
+    let Next::Open(opening) = client.next().unwrap() else {
         panic!("one retired session held back its replacement")
     };
     drop(opening);
@@ -382,11 +429,11 @@ async fn sessions_that_only_finish_their_responses_do_not_hold_back_a_new_sessio
     let also_streaming = ready(&client);
     assert!(Arc::ptr_eq(&also_streaming.0.owner, &second));
     second.retire();
-    // Two retired sessions still stream, and the pool's maximum is one.
+    // Two retired sessions still stream, and one carries the requests.
     assert_eq!(client.inner.state.lock().unwrap().owners.len(), 2);
-    assert!(matches!(client.select().unwrap(), Selection::Opening(_)));
+    assert!(matches!(client.next().unwrap(), Next::Open(_)));
     drop((streaming, also_streaming));
-    assert!(matches!(client.select().unwrap(), Selection::Opening(_)));
+    assert!(matches!(client.next().unwrap(), Next::Open(_)));
     assert!(client.inner.state.lock().unwrap().owners.is_empty());
 }
 
@@ -394,7 +441,7 @@ async fn sessions_that_only_finish_their_responses_do_not_hold_back_a_new_sessio
 async fn a_session_dispatched_after_the_current_wall_time_is_not_reused() {
     let (client, owner, _, _) = fixture(1).await;
     owner.state.lock().unwrap().dispatched = SystemTime::now() + Duration::from_mins(1);
-    assert!(matches!(client.select().unwrap(), Selection::Opening(_)));
+    assert!(matches!(client.next().unwrap(), Next::Open(_)));
     assert!(owner.state.lock().unwrap().retired);
     assert!(client.inner.state.lock().unwrap().owners.is_empty());
 }
@@ -419,7 +466,7 @@ async fn close_waits_for_response_owners_and_forces_only_at_deadline() {
         1,
         "cancel signal cannot release owned response state"
     );
-    assert!(matches!(client.select(), Err(Error::Closed)));
+    assert!(matches!(client.next(), Err(Error::Closed)));
     drop(response);
     assert_eq!(owner.state.lock().unwrap().active, 0);
     client
@@ -484,36 +531,31 @@ async fn graceful_close_authenticates_one_terminal_exchange_and_is_idempotent() 
 }
 
 #[tokio::test]
-async fn cancelled_start_gap_renews_without_cutting_off_an_admitted_response() {
+async fn cancelled_requests_leave_the_session_and_its_open_response_usable() {
     let (client, owner, server, _) = fixture(1).await;
     let (lease, mut active) = ready(&client);
     let mut peer = Records::new(&server, 0);
     peer.open(&active.seal(Kind::Metadata, b"{}").unwrap());
-    active
-        .open(&mut peer.seal(Kind::Keepalive, &[]), 0)
-        .unwrap();
-    for number in 1..=256 {
-        let request = ready(&client);
-        assert_eq!(request.1.number(), number);
-        drop(request);
+    active.open(&mut peer.seal(Kind::Keepalive, &[])).unwrap();
+    for number in 1..=1_000 {
+        assert_eq!(ready(&client).1.number(), number);
     }
-    let Selection::Opening(_opening) = client.select().unwrap() else {
-        panic!("cancelled delivery gap did not renew the session");
+    let (later, mut request) = ready(&client);
+    let mut after = Records::new(&server, 1_001);
+    after.open(&request.seal(Kind::Metadata, b"{}").unwrap());
+    request.open(&mut after.seal(Kind::Keepalive, &[])).unwrap();
+    // A session that ended leaves the next request to a new one, and its open response finishes.
+    owner.state.lock().unwrap().core.close();
+    let Next::Open(_opening) = client.next().unwrap() else {
+        panic!("a session that ended took a request")
     };
     assert!(owner.state.lock().unwrap().retired);
-    assert!(matches!(
-        owner.state.lock().unwrap().core.request(),
-        Err(channel::Error::Closed)
-    ));
-    assert_eq!(owner.state.lock().unwrap().active, 1);
+    assert_eq!(owner.state.lock().unwrap().active, 2);
     active
-        .open(
-            &mut peer.seal(Kind::Metadata, br#"{"status":200,"headers":{}}"#),
-            0,
-        )
+        .open(&mut peer.seal(Kind::Metadata, br#"{"status":200,"headers":{}}"#))
         .unwrap();
-    active.open(&mut peer.seal(Kind::Finished, &[]), 0).unwrap();
+    active.open(&mut peer.seal(Kind::Finished, &[])).unwrap();
     active.complete().unwrap();
-    drop((lease, active));
+    drop((lease, active, later, request));
     assert_eq!(owner.state.lock().unwrap().active, 0);
 }

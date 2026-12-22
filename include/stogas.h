@@ -72,12 +72,16 @@ uint32_t stogas_abi_version(void);
  * {
  *   "environment": "prod",
  *   "security": "tls",
- *   "max_connections": 4
+ *   "connections": 1
  * }
  *
  * These are the defaults. security accepts tls or e2ee; staging requires a staging build.
- * Optional key_exchange names a key exchange of the security mode, when not its default:
- * secp384r1mlkem1024 for tls, and mlkem1024-p384 or mlkem1024-p384-frodokem-1344-x448 for e2ee.
+ * connections is how many connections, or sessions with e2ee, share the requests. Each stays on the
+ * gateway that it reached, so more of them spread a heavy load over more gateways. It is no limit:
+ * the transport opens further connections by itself when requests need them.
+ * Optional key_exchange names a key exchange of the security mode, when not its default. tls has
+ * secp384r1mlkem1024, the default, and mlkem1024. e2ee has mlkem1024, mlkem1024-p384 and
+ * mlkem1024-p384-x448-frodokem1344-sntrup1277, the default.
  * Optional base_url overrides the HTTPS origin, never the compiled evidence authorities.
  * Optional proxy is a "socks5h://host:port" proxy, such as Tor's, for every connection.
  * Optional onion, true or false, reaches the environment at its onion address through proxy.

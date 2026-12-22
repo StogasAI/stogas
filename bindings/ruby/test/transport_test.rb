@@ -5,7 +5,7 @@ require 'stogas'
 
 class TransportTest < Minitest::Test
   def test_invalid_options_preserve_native_error_codes
-    [{security: 'unsupported'}, {environment: 'unsupported'}, {max_connections: 0}].each do |options|
+    [{security: 'unsupported'}, {environment: 'unsupported'}, {connections: 0}].each do |options|
       error = assert_raises(Stogas::VerificationError) { Stogas::Transport.new(**options) }
       refute_empty error.code
     end

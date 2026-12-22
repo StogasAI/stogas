@@ -12,7 +12,7 @@ import static org.junit.Assert.*;
 @RunWith(AndroidJUnit4.class)
 public final class InstalledPackageTest {
     @Test public void packagedNativeLibraryRejectsInvalidConfiguration() {
-        for (var options : Arrays.asList(Collections.singletonMap("security", "unsupported"), Collections.singletonMap("max_connections", 0))) {
+        for (var options : Arrays.asList(Collections.singletonMap("security", "unsupported"), Collections.singletonMap("connections", 0))) {
             var error = assertThrows(Transport.VerificationException.class, () -> new Transport(options));
             assertFalse(error.code().isEmpty());
         }

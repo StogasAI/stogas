@@ -177,7 +177,7 @@ mod tests {
     fn managed_transport_rejects_invalid_options_before_network_access() {
         for (configuration, message) in [
             (
-                &br#"{"security":"tls","max_connections":0}"#[..],
+                &br#"{"security":"tls","connections":0}"#[..],
                 "must be positive",
             ),
             (br#"{"onion":true}"#, "onion needs a proxy"),

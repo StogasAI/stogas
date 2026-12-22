@@ -142,12 +142,13 @@ impl EvidenceClient {
         Ok(self.current.read().map_err(|_| Error::State)?.clone())
     }
 
-    // This client carries no application headers, cookies or redirect behavior.
+    /// A client of its own for the E2EE origin. It carries no application headers, cookies or
+    /// redirect behavior.
     pub(crate) fn carriage(&self) -> HttpsClient {
-        self.client.clone()
+        self.client.separate()
     }
 
-    /// The route that evidence and everything sharing its client take.
+    /// The route that evidence, sessions and attested TLS take.
     pub(crate) const fn network(&self) -> &Network {
         self.client.network()
     }

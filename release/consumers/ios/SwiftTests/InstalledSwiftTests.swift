@@ -6,7 +6,7 @@ final class InstalledSwiftTests: XCTestCase {
     // Device Farm cannot set environment variables, so the live part always uses production. A
     // preview, which runs no live case, is built without it.
     func testSwiftPackage() async throws {
-        for options in [TransportOptions(environment: "staging"), .init(security: "unsupported"), .init(maxConnections: 0)] {
+        for options in [TransportOptions(environment: "staging"), .init(security: "unsupported"), .init(connections: 0)] {
             XCTAssertThrowsError(try Transport(options: options)) { error in
                 guard case VerificationError.native(let code, _) = error else {
                     return XCTFail("Expected a typed native error, got \(error)")

@@ -23,7 +23,10 @@ use std::{
 };
 use stogas_core::{
     authority::Environment,
-    channel::{ClientSession, Kind, MAX_RECORD_PLAINTEXT, ResponseDecoder, setup::PendingSetup},
+    channel::{
+        ClientSession, KeyExchange, Kind, MAX_RECORD_PLAINTEXT, ResponseDecoder,
+        setup::PendingSetup,
+    },
 };
 use tokio::{net::TcpStream, task::JoinHandle};
 use tokio_rustls::TlsConnector;
@@ -92,7 +95,7 @@ async fn connect(config: &Value, chacha: bool) -> (Sender, JoinHandle<()>, Arc<A
     } else {
         rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384
     }];
-    provider.kx_groups = vec![super::super::key_exchange::SECP384R1MLKEM1024];
+    provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::SECP384R1MLKEM1024];
     let mut client = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
@@ -123,7 +126,7 @@ async fn connect(config: &Value, chacha: bool) -> (Sender, JoinHandle<()>, Arc<A
             .negotiated_key_exchange_group()
             .unwrap()
             .name(),
-        super::super::key_exchange::name()
+        rustls::NamedGroup::secp384r1MLKEM1024
     );
     let update = Arc::new(AtomicBool::new(false));
     let io = BenchmarkIo {
@@ -143,12 +146,8 @@ async fn connect(config: &Value, chacha: bool) -> (Sender, JoinHandle<()>, Arc<A
     (sender, task, update)
 }
 
-async fn session(sender: &mut Sender) -> ClientSession {
-    let mut pending = PendingSetup::new(
-        Environment::Production,
-        stogas_core::channel::setup::KeyExchange::MlKem1024P384,
-    )
-    .unwrap();
+async fn session(sender: &mut Sender, exchange: KeyExchange) -> ClientSession {
+    let mut pending = PendingSetup::new(Environment::Production, exchange).unwrap();
     let request = Request::post("https://localhost/setup")
         .body(Full::new(Bytes::copy_from_slice(pending.hello())).boxed())
         .unwrap();
@@ -280,7 +279,7 @@ async fn exchange(
         if let Ok(bytes) = frame.into_data() {
             if let Some(reader) = &mut decoder {
                 reader
-                    .push(&bytes, 0, |kind, content| {
+                    .push(&bytes, |kind, content| {
                         if kind == Kind::Data {
                             received += content.len();
                             first.get_or_insert_with(|| began.elapsed().as_secs_f64());
@@ -447,14 +446,11 @@ async fn warm_transport_comparison() {
     let modes = [
         "tls",
         "e2ee",
+        "e2ee_mlkem1024_p384",
+        "e2ee_mlkem1024",
         "tls_update_each_request",
         "tls_chacha",
         "e2ee_chacha",
-        "e2ee_extra_128",
-        "e2ee_extra_256",
-        "e2ee_extra_512",
-        "e2ee_extra_1168",
-        "e2ee_extra_1408",
     ];
     let selected = std::env::var("STOGAS_BENCH_MODES").unwrap_or_else(|_| "tls,e2ee".into());
     let case_filter = std::env::var("STOGAS_BENCH_CASES").unwrap_or_default();
@@ -479,19 +475,6 @@ async fn warm_transport_comparison() {
                 {
                     continue;
                 }
-                // Extra-byte variants measure transport cost only. They do not
-                // claim to execute or validate an integrated recovery protocol.
-                let extra = mode
-                    .strip_prefix("e2ee_extra_")
-                    .map_or(0, |s| s.parse::<usize>().unwrap());
-                let mut padded = case.clone();
-                if extra > 0 {
-                    let mut body = padded.body.to_vec();
-                    body.resize(body.len() + extra, 0);
-                    padded.body = body.into();
-                    padded.response += extra;
-                }
-                let case = &padded;
                 admin_client
                     .post(format!("{admin}/reset"))
                     .send()
@@ -501,7 +484,13 @@ async fn warm_transport_comparison() {
                     .unwrap();
                 let (mut sender, task, update) = connect(&config, mode.ends_with("chacha")).await;
                 let session = if mode.starts_with("e2ee") {
-                    Some(Arc::new(Mutex::new(session(&mut sender).await)))
+                    let exchange = match mode {
+                        "e2ee_mlkem1024_p384" => KeyExchange::MlKem1024P384,
+                        "e2ee_mlkem1024" => KeyExchange::MlKem1024,
+                        _ => KeyExchange::Full,
+                    };
+                    let session = session(&mut sender, exchange).await;
+                    Some(Arc::new(Mutex::new(session)))
                 } else {
                     None
                 };

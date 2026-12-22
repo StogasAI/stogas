@@ -1,9 +1,9 @@
 use crate::{
     KeyExchange, SecurityMode, TransportOptions, encrypted_client, evidence_client::EvidenceClient,
-    http2_pool, native_http, network::SETUP_BUDGET,
+    native_http, network::SETUP_BUDGET,
 };
 use anyhow::{Context as _, Result, bail};
-use rustls::pki_types::ServerName;
+use rustls::{crypto::aws_lc_rs::kx_group, pki_types::ServerName};
 use std::{num::NonZeroUsize, sync::Arc};
 use tokio::time::Instant;
 use url::Url;
@@ -42,8 +42,8 @@ impl Upstream {
         origin: &Url,
         evidence: Arc<EvidenceClient>,
     ) -> Result<Self> {
-        let maximum =
-            NonZeroUsize::new(options.max_connections).context("invalid connection maximum")?;
+        let connections =
+            NonZeroUsize::new(options.connections).context("invalid number of connections")?;
         Ok(match options.security {
             SecurityMode::Tls => {
                 let host = origin
@@ -56,13 +56,7 @@ impl Upstream {
                     .context("missing upstream port")?;
                 // Attested TLS takes the same route as the evidence that it checks.
                 let network = evidence.network().clone();
-                let limits = http2_pool::Limits {
-                    connections: maximum,
-                    waiting_requests: NonZeroUsize::new(1024).context("invalid wait count")?,
-                    waiting_bytes: NonZeroUsize::new(256 * 1024 * 1024)
-                        .context("invalid wait bytes")?,
-                    setup: network.patient(SETUP_BUDGET),
-                };
+                let setup = network.patient(SETUP_BUDGET);
                 Self::Tls(native_http::Client::new(
                     evidence,
                     move || {
@@ -71,7 +65,12 @@ impl Upstream {
                         async move { network.connect(&host, port).await }
                     },
                     server_name,
-                    limits,
+                    options
+                        .key_exchange
+                        .and_then(KeyExchange::group)
+                        .unwrap_or(kx_group::SECP384R1MLKEM1024),
+                    connections,
+                    setup,
                 ))
             }
             SecurityMode::E2ee => Self::E2ee(encrypted_client::Client::new(
@@ -82,7 +81,7 @@ impl Upstream {
                     .key_exchange
                     .and_then(KeyExchange::session)
                     .unwrap_or_default(),
-                maximum,
+                connections,
             )),
         })
     }

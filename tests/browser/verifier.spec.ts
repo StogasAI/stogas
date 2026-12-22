@@ -275,22 +275,26 @@ test('encrypted setup cannot release a browser session without its own verified 
 				}
 			}
 			// A setup without a name uses the default, which has every part.
-			const registered = new api.EncryptedSetup('staging', 'mlkem1024-p384');
-			const registeredHelloLength = registered.hello.length;
-			const maxResponseBytes = [pending.maxResponseBytes, registered.maxResponseBytes];
-			registered.free();
+			const sizes = (name?: string) => {
+				const setup = new api.EncryptedSetup('staging', name);
+				const both = [setup.hello.length, setup.maxResponseBytes];
+				setup.free();
+				return both;
+			};
+			const setupSizes = [
+				sizes(),
+				...['mlkem1024-p384-x448-frodokem1344-sntrup1277', 'mlkem1024-p384', 'mlkem1024'].map(sizes)
+			];
 			let unknownKeyExchange = false;
 			try {
-				new api.EncryptedSetup('staging', 'mlkem1024-p384-frodokem-976').free();
+				new api.EncryptedSetup('staging', 'mlkem768-p384').free();
 			} catch {
 				unknownKeyExchange = true;
 			}
 			const secondHello = second.hello;
 			const retainedHello = pending.hello;
 			return {
-				helloLength: hello.length,
-				registeredHelloLength,
-				maxResponseBytes,
+				setupSizes,
 				unknownKeyExchange,
 				fresh: !hello.every((value: number, index: number) => value === secondHello[index]),
 				retainedHello: hello.every(
@@ -307,12 +311,13 @@ test('encrypted setup cannot release a browser session without its own verified 
 			Date.now = platformNow;
 		}
 	}, fixture);
+	// A confirmation of 32 bytes, a length of 4 bytes and 56 KiB of evidence follow the server's
+	// prefix. The default's prefix adds the ratchet's X448 and sntrup1277 keys, a FrodoKEM
+	// ciphertext and another X448 key.
+	const end = 32 + 4 + 56 * 1024;
+	const full = [23_280, 3372 + 56 + 2067 + 21_696 + 56 + end];
 	expect(result).toEqual({
-		helloLength: 23_280,
-		registeredHelloLength: 1704,
-		// The server prefix, a 32-byte confirmation, a 4-byte length and 56 KiB of evidence. The
-		// default's prefix adds the ratchet's X448 key, a FrodoKEM ciphertext and another X448 key.
-		maxResponseBytes: [3372 + 56 + 21_696 + 56 + 32 + 4 + 56 * 1024, 3372 + 32 + 4 + 56 * 1024],
+		setupSizes: [full, full, [1704, 3372 + end], [1607, 3178 + end]],
 		unknownKeyExchange: true,
 		fresh: true,
 		retainedHello: true,

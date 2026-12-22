@@ -28,7 +28,10 @@ public struct TransportOptions: Encodable, Sendable {
     public var security: String
     /// A key exchange of the security mode, when not its default.
     public var keyExchange: String?
-    public var maxConnections: UInt32
+    /// How many connections, or E2EE sessions, share the requests. Each stays on the gateway that it
+    /// reached, so more of them spread a heavy load over more gateways. This is no limit: the
+    /// transport opens further connections by itself when requests need them.
+    public var connections: UInt32
     public var baseURL: String?
     /// A `socks5h://` or `http://` proxy, such as Tor's `socks5h://127.0.0.1:9050`, for every
     /// connection to Stogas.
@@ -46,13 +49,13 @@ public struct TransportOptions: Encodable, Sendable {
 
     public init(
         environment: String = "prod", security: String = "tls", keyExchange: String? = nil,
-        maxConnections: UInt32 = 4, baseURL: String? = nil, proxy: String? = nil, onion: Bool = false, encryptionKeys: [String: String] = [:],
+        connections: UInt32 = 1, baseURL: String? = nil, proxy: String? = nil, onion: Bool = false, encryptionKeys: [String: String] = [:],
         requirements: Data? = nil, workloadIdentity: WorkloadIdentity? = nil
     ) {
         self.environment = environment
         self.security = security
         self.keyExchange = keyExchange
-        self.maxConnections = maxConnections
+        self.connections = connections
         self.baseURL = baseURL
         self.proxy = proxy
         self.onion = onion
@@ -62,9 +65,8 @@ public struct TransportOptions: Encodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case environment, security, proxy, onion
+        case environment, security, connections, proxy, onion
         case keyExchange = "key_exchange"
-        case maxConnections = "max_connections"
         case baseURL = "base_url"
         case encryptionKeys = "encryption_keys"
         case workloadIdentity = "workload_identity"

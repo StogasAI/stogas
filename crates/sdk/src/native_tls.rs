@@ -10,6 +10,7 @@ use rustls::{
         Resumption,
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     },
+    crypto::SupportedKxGroup,
     pki_types::{CertificateDer, ServerName, UnixTime},
 };
 use stogas_core::evidence::{self, Snapshot, VerifiedSession};
@@ -19,7 +20,6 @@ use tokio::{
 };
 use tokio_rustls::TlsConnector;
 
-pub mod key_exchange;
 mod traffic;
 pub use traffic::TrafficStream;
 
@@ -113,6 +113,7 @@ pub async fn connect_with_evidence<T, F, Fut>(
     evidence: &EvidenceClient,
     mut dial: F,
     server_name: ServerName<'static>,
+    exchange: &'static dyn SupportedKxGroup,
     deadline: Instant,
 ) -> Result<Connection<T>, Error>
 where
@@ -130,7 +131,7 @@ where
     let stream = tokio::time::timeout_at(deadline, dial())
         .await
         .map_err(|_| Error::Deadline)??;
-    match connect(stream, server_name.clone(), snapshot, deadline).await {
+    match connect(stream, server_name.clone(), exchange, snapshot, deadline).await {
         Ok(connection) => Ok(connection),
         Err(Error::Verification(failure)) => {
             let retained = Arc::clone(&failure);
@@ -144,13 +145,14 @@ where
             let stream = tokio::time::timeout_at(deadline, dial())
                 .await
                 .map_err(|_| Error::Deadline)??;
-            connect(stream, server_name, snapshot, deadline).await
+            connect(stream, server_name, exchange, snapshot, deadline).await
         }
         Err(error) => Err(error),
     }
 }
 
-/// Establish one fresh TLS 1.3/`SecP384r1MLKEM1024` connection. No application bytes are sent here.
+/// Establish one fresh TLS 1.3 connection that offers `exchange` alone. No application bytes are
+/// sent here.
 /// Evidence acquisition and any retry belong to the asynchronous connector outside this function.
 ///
 /// # Errors
@@ -158,6 +160,7 @@ where
 pub async fn connect<T>(
     stream: T,
     server_name: ServerName<'static>,
+    exchange: &'static dyn SupportedKxGroup,
     snapshot: Arc<Snapshot>,
     deadline: Instant,
 ) -> Result<Connection<T>, Error>
@@ -167,7 +170,7 @@ where
     if Instant::now() >= deadline {
         return Err(Error::Deadline);
     }
-    let handshake = Handshake::new(snapshot)?;
+    let handshake = Handshake::new(snapshot, exchange)?;
     let result = tokio::time::timeout_at(
         deadline,
         TlsConnector::from(Arc::clone(&handshake.config)).connect(server_name, stream),
@@ -194,8 +197,8 @@ where
         )
         || tls
             .negotiated_key_exchange_group()
-            .map(rustls::crypto::SupportedKxGroup::name)
-            != Some(key_exchange::name())
+            .map(SupportedKxGroup::name)
+            != Some(exchange.name())
         || !matches!(tls.alpn_protocol(), Some(b"h2" | b"http/1.1"))
     {
         return Err(Error::Profile);
@@ -227,7 +230,10 @@ struct Handshake {
 }
 
 impl Handshake {
-    fn new(snapshot: Arc<Snapshot>) -> Result<Self, Error> {
+    fn new(
+        snapshot: Arc<Snapshot>,
+        exchange: &'static dyn SupportedKxGroup,
+    ) -> Result<Self, Error> {
         snapshot.require_current_keys().map_err(|reason| {
             Error::Verification(Arc::new(VerificationFailure {
                 reason,
@@ -246,7 +252,7 @@ impl Handshake {
         if !accelerated_aes_gcm() {
             provider.cipher_suites.swap(0, 1);
         }
-        provider.kx_groups = vec![key_exchange::SECP384R1MLKEM1024];
+        provider.kx_groups = vec![exchange];
         let verifier = Arc::new(CertificateVerifier {
             snapshot,
             challenge,

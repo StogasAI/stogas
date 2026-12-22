@@ -5,7 +5,7 @@ use crate::network::Network;
 use bytes::Bytes;
 use futures_util::{Stream, TryStreamExt as _};
 use http::{
-    HeaderMap, HeaderValue, Method, Request, StatusCode, Uri,
+    HeaderMap, HeaderValue, Method, Request, StatusCode, Uri, Version,
     header::{ACCEPT_ENCODING, CONTENT_ENCODING},
 };
 use http_body_util::{BodyExt as _, Empty, Full, StreamBody, combinators::UnsyncBoxBody};
@@ -24,7 +24,10 @@ use std::{
     io::{self, Write as _},
     net::IpAddr,
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
 };
 use tokio::net::TcpStream;
@@ -105,24 +108,42 @@ fn chain(error: &dyn StdError) -> String {
 #[derive(Clone)]
 pub struct HttpsClient {
     client: Client<Connector, Body>,
-    network: Network,
+    connector: Connector,
+    /// Whether a server has answered over HTTP/2.
+    http2: Arc<AtomicBool>,
 }
 
 impl HttpsClient {
     /// Uses `tls` for every HTTPS connection; ALPN selects HTTP/2 or HTTP/1.1.
     #[must_use]
     pub fn new(network: Network, tls: rustls::ClientConfig) -> Self {
-        let connector = Connector {
-            network: network.clone(),
-            tls: TlsConnector::from(Arc::new(tls)),
-        };
+        let tls = TlsConnector::from(Arc::new(tls));
+        Self::build(Connector { network, tls }, false)
+    }
+
+    fn build(connector: Connector, http2: bool) -> Self {
         Self {
             client: Client::builder(TokioExecutor::new())
                 .timer(TokioTimer::new())
                 .pool_timer(TokioTimer::new())
-                .build(connector),
-            network,
+                .http2_only(http2)
+                .build(connector.clone()),
+            connector,
+            http2: Arc::new(AtomicBool::new(http2)),
         }
+    }
+
+    /// A client of the same route and TLS that shares no connection with this one.
+    pub(crate) fn separate(&self) -> Self {
+        Self::build(self.connector.clone(), false)
+    }
+
+    /// Another client for the one server that this client reaches, once that server has answered
+    /// over HTTP/2. It opens a single connection, however many requests start at once.
+    pub(crate) fn beside(&self) -> Option<Self> {
+        self.http2
+            .load(Ordering::Relaxed)
+            .then(|| Self::build(self.connector.clone(), true))
     }
 
     /// Checks servers against the Mozilla roots, over TLS 1.3 or 1.2. It prefers the hybrid
@@ -140,7 +161,7 @@ impl HttpsClient {
 
     #[must_use]
     pub const fn network(&self) -> &Network {
-        &self.network
+        &self.connector.network
     }
 
     /// Sends `request` as it is.
@@ -148,7 +169,11 @@ impl HttpsClient {
     /// # Errors
     /// Fails when the connection or the exchange fails.
     pub async fn send(&self, request: Request<Body>) -> Result<Response, Error> {
-        Ok(Response(self.client.request(request).await?))
+        let response = self.client.request(request).await?;
+        if response.version() == Version::HTTP_2 {
+            self.http2.store(true, Ordering::Relaxed);
+        }
+        Ok(Response(response))
     }
 
     /// Sends `method` to `url` with `headers` and `body`.

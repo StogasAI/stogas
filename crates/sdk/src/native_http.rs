@@ -10,8 +10,8 @@ use axum::{
     http::{Request, Response, StatusCode},
 };
 use hyper::body::Bytes;
-use rustls::pki_types::ServerName;
-use std::{future::Future, sync::Arc};
+use rustls::{crypto::SupportedKxGroup, pki_types::ServerName};
+use std::{future::Future, num::NonZeroUsize, sync::Arc, time::Duration};
 use stogas_core::evidence::{Snapshot, VerifiedSession};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -30,8 +30,6 @@ pub enum Error {
         verification: stogas_core::evidence::Error,
         acquisition: evidence_client::Error,
     },
-    #[error("request size accounting overflow")]
-    Size,
     #[error("Stogas-Metadata must be v1")]
     Metadata,
     #[error("the request cannot carry a receipt: {0}")]
@@ -59,11 +57,10 @@ impl Error {
                 .downcast_ref::<native_tls::Error>()
                 .map_or("connection_failed", native_tls::Error::code),
             Self::Pool(http2_pool::Error::Deadline) => "setup_deadline",
-            Self::Pool(http2_pool::Error::Capacity) => "client_capacity",
             Self::Pool(http2_pool::Error::Closed) => "closed",
             Self::Pool(_) => "transport_failed",
             Self::Receipt(_) => "receipt_failed",
-            Self::Size | Self::Metadata | Self::Content(_) => "invalid_request",
+            Self::Metadata | Self::Content(_) => "invalid_request",
         }
     }
 }
@@ -89,7 +86,9 @@ impl Client {
         evidence: Arc<EvidenceClient>,
         dial: F,
         server_name: ServerName<'static>,
-        limits: http2_pool::Limits,
+        exchange: &'static dyn SupportedKxGroup,
+        connections: NonZeroUsize,
+        setup: Duration,
     ) -> Self
     where
         T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -98,7 +97,7 @@ impl Client {
     {
         let dial = Arc::new(dial);
         let authority = Arc::clone(&evidence);
-        let pool = Pool::new(limits, move |deadline| {
+        let pool = Pool::new(connections, setup, move |deadline| {
             let evidence = Arc::clone(&authority);
             let dial = Arc::clone(&dial);
             let server_name = server_name.clone();
@@ -107,6 +106,7 @@ impl Client {
                     &evidence,
                     move || dial(),
                     server_name,
+                    exchange,
                     deadline,
                 )
                 .await
@@ -144,26 +144,14 @@ impl Client {
             Some(false) => None,
             None => return Err(Error::Metadata),
         };
-        let retained = request.headers().iter().try_fold(
-            request
-                .body()
-                .len()
-                .checked_add(request.uri().to_string().len())
-                .ok_or(Error::Size)?,
-            |size, (name, value)| {
-                size.checked_add(name.as_str().len())
-                    .and_then(|size| size.checked_add(value.len()))
-                    .ok_or(Error::Size)
-            },
-        )?;
         // Hyper consumes a submitted request, so the first attempt sends a clone.
-        let (response, context) = match self.submit(request.clone(), retained, deadline).await {
+        let (response, context) = match self.submit(request.clone(), deadline).await {
             Err(Error::Pool(
                 http2_pool::Error::Closed | http2_pool::Error::Request { not_sent: true, .. },
-            )) => self.submit(request, retained, deadline).await?,
+            )) => self.submit(request, deadline).await?,
             Ok((response, context)) if refused(&response) => {
                 let refusal = read_refusal(response, deadline).await;
-                match self.acquire(retained, deadline).await {
+                match self.acquire(deadline).await {
                     Ok(selected) => dispatch(selected, request, deadline).await?,
                     // A resend that cannot get a connection sends nothing, so the refusal stands.
                     Err(error) => (refusal.ok_or(error)?, context),
@@ -185,18 +173,16 @@ impl Client {
     async fn submit(
         &self,
         request: Request<Bytes>,
-        retained: usize,
         deadline: Instant,
     ) -> Result<(Response<Body>, Arc<RequestContext>), Error> {
-        dispatch(self.acquire(retained, deadline).await?, request, deadline).await
+        dispatch(self.acquire(deadline).await?, request, deadline).await
     }
 
     async fn acquire(
         &self,
-        retained: usize,
         deadline: Instant,
     ) -> Result<(http2_pool::Permit<Channel>, Arc<RequestContext>), Error> {
-        let mut permit = self.pool.acquire(retained, deadline).await?;
+        let mut permit = self.pool.acquire(deadline).await?;
         let context = permit
             .metadata
             .prepare(&self.evidence, deadline, wall_clock_ms)

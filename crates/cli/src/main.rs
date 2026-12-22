@@ -529,9 +529,13 @@ struct ServeArgs {
     /// Port 0 takes any free port.
     #[arg(long, default_value = "127.0.0.1:8787")]
     listen: String,
-    /// Maximum reusable channels, opened lazily.
-    #[arg(long, default_value_t = 4)]
-    max_connections: usize,
+    /// How many connections share the requests.
+    ///
+    /// Each stays on the gateway that it reached, so more of them spread a heavy load over more
+    /// gateways. This is no limit: the endpoint opens further connections by itself when requests
+    /// need them.
+    #[arg(long, default_value_t = 1)]
+    connections: usize,
     /// Let only this web origin call the endpoint. By default, any page with the printed URL can.
     #[arg(long)]
     browser_origin: Option<String>,
@@ -821,7 +825,7 @@ async fn run_probe(
             security,
             key_exchange,
             base_url: upstream,
-            max_connections: 1,
+            connections: 1,
             proxy: route.proxy.clone(),
             onion: route.onion,
             no_proxy: route.no_proxy.clone(),
@@ -975,7 +979,7 @@ async fn run_serve(
                 environment: input.environment,
                 security,
                 key_exchange,
-                max_connections: input.max_connections,
+                connections: input.connections,
                 base_url: input.upstream,
                 proxy: route.proxy,
                 onion: route.onion,
@@ -2083,7 +2087,7 @@ mod tests {
             "--security",
             "e2ee",
             "--key-exchange",
-            "mlkem1024-p384-frodokem-1344-x448",
+            "mlkem1024-p384-x448-frodokem1344-sntrup1277",
         ]);
         assert!(!refused && cli.key_exchange.is_some());
         for arguments in [
@@ -2124,7 +2128,7 @@ mod tests {
         assert_eq!(cli.security, SecurityMode::Tls);
         let Command::Serve(ServeArgs {
             environment,
-            max_connections,
+            connections,
             upstream,
             ..
         }) = cli.command
@@ -2132,7 +2136,7 @@ mod tests {
             panic!("wrong command")
         };
         assert_eq!(environment, stogas::Environment::Production);
-        assert_eq!(max_connections, 4);
+        assert_eq!(connections, 1);
         assert!(upstream.is_none());
         assert!(Cli::try_parse_from(["stogas", "serve", "--security", "both"]).is_err());
         assert!(

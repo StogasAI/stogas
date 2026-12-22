@@ -2555,6 +2555,7 @@ dependencies = [
  "spki 0.8.1",
  "stogas-sev-snp",
  "stogas-sigstore",
+ "stogas-sntrup",
  "subtle",
  "thiserror",
  "x448",
@@ -2627,6 +2628,15 @@ dependencies = [
  "thiserror",
  "tls_codec",
  "x509-cert 0.3.2",
+]
+
+[[package]]
+name = "stogas-sntrup"
+version = "0.1.0-alpha.18"
+dependencies = [
+ "sha2 0.11.3",
+ "subtle",
+ "zeroize",
 ]
 
 [[package]]

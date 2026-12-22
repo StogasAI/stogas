@@ -10,6 +10,7 @@ publish = false
 # Use the same feature graph as the protocol, including key erasure. The release script tests
 # require this lockfile to hold the verifier's versions of every crate both use.
 stogas-core = { path = "../../../crates/core", default-features = false }
+stogas-sntrup = { path = "../../../crates/sntrup" }
 aes-gcm = "0.11.1"
 hkdf = "0.13.0"
 sha2 = "0.11.0"

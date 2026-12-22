@@ -1,25 +1,38 @@
-//! Fixed-width encrypted headers. Every message carries the complete public
-//! keys and the complete KEM ciphertext of its turn, so no padding is needed. The
-//! visible request number is the standard 96-bit GCM nonce: each header key belongs
-//! to one direction, which uses each request number at most once.
+//! Fixed-width encrypted headers. Every message of an open turn carries the complete public keys
+//! and ciphertexts of its side's step, so any message of the turn can arrive first. The visible
+//! request number is the standard 96-bit GCM nonce: each header key belongs to one direction of
+//! one turn, which uses each request number at most once.
 
-use super::{
-    Error, Secret, Suite,
-    keys::{CIPHERTEXT_BYTES, PublicKeys},
-};
+use super::{Error, KeyExchange, keys::PublicKeys};
 use aes_gcm::{
     Aes256Gcm,
     aead::{AeadInOut as _, KeyInit as _},
 };
-use sha2::{Digest as _, Sha512};
 use zeroize::Zeroizing;
 
-const fn fields_bytes(suite: Suite) -> usize {
-    suite.public_key_bytes() + CIPHERTEXT_BYTES + 16
+const TAG_BYTES: usize = 16;
+
+const fn fields_bytes(exchange: KeyExchange) -> usize {
+    exchange.ratchet_key_bytes() + exchange.ratchet_ciphertext_bytes() + 8
 }
 
-pub(super) const fn header_bytes(suite: Suite) -> usize {
-    fields_bytes(suite) + 16
+pub(super) const fn header_bytes(exchange: KeyExchange) -> usize {
+    fields_bytes(exchange) + TAG_BYTES
+}
+
+/// One side's step of a turn, as the other side needs it.
+#[derive(Clone)]
+pub(super) struct Header {
+    pub public: PublicKeys,
+    pub ciphertexts: Box<[u8]>,
+    /// The number of the turn's first request.
+    pub first: u64,
+}
+
+#[derive(Clone)]
+pub(super) struct HeaderCipher {
+    aead: Aes256Gcm,
+    exchange: KeyExchange,
 }
 
 fn nonce(request: u64) -> [u8; 12] {
@@ -28,95 +41,50 @@ fn nonce(request: u64) -> [u8; 12] {
     nonce
 }
 
-pub(super) struct HeaderCipher {
-    aead: Aes256Gcm,
-    suite: Suite,
-}
-
 impl HeaderCipher {
-    pub fn new(suite: Suite, key: &Secret) -> Self {
+    pub fn new(exchange: KeyExchange, key: &[u8]) -> Self {
         Self {
-            aead: Aes256Gcm::new_from_slice(key.as_ref()).expect("fixed AES-256 key size"),
-            suite,
+            aead: Aes256Gcm::new_from_slice(key).expect("fixed AES-256 key size"),
+            exchange,
         }
     }
 
     pub fn seal(&self, header: &Header, request: u64) -> Result<Vec<u8>, Error> {
-        let mut plaintext = header.encode();
+        let mut sealed = Vec::with_capacity(header_bytes(self.exchange));
+        sealed.extend_from_slice(header.public.as_bytes());
+        sealed.extend_from_slice(&header.ciphertexts);
+        sealed.extend_from_slice(&header.first.to_be_bytes());
         let tag = self
             .aead
             .encrypt_inout_detached(
                 &nonce(request).into(),
-                self.suite.protocol(),
-                plaintext.as_mut_slice().into(),
+                self.exchange.protocol(),
+                sealed.as_mut_slice().into(),
             )
             .map_err(|_| Error::Crypto)?;
-        let mut output = Vec::with_capacity(header_bytes(self.suite));
-        output.extend_from_slice(&plaintext);
-        output.extend_from_slice(&tag);
-        Ok(output)
+        sealed.extend_from_slice(&tag);
+        Ok(sealed)
     }
 
-    pub fn open(&self, encoded: &[u8], request: u64) -> Result<Header, Error> {
-        let fields = fields_bytes(self.suite);
-        if encoded.len() != header_bytes(self.suite) {
-            return Err(Error::Record);
-        }
-        let mut plaintext = Zeroizing::new(encoded[..fields].to_vec());
+    pub fn open(&self, sealed: &[u8], request: u64) -> Result<Header, Error> {
+        let (fields, tag) = sealed
+            .split_at_checked(fields_bytes(self.exchange))
+            .ok_or(Error::Record)?;
+        let mut fields = Zeroizing::new(fields.to_vec());
         self.aead
             .decrypt_inout_detached(
                 &nonce(request).into(),
-                self.suite.protocol(),
-                plaintext.as_mut_slice().into(),
-                encoded[fields..].try_into().map_err(|_| Error::Record)?,
+                self.exchange.protocol(),
+                fields.as_mut_slice().into(),
+                tag.try_into().map_err(|_| Error::Record)?,
             )
             .map_err(|_| Error::Authentication)?;
-        Header::decode(self.suite, &plaintext)
-    }
-}
-
-#[derive(Clone)]
-pub(super) struct Header {
-    pub public: PublicKeys,
-    pub ciphertext: [u8; CIPHERTEXT_BYTES],
-    pub previous: u64,
-    pub number: u64,
-}
-
-impl Header {
-    fn encode(&self) -> Zeroizing<Vec<u8>> {
-        let mut bytes = Zeroizing::new(Vec::with_capacity(
-            self.public.as_bytes().len() + CIPHERTEXT_BYTES + 16,
-        ));
-        bytes.extend_from_slice(self.public.as_bytes());
-        bytes.extend_from_slice(&self.ciphertext);
-        bytes.extend_from_slice(&self.previous.to_be_bytes());
-        bytes.extend_from_slice(&self.number.to_be_bytes());
-        bytes
-    }
-
-    fn decode(suite: Suite, bytes: &[u8]) -> Result<Self, Error> {
-        let keys = suite.public_key_bytes();
-        let (public, rest) = bytes.split_at_checked(keys).ok_or(Error::Record)?;
-        let (ciphertext, counters) = rest
-            .split_at_checked(CIPHERTEXT_BYTES)
-            .ok_or(Error::Record)?;
-        let counters: &[u8; 16] = counters.try_into().map_err(|_| Error::Record)?;
-        Ok(Self {
-            public: PublicKeys::new(suite, public)?,
-            ciphertext: ciphertext.try_into().map_err(|_| Error::Record)?,
-            previous: u64::from_be_bytes(counters[..8].try_into().map_err(|_| Error::Record)?),
-            number: u64::from_be_bytes(counters[8..].try_into().map_err(|_| Error::Record)?),
+        let (public, rest) = fields.split_at(self.exchange.ratchet_key_bytes());
+        let (ciphertexts, first) = rest.split_at(self.exchange.ratchet_ciphertext_bytes());
+        Ok(Header {
+            public: PublicKeys::new(self.exchange, public)?,
+            ciphertexts: ciphertexts.into(),
+            first: u64::from_be_bytes(first.try_into().map_err(|_| Error::Record)?),
         })
-    }
-
-    /// Identifies the turn: every header of one turn carries the same keys, ciphertext and
-    /// previous count.
-    pub fn turn(&self) -> [u8; 64] {
-        let mut hash = Sha512::new();
-        hash.update(self.public.as_bytes());
-        hash.update(self.ciphertext);
-        hash.update(self.previous.to_be_bytes());
-        hash.finalize().into()
     }
 }

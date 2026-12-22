@@ -11,7 +11,8 @@ public sealed record TransportOptions
     [JsonPropertyName("security")] public string Security { get; init; } = "tls";
     /// <summary>A key exchange of the security mode, when not its default.</summary>
     [JsonPropertyName("key_exchange")] public string? KeyExchange { get; init; }
-    [JsonPropertyName("max_connections")] public uint MaxConnections { get; init; } = 4;
+    /// <summary>How many connections, or E2EE sessions, share the requests. Each stays on the gateway that it reached, so more of them spread a heavy load over more gateways. This is no limit: the transport opens further connections by itself when requests need them.</summary>
+    [JsonPropertyName("connections")] public uint Connections { get; init; } = 1;
     [JsonPropertyName("base_url")] public string? BaseUrl { get; init; }
     [JsonPropertyName("proxy")] public string? Proxy { get; init; }
     [JsonPropertyName("onion")] public bool Onion { get; init; }

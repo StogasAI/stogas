@@ -79,7 +79,7 @@ impl Route {
             security,
             key_exchange,
             base_url: None,
-            max_connections: 1,
+            connections: 1,
             proxy: self.proxy.clone(),
             onion: self.onion,
             no_proxy: self.no_proxy.clone(),

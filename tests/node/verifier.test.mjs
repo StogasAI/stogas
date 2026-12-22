@@ -42,7 +42,7 @@ for (const invalid of [
 	JSON.stringify(root)
 ])
 	assert.throws(() => new EvidenceVerifier('prod', invalid));
-assert.throws(() => new StogasTransport({ maxConnections: 0 }), /positive safe integer/);
+assert.throws(() => new StogasTransport({ connections: 0 }), /positive safe integer/);
 
 // A saved request and response hash as their receipt signs them, whatever their formatting.
 const sample = JSON.parse(

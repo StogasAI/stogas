@@ -1,3 +1,7 @@
 [target.wasm32-unknown-unknown]
 # `cargo test --target wasm32-unknown-unknown` runs the tests in Node.
 runner = "wasm-bindgen-test-runner"
+# One turn of an encrypted session takes seven times as long without vector instructions. Every
+# browser has had them since Safari 16.4 of March 2023. RUSTFLAGS replaces this line, so builds
+# that set it name the feature too.
+rustflags = ["-C", "target-feature=+simd128"]

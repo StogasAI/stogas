@@ -214,7 +214,7 @@ fn dropped_crypto_futures_close_the_direction_without_reusing_a_nonce() {
 
 #[test]
 fn dropped_decode_future_discards_partial_state_without_emitting_plaintext() {
-    let (mut session, mut server) = super::sessions([1; 32], [2; 32]);
+    let (session, mut server) = super::sessions();
     let mut request = session.request_with::<SuspendedDecryptCipher>().unwrap();
     let mut start = ready(request.seal_async(Kind::Metadata, b"request")).unwrap();
     let (_, mut server, _) = server
@@ -222,11 +222,11 @@ fn dropped_decode_future_discards_partial_state_without_emitting_plaintext() {
         .unwrap();
     let mut decoder = super::super::ResponseDecoder::new(request);
     let metadata = server.seal(Kind::Metadata, b"headers").unwrap();
-    ready(decoder.push_async(&metadata, 0, |_, _| Ok(()))).unwrap();
+    ready(decoder.push_async(&metadata, |_, _| Ok(()))).unwrap();
     let encoded = server.seal(Kind::Data, b"body").unwrap();
     let mut emitted = false;
     {
-        let future = decoder.push_async(&encoded, 0, |_, _| {
+        let future = decoder.push_async(&encoded, |_, _| {
             emitted = true;
             Ok(())
         });
@@ -240,7 +240,7 @@ fn dropped_decode_future_discards_partial_state_without_emitting_plaintext() {
     }
     assert!(!emitted);
     assert_eq!(
-        ready(decoder.push_async(&[], 0, |_, _| panic!("closed decoder emitted"))),
+        ready(decoder.push_async(&[], |_, _| panic!("closed decoder emitted"))),
         Err(Error::Closed)
     );
     assert_eq!(decoder.finish(), Err(Error::Closed));
@@ -284,7 +284,7 @@ impl Cipher for YieldingDecryptCipher {
 fn session_close_and_async_cancel_preserve_independent_admitted_directions() {
     for close_at in 0..4 {
         for cancel in [false, true] {
-            let (mut client, mut server_session) = super::sessions([1; 32], [2; 32]);
+            let (mut client, mut server_session) = super::sessions();
             let mut request = client.request_with::<YieldingDecryptCipher>().unwrap();
             let mut start = ready(request.seal_async(Kind::Metadata, b"request")).unwrap();
             let (mut incoming, mut outgoing, _) =
@@ -295,7 +295,7 @@ fn session_close_and_async_cancel_preserve_independent_admitted_directions() {
                 server_session.close();
             }
             let headers = outgoing.seal(Kind::Metadata, b"headers").unwrap();
-            ready(response.push_async(&headers, 0, |_, _| Ok(()))).unwrap();
+            ready(response.push_async(&headers, |_, _| Ok(()))).unwrap();
             if close_at == 1 {
                 client.close();
                 server_session.close();
@@ -303,7 +303,7 @@ fn session_close_and_async_cancel_preserve_independent_admitted_directions() {
             let body = outgoing.seal(Kind::Data, b"response body").unwrap();
             let mut emitted = Vec::new();
             {
-                let future = response.push_async(&body, 0, |_, bytes| {
+                let future = response.push_async(&body, |_, bytes| {
                     emitted.extend_from_slice(bytes);
                     Ok(())
                 });
@@ -326,15 +326,13 @@ fn session_close_and_async_cancel_preserve_independent_admitted_directions() {
             if cancel {
                 assert_eq!(emitted, b"");
                 assert_eq!(
-                    ready(
-                        response.push_async(&body, 0, |_, _| panic!("cancelled response resumed"))
-                    ),
+                    ready(response.push_async(&body, |_, _| panic!("cancelled response resumed"))),
                     Err(Error::Closed)
                 );
             } else {
                 assert_eq!(emitted, b"response body");
                 let end = outgoing.seal(Kind::Finished, &[]).unwrap();
-                let future = response.push_async(&end, 0, |_, _| Ok(()));
+                let future = response.push_async(&end, |_, _| Ok(()));
                 let mut future = std::pin::pin!(future);
                 let mut context = Context::from_waker(Waker::noop());
                 assert!(future.as_mut().poll(&mut context).is_pending());

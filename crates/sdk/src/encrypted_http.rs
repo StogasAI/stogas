@@ -12,21 +12,52 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::VecDeque,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
 };
 use stogas_core::channel::{
     self, ClientRequest, Kind, MAX_RECORD_BYTES, MAX_RECORD_PLAINTEXT, ResponseDecoder,
 };
-use tokio::{
-    sync::Notify,
-    time::{Instant, timeout_at},
-};
+use tokio::time::{Instant, timeout_at};
 use url::Url;
 
 const MAX_METADATA_BYTES: usize = 16 * 1024;
 const MAX_REQUEST_BYTES: usize = 128 * 1024 * 1024;
+
+/// The requests that one HTTP/2 connection carries at once: the least that RFC 9113 recommends a
+/// server to allow, and what the E2EE load balancer allows.
+const CONNECTION_REQUESTS: usize = 100;
+
+/// The HTTPS connections that carry the encrypted requests of one origin, as many as the requests
+/// under way need.
+///
+/// An HTTPS client keeps one HTTP/2 connection to a server, where a request past the server's limit
+/// would wait for another one to end. So each client here carries only as many as every server
+/// allows. Over HTTP/1.1 a client opens a connection for each request, and the first carries all.
+pub struct Carriage(Mutex<Vec<(HttpsClient, Arc<()>)>>);
+
+impl Carriage {
+    pub fn new(client: HttpsClient) -> Self {
+        Self(Mutex::new(vec![(client, Arc::default())]))
+    }
+
+    /// A client with room for a request, and a value that the request holds until it ends.
+    pub fn client(&self) -> (HttpsClient, Arc<()>) {
+        let mut clients = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        // The list holds each value too. The oldest client comes first, so that later ones go idle
+        // and lose their connections once the load falls.
+        let free =
+            (clients.iter()).position(|(_, held)| Arc::strong_count(held) <= CONNECTION_REQUESTS);
+        let index = free.unwrap_or_else(|| {
+            clients[0].0.beside().map_or(0, |client| {
+                clients.push((client, Arc::default()));
+                clients.len() - 1
+            })
+        });
+        clients[index].clone()
+    }
+}
 
 /// The gateway authenticated this request and refused it without processing it.
 /// It refuses its other sessions too, so the request may go once to another.
@@ -59,20 +90,19 @@ pub enum Error {
     Completion(#[from] stogas_core::receipt::Error),
 }
 
-/// Encrypt metadata before creating the outer request. The caller must supply a
-/// configured HTTP client with redirects disabled and no application credentials.
+/// Encrypt metadata before creating the outer request. The carriage holds no application
+/// credentials and follows no redirects.
 ///
 /// # Errors
 /// Invalid input fails before submission. Once HTTP begins, errors are execution-unknown;
 /// even an outer 503 is not proof that an earlier arrival never ran.
 pub async fn send(
-    http: &HttpsClient,
+    carriage: &Carriage,
     endpoint: Url,
     node_id: &str,
     exchange: ClientRequest,
     request: Request<Bytes>,
     deadline: Instant,
-    acknowledged: Option<Arc<Notify>>,
 ) -> Result<Response<Body>, Error> {
     let metadata = request_metadata(&request)?;
     let node_id = HeaderValue::from_str(node_id).map_err(|_| Error::Request)?;
@@ -108,6 +138,7 @@ pub async fn send(
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(CONTENT_TYPE));
     headers.insert(header::ACCEPT, HeaderValue::from_static(CONTENT_TYPE));
     headers.insert("stogas-node-id", node_id);
+    let (http, held) = carriage.client();
     let response = timeout_at(deadline, http.fetch(Method::POST, &endpoint, headers, body))
         .await
         .map_err(|_| Error::Deadline)??;
@@ -133,7 +164,7 @@ pub async fn send(
         body_allowed: false,
         deadline,
         _upload: guard,
-        acknowledged,
+        _held: held,
     };
     while state.metadata.is_none() && state.decoder.is_some() {
         state.advance().await?;
@@ -286,7 +317,8 @@ struct Incoming {
     body_allowed: bool,
     deadline: Instant,
     _upload: CancelUpload,
-    acknowledged: Option<Arc<Notify>>,
+    /// Counts this request on the connection that carries it.
+    _held: Arc<()>,
 }
 impl Incoming {
     async fn advance(&mut self) -> Result<(), Error> {
@@ -318,10 +350,7 @@ impl Incoming {
         self.decoder
             .as_mut()
             .ok_or(Error::Metadata)?
-            .push(&bytes, elapsed_ms(), |kind, bytes| {
-                if let Some(acknowledged) = self.acknowledged.take() {
-                    acknowledged.notify_waiters();
-                }
+            .push(&bytes, |kind, bytes| {
                 match kind {
                     Kind::Metadata => {
                         if let Ok(metadata) = response_metadata(bytes) {
@@ -453,14 +482,3 @@ fn response_metadata(bytes: &[u8]) -> Result<ResponseMetadata, Error> {
 
 #[cfg(test)]
 pub mod tests;
-
-pub fn elapsed_ms() -> u64 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    u64::try_from(
-        START
-            .get_or_init(std::time::Instant::now)
-            .elapsed()
-            .as_millis(),
-    )
-    .unwrap_or(u64::MAX)
-}

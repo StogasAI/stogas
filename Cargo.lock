@@ -2966,6 +2966,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rand_chacha"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e6af7f3e25ded52c41df4e0b1af2d047e45896c2f3281792ed68a1c243daedb"
+dependencies = [
+ "ppv-lite86",
+ "rand_core 0.10.1",
+]
+
+[[package]]
 name = "rand_core"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3819,6 +3829,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
+name = "sntrup"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "56622e06bbcefa8a8da5d6abcff7527c76917ee47b630b8f11dbbbf3ac161731"
+dependencies = [
+ "hex",
+ "rand 0.10.5",
+ "rand_chacha 0.10.0",
+ "sha2 0.11.3",
+ "subtle",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "socket2"
 version = "0.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3982,6 +4007,7 @@ dependencies = [
  "stogas-alloc-probe",
  "stogas-sev-snp",
  "stogas-sigstore",
+ "stogas-sntrup",
  "subtle",
  "thiserror",
  "wasm-bindgen-test",
@@ -4097,6 +4123,21 @@ dependencies = [
  "serde_json",
  "stogas-sigstore",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "stogas-sntrup"
+version = "0.1.0-alpha.18"
+dependencies = [
+ "aes",
+ "getrandom 0.4.4",
+ "hex",
+ "rand_core 0.10.1",
+ "serde_json",
+ "sha2 0.11.3",
+ "sntrup",
+ "subtle",
+ "zeroize",
 ]
 
 [[package]]

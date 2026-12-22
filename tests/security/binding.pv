@@ -1,16 +1,18 @@
-(* Each turn's root binds the public keys and the ciphertext that it was made
-   from (ratchet/peer.rs). A P-384 exchange gives the same secret for a point
-   and for the same point with the opposite Y, and a turn's secrets do not
-   depend on the sender's new ML-KEM key at all, so the secrets alone leave
-   both open. The record cipher also authenticates the header as associated
-   data; this model leaves that out, so the root alone has to make both sides
-   agree on the keys. Hybrid primitives, HKDF and AEAD are ideal. *)
+(* Each step's root binds the public keys and the ciphertexts that it was made
+   from (ratchet/keys.rs). P-384 gives the same secret for a point and for the
+   same point with the opposite Y, X448 gives the same for a point and for the
+   sum with a point of low order, and a step's secrets do not depend on the
+   sender's new KEM keys at all, so the secrets alone leave all of them open.
+   One curve and one KEM stand for both of each here. The record cipher also
+   authenticates the header as associated data; this model leaves that out, so
+   the root alone has to make both sides agree on the keys. The primitives, HKDF
+   and AEAD are ideal. *)
 free net:channel.
 type sk.
 type pk.
 type coins.
 fun public(sk):pk.
-(* A point on the wire with the sign of its Y, which anyone can change. *)
+(* A point on the wire with the sign of its Y or a point of low order, which anyone can change. *)
 fun wire(pk,bitstring):pk.
 reduc forall p:pk,s:bitstring; point(wire(p,s)) = p.
 free plus,minus:bitstring.

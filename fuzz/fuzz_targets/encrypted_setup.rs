@@ -5,13 +5,13 @@ use std::sync::OnceLock;
 use stogas_core::{
     authority::Environment,
     channel::{
-        record_size,
-        setup::{KeyExchange, PendingSetup, prepare_server_setup},
+        KeyExchange, record_size,
+        setup::{PendingSetup, prepare_server_setup},
     },
 };
 
 fuzz_target!(|data: &[u8]| {
-    static SETUPS: OnceLock<[PendingSetup; 2]> = OnceLock::new();
+    static SETUPS: OnceLock<[PendingSetup; KeyExchange::ALL.len()]> = OnceLock::new();
     let setups = SETUPS.get_or_init(|| {
         KeyExchange::ALL.map(|exchange| PendingSetup::new(Environment::Staging, exchange).unwrap())
     });

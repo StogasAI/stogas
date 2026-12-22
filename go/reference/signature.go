@@ -17,7 +17,6 @@ import (
 const (
 	mldsaPublicKeyBytes   = 2592
 	mldsaSignatureBytes   = 4627
-	pointBytes            = 97
 	SigningPublicKeyBytes = mldsaPublicKeyBytes + pointBytes
 	MaxSignatureBytes     = mldsaSignatureBytes + 104
 	compositeLabel        = "COMPSIG-MLDSA87-ECDSA-P384-SHA512"

@@ -23,7 +23,7 @@ struct AbiTransportOptions {
     environment: stogas_sdk::Environment,
     security: String,
     key_exchange: Option<String>,
-    max_connections: usize,
+    connections: usize,
     base_url: Option<String>,
     proxy: Option<String>,
     onion: bool,
@@ -38,7 +38,7 @@ impl Default for AbiTransportOptions {
             environment: stogas_sdk::Environment::Production,
             security: "tls".into(),
             key_exchange: None,
-            max_connections: TransportOptions::default().max_connections,
+            connections: TransportOptions::default().connections,
             base_url: None,
             proxy: None,
             onion: false,
@@ -98,7 +98,7 @@ pub unsafe extern "C" fn stogas_transport_start(
                 .map(|name| name.parse::<stogas_sdk::KeyExchange>())
                 .transpose()
                 .map_err(|error| error.to_string())?,
-            max_connections: configuration.max_connections,
+            connections: configuration.connections,
             base_url: configuration.base_url,
             proxy: configuration.proxy,
             onion: configuration.onion,

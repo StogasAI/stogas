@@ -73,7 +73,7 @@ func TestLiveGatewayRejectsAnInvalidKeyThroughEachKeyExchange(t *testing.T) {
 	for _, options := range []TransportOptions{
 		{Security: "tls"},
 		{Security: "e2ee"},
-		{Security: "e2ee", KeyExchange: "mlkem1024-p384-frodokem-1344-x448"},
+		{Security: "e2ee", KeyExchange: "mlkem1024"},
 	} {
 		t.Run(options.Security+options.KeyExchange, func(t *testing.T) {
 			options.Environment = environment

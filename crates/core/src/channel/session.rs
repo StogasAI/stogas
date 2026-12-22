@@ -1,96 +1,19 @@
 use super::{
-    Direction, Error, Kind,
+    Direction, Error, KeyExchange, Kind,
     cipher::{Cipher, SoftwareCipher},
-    ratchet::{MAX_SKIPPED_KEYS, Peer, Suite},
+    ratchet::{Client, Reply},
     record::{Records, start_header},
 };
 use std::sync::{Arc, Mutex};
 use zeroize::{Zeroize as _, Zeroizing};
 
-const REPLAY_WINDOW: u64 = MAX_SKIPPED_KEYS as u64;
 const REQUEST_HEADER: &[u8] = b"STGS\x01\x03";
 pub const REQUEST_PREFIX_BYTES: usize = REQUEST_HEADER.len() + 32 + 8;
 
-struct Starts {
-    next: u64,
-    first_pending: u64,
-    confirmed_next: u64,
-    pending: [u64; MAX_SKIPPED_KEYS / 64],
-}
-
-impl Default for Starts {
-    fn default() -> Self {
-        Self {
-            next: 0,
-            first_pending: 0,
-            confirmed_next: 0,
-            pending: [0; MAX_SKIPPED_KEYS / 64],
-        }
-    }
-}
-
-impl Starts {
-    const fn allocate(&mut self) -> Result<u64, Error> {
-        if self.next == u64::MAX {
-            return Err(Error::Limit);
-        }
-        if self.next - self.confirmed_next >= REPLAY_WINDOW {
-            return Err(if self.first_pending == self.next {
-                Error::Limit
-            } else {
-                Error::Pending
-            });
-        }
-        if self.next - self.first_pending >= REPLAY_WINDOW {
-            return Err(Error::Pending);
-        }
-        let number = self.next;
-        let position = (number % REPLAY_WINDOW) as usize;
-        self.pending[position / 64] |= 1_u64 << (position % 64);
-        self.next += 1;
-        Ok(number)
-    }
-
-    const fn release(&mut self, number: u64) {
-        let position = (number % REPLAY_WINDOW) as usize;
-        self.pending[position / 64] &= !(1_u64 << (position % 64));
-        while self.first_pending < self.next {
-            let position = (self.first_pending % REPLAY_WINDOW) as usize;
-            if self.pending[position / 64] & (1_u64 << (position % 64)) != 0 {
-                break;
-            }
-            self.first_pending += 1;
-        }
-    }
-}
-
-struct Shared {
-    starts: Starts,
-    peer: Peer,
-}
-
-struct PendingStart {
-    shared: Arc<Mutex<Shared>>,
-    number: u64,
-}
-
-impl Drop for PendingStart {
-    fn drop(&mut self) {
-        let mut state = self
-            .shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.starts.release(self.number);
-        if state.starts.first_pending == state.starts.next {
-            state.peer.discard_delayed();
-        }
-    }
-}
-
-/// A verified E2EE session. The transport serializes allocation through mutable
-/// access; separate requests can then encrypt and read responses independently.
+/// A verified E2EE session. Any number of requests can be under way at once, and each encrypts
+/// and reads its response independently.
 pub struct ClientSession {
-    shared: Option<Arc<Mutex<Shared>>>,
+    client: Option<Arc<Mutex<Client>>>,
     id: [u8; 32],
     idle_seconds: u32,
 }
@@ -98,19 +21,16 @@ pub struct ClientSession {
 impl ClientSession {
     // Only the verified setup path constructs sessions in production.
     pub(crate) fn new(
-        root: Zeroizing<[u8; 32]>,
+        root: &Zeroizing<[u8; 32]>,
         id: [u8; 32],
         idle_seconds: u32,
-        suite: Suite,
-        responder: &[u8],
+        exchange: KeyExchange,
+        server_key: &[u8],
     ) -> Result<Self, Error> {
-        let peer = Peer::initiator(suite, &root, responder)?;
-        drop(root);
         Ok(Self {
-            shared: Some(Arc::new(Mutex::new(Shared {
-                starts: Starts::default(),
-                peer,
-            }))),
+            client: Some(Arc::new(Mutex::new(Client::new(
+                exchange, root, server_key,
+            )?))),
             id,
             idle_seconds,
         })
@@ -128,76 +48,48 @@ impl ClientSession {
         self.idle_seconds
     }
 
-    /// Reserve a new unique request number. Abandoned numbers are never reused.
+    /// Begin a request with a number of its own. An abandoned number is never reused.
     ///
     /// # Errors
-    /// Returns Pending if delayed unacknowledged starts fill the replay window,
-    /// Limit when sequence space or the unacknowledged cancellation window is
-    /// exhausted (renew the session), or Closed after disposal.
-    pub fn request(&mut self) -> Result<ClientRequest, Error> {
+    /// Returns `Limit` when the session has no number left, which asks for a new session, and
+    /// `Closed` after disposal.
+    pub fn request(&self) -> Result<ClientRequest, Error> {
         self.request_with::<SoftwareCipher>()
     }
 
-    /// Allocate the same verified request state with a platform AES-GCM backend.
+    /// Begin the same request with a platform AES-GCM backend.
     ///
     /// # Errors
-    /// Applies the same request-start, sequence and disposal bounds as `request`.
-    pub fn request_with<C: Cipher>(&mut self) -> Result<ClientRequest<C>, Error> {
-        let shared = self.shared.as_ref().ok_or(Error::Closed)?;
-        let mut state = shared.lock().map_err(|_| Error::Closed)?;
-        let number = state.starts.allocate()?;
-        let allocated = state.peer.send(number);
-        if allocated.is_err() {
-            state.starts.release(number);
-        }
-        let allocated = allocated?;
-        drop(state);
-        let pending = PendingStart {
-            shared: Arc::clone(shared),
-            number,
-        };
-        let outgoing = Records::<C>::new(
-            &allocated.secret,
-            &self.id,
-            number,
-            Direction::Request,
-            allocated.header,
-        )?;
+    /// Fails as [`request`](Self::request) does.
+    pub fn request_with<C: Cipher>(&self) -> Result<ClientRequest<C>, Error> {
+        let client = self.client.as_ref().ok_or(Error::Closed)?;
+        let (number, request, reply) = Client::request(client)?;
         Ok(ClientRequest {
             writer: RequestEncoder {
                 session_id: self.id,
                 number,
-                records: outgoing,
+                records: Records::new(
+                    &request.secret,
+                    &self.id,
+                    number,
+                    Direction::Request,
+                    request.header,
+                )?,
             },
             reader: ResponseReader {
-                pending: Some(pending),
+                reply: Some(reply),
                 session_id: self.id,
+                number,
                 records: None,
                 failed: false,
             },
         })
     }
 
-    /// Advance elapsed-clock accounting. Delayed-response keys remain owned by
-    /// pending requests and are discarded when the final first-response owner ends.
-    ///
-    /// # Errors
-    /// Rejects a closed or poisoned session.
-    pub fn expire(&mut self, now_ms: u64) -> Result<(), Error> {
-        let shared = self.shared.as_ref().ok_or(Error::Closed)?;
-        shared
-            .lock()
-            .map_err(|_| Error::Closed)?
-            .peer
-            .expire(now_ms);
-        Ok(())
-    }
-
-    /// Reject new requests and release this session owner. Pending first response
-    /// headers retain the peer until authenticated or cancelled; started streams
-    /// retain only their independent directional keys.
+    /// Reject new requests and erase the session's keys. A request that is under way keeps only
+    /// what its own response needs.
     pub fn close(&mut self) {
-        self.shared = None;
+        self.client = None;
     }
 }
 
@@ -216,8 +108,9 @@ pub struct RequestEncoder<C: Cipher = SoftwareCipher> {
 }
 
 pub(super) struct ResponseReader<C: Cipher = SoftwareCipher> {
-    pending: Option<PendingStart>,
+    reply: Option<Reply>,
     session_id: [u8; 32],
+    number: u64,
     records: Option<Records<C>>,
     failed: bool,
 }
@@ -253,9 +146,8 @@ impl<C: Cipher> ClientRequest<C> {
     pub async fn open_async<'a>(
         &mut self,
         encoded: &'a mut [u8],
-        now_ms: u64,
     ) -> Result<(Kind, &'a [u8]), Error> {
-        self.reader.open_async(encoded, now_ms).await
+        self.reader.open_async(encoded).await
     }
 
     /// # Errors
@@ -289,13 +181,12 @@ impl<C: Cipher> ResponseReader<C> {
     pub async fn open_async<'a>(
         &mut self,
         encoded: &'a mut [u8],
-        now_ms: u64,
     ) -> Result<(Kind, &'a [u8]), Error> {
         if self.failed {
             return Err(Error::Closed);
         }
         if self.records.is_none() {
-            return self.start(encoded, now_ms);
+            return self.start(encoded);
         }
         self.records
             .as_mut()
@@ -304,27 +195,21 @@ impl<C: Cipher> ResponseReader<C> {
             .await
     }
 
-    fn start<'a>(&mut self, encoded: &'a mut [u8], now_ms: u64) -> Result<(Kind, &'a [u8]), Error> {
-        // Taking this owner before parsing also releases pending capacity on any
-        // error. No unauthenticated failure acknowledges delivery.
+    fn start<'a>(&mut self, encoded: &'a mut [u8]) -> Result<(Kind, &'a [u8]), Error> {
+        // A first record that fails closes this reader. It takes no step of the session, so the
+        // replies to other requests stay readable.
         self.failed = true;
-        let pending = self.pending.take().ok_or(Error::Closed)?;
+        let reply = self.reply.take().ok_or(Error::Closed)?;
         let header = start_header(encoded)?.to_vec();
-        let mut state = pending.shared.lock().map_err(|_| Error::Closed)?;
-        let (records, kind, content) =
-            state
-                .peer
-                .receive(&header, pending.number, now_ms, |secret| {
-                    Records::<C>::authenticate_start(
-                        secret,
-                        &self.session_id,
-                        pending.number,
-                        Direction::Response,
-                        encoded,
-                    )
-                })?;
-        state.starts.confirmed_next = state.starts.confirmed_next.max(pending.number + 1);
-        drop(state);
+        let (records, kind, content) = reply.receive(&header, |secret| {
+            Records::authenticate_start(
+                secret,
+                &self.session_id,
+                self.number,
+                Direction::Response,
+                encoded,
+            )
+        })?;
         self.records = Some(records);
         self.failed = false;
         Ok((kind, content))
@@ -336,7 +221,7 @@ impl<C: Cipher> ResponseReader<C> {
         }
         let Some(records) = self.records.as_mut() else {
             self.failed = true;
-            self.pending = None;
+            self.reply = None;
             return Err(Error::Truncated);
         };
         records.complete()
@@ -352,12 +237,8 @@ impl ClientRequest<SoftwareCipher> {
 
     /// # Errors
     /// Invalid authentication, order or bounds permanently close the decoder.
-    pub fn open<'a>(
-        &mut self,
-        encoded: &'a mut [u8],
-        now_ms: u64,
-    ) -> Result<(Kind, &'a [u8]), Error> {
-        self.reader.open(encoded, now_ms)
+    pub fn open<'a>(&mut self, encoded: &'a mut [u8]) -> Result<(Kind, &'a [u8]), Error> {
+        self.reader.open(encoded)
     }
 }
 
@@ -370,16 +251,12 @@ impl RequestEncoder<SoftwareCipher> {
 }
 
 impl ResponseReader<SoftwareCipher> {
-    pub(super) fn open<'a>(
-        &mut self,
-        encoded: &'a mut [u8],
-        now_ms: u64,
-    ) -> Result<(Kind, &'a [u8]), Error> {
+    pub(super) fn open<'a>(&mut self, encoded: &'a mut [u8]) -> Result<(Kind, &'a [u8]), Error> {
         if self.failed {
             return Err(Error::Closed);
         }
         if self.records.is_none() {
-            return self.start(encoded, now_ms);
+            return self.start(encoded);
         }
         self.records.as_mut().ok_or(Error::Closed)?.open(encoded)
     }
@@ -389,26 +266,5 @@ impl Drop for ClientSession {
     fn drop(&mut self) {
         self.close();
         self.id.zeroize();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sequence_exhaustion_never_wraps_or_reuses_a_pending_slot() {
-        let mut starts = Starts {
-            next: u64::MAX - 1,
-            first_pending: u64::MAX - 1,
-            confirmed_next: u64::MAX - 1,
-            ..Starts::default()
-        };
-        assert_eq!(starts.allocate(), Ok(u64::MAX - 1));
-        assert_eq!(starts.allocate(), Err(Error::Limit));
-        starts.release(u64::MAX - 1);
-        assert_eq!(starts.allocate(), Err(Error::Limit));
-        assert_eq!(starts.next, u64::MAX);
-        assert!(starts.pending.iter().all(|bits| *bits == 0));
     }
 }

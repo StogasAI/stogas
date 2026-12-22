@@ -1,7 +1,9 @@
 #![doc = include_str!("../README.md")]
 
 pub(crate) use stogas_sigstore::{rfc3339, strict_json};
+mod curves;
 mod kem;
+mod mlkem;
 mod types;
 
 pub mod attestation;

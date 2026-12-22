@@ -31,7 +31,7 @@ async fn bridge(upstream: Url) -> Server {
                 let (mut reader, writer, metadata) = server
                     .lock()
                     .unwrap()
-                    .accept_start(number, &mut start, elapsed_ms())
+                    .accept_start(number, &mut start, 0)
                     .unwrap();
                 let metadata: Value = serde_json::from_slice(metadata).unwrap();
                 let mut body = Vec::new();

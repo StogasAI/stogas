@@ -3,8 +3,8 @@ use sha2::{Digest as _, Sha512};
 use stogas_core::{
     authority::Environment,
     channel::{
-        ClientSession, ServerSession,
-        setup::{KeyExchange, PendingSetup, prepare_server_setup},
+        ClientSession, KeyExchange, ServerSession,
+        setup::{PendingSetup, prepare_server_setup},
     },
 };
 

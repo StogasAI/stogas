@@ -1,0 +1,13 @@
+# sntrup key generation draws another polynomial when one has no inverse modulo 3. That branch
+# says nothing about the key, which holds a later polynomial. Its frame has one of two names,
+# with and without inlining.
+{
+   sntrup-discards-a-candidate
+   Memcheck:Cond
+   fun:generate<*stogas_constant_time_probe::main::*
+}
+{
+   sntrup-discards-a-candidate
+   Memcheck:Cond
+   fun:*13stogas_sntrup8generate*
+}

@@ -123,6 +123,7 @@ class CrateManifestTests(unittest.TestCase):
             "stogas-core",
             "stogas-sev-snp",
             "stogas-sigstore",
+            "stogas-sntrup",
             "serde_json_canonicalizer",
         }
         for path, name, requirement, _ in published_dependencies():
@@ -152,11 +153,12 @@ class CrateManifestTests(unittest.TestCase):
                     [],
                 )
 
-    def test_the_wasm_profile_names_only_dependencies(self):
+    def test_the_wasm_profile_names_only_crates_of_the_build(self):
         # Cargo only warns about a profile entry that matches no crate, so a crate that an update
         # drops would otherwise leave the WebAssembly's list of crates kept fast without notice.
         named = tomllib.loads((ROOT / "Cargo.toml").read_text())["profile"]["wasm"]["package"]
-        self.assertEqual(sorted(set(named) - {name for name, _ in locked(ROOT / "Cargo.lock")}), [])
+        lock = tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]
+        self.assertEqual(sorted(set(named) - {package["name"] for package in lock}), [])
 
     def test_names_what_crates_io_would_refuse(self):
         # Both refusals that alpha.1's crates met, and the limits beside them in publish.rs.
@@ -874,7 +876,10 @@ class CratesOwnerTests(unittest.TestCase):
             publish.crates_trust("one-time")
         # A rerun keeps an existing configuration instead of adding a second one.
         created = [body["github_config"]["crate"] for method, _, body in calls if method == "POST"]
-        self.assertEqual(created, ["stogas-sev-snp", "stogas-sigstore", "stogas", "stogas-cli"])
+        self.assertEqual(
+            created,
+            ["stogas-sev-snp", "stogas-sigstore", "stogas-sntrup", "stogas", "stogas-cli"],
+        )
         updated = [(path, body) for method, path, body in calls if method == "PATCH"]
         self.assertEqual(
             updated,

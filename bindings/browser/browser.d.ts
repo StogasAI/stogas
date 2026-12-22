@@ -1,22 +1,26 @@
 export { default } from '../../pkg/browser/stogas.js';
 import type { Requirements } from '../../pkg/browser/stogas.js';
 
-export type StogasKeyExchange = 'mlkem1024-p384' | 'mlkem1024-p384-frodokem-1344-x448';
+export type StogasKeyExchange =
+	'mlkem1024' | 'mlkem1024-p384' | 'mlkem1024-p384-x448-frodokem1344-sntrup1277';
 
 export interface StogasTransportOptions {
 	baseURL?: string;
 	environment?: 'prod' | 'staging';
 	/**
-	 * The key exchange of requests that name none. `mlkem1024-p384-frodokem-1344-x448` adds a second
-	 * exchange that uses no NIST design, FrodoKEM-1344 with X448, and 43 KB to each setup. Default:
-	 * `mlkem1024-p384-frodokem-1344-x448`.
+	 * The key exchange of requests that name none. Default:
+	 * `mlkem1024-p384-x448-frodokem1344-sntrup1277`, which holds while one of its five parts does. The
+	 * others exist for rules that name their algorithms: `mlkem1024` alone for CNSA 2.0, and
+	 * `mlkem1024-p384`. The default adds about 45 KB to each setup and 4 KB to each request and
+	 * reply.
 	 */
 	keyExchange?: StogasKeyExchange;
 	/**
-	 * One initial session for each key exchange, growing on capacity pressure to this maximum.
-	 * Default: four.
+	 * How many sessions share the requests of each key exchange. One takes any number of requests
+	 * at once and stays on the gateway that it reached, so more of them spread a heavy load over
+	 * more gateways. Each opens once those before it are busy. Default: one.
 	 */
-	maxConnections?: number;
+	connections?: number;
 	/** Carries every request, evidence included. One that uses a proxy, such as Tor, sends them all through it. */
 	fetch?: typeof globalThis.fetch;
 	/**

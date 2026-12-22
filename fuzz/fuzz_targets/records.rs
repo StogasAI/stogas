@@ -1,15 +1,16 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use stogas_core::channel::{Error, Kind, MAX_RECORD_BYTES, setup::KeyExchange};
+use stogas_core::channel::{Error, Kind, MAX_RECORD_BYTES};
 
 #[path = "../../tests/support/channel.rs"]
 mod channel_fixture;
+#[path = "shared/exchange.rs"]
+mod exchange;
 
 fuzz_target!(|input: &[u8]| {
-    // Every input uses the real setup path, so no caller-chosen session key exists. The
-    // input's length picks the key exchange, and with it the size of the ratchet header.
-    let (mut client, mut session) = channel_fixture::session(KeyExchange::ALL[input.len() % 2]);
+    // Every input uses the real setup path, so no caller-chosen session key exists.
+    let (client, mut session) = channel_fixture::session(exchange::picked(input));
     let mut request = client.request().unwrap();
     let records: Vec<Vec<u8>> = [
         (Kind::Metadata, &b"credentials"[..]),

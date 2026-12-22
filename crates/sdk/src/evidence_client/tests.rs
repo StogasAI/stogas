@@ -8,6 +8,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::stream;
+use rustls::crypto::aws_lc_rs::kx_group::SECP384R1MLKEM1024;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -404,6 +405,7 @@ async fn native_setup_sends_nothing_before_evidence_and_never_redials_an_unresol
             async { Ok(tokio::io::duplex(16 * 1024).0) }
         },
         ServerName::try_from("api.example.test").unwrap(),
+        SECP384R1MLKEM1024,
         deadline(),
     )
     .await;
@@ -430,6 +432,7 @@ async fn native_setup_sends_nothing_before_evidence_and_never_redials_an_unresol
             async { Ok(client) }
         },
         ServerName::try_from("api.example.test").unwrap(),
+        SECP384R1MLKEM1024,
         deadline(),
     )
     .await;
@@ -477,12 +480,9 @@ async fn native_pool_never_assigns_an_unattested_connection() {
             }
         },
         ServerName::try_from("api.example.test").unwrap(),
-        crate::http2_pool::Limits {
-            connections: std::num::NonZeroUsize::new(4).unwrap(),
-            waiting_requests: std::num::NonZeroUsize::new(8).unwrap(),
-            waiting_bytes: std::num::NonZeroUsize::new(1024).unwrap(),
-            setup: Duration::from_secs(15),
-        },
+        SECP384R1MLKEM1024,
+        std::num::NonZeroUsize::MIN,
+        Duration::from_secs(15),
     );
     let result = pool
         .send(
@@ -520,7 +520,7 @@ fn unattested_peer() -> tokio_rustls::TlsAcceptor {
     let signer: Value =
         serde_json::from_str(include_str!("../../../../tests/fixtures/mldsa87-v1.json")).unwrap();
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-    provider.kx_groups = vec![crate::native_tls::key_exchange::SECP384R1MLKEM1024];
+    provider.kx_groups = vec![SECP384R1MLKEM1024];
     let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
@@ -753,7 +753,7 @@ async fn warm_rejection_preserves_cause_and_old_requests_without_reusing_stale_e
 #[tokio::test]
 async fn encrypted_setup_bounds_delivery_and_never_recovers_invalid_protocol_data() {
     use crate::encrypted_setup::{self, CONTENT_TYPE, Error};
-    use stogas_core::channel::setup::KeyExchange::MlKem1024P384;
+    use stogas_core::channel::KeyExchange::MlKem1024P384;
 
     let (root, document) = fixture();
     let origins = Server::new([
@@ -778,7 +778,7 @@ async fn encrypted_setup_bounds_delivery_and_never_recovers_invalid_protocol_dat
                     .await
                     .unwrap();
                 assert_eq!(hello.len(), MlKem1024P384.client_setup_bytes());
-                assert_eq!(&hello[..6], b"STGS\x01\x01");
+                assert_eq!(&hello[..6], b"STGS\x02\x01");
                 let mut response = Response::builder().header("content-type", CONTENT_TYPE);
                 let max = MlKem1024P384.max_server_setup_bytes();
                 let body = match case.as_str() {

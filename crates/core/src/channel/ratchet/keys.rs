@@ -1,176 +1,252 @@
-//! Each turn's key agreement: P-384, the full ML-KEM-1024 exchange and, in key exchange 2, X448.
-//! Private keys have one shared owner while a transaction is staged, and are erased when the last
-//! owner retires.
+//! The keys of one side for one step, and the step itself: the secret of every algorithm in the
+//! key exchange, mixed into the root.
 
-use super::{Error, Secret, Suite, expand};
-pub(super) use crate::kem::{MLKEM_PUBLIC_KEY_BYTES, POINT_BYTES};
-use crate::kem::{encode_point, point};
-use libcrux_ml_kem::mlkem1024 as kem;
-use p384::{NonZeroScalar, Scalar, ecdh::diffie_hellman, elliptic_curve::ops::Reduce as _};
-use subtle::ConstantTimeEq as _;
-use x448::{PublicKey as X448PublicKey, StaticSecret as X448Secret};
-use zeroize::{Zeroize as _, Zeroizing};
+use super::{
+    Error, KeyExchange, Secret, expand,
+    header::{Header, HeaderCipher},
+    secret,
+};
+use crate::{
+    curves::{
+        POINT_BYTES, SCALAR_BYTES, X448_BYTES, ecdh, encode_point, point, scalar, x448,
+        x448_public, x448_valid,
+    },
+    mlkem,
+};
+use p384::NonZeroScalar;
+use x448::StaticSecret as X448Secret;
+use zeroize::Zeroizing;
 
-pub(super) const CIPHERTEXT_BYTES: usize = crate::kem::MLKEM_CIPHERTEXT_BYTES;
-pub(super) const X448_BYTES: usize = 56;
-const KEY_GENERATION_BYTES: usize = 48 + 64 + X448_BYTES;
+/// The secrets of ML-KEM-1024, P-384, X448 and sntrup1277.
+const SECRETS_BYTES: usize = 32 + SCALAR_BYTES + X448_BYTES + stogas_sntrup::SHARED_SECRET_BYTES;
 
-/// The curve secrets of one turn: the X coordinate of the shared P-384 point, then the X448
-/// secret of key exchange 2.
-pub(super) struct Agreement {
-    pub p384: Zeroizing<[u8; 48]>,
-    pub x448: Option<Zeroizing<[u8; X448_BYTES]>>,
+/// Fills a buffer with secret random bytes.
+pub(super) trait Random: FnMut(&mut [u8]) -> Result<(), Error> {}
+impl<F: FnMut(&mut [u8]) -> Result<(), Error>> Random for F {}
+
+/// The operating system's generator.
+pub(super) fn system(bytes: &mut [u8]) -> Result<(), Error> {
+    getrandom::fill(bytes).map_err(|_| Error::Crypto)
 }
 
-/// One side's public keys of a turn, in wire order: the P-384 point, the ML-KEM-1024 key, then
-/// the X448 key of key exchange 2. Construction checks only the length of its suite.
+/// One side's public keys in wire order: ML-KEM-1024, P-384, X448, then sntrup1277, as far as the
+/// key exchange has them. Construction checks only their length.
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct PublicKeys(Box<[u8]>);
+pub(super) struct PublicKeys {
+    exchange: KeyExchange,
+    bytes: Box<[u8]>,
+}
 
 impl PublicKeys {
-    pub fn new(suite: Suite, bytes: &[u8]) -> Result<Self, Error> {
-        if bytes.len() != suite.public_key_bytes() {
+    pub fn new(exchange: KeyExchange, bytes: &[u8]) -> Result<Self, Error> {
+        if bytes.len() != exchange.ratchet_key_bytes() {
             return Err(Error::Record);
         }
-        Ok(Self(bytes.into()))
+        Ok(Self {
+            exchange,
+            bytes: bytes.into(),
+        })
+    }
+
+    pub const fn exchange(&self) -> KeyExchange {
+        self.exchange
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+        &self.bytes
     }
 
-    fn kem(&self) -> Result<kem::MlKem1024PublicKey, Error> {
-        kem::MlKem1024PublicKey::try_from(
-            &self.0[POINT_BYTES..POINT_BYTES + MLKEM_PUBLIC_KEY_BYTES],
-        )
-        .map_err(|_| Error::Record)
+    fn mlkem(&self) -> &[u8; mlkem::PUBLIC_KEY_BYTES] {
+        self.bytes.first_chunk().expect("a checked length")
+    }
+
+    fn p384(&self) -> Option<&[u8]> {
+        let start = mlkem::PUBLIC_KEY_BYTES;
+        self.bytes.get(start..start + POINT_BYTES)
     }
 
     fn x448(&self) -> Option<&[u8]> {
-        self.0
-            .get(POINT_BYTES + MLKEM_PUBLIC_KEY_BYTES..)
-            .filter(|key| !key.is_empty())
+        let start = mlkem::PUBLIC_KEY_BYTES + POINT_BYTES;
+        self.bytes.get(start..start + X448_BYTES)
     }
 
-    // A point passes only uncompressed and on the curve, whose points all have the full order. An
-    // X448 key passes only in canonical form, as both ends encode keys, and outside the small
-    // subgroup, whose canonical points the crate refuses.
+    fn sntrup(&self) -> Option<&[u8; stogas_sntrup::PUBLIC_KEY_BYTES]> {
+        self.bytes
+            .get(mlkem::PUBLIC_KEY_BYTES + POINT_BYTES + X448_BYTES..)?
+            .first_chunk()
+    }
+
+    /// Any bytes pass as an sntrup1277 key: nobody can compute the secret for a key that has no
+    /// private one.
     pub fn validate(&self) -> Result<(), Error> {
-        if point(&self.0[..POINT_BYTES]).is_none()
-            || !kem::validate_public_key(&self.kem()?)
-            || self
-                .x448()
-                .is_some_and(|key| !canonical(key) || X448PublicKey::from_bytes(key).is_none())
+        if mlkem::valid(self.mlkem())
+            && self.p384().is_none_or(|key| point(key).is_some())
+            && self.x448().is_none_or(x448_valid)
         {
-            return Err(Error::Authentication);
-        }
-        Ok(())
-    }
-
-    pub fn encapsulate(&self, random: [u8; 32]) -> Result<([u8; CIPHERTEXT_BYTES], Secret), Error> {
-        // Remote keys are validated when accepting setup or a new turn.
-        let (ciphertext, secret) = kem::encapsulate(&self.kem()?, random);
-        Ok((*ciphertext.as_slice(), Zeroizing::new(secret)))
-    }
-}
-
-/// X448 with a peer's public key, for setup and for each turn. It refuses a key that is not
-/// canonical or has low order. Keys outside the small subgroup never give zero; an all-zero result
-/// is refused all the same, so no peer can fix this part of a secret.
-pub(in crate::channel) fn x448(
-    secret: &X448Secret,
-    public: &[u8],
-) -> Result<Zeroizing<[u8; X448_BYTES]>, Error> {
-    if !canonical(public) {
-        return Err(Error::Authentication);
-    }
-    let public = X448PublicKey::from_bytes(public).ok_or(Error::Authentication)?;
-    let shared = Zeroizing::new(*secret.diffie_hellman(&public).as_bytes());
-    if bool::from(shared.ct_eq(&[0; X448_BYTES])) {
-        return Err(Error::Authentication);
-    }
-    Ok(shared)
-}
-
-/// Whether a little-endian X448 coordinate is below the prime 2^448 - 2^224 - 1. RFC 7748 asks
-/// receivers to reduce larger values, which would let 2^448 - 2^224 - 1 and the next value stand
-/// for the points 0 and 1 of small order.
-fn canonical(key: &[u8]) -> bool {
-    let mut prime = [0xff; X448_BYTES];
-    prime[28] = 0xfe;
-    for (byte, limit) in key.iter().zip(prime).rev() {
-        if *byte != limit {
-            return *byte < limit;
+            Ok(())
+        } else {
+            Err(Error::Authentication)
         }
     }
-    false
 }
 
-struct PrivateKem(kem::MlKem1024PrivateKey);
-
-impl Drop for PrivateKem {
-    fn drop(&mut self) {
-        self.0[0..kem::MlKem1024PrivateKey::len()].zeroize();
-    }
-}
-
-pub(super) struct KeyPair {
-    // Each private part is erased when dropped.
-    dh: NonZeroScalar,
+/// Fresh keys of one side. Each private part is erased when dropped.
+pub struct KeyPair {
+    mlkem: mlkem::PrivateKey,
+    p384: Option<Zeroizing<NonZeroScalar>>,
     x448: Option<X448Secret>,
-    kem: PrivateKem,
-    pub public: PublicKeys,
+    sntrup: Option<stogas_sntrup::PrivateKey>,
+    pub(super) public: PublicKeys,
+}
+
+/// What a step gives to both sides.
+pub(super) struct Step {
+    pub root: Secret,
+    /// The root of the tree of the turn's requests or replies.
+    pub secret: Secret,
+    /// For the headers that the step's receiver sends next.
+    pub headers: HeaderCipher,
 }
 
 impl KeyPair {
-    pub fn from_seed(suite: Suite, seed: &Secret) -> Self {
-        let bytes = expand::<KEY_GENERATION_BYTES>(suite, None, seed.as_ref(), b":KeyGeneration");
-        // Reducing 384 uniform bits by the order leaves a bias below 2^-190, and zero has a
-        // chance of 2^-384.
-        let dh = NonZeroScalar::new(Scalar::reduce(
-            &p384::FieldBytes::try_from(&bytes[..48]).expect("fixed width"),
-        ))
-        .expect("a uniform P-384 scalar is not zero");
-        let mut kem_seed = Zeroizing::new([0; 64]);
-        kem_seed.copy_from_slice(&bytes[48..112]);
-        let (private, public) = kem::generate_key_pair(*kem_seed).into_parts();
-        let mut encoded = Zeroizing::new(Vec::with_capacity(suite.public_key_bytes()));
-        encoded.extend_from_slice(&encode_point(&dh));
-        encoded.extend_from_slice(public.as_slice());
-        let x448 = suite.x448().then(|| {
-            let mut scalar = Zeroizing::new([0; X448_BYTES]);
-            scalar.copy_from_slice(&bytes[112..]);
+    /// # Errors
+    /// Rejects unavailable secure randomness.
+    pub fn generate(exchange: KeyExchange) -> Result<Self, Error> {
+        Self::generate_with(exchange, &mut system)
+    }
+
+    pub(super) fn generate_with(
+        exchange: KeyExchange,
+        random: &mut impl Random,
+    ) -> Result<Self, Error> {
+        let mut public = Vec::with_capacity(exchange.ratchet_key_bytes());
+        let mut seed = Zeroizing::new([0; mlkem::SEED_BYTES]);
+        random(seed.as_mut())?;
+        let (mlkem, key) = mlkem::generate(&seed);
+        public.extend_from_slice(&key);
+        let (mut p384, mut x448, mut sntrup) = (None, None, None);
+        if exchange.p384() {
+            let mut bytes = Zeroizing::new([0; SCALAR_BYTES]);
+            random(bytes.as_mut())?;
+            let secret = scalar(bytes.as_ref()).ok_or(Error::Crypto)?;
+            public.extend_from_slice(&encode_point(&secret));
+            p384 = Some(secret);
+        }
+        if exchange.full() {
+            let mut bytes = Zeroizing::new([0; X448_BYTES]);
+            random(bytes.as_mut())?;
             // RFC 7748 clamps the scalar when the secret is built.
-            X448Secret::from(*scalar)
-        });
-        if let Some(secret) = &x448 {
-            encoded.extend_from_slice(X448PublicKey::from(secret).as_bytes());
+            let secret = X448Secret::from(*bytes);
+            public.extend_from_slice(&x448_public(&secret));
+            x448 = Some(secret);
+            let (secret, key) = stogas_sntrup::generate(random)?;
+            public.extend_from_slice(&key);
+            sntrup = Some(secret);
         }
-        Self {
-            dh,
+        Ok(Self {
+            mlkem,
+            p384,
             x448,
-            kem: PrivateKem(private),
-            public: PublicKeys(encoded.as_slice().into()),
+            sntrup,
+            public: PublicKeys::new(exchange, &public)?,
+        })
+    }
+
+    #[must_use]
+    pub fn public_key(&self) -> &[u8] {
+        self.public.as_bytes()
+    }
+
+    /// The sender's step: fresh keys, and ciphertexts for the receiver's validated keys.
+    pub(super) fn send(
+        root: &Secret,
+        receiver: &PublicKeys,
+        label: &[u8],
+        random: &mut impl Random,
+    ) -> Result<(Self, Box<[u8]>, Step), Error> {
+        let keys = Self::generate_with(receiver.exchange, random)?;
+        let mut coins = Zeroizing::new([0; 32]);
+        random(coins.as_mut())?;
+        let (ciphertext, secret) = mlkem::encapsulate(receiver.mlkem(), &coins);
+        let mut ciphertexts = ciphertext.to_vec();
+        let mut secrets = keys.secrets(&secret, receiver)?;
+        if let Some(key) = receiver.sntrup() {
+            let (ciphertext, secret) = stogas_sntrup::encapsulate(key, random)?;
+            ciphertexts.extend_from_slice(&ciphertext);
+            secrets.extend_from_slice(secret.as_ref());
         }
+        let step = mix(root, secrets, &keys.public, receiver, &ciphertexts, label);
+        Ok((keys, ciphertexts.into(), step))
     }
 
-    pub fn agree(&self, remote: &PublicKeys) -> Result<Agreement, Error> {
-        let peer = point(&remote.0[..POINT_BYTES]).ok_or(Error::Authentication)?;
-        let mut p384 = Zeroizing::new([0; 48]);
-        p384.copy_from_slice(diffie_hellman(&self.dh, peer.as_affine()).raw_secret_bytes());
-        let x448 = match (&self.x448, remote.x448()) {
-            (None, None) => None,
-            (Some(secret), Some(key)) => Some(x448(secret, key)?),
-            _ => return Err(Error::Record),
-        };
-        Ok(Agreement { p384, x448 })
+    /// The receiver's side of the step that a header brings.
+    pub(super) fn receive(
+        &self,
+        root: &Secret,
+        header: &Header,
+        label: &[u8],
+    ) -> Result<Step, Error> {
+        header.public.validate()?;
+        let (ciphertext, sntrup) = header
+            .ciphertexts
+            .split_first_chunk()
+            .ok_or(Error::Record)?;
+        let secret = self.mlkem.decapsulate(ciphertext);
+        let mut secrets = self.secrets(&secret, &header.public)?;
+        if let Some(key) = &self.sntrup {
+            let secret = key.decapsulate(sntrup.try_into().map_err(|_| Error::Record)?);
+            secrets.extend_from_slice(secret.as_ref());
+        }
+        Ok(mix(
+            root,
+            secrets,
+            &header.public,
+            &self.public,
+            &header.ciphertexts,
+            label,
+        ))
     }
 
-    pub fn decapsulate(&self, ciphertext: &[u8; CIPHERTEXT_BYTES]) -> Secret {
-        // The private key is generated locally; no imported expanded key is accepted.
-        Zeroizing::new(kem::decapsulate(&self.kem.0, &(*ciphertext).into()))
+    /// ML-KEM's secret first, as NIST's SP 800-56C asks of a hybrid, then those of the curves. The
+    /// capacity for all that a step mixes keeps the secrets in one allocation, erased on drop.
+    fn secrets(&self, mlkem: &Secret, peer: &PublicKeys) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let exchange = self.public.exchange;
+        let mut secrets = Zeroizing::new(Vec::with_capacity(
+            SECRETS_BYTES + 2 * exchange.ratchet_key_bytes() + exchange.ratchet_ciphertext_bytes(),
+        ));
+        secrets.extend_from_slice(mlkem.as_ref());
+        if let Some(secret) = &self.p384 {
+            let shared = peer.p384().and_then(|key| ecdh(secret, key));
+            secrets.extend_from_slice(shared.ok_or(Error::Authentication)?.as_ref());
+        }
+        if let Some(secret) = &self.x448 {
+            let shared = peer.x448().and_then(|key| x448(secret, key));
+            secrets.extend_from_slice(shared.ok_or(Error::Authentication)?.as_ref());
+        }
+        Ok(secrets)
     }
 }
 
-#[cfg(test)]
-mod tests;
+/// Mix a step into the root. Beside the secrets, the input holds the public keys of both sides and
+/// the ciphertexts, ordered by role so that both ends read the same bytes, as the IETF's hybrid
+/// KEM combiners do: a curve secret does not name the keys it came from, and an ML-KEM secret does
+/// not commit to its ciphertext.
+fn mix(
+    root: &Secret,
+    mut input: Zeroizing<Vec<u8>>,
+    sender: &PublicKeys,
+    receiver: &PublicKeys,
+    ciphertexts: &[u8],
+    label: &[u8],
+) -> Step {
+    for part in [sender.as_bytes(), receiver.as_bytes(), ciphertexts] {
+        input.extend_from_slice(part);
+    }
+    let exchange = receiver.exchange;
+    let material = expand::<96>(exchange, Some(root), &input, label);
+    Step {
+        root: secret(&material[..32]),
+        secret: secret(&material[32..64]),
+        headers: HeaderCipher::new(exchange, &material[64..]),
+    }
+}

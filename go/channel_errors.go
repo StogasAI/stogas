@@ -4,15 +4,11 @@ package stogas
 
 import "errors"
 
-// ChannelPublicKeyBytes is the setup-bound P-384 and ML-KEM-1024 public key width.
-const ChannelPublicKeyBytes = 97 + 1568
-
 var (
 	ErrChannelRecord         = errors.New("invalid encrypted record")
 	ErrChannelAuthentication = errors.New("encrypted record authentication failed")
 	ErrChannelLimit          = errors.New("encrypted record usage limit reached")
 	ErrChannelTruncated      = errors.New("encrypted stream ended without completion")
-	ErrChannelPending        = errors.New("encrypted session awaits request-start acknowledgements")
 	ErrChannelCrypto         = errors.New("encrypted session cryptography failed")
 )
 
