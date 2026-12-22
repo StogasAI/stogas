@@ -10,7 +10,7 @@ use stogas_sigstore::{BuildPolicy, Subject, verify_build_attestation};
 use crate::{
     MAX_INPUT_BYTES, StogasSignature,
     authority::{self, Authority, Environment, SignedKeyManifest, VerifiedSigstore},
-    format, strict_json,
+    format, is_lower_hex, strict_json,
 };
 
 const REPOSITORY: &str = "https://github.com/StogasAI/stogas";
@@ -37,16 +37,22 @@ pub const METADATA: [&str; 5] = [
 #[serde(deny_unknown_fields)]
 pub struct Source {
     pub commit: String,
-    pub sha256: String,
+    /// SHA-512 of the canonical JSON list of every source file's path, mode and SHA-512.
+    pub sha512: String,
     pub dirty: bool,
     pub epoch: u64,
 }
 
+/// A release file.
+///
+/// Build proofs and package registries name it by its SHA-256. Its SHA-512 ties its bytes to the
+/// Stogas signature over the manifest, so that the digest is as strong as the signature.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Artifact {
     pub name: String,
     pub sha256: String,
+    pub sha512: String,
     pub size: u64,
 }
 
@@ -281,8 +287,8 @@ fn validate_manifest(manifest: &Manifest) -> Result<(), authority::Error> {
     if manifest.schema != SCHEMA
         || manifest.environment != Environment::Production
         || manifest.source.dirty
-        || !hex_digest(&manifest.source.commit, 40)
-        || !sha256(&manifest.source.sha256)
+        || !is_lower_hex(&manifest.source.commit, 20)
+        || !is_lower_hex(&manifest.source.sha512, 64)
         || manifest.source.epoch > 0xffff_ffff
         || !safe_name(&manifest.version)
         || manifest.artifacts.is_empty()
@@ -296,19 +302,20 @@ fn validate_manifest(manifest: &Manifest) -> Result<(), authority::Error> {
         || manifest
             .artifacts
             .iter()
-            .any(|artifact| !valid_file(&artifact.name, &artifact.sha256, artifact.size))
+            .any(|file| !valid_file(&file.name, &file.sha256, &file.sha512, file.size))
     {
         return Err(invalid("invalid production SDK release manifest"));
     }
     Ok(())
 }
 
-/// Whether a release manifest may list a file with this name, SHA-256 and size. GitHub takes
-/// files of up to 2 GiB.
-pub(crate) fn valid_file(name: &str, digest: &str, size: u64) -> bool {
+/// Whether a release manifest may list a file with this name, these digests and this size. GitHub
+/// takes files of up to 2 GiB.
+pub(crate) fn valid_file(name: &str, sha256: &str, sha512: &str, size: u64) -> bool {
     safe_name(name)
         && !METADATA.contains(&name)
-        && sha256(digest)
+        && is_lower_hex(sha256, 32)
+        && is_lower_hex(sha512, 64)
         && (1..=2 * 1024 * 1024 * 1024).contains(&size)
 }
 
@@ -319,17 +326,6 @@ fn safe_name(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"._+-".contains(&byte))
-}
-
-fn sha256(value: &str) -> bool {
-    hex_digest(value, 64)
-}
-
-fn hex_digest(value: &str, length: usize) -> bool {
-    value.len() == length
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn invalid(error: impl std::fmt::Display) -> authority::Error {
@@ -348,14 +344,24 @@ mod tests {
             "version": "0.1.0",
             "source": {
                 "commit": "0123456789abcdef0123456789abcdef01234567",
-                "sha256": "ab".repeat(32),
+                "sha512": "ab".repeat(64),
                 "dirty": false,
                 "epoch": 1_761_696_000,
             },
             "targets": ["linux-amd64", "windows-amd64"],
             "artifacts": [
-                { "name": "stogas-0.1.0.crate", "sha256": "cd".repeat(32), "size": 1 },
-                { "name": "stogas_cli-0.1.0-linux-amd64.tar.gz", "sha256": "ef".repeat(32), "size": 2 },
+                {
+                    "name": "stogas-0.1.0.crate",
+                    "sha256": "cd".repeat(32),
+                    "sha512": "cd".repeat(64),
+                    "size": 1,
+                },
+                {
+                    "name": "stogas_cli-0.1.0-linux-amd64.tar.gz",
+                    "sha256": "ef".repeat(32),
+                    "sha512": "ef".repeat(64),
+                    "size": 2,
+                },
             ],
         })
     }
@@ -396,7 +402,7 @@ mod tests {
                 json!("0123456789ABCDEF0123456789abcdef01234567"),
             ),
             ("/source/commit", json!("0123456789abcdef")),
-            ("/source/sha256", json!("ab".repeat(31))),
+            ("/source/sha512", json!("ab".repeat(32))),
             ("/source/epoch", json!(0x1_0000_0000_u64)),
             ("/version", json!("")),
             ("/version", json!("../0.1.0")),
@@ -410,6 +416,9 @@ mod tests {
             ("/artifacts/0/name", json!(MANIFEST)),
             ("/artifacts/0/name", json!(".stogas-0.1.0.crate")),
             ("/artifacts/0/sha256", json!("CD".repeat(32))),
+            ("/artifacts/0/sha512", json!("CD".repeat(64))),
+            // A SHA-256 cannot stand in for the SHA-512.
+            ("/artifacts/0/sha512", json!("cd".repeat(32))),
             ("/artifacts/0/size", json!(0)),
             ("/artifacts/0/size", json!(2_u64 * 1024 * 1024 * 1024 + 1)),
         ];

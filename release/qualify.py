@@ -62,7 +62,7 @@ def qualify(packages, platform, output, requested=(), device=None, device_farm=N
         verify_source(
             ROOT,
             packages / f"stogas-source-v{version}.tar.gz",
-            manifest["source"]["sha256"],
+            manifest["source"]["sha512"],
             f"stogas-v{version}",
         )
         return manifest_sha256

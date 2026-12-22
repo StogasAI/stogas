@@ -82,7 +82,7 @@ class CombineTests(unittest.TestCase):
             {
                 "schema": "stogas.sdk-build-set.v1",
                 "environment": "prod",
-                "source": {"commit": "f" * 40, "sha256": source_digest(self.source)},
+                "source": {"commit": "f" * 40, "sha512": source_digest(self.source)},
                 "compiler_recipe_sha256": recipe,
                 "platforms": list(platforms),
                 "bundles": list(bundles),

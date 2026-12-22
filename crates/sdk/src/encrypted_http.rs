@@ -165,13 +165,13 @@ pub async fn send(
 }
 
 /// Whether a GET of the path reads the public catalog: the root, the model list or one part by
-/// its SHA-256.
+/// its SHA-512.
 pub fn is_catalog_read(path: &str) -> bool {
     matches!(path, "/v1/catalog" | "/v1/models")
         || path
             .strip_prefix("/v1/catalog/parts/")
             .is_some_and(|digest| {
-                digest.len() == 64
+                digest.len() == 128
                     && digest
                         .bytes()
                         .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))

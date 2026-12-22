@@ -12,7 +12,7 @@ from pathlib import Path
 from artifacts import (
     LICENSES,
     crate_list_root,
-    digest,
+    describe,
     function_names,
     tar_gz,
     wasm_sections,
@@ -143,10 +143,7 @@ def build(output, epoch):
             "schema": "stogas.sdk-build.v1",
             "platform": "portable",
             "environment": "prod",
-            "artifacts": [
-                {"name": path.name, "size": path.stat().st_size, "sha256": digest(path)}
-                for path in files
-            ],
+            "artifacts": [describe(path) for path in files],
         },
     )
 

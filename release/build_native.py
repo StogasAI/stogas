@@ -15,7 +15,7 @@ from apple_metadata import normalize_dsym, normalize_wheel
 from artifacts import (
     LICENSES,
     crate_list_root,
-    digest,
+    describe,
     tar_gz,
     unpack,
     write_json,
@@ -330,10 +330,7 @@ def build(platform, output, epoch, tools):
             "schema": "stogas.sdk-build.v1",
             "platform": platform,
             "environment": "prod",
-            "artifacts": [
-                {"name": path.name, "size": path.stat().st_size, "sha256": digest(path)}
-                for path in files
-            ],
+            "artifacts": [describe(path) for path in files],
         },
     )
 

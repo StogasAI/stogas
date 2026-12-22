@@ -40,12 +40,13 @@ PLATFORMS = (
 def manifest(version=VERSION, platforms=PLATFORMS):
     return {
         "version": version,
-        "source": {"commit": "a" * 40, "dirty": False, "epoch": 1793664000, "sha256": "b" * 64},
+        "source": {"commit": "a" * 40, "dirty": False, "epoch": 1793664000, "sha512": "b" * 128},
         "artifacts": sorted(
             (
                 {
                     "name": f"stogas-cli-v{version}-{platform}.{'zip' if platform.startswith('windows') else 'tar.gz'}",
                     "sha256": hashlib.sha256(platform.encode()).hexdigest(),
+                    "sha512": hashlib.sha512(platform.encode()).hexdigest(),
                     "size": 1,
                 }
                 for platform in platforms

@@ -11,6 +11,7 @@ from pathlib import Path
 from artifacts import (
     MANIFEST,
     canonical,
+    describe,
     digest,
     function_names,
     inventory,
@@ -162,7 +163,8 @@ class ArtifactsTests(unittest.TestCase):
             # The same value the gateway and catalog release tooling compute.
             self.assertEqual(
                 source_digest(root),
-                "887904a1ae03e4449f05e05fb147314cf9c8c428d3eec00179e0d7f56fc3a853",
+                "41d7b8c11761f825987c64c70ed21ce6babd9eeabc4d63a9a812d5e5d8a60934"
+                "7895c59545518c5ce87355451889dcadfcdfdffab462d95b6142e49e7b471ce1",
             )
 
     def test_consumer_source_cannot_drift_from_packaged_source(self):
@@ -188,7 +190,7 @@ class ArtifactsTests(unittest.TestCase):
                 verify_source(source, archive, expected, "sdk")
             (source / "unbound-fixture").unlink()
             with self.assertRaises(ValueError):
-                verify_source(source, archive, "0" * 64, "sdk")
+                verify_source(source, archive, "0" * 128, "sdk")
 
     def test_archives_ignore_input_time_and_permission_noise(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -257,11 +259,32 @@ class ArtifactsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 unpack(root / "input.zip", root / "output")
 
+    def test_a_file_is_listed_by_two_digests_and_its_size(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "sdk.zip"
+            path.write_bytes(b"abc")
+            # The digests that FIPS 180-4's examples give for this message.
+            self.assertEqual(
+                describe(path),
+                {
+                    "name": "sdk.zip",
+                    "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                    "sha512": "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
+                    "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+                    "size": 3,
+                },
+            )
+
     def test_manifest_rejects_extra_missing_and_changed_artifacts(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "sdk.zip").write_bytes(b"sdk")
             manifest = {"artifacts": inventory(root, ["sdk.zip"])}
+            for field, value in {"sha256": "0" * 64, "sha512": "0" * 128, "size": 4}.items():
+                changed = {"artifacts": [{**manifest["artifacts"][0], field: value}]}
+                write_json(root / MANIFEST, changed)
+                with self.subTest(field), self.assertRaisesRegex(ValueError, "bytes differ"):
+                    verify_inventory(root, changed)
             write_json(root / MANIFEST, manifest)
             self.assertEqual(verify_inventory(root, manifest), digest(root / MANIFEST))
             (root / "extra").write_bytes(b"extra")

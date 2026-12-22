@@ -31,7 +31,6 @@ METADATA = {
     "stogas-signature.json",
     "qualification.json",
 }
-HEX = re.compile(r"[0-9a-f]{64}\Z")
 # Offline cases test installed bytes without a network. Live cases send
 # requests through production attested TLS and E2EE and verify its evidence.
 CASES = ("offline", "live")
@@ -144,10 +143,9 @@ def check_release(directory, *, reports=True):
         raise ValueError("Invalid release version")
     identity = manifest["source"]
     if (
-        set(identity) != {"commit", "sha256", "epoch", "dirty"}
+        set(identity) != {"commit", "sha512", "epoch", "dirty"}
         or identity["dirty"] is not False
         or not re.fullmatch(r"[0-9a-f]{40}", identity["commit"])
-        or not HEX.fullmatch(identity["sha256"])
     ):
         raise ValueError("Release source must have an immutable production identity")
     if type(identity["epoch"]) is not int or not 315532800 <= identity["epoch"] <= 0xFFFFFFFF:
@@ -156,13 +154,8 @@ def check_release(directory, *, reports=True):
     if names & (METADATA | {"release-manifest.json"}):
         raise ValueError("Artifact name collides with release metadata")
     for artifact in manifest["artifacts"]:
-        if (
-            set(artifact) != {"name", "sha256", "size"}
-            or not HEX.fullmatch(artifact["sha256"])
-            or type(artifact["size"]) is not int
-            or not 0 < artifact["size"] <= 2 * 1024**3
-        ):
-            raise ValueError("Invalid release artifact")
+        if type(artifact["size"]) is not int or not 0 < artifact["size"] <= 2 * 1024**3:
+            raise ValueError("Invalid release artifact size")
     present_metadata = METADATA & {path.name for path in directory.iterdir()}
     manifest_sha256 = verify_inventory(directory, manifest, present_metadata)
     with release_source(directory, manifest) as source:

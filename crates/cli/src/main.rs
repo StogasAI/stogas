@@ -1710,26 +1710,6 @@ fn print_proof_output(
     Ok(())
 }
 
-async fn hash_file(path: &Path, label: &str) -> Result<[u8; 32]> {
-    use sha2::{Digest as _, Sha256};
-    let mut file = tokio::fs::File::open(path)
-        .await
-        .with_context(|| format!("could not read {}", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; 64 * 1024].into_boxed_slice();
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .await
-            .with_context(|| format!("could not read {label} from {}", path.display()))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hasher.finalize().into())
-}
-
 /// Reads a file, or standard input for `-`.
 async fn read_bounded_input(path: &Path, maximum: usize, label: &str) -> Result<Vec<u8>> {
     if path.as_os_str() != "-" {

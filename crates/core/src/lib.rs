@@ -26,7 +26,7 @@ use base64::{
 #[cfg(feature = "staging")]
 use serde::Deserialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 #[cfg(feature = "staging")]
 use std::collections::BTreeMap;
 use stogas_sev_snp::{PlatformRule, Product, guest_policy};
@@ -308,10 +308,10 @@ fn validate_catalog_shape(manifest: &CatalogReleaseManifest) -> Result<(), Error
         || manifest.minimum_gateway_sequence > MAX_SAFE_INTEGER
         || manifest.sequence == 0
         || manifest.sequence > MAX_SAFE_INTEGER
-        || manifest.source.repository != "https://github.com/StogasAI/catalog"
+        || manifest.source.repository != CATALOG_BUILDERS.repository
         || manifest.source.tag != format!("catalog-v{}", manifest.sequence)
         || !is_lower_hex(&manifest.source.commit, 20)
-        || !is_lower_hex(&manifest.source.sha256, 32)
+        || !is_lower_hex(&manifest.source.sha512, 64)
         || !valid_artifact(&manifest.artifacts.root, CATALOG_ROOT_MAX_BYTES)
     {
         return Err(Error::InvalidEvidence(
@@ -322,7 +322,9 @@ fn validate_catalog_shape(manifest: &CatalogReleaseManifest) -> Result<(), Error
 }
 
 fn valid_artifact(artifact: &ReleaseArtifact, maximum_bytes: u64) -> bool {
-    is_lower_hex(&artifact.sha256, 32) && (1..=maximum_bytes).contains(&artifact.size_bytes)
+    is_lower_hex(&artifact.sha256, 32)
+        && is_lower_hex(&artifact.sha512, 64)
+        && (1..=maximum_bytes).contains(&artifact.size_bytes)
 }
 
 fn validate_gateway_release_manifest(manifest: &GatewayReleaseManifest) -> Result<(), Error> {
@@ -338,12 +340,12 @@ fn validate_gateway_release_manifest(manifest: &GatewayReleaseManifest) -> Resul
             Error::InvalidEvidence(format!("launch policy serialization: {error}"))
         })?,
     )?;
-    let launch_policies_sha256 = hex::encode(Sha256::digest(launch_policies.as_bytes()));
+    let launch_policies_sha512 = hex::encode(Sha512::digest(launch_policies.as_bytes()));
     if manifest
         .build
-        .input_sha256
+        .input_sha512
         .get("stogas/release/snp-launch-policies.json")
-        != Some(&launch_policies_sha256)
+        != Some(&launch_policies_sha512)
     {
         return Err(Error::InvalidEvidence(
             "gateway launch policy artifact does not match the release manifest".into(),
@@ -356,21 +358,17 @@ fn gateway_release_manifest_shape_is_valid(manifest: &GatewayReleaseManifest) ->
     let sev_snp = &manifest.sev_snp;
     let build = &manifest.build;
     manifest.schema == GATEWAY_RELEASE_SCHEMA
-        && manifest.source.repository == "https://github.com/StogasAI/gateway"
+        && manifest.source.repository == GATEWAY_BUILDERS.repository
         && gateway_release_sequence(&manifest.source.tag) == Some(manifest.sequence)
         && manifest.minimum_catalog_sequence > 0
         && manifest.minimum_catalog_sequence <= MAX_SAFE_INTEGER
         && manifest.source.tag.len() <= 100
         && is_lower_hex(&manifest.source.commit, 20)
-        && is_lower_hex(&manifest.source.sha256, 32)
-        && is_lower_hex(&manifest.artifacts.gateway_igvm.sha256, 32)
-        && manifest.artifacts.gateway_igvm.size_bytes > 0
-        && manifest.artifacts.gateway_igvm.size_bytes <= 128 * 1024 * 1024
-        && manifest
-            .artifacts
-            .others
-            .iter()
-            .all(|(name, file)| sdk_release::valid_file(name, &file.sha256, file.size_bytes))
+        && is_lower_hex(&manifest.source.sha512, 64)
+        && valid_artifact(&manifest.artifacts.gateway_igvm, 128 * 1024 * 1024)
+        && manifest.artifacts.others.iter().all(|(name, file)| {
+            sdk_release::valid_file(name, &file.sha256, &file.sha512, file.size_bytes)
+        })
         && sev_snp.check_kvm
         && sev_snp.platform == "SEV_SNP"
         && sev_snp.vmm == "qemu-kvm"
@@ -378,7 +376,7 @@ fn gateway_release_manifest_shape_is_valid(manifest: &GatewayReleaseManifest) ->
         && sev_snp.measurement_tool == "igvmmeasure"
         && !sev_snp.measurement_tool_version.is_empty()
         && sev_snp.measurement_tool_version.len() <= 100
-        && is_lower_hex(&sev_snp.measurement_tool_sha256, 32)
+        && is_lower_hex(&sev_snp.measurement_tool_sha512, 64)
         && is_lower_hex(&sev_snp.launch_measurement, 48)
         && sev_snp.vcpu_count > 0
         && sev_snp.vcpu_count <= 1024
@@ -388,8 +386,8 @@ fn gateway_release_manifest_shape_is_valid(manifest: &GatewayReleaseManifest) ->
         && build.environment.tz == "UTC"
         && build.environment.umask == "022"
         && is_lower_hex(&build.guix_channel_commit, 20)
-        && !build.input_sha256.is_empty()
-        && build.input_sha256.len() <= 256
+        && !build.input_sha512.is_empty()
+        && build.input_sha512.len() <= 256
         && !build.go_version.is_empty()
         && build.go_version.len() <= 200
         && !build.kernel_version.is_empty()
@@ -406,7 +404,7 @@ fn validate_gateway_release_build(build: &GatewayReleaseBuild) -> Result<(), Err
         "stogas/release/guix/dsdt.asl",
         "stogas/release/pins.lock.json",
     ] {
-        if !build.input_sha256.contains_key(path) {
+        if !build.input_sha512.contains_key(path) {
             return Err(Error::InvalidEvidence(format!(
                 "gateway build input is absent: {path}"
             )));
@@ -414,21 +412,21 @@ fn validate_gateway_release_build(build: &GatewayReleaseBuild) -> Result<(), Err
     }
 
     for digest in [
-        &build.go_vendor_tree_sha256,
-        &build.initramfs_sha256,
-        &build.kernel_config_sha256,
-        &build.linux_bz_image_sha256,
+        &build.go_vendor_tree_sha512,
+        &build.initramfs_sha512,
+        &build.kernel_config_sha512,
+        &build.linux_bz_image_sha512,
     ] {
-        if !is_lower_hex(digest, 32) {
+        if !is_lower_hex(digest, 64) {
             return Err(Error::InvalidEvidence(
                 "gateway release build digest is invalid".into(),
             ));
         }
     }
     if build
-        .input_sha256
+        .input_sha512
         .iter()
-        .any(|(name, digest)| name.is_empty() || name.len() > 256 || !is_lower_hex(digest, 32))
+        .any(|(name, digest)| name.is_empty() || name.len() > 256 || !is_lower_hex(digest, 64))
     {
         return Err(Error::InvalidEvidence(
             "gateway release build input is invalid".into(),
@@ -575,64 +573,26 @@ fn verify_catalog_release(
     let manifest = &catalog.document;
     validate_catalog_shape(manifest)?;
     let manifest_digest = release_manifest_sha256(manifest)?;
-    let (github_integrated_time_unix_ms, provenance) =
-        verify_catalog_provenance(catalog, &manifest_digest, trust)?;
+    let (github_integrated_time_unix_ms, provenance) = CATALOG_BUILDERS.verify(
+        &manifest.source,
+        &catalog_release_subjects(manifest, &manifest_digest),
+        &catalog.provenance,
+        catalog.gitlab_provenance.as_ref(),
+        trust,
+    )?;
 
     Ok(VerifiedCatalogRelease {
         github_integrated_time_unix_ms,
         minimum_gateway_sequence: manifest.minimum_gateway_sequence,
         provenance,
-        root_digest: format!("sha256:{}", manifest.artifacts.root.sha256),
+        root_digest: format!("sha512:{}", manifest.artifacts.root.sha512),
         root_size_bytes: manifest.artifacts.root.size_bytes,
         sequence: manifest.sequence,
         source_commit: manifest.source.commit.clone(),
         source_repository: manifest.source.repository.clone(),
-        source_sha256: manifest.source.sha256.clone(),
+        source_sha512: manifest.source.sha512.clone(),
         source_tag: manifest.source.tag.clone(),
     })
-}
-
-fn verify_catalog_provenance(
-    catalog: &AllowedCatalog,
-    manifest_digest: &str,
-    trust: &TrustedRoot,
-) -> Result<(Option<i64>, ReleaseProvenance), Error> {
-    let manifest = &catalog.document;
-    let attestation_bytes = proof_bytes(&catalog.provenance)?;
-    let subjects = catalog_release_subjects(manifest, manifest_digest);
-    #[cfg(feature = "staging")]
-    if is_staging_development_provenance(&attestation_bytes, &subjects)? {
-        return staging_provenance(catalog.gitlab_provenance.as_ref());
-    }
-
-    let reference = format!("refs/tags/{}", manifest.source.tag);
-    let integrated_time = verify_github_provenance(
-        trust,
-        &attestation_bytes,
-        &subjects,
-        &BuildPolicy {
-            repository: manifest.source.repository.clone(),
-            workflow_identity: format!(
-                "https://github.com/StogasAI/catalog/.github/workflows/catalog-release.yml@{reference}"
-            ),
-            source_ref: reference.clone(),
-            source_commit: manifest.source.commit.clone(),
-            predicate_type: "https://slsa.dev/provenance/v1".into(),
-        },
-        "catalog provenance",
-    )?;
-    verify_gitlab_build(
-        trust,
-        &gitlab_proof_bytes(catalog.gitlab_provenance.as_ref())?,
-        &subjects,
-        &gitlab_policy(
-            CATALOG_GITLAB_REPOSITORY,
-            reference,
-            &manifest.source.commit,
-        ),
-    )
-    .map_err(|error| Error::Release(format!("catalog GitLab provenance: {error}")))?;
-    Ok((Some(integrated_time), ReleaseProvenance::Builders))
 }
 
 /// The files that each build proof of a catalog release names.
@@ -659,12 +619,17 @@ fn verify_gateway_release(
     let manifest = &release.document;
     validate_gateway_release_manifest(manifest)?;
     let manifest_digest = release_manifest_sha256(manifest)?;
-    let (github_integrated_time_unix_ms, provenance) =
-        verify_release_provenance(release, &manifest_digest, trust)?;
+    let (github_integrated_time_unix_ms, provenance) = GATEWAY_BUILDERS.verify(
+        &manifest.source,
+        &gateway_release_subjects(manifest, &manifest_digest),
+        &release.provenance,
+        release.gitlab_provenance.as_ref(),
+        trust,
+    )?;
 
     Ok(VerifiedRelease {
         github_integrated_time_unix_ms,
-        igvm_sha256: manifest.artifacts.gateway_igvm.sha256.clone(),
+        igvm_sha512: manifest.artifacts.gateway_igvm.sha512.clone(),
         launch_policies: manifest.sev_snp.launch_policies.clone(),
         measurement: manifest.sev_snp.launch_measurement.clone(),
         memory_mib: manifest.sev_snp.memory_mib,
@@ -675,52 +640,9 @@ fn verify_gateway_release(
         sequence: manifest.sequence,
         source_commit: manifest.source.commit.clone(),
         source_repository: manifest.source.repository.clone(),
-        source_sha256: manifest.source.sha256.clone(),
+        source_sha512: manifest.source.sha512.clone(),
         vcpu_count: manifest.sev_snp.vcpu_count,
     })
-}
-
-fn verify_release_provenance(
-    release: &AllowedIgvm,
-    manifest_digest: &str,
-    trust: &TrustedRoot,
-) -> Result<(Option<i64>, ReleaseProvenance), Error> {
-    let manifest = &release.document;
-    let attestation_bytes = proof_bytes(&release.provenance)?;
-    let subjects = gateway_release_subjects(manifest, manifest_digest);
-    #[cfg(feature = "staging")]
-    if is_staging_development_provenance(&attestation_bytes, &subjects)? {
-        return staging_provenance(release.gitlab_provenance.as_ref());
-    }
-
-    let reference = format!("refs/tags/{}", manifest.source.tag);
-    let integrated_time = verify_github_provenance(
-        trust,
-        &attestation_bytes,
-        &subjects,
-        &BuildPolicy {
-            repository: manifest.source.repository.clone(),
-            workflow_identity: format!(
-                "https://github.com/StogasAI/gateway/.github/workflows/gateway-igvm-release.yml@{reference}"
-            ),
-            source_ref: reference.clone(),
-            source_commit: manifest.source.commit.clone(),
-            predicate_type: "https://slsa.dev/provenance/v1".into(),
-        },
-        "gateway provenance",
-    )?;
-    verify_gitlab_build(
-        trust,
-        &gitlab_proof_bytes(release.gitlab_provenance.as_ref())?,
-        &subjects,
-        &gitlab_policy(
-            GATEWAY_GITLAB_REPOSITORY,
-            reference,
-            &manifest.source.commit,
-        ),
-    )
-    .map_err(|error| Error::Release(format!("gateway GitLab provenance: {error}")))?;
-    Ok((Some(integrated_time), ReleaseProvenance::Builders))
 }
 
 /// The files that each build proof of a gateway release names: the manifest and every file that
@@ -748,19 +670,88 @@ fn gateway_release_subjects<'a>(
     .collect()
 }
 
-/// The GitLab projects whose hosted runners rebuild each gateway and catalog release.
-const GATEWAY_GITLAB_REPOSITORY: &str = "https://gitlab.com/stogasai/gateway";
-const CATALOG_GITLAB_REPOSITORY: &str = "https://gitlab.com/stogasai/catalog";
+/// The two builders of a product's releases: a workflow in the product's GitHub repository, and the
+/// CI file of the GitLab project whose hosted runners rebuild each release.
+struct Builders {
+    product: &'static str,
+    repository: &'static str,
+    workflow: &'static str,
+    gitlab_repository: &'static str,
+}
 
-/// What GitLab's certificate must name: the project's CI file at the release tag and the commit
-/// that GitHub built.
-fn gitlab_policy(repository: &str, reference: String, commit: &str) -> BuildPolicy {
-    BuildPolicy {
-        repository: repository.into(),
-        workflow_identity: format!("{repository}//.gitlab-ci.yml@{reference}"),
-        source_ref: reference,
-        source_commit: commit.into(),
-        predicate_type: "https://slsa.dev/provenance/v1".into(),
+const GATEWAY_BUILDERS: Builders = Builders {
+    product: "gateway",
+    repository: "https://github.com/StogasAI/gateway",
+    workflow: ".github/workflows/gateway-igvm-release.yml",
+    gitlab_repository: "https://gitlab.com/stogasai/gateway",
+};
+const CATALOG_BUILDERS: Builders = Builders {
+    product: "catalog",
+    repository: "https://github.com/StogasAI/catalog",
+    workflow: ".github/workflows/catalog-release.yml",
+    gitlab_repository: "https://gitlab.com/stogasai/catalog",
+};
+
+impl Builders {
+    /// Verify that both builders made exactly the named files from the release's tag and commit,
+    /// and return when Rekor logged GitHub's proof, in Unix milliseconds. In staging, one
+    /// placeholder proof of the same files stands in for both.
+    fn verify(
+        &self,
+        source: &ReleaseSource,
+        subjects: &[Subject<'_>],
+        github: &Value,
+        gitlab: Option<&Value>,
+        trust: &TrustedRoot,
+    ) -> Result<(Option<i64>, ReleaseProvenance), Error> {
+        let github = proof_bytes(github)?;
+        #[cfg(feature = "staging")]
+        if is_staging_development_provenance(&github, subjects)? {
+            return staging_provenance(gitlab);
+        }
+        let (product, repository) = (self.product, self.repository);
+        let reference = format!("refs/tags/{}", source.tag);
+        let policy = BuildPolicy {
+            repository: repository.into(),
+            workflow_identity: format!("{repository}/{}@{reference}", self.workflow),
+            source_ref: reference,
+            source_commit: source.commit.clone(),
+            predicate_type: "https://slsa.dev/provenance/v1".into(),
+        };
+        let logged = verify_build_attestation(trust, &github, subjects, &policy)
+            .map_err(|error| Error::Release(format!("{product} provenance: {error}")))?
+            .integrated_time
+            .checked_mul(1000)
+            .ok_or_else(|| {
+                Error::Release(format!("{product} provenance: the log time overflows"))
+            })?;
+        let gitlab = gitlab
+            .ok_or_else(|| Error::Release("release has no GitLab build proof".into()))
+            .and_then(proof_bytes)?;
+        self.verify_gitlab(source, subjects, &gitlab, trust)?;
+        Ok((Some(logged), ReleaseProvenance::Builders))
+    }
+
+    /// Verify GitLab's proof, whose certificate must name the project's CI file at the release
+    /// tag and the commit that GitHub built.
+    fn verify_gitlab(
+        &self,
+        source: &ReleaseSource,
+        subjects: &[Subject<'_>],
+        proof: &[u8],
+        trust: &TrustedRoot,
+    ) -> Result<(), Error> {
+        let repository = self.gitlab_repository;
+        let reference = format!("refs/tags/{}", source.tag);
+        let policy = BuildPolicy {
+            repository: repository.into(),
+            workflow_identity: format!("{repository}//.gitlab-ci.yml@{reference}"),
+            source_ref: reference,
+            source_commit: source.commit.clone(),
+            predicate_type: "https://slsa.dev/provenance/v1".into(),
+        };
+        verify_gitlab_build(trust, proof, subjects, &policy)
+            .map_err(|error| Error::Release(format!("{} GitLab provenance: {error}", self.product)))
     }
 }
 
@@ -783,11 +774,6 @@ pub(crate) fn verify_gitlab_build(
 
 fn proof_bytes(proof: &Value) -> Result<Vec<u8>, Error> {
     serde_json::to_vec(proof).map_err(|error| Error::Release(error.to_string()))
-}
-
-/// A release that GitHub built is listed only with GitLab's proof of the same files.
-fn gitlab_proof_bytes(proof: Option<&Value>) -> Result<Vec<u8>, Error> {
-    proof_bytes(proof.ok_or_else(|| Error::Release("release has no GitLab build proof".into()))?)
 }
 
 /// A local staging build has one placeholder proof and no builder's.
@@ -821,18 +807,12 @@ pub fn verify_gateway_gitlab_build(
         .and_then(serde_json::from_value)
         .map_err(|error| Error::Release(format!("invalid gateway release manifest: {error}")))?;
     validate_gateway_release_manifest(&manifest)?;
-    let reference = format!("refs/tags/{}", manifest.source.tag);
-    verify_gitlab_build(
-        trust,
-        attestation,
+    GATEWAY_BUILDERS.verify_gitlab(
+        &manifest.source,
         &gateway_release_subjects(&manifest, &hex::encode(Sha256::digest(manifest_bytes))),
-        &gitlab_policy(
-            GATEWAY_GITLAB_REPOSITORY,
-            reference,
-            &manifest.source.commit,
-        ),
+        attestation,
+        trust,
     )
-    .map_err(|error| Error::Release(format!("gateway GitLab provenance: {error}")))
 }
 
 /// Verify GitLab's build proof of a catalog release.
@@ -855,34 +835,12 @@ pub fn verify_catalog_gitlab_build(
         .and_then(serde_json::from_value)
         .map_err(|error| Error::Release(format!("invalid catalog release manifest: {error}")))?;
     validate_catalog_shape(&manifest)?;
-    let reference = format!("refs/tags/{}", manifest.source.tag);
-    verify_gitlab_build(
-        trust,
-        attestation,
+    CATALOG_BUILDERS.verify_gitlab(
+        &manifest.source,
         &catalog_release_subjects(&manifest, &hex::encode(Sha256::digest(manifest_bytes))),
-        &gitlab_policy(
-            CATALOG_GITLAB_REPOSITORY,
-            reference,
-            &manifest.source.commit,
-        ),
+        attestation,
+        trust,
     )
-    .map_err(|error| Error::Release(format!("catalog GitLab provenance: {error}")))
-}
-
-/// Verify GitHub's build proof and return when Rekor logged it, in Unix milliseconds.
-fn verify_github_provenance(
-    trust: &TrustedRoot,
-    attestation_bytes: &[u8],
-    expected_subjects: &[Subject<'_>],
-    policy: &BuildPolicy,
-    context: &str,
-) -> Result<i64, Error> {
-    let verified = verify_build_attestation(trust, attestation_bytes, expected_subjects, policy)
-        .map_err(|error| Error::Release(format!("{context}: {error}")))?;
-    verified
-        .integrated_time
-        .checked_mul(1000)
-        .ok_or_else(|| Error::Release(format!("{context} GitHub integration time overflows")))
 }
 
 #[cfg(feature = "staging")]
@@ -1228,6 +1186,11 @@ mod tests {
         format!("{label}.onion")
     }
 
+    /// How a release manifest lists a file of one byte, with digests made of the given byte.
+    fn file_fixture(byte: &str) -> Value {
+        serde_json::json!({ "sha256": byte.repeat(32), "sha512": byte.repeat(64), "size_bytes": 1 })
+    }
+
     pub fn release_fixture() -> AllowedIgvm {
         let launch = serde_json::json!({
             "author_key_digest": "00".repeat(48),
@@ -1246,40 +1209,40 @@ mod tests {
             "schema": "stogas.snp-launch-policies.v1"
         });
         let launch_policies_bytes = canonical_json(&launch_policies).unwrap();
-        let launch_policies_sha256 = hex::encode(Sha256::digest(launch_policies_bytes.as_bytes()));
+        let launch_policies_sha512 = hex::encode(Sha512::digest(launch_policies_bytes.as_bytes()));
         serde_json::from_value(serde_json::json!({
             "provenance": {},
             "document": {
                 "artifacts": {
-                    "LICENSE": { "sha256": "01".repeat(32), "size_bytes": 1 },
-                    "gateway.igvm": { "sha256": "11".repeat(32), "size_bytes": 1 },
-                    "sbom.cdx.json": { "sha256": "02".repeat(32), "size_bytes": 1 }
+                    "LICENSE": file_fixture("01"),
+                    "gateway.igvm": file_fixture("11"),
+                    "sbom.cdx.json": file_fixture("02")
                 },
                 "build": {
                     "environment": { "lc_all": "C", "source_date_epoch": "1", "tz": "UTC", "umask": "022" },
-                    "go_vendor_tree_sha256": "17".repeat(32),
+                    "go_vendor_tree_sha512": "17".repeat(64),
                     "go_version": "go1.25.0",
                     "guix_channel_commit": "19".repeat(20),
-                    "initramfs_sha256": "24".repeat(32),
-                    "input_sha256": {
-                        "stogas/release/guix/cmdline.txt": "12".repeat(32),
-                        "core/go.mod": "13".repeat(32),
-                        "core/go.sum": "14".repeat(32),
-                        "transports/go.mod": "15".repeat(32),
-                        "transports/go.sum": "16".repeat(32),
-                        "stogas/release/guix/dsdt.asl": "23".repeat(32),
-                        "stogas/release/pins.lock.json": "25".repeat(32),
-                        "source": "20".repeat(32),
-                        "stogas/release/snp-launch-policies.json": launch_policies_sha256
+                    "initramfs_sha512": "24".repeat(64),
+                    "input_sha512": {
+                        "stogas/release/guix/cmdline.txt": "12".repeat(64),
+                        "core/go.mod": "13".repeat(64),
+                        "core/go.sum": "14".repeat(64),
+                        "transports/go.mod": "15".repeat(64),
+                        "transports/go.sum": "16".repeat(64),
+                        "stogas/release/guix/dsdt.asl": "23".repeat(64),
+                        "stogas/release/pins.lock.json": "25".repeat(64),
+                        "source": "20".repeat(64),
+                        "stogas/release/snp-launch-policies.json": launch_policies_sha512
                     },
-                    "kernel_config_sha256": "21".repeat(32),
+                    "kernel_config_sha512": "21".repeat(64),
                     "kernel_version": "6.12.0",
-                    "linux_bz_image_sha256": "22".repeat(32)
+                    "linux_bz_image_sha512": "22".repeat(64)
                 },
                 "source": {
                     "commit": "33".repeat(20),
                     "repository": "https://github.com/StogasAI/gateway",
-                    "sha256": "44".repeat(32),
+                    "sha512": "44".repeat(64),
                     "tag": "v0.0.1"
                 },
                 "minimum_catalog_sequence": 1,
@@ -1291,7 +1254,7 @@ mod tests {
                     "launch_policies": launch_policies,
                     "measurement_command": "igvmmeasure --check-kvm gateway.igvm measure",
                     "measurement_tool": "igvmmeasure",
-                    "measurement_tool_sha256": "66".repeat(32),
+                    "measurement_tool_sha512": "66".repeat(64),
                     "measurement_tool_version": "0.3.1",
                     "memory_mib": 16384,
                     "platform": "SEV_SNP",
@@ -1309,14 +1272,14 @@ mod tests {
             "document": {
                 "minimum_gateway_sequence": 1,
                 "artifacts": {
-                    "catalog.json": { "sha256": "11".repeat(32), "size_bytes": 1 }
+                    "catalog.json": file_fixture("11")
                 },
                 "schema": "stogas.catalog.release.v1",
                 "sequence": 1,
                 "source": {
                     "commit": "33".repeat(20),
                     "repository": "https://github.com/StogasAI/catalog",
-                    "sha256": "44".repeat(32),
+                    "sha512": "44".repeat(64),
                     "tag": "catalog-v1"
                 }
             }
@@ -1467,58 +1430,70 @@ mod tests {
             &|manifest| manifest["sev_snp"]["memory_mib"] = 0.into()
         ));
         assert!(!valid(
-            &|manifest| manifest["build"]["initramfs_sha256"] = "24".into()
+            &|manifest| manifest["build"]["initramfs_sha512"] = "24".repeat(32).into()
         ));
         assert!(!valid(&|manifest| {
-            manifest["build"]["input_sha256"]
+            manifest["build"]["input_sha512"]
                 .as_object_mut()
                 .unwrap()
                 .remove("stogas/release/guix/dsdt.asl");
         }));
         // A manifest of an image with firmware names digests that this format no longer has.
         assert!(!valid(
-            &|manifest| manifest["build"]["ovmf_sha256"] = "24".repeat(32).into()
+            &|manifest| manifest["build"]["ovmf_sha512"] = "24".repeat(64).into()
         ));
     }
 
     #[test]
-    fn release_manifest_lists_every_file_with_its_digest_and_size() {
+    fn release_manifest_lists_every_file_with_its_digests_and_size() {
         let document = serde_json::to_value(release_fixture().document).unwrap();
         let parse = |document: Value| {
             serde_json::from_value::<GatewayReleaseManifest>(document)
                 .ok()
                 .filter(|manifest| validate_gateway_release_manifest(manifest).is_ok())
         };
-        let digest = "ab".repeat(32);
-        let file =
-            |digest: &str, size: u64| serde_json::json!({ "sha256": digest, "size_bytes": size });
+        let (sha256, sha512) = ("ab".repeat(32), "ab".repeat(64));
+        let sized = |size: u64| serde_json::json!({ "sha256": sha256, "sha512": sha512, "size_bytes": size });
+        let with = |field: &str, value: Value| {
+            let mut file = sized(1);
+            file[field] = value;
+            file
+        };
+        let without = |field: &str| {
+            let mut file = sized(1);
+            file.as_object_mut().unwrap().remove(field);
+            file
+        };
         let list = |name: &str, file: Value| {
             let mut changed = document.clone();
             changed["artifacts"][name] = file;
             changed
         };
         // A client hashes the document that it parsed, so no listed file may get lost.
-        let listed = list("gpl-source.tar", file(&digest, 2 * 1024 * 1024 * 1024));
+        let listed = list("gpl-source.tar", sized(2 * 1024 * 1024 * 1024));
         let parsed = parse(listed.clone()).unwrap();
         assert_eq!(serde_json::to_value(parsed).unwrap(), listed);
 
         for (name, file) in [
-            ("release-manifest.json", file(&digest, 1)),
-            ("github-attestation.jsonl", file(&digest, 1)),
-            ("gitlab-attestation.jsonl", file(&digest, 1)),
-            ("", file(&digest, 1)),
-            ("../NOTICE", file(&digest, 1)),
-            ("NOTICE", file(&"AB".repeat(32), 1)),
-            ("NOTICE", file(&"ab".repeat(31), 1)),
-            ("NOTICE", file(&digest, 0)),
-            ("NOTICE", file(&digest, 2 * 1024 * 1024 * 1024 + 1)),
-            ("NOTICE", serde_json::json!({ "sha256": digest })),
-            (
-                "NOTICE",
-                serde_json::json!({ "sha256": digest, "size_bytes": 1, "url": "" }),
-            ),
+            ("release-manifest.json", sized(1)),
+            ("github-attestation.jsonl", sized(1)),
+            ("gitlab-attestation.jsonl", sized(1)),
+            ("", sized(1)),
+            ("../NOTICE", sized(1)),
+            ("NOTICE", with("sha256", "AB".repeat(32).into())),
+            ("NOTICE", with("sha256", "ab".repeat(31).into())),
+            ("NOTICE", with("sha512", "AB".repeat(64).into())),
+            // A SHA-256 cannot stand in for the SHA-512.
+            ("NOTICE", with("sha512", sha256.clone().into())),
+            ("NOTICE", without("sha256")),
+            ("NOTICE", without("sha512")),
+            ("NOTICE", without("size_bytes")),
+            ("NOTICE", with("url", "".into())),
+            ("NOTICE", sized(0)),
+            ("NOTICE", sized(2 * 1024 * 1024 * 1024 + 1)),
             ("NOTICE", Value::Null),
-            ("gateway.igvm", file(&digest, 128 * 1024 * 1024 + 1)),
+            ("gateway.igvm", with("sha512", sha256.clone().into())),
+            ("gateway.igvm", sized(128 * 1024 * 1024 + 1)),
         ] {
             assert!(parse(list(name, file.clone())).is_none(), "{name} = {file}");
         }
@@ -1617,62 +1592,128 @@ mod tests {
     }
 
     /// Catalog 78, which GitHub Actions and a GitLab.com hosted runner each built from its tag on
-    /// December 12, 2026, with GitLab's proof in Rekor v2.
-    fn built_catalog() -> AllowedCatalog {
-        let proof = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
-        AllowedCatalog {
-            document: serde_json::from_slice(include_bytes!(
-                "../../../tests/fixtures/catalog-v78-release.json"
-            ))
-            .unwrap(),
-            provenance: proof(include_bytes!(
-                "../../../tests/fixtures/catalog-v78-github-attestation.jsonl"
-            )),
-            gitlab_provenance: Some(proof(include_bytes!(
-                "../../../tests/fixtures/catalog-v78-gitlab-attestation.jsonl"
-            ))),
+    /// December 12, 2026. Its manifest predates the SHA-512 of each file, so only its source and
+    /// the names and digests of its two files come from it.
+    struct BuiltCatalog {
+        source: ReleaseSource,
+        manifest_sha256: String,
+        root_sha256: String,
+        github: Value,
+        gitlab: Value,
+    }
+
+    impl BuiltCatalog {
+        fn new() -> Self {
+            let json = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
+            let bytes = include_bytes!("../../../tests/fixtures/catalog-v78-release.json");
+            let manifest = json(bytes);
+            let text = |pointer: &str| manifest.pointer(pointer).unwrap().as_str().unwrap().into();
+            Self {
+                source: ReleaseSource {
+                    commit: text("/source/commit"),
+                    repository: text("/source/repository"),
+                    sha512: String::new(),
+                    tag: text("/source/tag"),
+                },
+                manifest_sha256: hex::encode(Sha256::digest(bytes)),
+                root_sha256: text("/artifacts/catalog.json/sha256"),
+                github: json(include_bytes!(
+                    "../../../tests/fixtures/catalog-v78-github-attestation.jsonl"
+                )),
+                gitlab: json(include_bytes!(
+                    "../../../tests/fixtures/catalog-v78-gitlab-attestation.jsonl"
+                )),
+            }
+        }
+
+        fn files(&self) -> [Subject<'_>; 2] {
+            [
+                Subject {
+                    name: "catalog-release.json",
+                    sha256: &self.manifest_sha256,
+                },
+                Subject {
+                    name: "catalog.json",
+                    sha256: &self.root_sha256,
+                },
+            ]
+        }
+
+        /// Both proofs, checked as those of the product that the builders make.
+        fn verify(&self, builders: &Builders) -> Result<(Option<i64>, ReleaseProvenance), Error> {
+            let gitlab = (!self.gitlab.is_null()).then_some(&self.gitlab);
+            builders.verify(
+                &self.source,
+                &self.files(),
+                &self.github,
+                gitlab,
+                production(),
+            )
         }
     }
 
     #[test]
     fn a_release_that_github_built_needs_gitlabs_proof_of_the_same_files() {
-        let catalog = built_catalog();
-        let verified = verify_catalog_release(&catalog, production()).unwrap();
-        assert!(matches!(verified.provenance, ReleaseProvenance::Builders));
-        assert!(verified.github_integrated_time_unix_ms.is_some());
-        verify_catalog_gitlab_build(
-            include_bytes!("../../../tests/fixtures/catalog-v78-release.json"),
-            include_bytes!("../../../tests/fixtures/catalog-v78-gitlab-attestation.jsonl"),
-            production(),
-        )
-        .unwrap();
+        let (logged, provenance) = BuiltCatalog::new().verify(&CATALOG_BUILDERS).unwrap();
+        assert!(matches!(provenance, ReleaseProvenance::Builders));
+        assert!(logged.is_some());
 
-        let rejected = |edit: fn(&mut AllowedCatalog), message: &str| {
-            let mut changed = built_catalog();
+        let rejected = |builders: &Builders, edit: fn(&mut BuiltCatalog), message: &str| {
+            let mut changed = BuiltCatalog::new();
             edit(&mut changed);
-            let error = verify_catalog_release(&changed, production())
-                .unwrap_err()
-                .to_string();
+            let error = changed.verify(builders).unwrap_err().to_string();
             assert!(error.contains(message), "{error}");
         };
         rejected(
-            |catalog| catalog.gitlab_provenance = None,
+            &CATALOG_BUILDERS,
+            |catalog| catalog.gitlab = Value::Null,
             "release has no GitLab build proof",
         );
         // Neither builder's proof stands in for the other's.
         rejected(
-            |catalog| catalog.gitlab_provenance = Some(catalog.provenance.clone()),
+            &CATALOG_BUILDERS,
+            |catalog| catalog.gitlab = catalog.github.clone(),
             "catalog GitLab provenance",
         );
         rejected(
-            |catalog| catalog.provenance = catalog.gitlab_provenance.clone().unwrap(),
+            &CATALOG_BUILDERS,
+            |catalog| catalog.github = catalog.gitlab.clone(),
             "catalog provenance",
         );
-        // Another catalog, of which neither proof names the manifest.
+        // The proofs of another release, of other bytes and of another product.
         rejected(
-            |catalog| catalog.document.minimum_gateway_sequence += 1,
+            &CATALOG_BUILDERS,
+            |catalog| catalog.source.tag = "catalog-v79".into(),
             "catalog provenance",
         );
+        rejected(
+            &CATALOG_BUILDERS,
+            |catalog| catalog.root_sha256 = "00".repeat(32),
+            "catalog provenance",
+        );
+        rejected(&GATEWAY_BUILDERS, |_| {}, "gateway provenance");
+    }
+
+    #[test]
+    fn gitlabs_proof_names_every_file_of_the_release() {
+        let catalog = BuiltCatalog::new();
+        let proof = serde_json::to_vec(&catalog.gitlab).unwrap();
+        let verify = |source, files: &[_]| {
+            CATALOG_BUILDERS.verify_gitlab(source, files, &proof, production())
+        };
+        let files = catalog.files();
+        verify(&catalog.source, &files).unwrap();
+        let other_commit = ReleaseSource {
+            commit: "33".repeat(20),
+            ..catalog.source.clone()
+        };
+        for error in [
+            verify(&catalog.source, &files[1..]),
+            verify(&other_commit, &files),
+        ] {
+            let error = error.unwrap_err().to_string();
+            assert!(error.contains("catalog GitLab provenance"), "{error}");
+        }
     }
 
     #[cfg(feature = "staging")]
@@ -1680,7 +1721,7 @@ mod tests {
     fn a_placeholder_proof_excludes_gitlabs_proof() {
         let mut catalog = catalog_fixture();
         catalog.provenance = placeholder_proof(&catalog.document, "catalog-release.json");
-        catalog.gitlab_provenance = built_catalog().gitlab_provenance;
+        catalog.gitlab_provenance = Some(BuiltCatalog::new().gitlab);
         let error = verify_catalog_release(&catalog, production())
             .unwrap_err()
             .to_string();

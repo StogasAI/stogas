@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 from apple_metadata import normalize_xcframework
-from artifacts import digest, inventory, source_digest, unpack, write_json, zip_archive
+from artifacts import describe, inventory, source_digest, unpack, write_json, zip_archive
 
 
 def build(directory):
@@ -22,7 +22,7 @@ def build(directory):
         raise ValueError("Apple bundles require macOS with Xcode 26.3 (17C529)")
     metadata = json.loads((directory / "build.json").read_text())
     source = directory / "source"
-    if source_digest(source) != metadata["source"]["sha256"]:
+    if source_digest(source) != metadata["source"]["sha512"]:
         raise ValueError("Apple bundle source differs from the native build")
     targets = json.loads((source / "release/targets.json").read_text())["targets"]
     apple = {name: target for name, target in targets.items() if target["os"] in {"macos", "ios"}}
@@ -78,13 +78,7 @@ def build(directory):
                 "schema": "stogas.sdk-build.v1",
                 "platform": "apple",
                 "environment": "prod",
-                "artifacts": [
-                    {
-                        "name": archive.name,
-                        "size": archive.stat().st_size,
-                        "sha256": digest(archive),
-                    }
-                ],
+                "artifacts": [describe(archive)],
             },
         )
 

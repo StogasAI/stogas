@@ -96,7 +96,7 @@ def capture(destination, allow_dirty):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
             target.chmod(0o755 if source.stat().st_mode & 0o111 else 0o644)
-    return {"commit": commit, "dirty": dirty, "epoch": epoch, "sha256": source_digest(destination)}
+    return {"commit": commit, "dirty": dirty, "epoch": epoch, "sha512": source_digest(destination)}
 
 
 def build(platforms, output, allow_dirty, archive=None):
@@ -209,7 +209,7 @@ def build(platforms, output, allow_dirty, archive=None):
                 check=True,
             )
     finally:
-        if source_digest(snapshot) != source["sha256"]:
+        if source_digest(snapshot) != source["sha512"]:
             raise ValueError("Source snapshot changed during the build")
     if archive:
         # File transfers between machines drop modes; the archive keeps them.
@@ -246,7 +246,7 @@ def combine(builds, output, complete):
             or item["environment"] != "prod"
             or item["source"] != first["source"]
             or item["compiler_recipe_sha256"] != first["compiler_recipe_sha256"]
-            or source_digest(directory / "source") != first["source"]["sha256"]
+            or source_digest(directory / "source") != first["source"]["sha512"]
         ):
             raise ValueError("Cannot combine builds from different source or compiler recipes")
     declared = json.loads((builds[0] / "source/release/targets.json").read_text())["targets"]

@@ -14,7 +14,7 @@ from artifacts import (
     LICENSES,
     MANIFEST,
     MAVEN_ARGS,
-    digest,
+    describe,
     regular_files,
     source_digest,
     unpack,
@@ -87,7 +87,7 @@ def package(build_directory):
 def assemble(build_directory, output):
     metadata = json.loads((build_directory / "build.json").read_text())
     source = build_directory / "source"
-    if metadata["source"]["sha256"] != source_digest(source):
+    if metadata["source"]["sha512"] != source_digest(source):
         raise ValueError("Build source has changed")
     version = json.loads((source / "package.json").read_text())["version"]
     targets = json.loads((source / "release/targets.json").read_text())["targets"]
@@ -118,13 +118,7 @@ def assemble(build_directory, output):
             apple = platform == "apple" or targets.get(platform, {}).get("os") in {"macos", "ios"}
             for artifact in description["artifacts"]:
                 path = shard / artifact["name"]
-                if (
-                    path.name != artifact["name"]
-                    or not path.is_file()
-                    or path.is_symlink()
-                    or path.stat().st_size != artifact["size"]
-                    or digest(path) != artifact["sha256"]
-                ):
+                if not path.is_file() or path.is_symlink() or describe(path) != artifact:
                     raise ValueError("Native artifact differs from its recorded bytes")
                 if apple:
                     # Apple compilation needs Xcode, but final archive bytes use
@@ -339,10 +333,7 @@ def assemble(build_directory, output):
                 "version": version,
                 "source": metadata["source"],
                 "targets": platforms,
-                "artifacts": [
-                    {"name": path.name, "sha256": digest(path), "size": path.stat().st_size}
-                    for path in sorted(output.iterdir())
-                ],
+                "artifacts": [describe(path) for path in sorted(output.iterdir())],
             },
         )
     print(f"Packaged {len(platforms)} native targets; qualification is required before approval")

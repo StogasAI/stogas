@@ -151,7 +151,12 @@ class InstallTests(unittest.TestCase):
             archive = self.archive(name, script)
             self.page(f"releases/download/v{version}/{name}{self.suffix}", archive)
             artifacts.append(
-                {"name": f"{name}{self.suffix}", "sha256": hashlib.sha256(archive).hexdigest()}
+                {
+                    "name": f"{name}{self.suffix}",
+                    "sha256": hashlib.sha256(archive).hexdigest(),
+                    "sha512": hashlib.sha512(archive).hexdigest(),
+                    "size": len(archive),
+                }
             )
         manifest = canonical(
             {

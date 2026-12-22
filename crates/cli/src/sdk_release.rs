@@ -1,6 +1,7 @@
 use std::{fmt::Write as _, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context as _, Result, bail};
+use sha2::{Digest as _, Sha256, Sha512};
 use stogas::network::Network;
 use stogas_core::{
     MAX_INPUT_BYTES,
@@ -10,6 +11,7 @@ use stogas_core::{
         self, ATTESTATION, GITLAB_ATTESTATION, MANIFEST, METADATA, QUALIFICATION, SIGNATURE,
     },
 };
+use tokio::io::AsyncReadExt as _;
 
 const EVIDENCE_DEADLINE: Duration = Duration::from_secs(30);
 
@@ -140,7 +142,7 @@ async fn verify_artifacts(
         if !metadata.is_file() || metadata.len() != artifact.size {
             bail!("SDK artifact type or size differs: {name}");
         }
-        if hex::encode(super::hash_file(&entry.path(), "SDK artifact").await?) != artifact.sha256 {
+        if digests(&entry.path()).await? != [artifact.sha256.as_str(), artifact.sha512.as_str()] {
             bail!("SDK artifact digest differs: {name}");
         }
         verified.push(name);
@@ -154,13 +156,32 @@ async fn verify_artifacts(
     Ok(verified)
 }
 
+/// The SHA-256 and SHA-512 of a file, read once.
+async fn digests(path: &Path) -> Result<[String; 2]> {
+    let unread = || format!("could not read {}", path.display());
+    let mut file = tokio::fs::File::open(path).await.with_context(unread)?;
+    let (mut sha256, mut sha512) = (Sha256::new(), Sha512::new());
+    let mut buffer = vec![0_u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).await.with_context(unread)?;
+        if read == 0 {
+            return Ok([
+                hex::encode(sha256.finalize()),
+                hex::encode(sha512.finalize()),
+            ]);
+        }
+        sha256.update(&buffer[..read]);
+        sha512.update(&buffer[..read]);
+    }
+}
+
 async fn read(directory: &Path, name: &str) -> Result<Vec<u8>> {
     super::read_bounded_file(&directory.join(name), MAX_INPUT_BYTES, name).await
 }
 
 #[cfg(test)]
 mod tests {
-    use sha2::{Digest as _, Sha256};
+    use sha2::{Digest as _, Sha256, Sha512};
     use stogas_core::sdk_release::{METADATA, Manifest};
 
     use super::{unsigned_preview, verify_artifacts};
@@ -173,7 +194,7 @@ mod tests {
         let manifest = |version: &str| {
             serde_json::to_vec(&serde_json::json!({
                 "schema": "stogas.sdk-release.v1", "environment": "prod", "version": version,
-                "source": {"commit": "c".repeat(40), "sha256": "d".repeat(64), "dirty": false, "epoch": 1},
+                "source": {"commit": "c".repeat(40), "sha512": "d".repeat(128), "dirty": false, "epoch": 1},
                 "targets": ["linux-amd64"], "artifacts": [],
             }))
             .unwrap()
@@ -215,10 +236,17 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("stogas-sdk-release-{}", std::process::id()));
         std::fs::create_dir(&directory).unwrap();
-        let artifact = |name: &str, bytes: &[u8]| serde_json::json!({"name": name, "sha256": hex::encode(Sha256::digest(bytes)), "size": bytes.len()});
-        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+        let artifact = |name: &str, bytes: &[u8]| {
+            serde_json::json!({
+                "name": name,
+                "sha256": hex::encode(Sha256::digest(bytes)),
+                "sha512": hex::encode(Sha512::digest(bytes)),
+                "size": bytes.len(),
+            })
+        };
+        let mut manifest: Manifest = serde_json::from_value(serde_json::json!({
             "schema": "stogas.sdk-release.v1", "environment": "prod", "version": "1.0.0",
-            "source": {"commit": "c".repeat(40), "sha256": "d".repeat(64), "dirty": false, "epoch": 1},
+            "source": {"commit": "c".repeat(40), "sha512": "d".repeat(128), "dirty": false, "epoch": 1},
             "targets": ["linux-amd64"],
             "artifacts": [artifact("stogas-1.0.0.tgz", b"npm"), artifact("stogas.whl", b"wheel")],
         }))
@@ -245,6 +273,18 @@ mod tests {
             std::fs::remove_file(directory.join(name)).unwrap();
             std::fs::write(directory.join("stogas.whl"), b"wheel").unwrap();
         }
+        // Each of the two digests must match.
+        let listed = manifest.artifacts[1].clone();
+        for (sha256, sha512) in [
+            (&"0".repeat(64), &listed.sha512),
+            (&listed.sha256, &"0".repeat(128)),
+        ] {
+            manifest.artifacts[1].sha256.clone_from(sha256);
+            manifest.artifacts[1].sha512.clone_from(sha512);
+            assert!(verify_artifacts(&directory, &manifest).await.is_err());
+        }
+        manifest.artifacts[1] = listed;
+        assert!(verify_artifacts(&directory, &manifest).await.is_ok());
         #[cfg(unix)]
         {
             let outside = directory.with_extension("npm");

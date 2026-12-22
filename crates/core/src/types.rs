@@ -69,8 +69,8 @@ pub struct CatalogReleaseArtifacts {
 pub struct ReleaseSource {
     pub commit: String,
     pub repository: String,
-    /// SHA-256 of the canonical JSON list of every source file's path, mode and SHA-256.
-    pub sha256: String,
+    /// SHA-512 of the canonical JSON list of every source file's path, mode and SHA-512.
+    pub sha512: String,
     pub tag: String,
 }
 
@@ -98,10 +98,15 @@ pub struct GatewayReleaseArtifacts {
     pub others: BTreeMap<String, ReleaseArtifact>,
 }
 
+/// A file that a release manifest lists.
+///
+/// Build proofs, package registries and stores name it by its SHA-256. Its SHA-512 ties its bytes
+/// to the Stogas signature over the manifest, so that the digest is as strong as the signature.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseArtifact {
     pub sha256: String,
+    pub sha512: String,
     pub size_bytes: u64,
 }
 
@@ -109,14 +114,14 @@ pub struct ReleaseArtifact {
 #[serde(deny_unknown_fields)]
 pub struct GatewayReleaseBuild {
     pub environment: GatewayReleaseBuildEnvironment,
-    pub go_vendor_tree_sha256: String,
+    pub go_vendor_tree_sha512: String,
     pub go_version: String,
     pub guix_channel_commit: String,
-    pub initramfs_sha256: String,
-    pub input_sha256: BTreeMap<String, String>,
-    pub kernel_config_sha256: String,
+    pub initramfs_sha512: String,
+    pub input_sha512: BTreeMap<String, String>,
+    pub kernel_config_sha512: String,
     pub kernel_version: String,
-    pub linux_bz_image_sha256: String,
+    pub linux_bz_image_sha512: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -136,7 +141,7 @@ pub struct GatewayReleaseSevSnp {
     pub launch_policies: LaunchPolicies,
     pub measurement_command: String,
     pub measurement_tool: String,
-    pub measurement_tool_sha256: String,
+    pub measurement_tool_sha512: String,
     pub measurement_tool_version: String,
     /// The memory that the image's memory map describes to the guest.
     pub memory_mib: u32,
@@ -235,7 +240,7 @@ pub enum ReleaseProvenance {
 pub struct VerifiedRelease {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github_integrated_time_unix_ms: Option<i64>,
-    pub igvm_sha256: String,
+    pub igvm_sha512: String,
     pub launch_policies: LaunchPolicies,
     pub measurement: String,
     pub memory_mib: u32,
@@ -246,7 +251,7 @@ pub struct VerifiedRelease {
     pub sequence: u64,
     pub source_commit: String,
     pub source_repository: String,
-    pub source_sha256: String,
+    pub source_sha512: String,
     pub vcpu_count: u16,
 }
 
@@ -261,6 +266,6 @@ pub struct VerifiedCatalogRelease {
     pub sequence: u64,
     pub source_commit: String,
     pub source_repository: String,
-    pub source_sha256: String,
+    pub source_sha512: String,
     pub source_tag: String,
 }

@@ -85,9 +85,22 @@ def wheel(names, target):
     return matching[0]
 
 
-def digest(path):
+def digest(path, algorithm="sha256"):
     with Path(path).open("rb") as source:
-        return hashlib.file_digest(source, "sha256").hexdigest()
+        return hashlib.file_digest(source, algorithm).hexdigest()
+
+
+def describe(path):
+    """A file as build outputs and the release manifest list it. Build proofs and package registries
+    name it by its SHA-256. Its SHA-512 ties its bytes to the signature over the manifest, so that
+    the digest is as strong as the signature."""
+    path = Path(path)
+    return {
+        "name": path.name,
+        "sha256": digest(path),
+        "sha512": digest(path, "sha512"),
+        "size": path.stat().st_size,
+    }
 
 
 def write_json(path, value):
@@ -128,11 +141,11 @@ def source_digest(root):
         {
             "path": path.relative_to(root).as_posix(),
             "mode": 0o755 if path.stat().st_mode & 0o111 else 0o644,
-            "sha256": digest(path),
+            "sha512": digest(path, "sha512"),
         }
         for path in regular_files(root)
     ]
-    return hashlib.sha256(canonical(files)).hexdigest()
+    return hashlib.sha512(canonical(files)).hexdigest()
 
 
 def verify_source(source, archive, expected, prefix):
@@ -155,13 +168,13 @@ def verify_source(source, archive, expected, prefix):
                 raise ValueError("Source archive inventory differs")
             seen.add(name)
             with packed.extractfile(member) as stream:
-                sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
-            if actual[name].stat().st_size != member.size or digest(actual[name]) != sha256:
+                sha512 = hashlib.file_digest(stream, "sha512").hexdigest()
+            if digest(actual[name], "sha512") != sha512:
                 raise ValueError(f"Source bytes differ: {name}")
-            entries.append({"path": name, "mode": member.mode, "sha256": sha256})
+            entries.append({"path": name, "mode": member.mode, "sha512": sha512})
     if (
         seen != set(actual)
-        or hashlib.sha256(canonical(sorted(entries, key=lambda entry: entry["path"]))).hexdigest()
+        or hashlib.sha512(canonical(sorted(entries, key=lambda entry: entry["path"]))).hexdigest()
         != expected
     ):
         raise ValueError("Source differs from its recorded identity")
@@ -175,7 +188,7 @@ def release_source(directory, manifest):
     with tempfile.TemporaryDirectory(prefix="stogas-release-source-") as temporary:
         unpack(archive, Path(temporary) / "source")
         source = Path(temporary) / "source" / f"stogas-v{version}"
-        verify_source(source, archive, manifest["source"]["sha256"], f"stogas-v{version}")
+        verify_source(source, archive, manifest["source"]["sha512"], f"stogas-v{version}")
         yield source
 
 
@@ -325,7 +338,7 @@ def inventory(directory, expected):
         path = directory / name
         if not NAME.fullmatch(name) or not path.is_file() or path.is_symlink():
             raise ValueError(f"Not a regular release artifact: {name}")
-        files.append({"name": name, "sha256": digest(path), "size": path.stat().st_size})
+        files.append(describe(path))
     return files
 
 

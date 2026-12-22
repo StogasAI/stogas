@@ -102,12 +102,12 @@ test('options are explicit and confidential fetch never falls through to ordinar
 			}),
 			(error) => error.submission === 'not_sent'
 		);
-	// Only the catalog reads take GET, and a part is named by 64 lowercase hex digits.
+	// Only the catalog reads take GET, and a part is named by 128 lowercase hex digits.
 	for (const path of [
 		'/v1/chat/completions',
 		'/v1/files',
 		'/v1/catalog/parts/',
-		`/v1/catalog/parts/${'0A'.repeat(32)}`,
+		`/v1/catalog/parts/${'0A'.repeat(64)}`,
 		'/v1/messages'
 	])
 		await assert.rejects(

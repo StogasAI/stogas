@@ -488,7 +488,7 @@ fn metadata_rejects_transport_overrides_and_unsupported_paths_before_submission(
         assert!(request_metadata(&request.body(Bytes::new()).unwrap()).is_err());
     }
     // A catalog read is a GET without content.
-    let part = format!("/v1/catalog/parts/{}", "0a".repeat(32));
+    let part = format!("/v1/catalog/parts/{}", "0a".repeat(64));
     for path in ["/v1/catalog", "/v1/models", part.as_str()] {
         let read = |method: &str, body: &'static [u8]| {
             let request = Request::builder().method(method).uri(path);
@@ -500,7 +500,8 @@ fn metadata_rejects_transport_overrides_and_unsupported_paths_before_submission(
     }
     for path in [
         "/v1/catalog/parts/".to_owned(),
-        format!("/v1/catalog/parts/{}", "0A".repeat(32)),
+        format!("/v1/catalog/parts/{}", "0A".repeat(64)),
+        format!("/v1/catalog/parts/{}", "0a".repeat(32)),
     ] {
         let request = Request::builder().method("GET").uri(path);
         assert!(request_metadata(&request.body(Bytes::new()).unwrap()).is_err());

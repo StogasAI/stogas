@@ -250,7 +250,7 @@ fn catalog_reads_take_get_and_nothing_else_does() {
         *request.method_mut() = method;
         route(&config, &request)
     };
-    let part = format!("/v1/catalog/parts/{}", "0a".repeat(32));
+    let part = format!("/v1/catalog/parts/{}", "0a".repeat(64));
     for path in ["/v1/catalog", "/v1/models", part.as_str()] {
         assert!(matches!(at(Method::GET, path).unwrap(), Route::Gateway(value) if value == path));
         assert_eq!(
@@ -264,8 +264,9 @@ fn catalog_reads_take_get_and_nothing_else_does() {
     );
     for path in [
         "/v1/catalog/parts/".to_owned(),
-        format!("/v1/catalog/parts/{}", "0A".repeat(32)),
-        format!("/v1/catalog/parts/{}/x", "0a".repeat(31)),
+        format!("/v1/catalog/parts/{}", "0A".repeat(64)),
+        format!("/v1/catalog/parts/{}", "0a".repeat(32)),
+        format!("/v1/catalog/parts/{}/x", "0a".repeat(63)),
         "/v1/catalog/other".to_owned(),
     ] {
         assert_eq!(
