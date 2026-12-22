@@ -1,4 +1,4 @@
-import initModule, {
+import {
 	EvidenceVerifier,
 	EvidenceSnapshot,
 	EncryptedSetup,
@@ -13,18 +13,8 @@ import initModule, {
 } from '../../pkg/browser/stogas.js';
 import { createTransportClass, onionHost } from '../shared/transport.js';
 
-let initialization;
-
-// The generated init returns early only after it finishes. Overlapping calls would each
-// instantiate the module, and the last one would replace memory that live objects use.
-export default function init(options) {
-	initialization ??= initModule(options).catch((error) => {
-		initialization = undefined;
-		throw error;
-	});
-	return initialization;
-}
 export {
+	default,
 	EvidenceVerifier,
 	EvidenceSnapshot,
 	EncryptedSetup,
@@ -35,7 +25,8 @@ export {
 	request_digest,
 	response_digest,
 	stream_response
-};
+} from '../../pkg/browser/stogas.js';
+
 // A page served from an onion address reaches every origin through Tor, so its transports are
 // proxied unless their options say otherwise.
 function onOnionAddress() {

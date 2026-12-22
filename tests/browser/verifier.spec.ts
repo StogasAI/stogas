@@ -471,18 +471,23 @@ async function servePackage() {
 }
 
 test(
-	'concurrent initialization instantiates the browser package once',
+	'concurrent initialization instantiates the browser package once, also after a failed start',
 	{ tag: '@release' },
 	async ({ page }) => {
 		const served = await servePackage();
 		try {
 			await page.goto(served.origin);
-			const shared = await page.evaluate(async (origin) => {
+			await page.route('**/*.wasm', (route) => route.abort(), { times: 1 });
+			const result = await page.evaluate(async (origin) => {
 				const sdk = await import(`${origin}/bindings/browser/browser.js`);
+				const failed = await sdk.default().then(
+					() => false,
+					() => true
+				);
 				const [first, second] = await Promise.all([sdk.default(), sdk.default()]);
-				return first === second && (await sdk.default()) === first;
+				return { failed, shared: first === second && (await sdk.default()) === first };
 			}, served.origin);
-			expect(shared).toBe(true);
+			expect(result).toEqual({ failed: true, shared: true });
 			expect(served.wasmRequests).toBe(1);
 		} finally {
 			await served.close();

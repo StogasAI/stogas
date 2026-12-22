@@ -18,7 +18,7 @@ operator = []
 
 [dependencies]
 base64.workspace = true
-js-sys = "0.3.106"
+js-sys = "0.3.107"
 getrandom = { workspace = true, features = ["wasm_js"] }
 hex.workspace = true
 serde-wasm-bindgen = "0.6.5"
@@ -26,12 +26,12 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 stogas-sigstore.workspace = true
 stogas-core.workspace = true
-wasm-bindgen = "0.2.129"
-web-sys = { version = "0.3.106", features = ["AesGcmParams", "CryptoKey", "SubtleCrypto"] }
+wasm-bindgen = "0.2.130"
+web-sys = { version = "0.3.107", features = ["AesGcmParams", "CryptoKey", "SubtleCrypto"] }
 zeroize.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
-wasm-bindgen-test = "=0.3.79"
+wasm-bindgen-test = "=0.3.80"
 sha2.workspace = true
 hpke = { version = "0.14.1", default-features = false, features = ["alloc", "getrandom", "aes", "nistp", "mlkem"] }
 

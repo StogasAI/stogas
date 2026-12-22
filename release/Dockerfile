@@ -48,7 +48,7 @@ ENV ANDROID_NDK_HOME=/opt/android-ndk-r30
 FROM common AS portable
 COPY --from=node /usr/local/ /usr/local/
 RUN rustup target add wasm32-unknown-unknown
-ADD --checksum=sha256:5fd044ed178958a277eeaf21f3d384287b0f4428d38c019141df01da9c03168c https://static.crates.io/crates/wasm-bindgen-cli/wasm-bindgen-cli-0.2.129.crate /tmp/wasm-bindgen-cli.crate
+ADD --checksum=sha256:c37f6904387d19a319525c74af274c73912f3871c35555aa49f3ea64ebb2fc7a https://static.crates.io/crates/wasm-bindgen-cli/wasm-bindgen-cli-0.2.130.crate /tmp/wasm-bindgen-cli.crate
 RUN mkdir /tmp/wasm-bindgen-cli && tar -xzf /tmp/wasm-bindgen-cli.crate --strip-components=1 -C /tmp/wasm-bindgen-cli && \
     cargo install --locked --path /tmp/wasm-bindgen-cli && rm -rf /tmp/wasm-bindgen-cli /tmp/wasm-bindgen-cli.crate
 ENTRYPOINT ["python3", "release/build_portable.py"]
