@@ -117,6 +117,15 @@ pub struct VerifiedAttestation {
     pub certificate_claims: BTreeMap<String, String>,
 }
 
+/// What an attestation says of itself, before anyone vouches for its signer or its log entry.
+#[derive(Clone, Debug)]
+pub struct ClaimedAttestation {
+    /// The statement's predicate.
+    pub predicate: Value,
+    /// When the bundle says that its entry was logged, in Unix seconds.
+    pub time: i64,
+}
+
 /// A verified Rekor entry that logged a document.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DocumentEntry {
@@ -273,6 +282,34 @@ pub fn verify_dsse_attestation(
     })
 }
 
+/// Read one Sigstore v0.3 bundle without checking who signed it or whether a log holds its entry.
+///
+/// It must have the form, the predicate type and the exact subjects of a build attestation. Anyone
+/// can make such a bundle, so it proves nothing: it serves a caller that accepts stand-ins for
+/// build attestations outside production.
+///
+/// # Errors
+///
+/// Returns an error for a malformed or unsupported bundle, another predicate type or other
+/// subjects.
+pub fn read_claimed_attestation(
+    bundle_bytes: &[u8],
+    expected_subjects: &[Subject<'_>],
+    predicate_type: &str,
+) -> Result<ClaimedAttestation, Error> {
+    if bundle_bytes.len() > MAX_BUNDLE_BYTES {
+        return Err(Error::TooLarge);
+    }
+    let value = strict_json::from_slice(bundle_bytes)
+        .map_err(|error| Error::InvalidBundle(error.to_string()))?;
+    let statement = read_statement(&value, expected_subjects, predicate_type)?;
+    Ok(ClaimedAttestation {
+        predicate: statement.predicate,
+        time: sigstore::claimed_time(&value["verificationMaterial"])
+            .map_err(Error::InvalidBundle)?,
+    })
+}
+
 fn verify_single_attestation(
     bundle_bytes: &[u8],
     mut verify: impl FnMut(&Value) -> Result<VerifiedAttestation, Error>,
@@ -351,6 +388,29 @@ fn verify_statement(
     predicate_type: &str,
     certificate: &CertificatePolicy<'_>,
 ) -> Result<VerifiedAttestation, Error> {
+    let statement = read_statement(value, expected_subjects, predicate_type)?;
+    let verified = sigstore::verify(trust, value, certificate).map_err(Error::Cryptographic)?;
+    Ok(VerifiedAttestation {
+        integrated_time: verified.time,
+        predicate_type: statement.predicate_type,
+        subjects: statement
+            .subject
+            .into_iter()
+            .map(|subject| (subject.name, subject.digest.sha256))
+            .collect(),
+        predicate: statement.predicate,
+        rekor_v2: verified.rekor_v2,
+        certificate_claims: verified.claims,
+    })
+}
+
+/// The in-toto statement of a bundle with the supported form, which must have this predicate type
+/// and exactly these subjects. Nothing here checks who signed it.
+fn read_statement(
+    value: &Value,
+    expected_subjects: &[Subject<'_>],
+    predicate_type: &str,
+) -> Result<Statement, Error> {
     check_bundle_shape(value)?;
     let payload = decode_dsse_payload(value)?;
     let statement_value = strict_json::from_slice(&payload)
@@ -365,19 +425,7 @@ fn verify_statement(
             "in-toto statement or predicate type differs".into(),
         ));
     }
-    let verified = sigstore::verify(trust, value, certificate).map_err(Error::Cryptographic)?;
-    Ok(VerifiedAttestation {
-        integrated_time: verified.time,
-        predicate_type: statement.predicate_type,
-        subjects: statement
-            .subject
-            .into_iter()
-            .map(|subject| (subject.name, subject.digest.sha256))
-            .collect(),
-        predicate: statement.predicate,
-        rekor_v2: verified.rekor_v2,
-        certificate_claims: verified.claims,
-    })
+    Ok(statement)
 }
 
 fn parse_bundle_documents(bundle_bytes: &[u8]) -> Result<Vec<Value>, Error> {

@@ -1,7 +1,8 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use stogas_sigstore::{
-    BuildPolicy, IdentityPolicy, Subject, verify_build_attestation, verify_dsse_attestation,
+    BuildPolicy, Error, IdentityPolicy, MAX_BUNDLE_BYTES, Subject, read_claimed_attestation,
+    verify_build_attestation, verify_dsse_attestation,
 };
 
 const IGVM_DIGEST: &str = "1b75d0ea7f94bc5f5a21080dd30e21370e14278a5b90eb19858c90dcc83a1bc6";
@@ -202,4 +203,64 @@ fn rejects_each_github_identity_and_provenance_mismatch() {
             verify_build_attestation(production(), bytes, &subjects(), &changed_policy).is_err()
         );
     }
+}
+
+#[test]
+fn a_claimed_attestation_has_the_same_form_but_no_checked_signer() {
+    let policy = policy();
+    let read = |bundle: &Value, subjects: &[Subject<'_>], predicate_type: &str| {
+        read_claimed_attestation(
+            &serde_json::to_vec(bundle).unwrap(),
+            subjects,
+            predicate_type,
+        )
+    };
+    let bundle = serde_json::to_vec(&fixture()).unwrap();
+    let verified = verify_build_attestation(production(), &bundle, &subjects(), &policy).unwrap();
+    let mut unsigned = fixture();
+    let signature = "/dsseEnvelope/signatures/0/sig";
+    *unsigned.pointer_mut(signature).unwrap() = "AA==".into();
+    unsigned["verificationMaterial"]
+        .as_object_mut()
+        .unwrap()
+        .remove("certificate");
+    for bundle in [&fixture(), &unsigned] {
+        let claimed = read(bundle, &subjects(), &policy.predicate_type).unwrap();
+        assert_eq!(claimed.predicate, verified.predicate);
+        assert_eq!(claimed.time, verified.integrated_time);
+    }
+
+    let mut undated = fixture();
+    undated["verificationMaterial"]["tlogEntries"][0]["integratedTime"] = "0".into();
+    let mut without_entry = fixture();
+    without_entry["verificationMaterial"]["tlogEntries"] = Value::Array(vec![]);
+    for (result, message) in [
+        (
+            read(&fixture(), &subjects()[..1], &policy.predicate_type),
+            "missing or unexpected subjects",
+        ),
+        (
+            read(&fixture(), &subjects(), "https://slsa.dev/provenance/v0.2"),
+            "predicate type differs",
+        ),
+        (
+            read(&undated, &subjects(), &policy.predicate_type),
+            "states no log time",
+        ),
+        (
+            read(&without_entry, &subjects(), &policy.predicate_type),
+            "exactly one Rekor entry",
+        ),
+    ] {
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+    }
+    assert!(matches!(
+        read_claimed_attestation(
+            &vec![b' '; MAX_BUNDLE_BYTES + 1],
+            &subjects(),
+            &policy.predicate_type
+        ),
+        Err(Error::TooLarge)
+    ));
 }

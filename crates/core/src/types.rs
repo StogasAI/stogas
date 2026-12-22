@@ -18,7 +18,7 @@ pub struct ReleaseEvidence<T> {
     pub document: T,
     /// GitHub's build proof, or in staging the placeholder of a local build.
     pub provenance: Value,
-    /// GitLab's build proof of the same files, which every release that GitHub built has.
+    /// GitLab's build proof of the same files, or in staging the placeholder of a local build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gitlab_provenance: Option<Value>,
 }
@@ -238,8 +238,12 @@ pub enum ReleaseProvenance {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct VerifiedRelease {
+    /// When Rekor logged GitHub's build proof.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub github_integrated_time_unix_ms: Option<i64>,
+    pub github_logged_at_unix_ms: Option<i64>,
+    /// When Rekor logged GitLab's build proof.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gitlab_logged_at_unix_ms: Option<i64>,
     pub igvm_sha512: String,
     pub launch_policies: LaunchPolicies,
     pub measurement: String,
@@ -257,8 +261,12 @@ pub struct VerifiedRelease {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct VerifiedCatalogRelease {
+    /// When Rekor logged GitHub's build proof.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub github_integrated_time_unix_ms: Option<i64>,
+    pub github_logged_at_unix_ms: Option<i64>,
+    /// When Rekor logged GitLab's build proof.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gitlab_logged_at_unix_ms: Option<i64>,
     pub minimum_gateway_sequence: u64,
     pub provenance: ReleaseProvenance,
     pub root_digest: String,

@@ -4,7 +4,7 @@ use crate::{
     crypto::{Scheme, verify_spki},
     sct, tlog,
     trust_root::TrustedRoot,
-    x509,
+    tsa, x509,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use const_oid::{
@@ -239,7 +239,7 @@ pub fn verify(
     let signature = STANDARD
         .decode(&bundle.dsse_envelope.signatures[0].sig)
         .map_err(|error| format!("invalid DSSE signature encoding: {error}"))?;
-    let timestamps = crate::tsa::verify_all(
+    let timestamps = tsa::verify_all(
         &bundle
             .verification_material
             .timestamp_verification_data
@@ -286,6 +286,30 @@ pub fn verify(
         rekor_v2,
         claims: certificate.claims(),
     })
+}
+
+/// When a bundle's verification material says that its one entry was logged, in Unix seconds, before
+/// anything in it is checked: the time of a Rekor v1 entry, or the earliest RFC 3161 time beside a
+/// Rekor v2 entry, which has none of its own.
+pub fn claimed_time(material: &serde_json::Value) -> Result<i64, String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Logged {
+        tlog_entries: Vec<TransparencyLogEntry>,
+        #[serde(default)]
+        timestamp_verification_data: TimestampVerificationData,
+    }
+    let logged = Logged::deserialize(material)
+        .map_err(|error| format!("invalid Sigstore verification material: {error}"))?;
+    let entry_time = logged
+        .tlog_entries
+        .first()
+        .and_then(|entry| entry.integrated_time.as_deref())
+        .and_then(|time| time.parse().ok())
+        .filter(|time| *time > 0);
+    entry_time
+        .or_else(|| tsa::claimed_time(&logged.timestamp_verification_data.rfc3161_timestamps))
+        .ok_or_else(|| "the bundle states no log time".into())
 }
 
 /// Checks the certificate and its chain at every authenticated time, as sigstore-go does, so

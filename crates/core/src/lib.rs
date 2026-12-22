@@ -32,6 +32,8 @@ use sha2::{Digest, Sha256, Sha512};
 #[cfg(feature = "staging")]
 use std::collections::BTreeMap;
 use stogas_sev_snp::{PlatformRule, Product, guest_policy};
+#[cfg(feature = "staging")]
+use stogas_sigstore::read_claimed_attestation;
 use stogas_sigstore::{BuildPolicy, Subject, TrustedRoot, verify_build_attestation};
 use thiserror::Error;
 
@@ -575,7 +577,7 @@ fn verify_catalog_release(
     let manifest = &catalog.document;
     validate_catalog_shape(manifest)?;
     let manifest_digest = release_manifest_sha256(manifest)?;
-    let (github_integrated_time_unix_ms, provenance) = CATALOG_BUILDERS.verify(
+    let proofs = CATALOG_BUILDERS.verify(
         &manifest.source,
         &catalog_release_subjects(manifest, &manifest_digest),
         &catalog.provenance,
@@ -584,9 +586,10 @@ fn verify_catalog_release(
     )?;
 
     Ok(VerifiedCatalogRelease {
-        github_integrated_time_unix_ms,
+        github_logged_at_unix_ms: proofs.github_logged_at_unix_ms,
+        gitlab_logged_at_unix_ms: proofs.gitlab_logged_at_unix_ms,
         minimum_gateway_sequence: manifest.minimum_gateway_sequence,
-        provenance,
+        provenance: proofs.provenance,
         root_digest: format!("sha512:{}", manifest.artifacts.root.sha512),
         root_size_bytes: manifest.artifacts.root.size_bytes,
         sequence: manifest.sequence,
@@ -621,7 +624,7 @@ fn verify_gateway_release(
     let manifest = &release.document;
     validate_gateway_release_manifest(manifest)?;
     let manifest_digest = release_manifest_sha256(manifest)?;
-    let (github_integrated_time_unix_ms, provenance) = GATEWAY_BUILDERS.verify(
+    let proofs = GATEWAY_BUILDERS.verify(
         &manifest.source,
         &gateway_release_subjects(manifest, &manifest_digest),
         &release.provenance,
@@ -630,13 +633,14 @@ fn verify_gateway_release(
     )?;
 
     Ok(VerifiedRelease {
-        github_integrated_time_unix_ms,
+        github_logged_at_unix_ms: proofs.github_logged_at_unix_ms,
+        gitlab_logged_at_unix_ms: proofs.gitlab_logged_at_unix_ms,
         igvm_sha512: manifest.artifacts.gateway_igvm.sha512.clone(),
         launch_policies: manifest.sev_snp.launch_policies.clone(),
         measurement: manifest.sev_snp.launch_measurement.clone(),
         memory_mib: manifest.sev_snp.memory_mib,
         minimum_catalog_sequence: manifest.minimum_catalog_sequence,
-        provenance,
+        provenance: proofs.provenance,
         release_manifest_sha256: manifest_digest,
         release_tag: manifest.source.tag.clone(),
         sequence: manifest.sequence,
@@ -694,10 +698,17 @@ const CATALOG_BUILDERS: Builders = Builders {
     gitlab_repository: "https://gitlab.com/stogasai/catalog",
 };
 
+/// The two build proofs of a release: who made them, and when Rekor logged each.
+#[derive(Debug)]
+struct BuildProofs {
+    github_logged_at_unix_ms: Option<i64>,
+    gitlab_logged_at_unix_ms: Option<i64>,
+    provenance: ReleaseProvenance,
+}
+
 impl Builders {
-    /// Verify that both builders made exactly the named files from the release's tag and commit,
-    /// and return when Rekor logged GitHub's proof, in Unix milliseconds. In staging, one
-    /// placeholder proof of the same files stands in for both.
+    /// Verify that both builders made exactly the named files from the release's tag and commit.
+    /// In staging, placeholders for the same files can stand in for both proofs.
     fn verify(
         &self,
         source: &ReleaseSource,
@@ -705,12 +716,12 @@ impl Builders {
         github: &Value,
         gitlab: Option<&Value>,
         trust: &TrustedRoot,
-    ) -> Result<(Option<i64>, ReleaseProvenance), Error> {
-        let github = proof_bytes(github)?;
+    ) -> Result<BuildProofs, Error> {
         #[cfg(feature = "staging")]
-        if is_staging_development_provenance(&github, subjects)? {
-            return staging_provenance(gitlab);
+        if let Some(placeholders) = read_staging_placeholders(subjects, github, gitlab)? {
+            return Ok(placeholders);
         }
+        let github = proof_bytes(github)?;
         let (product, repository) = (self.product, self.repository);
         let reference = format!("refs/tags/{}", source.tag);
         let policy = BuildPolicy {
@@ -722,27 +733,27 @@ impl Builders {
         };
         let logged = verify_build_attestation(trust, &github, subjects, &policy)
             .map_err(|error| Error::Release(format!("{product} provenance: {error}")))?
-            .integrated_time
-            .checked_mul(1000)
-            .ok_or_else(|| {
-                Error::Release(format!("{product} provenance: the log time overflows"))
-            })?;
+            .integrated_time;
         let gitlab = gitlab
             .ok_or_else(|| Error::Release("release has no GitLab build proof".into()))
             .and_then(proof_bytes)?;
-        self.verify_gitlab(source, subjects, &gitlab, trust)?;
-        Ok((Some(logged), ReleaseProvenance::Builders))
+        let gitlab_logged = self.verify_gitlab(source, subjects, &gitlab, trust)?;
+        Ok(BuildProofs {
+            github_logged_at_unix_ms: Some(log_time_unix_ms(logged)?),
+            gitlab_logged_at_unix_ms: Some(log_time_unix_ms(gitlab_logged)?),
+            provenance: ReleaseProvenance::Builders,
+        })
     }
 
     /// Verify GitLab's proof, whose certificate must name the project's CI file at the release
-    /// tag and the commit that GitHub built.
+    /// tag and the commit that GitHub built, and return when Rekor logged it, in Unix seconds.
     fn verify_gitlab(
         &self,
         source: &ReleaseSource,
         subjects: &[Subject<'_>],
         proof: &[u8],
         trust: &TrustedRoot,
-    ) -> Result<(), Error> {
+    ) -> Result<i64, Error> {
         let repository = self.gitlab_repository;
         let reference = format!("refs/tags/{}", source.tag);
         let policy = BuildPolicy {
@@ -757,17 +768,19 @@ impl Builders {
     }
 }
 
-/// Verify GitLab's build proof, which must be in Rekor v2. A monitor can read every entry of a
-/// Rekor v2 log, so every proof that clients accept is one that the monitor sees, and a proof
-/// made in a project's name without the publisher shows up there.
+/// Verify GitLab's build proof, which must be in Rekor v2, and return when it was logged, in Unix
+/// seconds. A monitor can read every entry of a Rekor v2 log, so every proof that clients accept
+/// is one that the monitor sees, and a proof made in a project's name without the publisher shows
+/// up there.
 pub(crate) fn verify_gitlab_build(
     trust: &TrustedRoot,
     bundle: &[u8],
     subjects: &[Subject<'_>],
     policy: &BuildPolicy,
-) -> Result<(), stogas_sigstore::Error> {
-    match verify_build_attestation(trust, bundle, subjects, policy)?.rekor_v2 {
-        Some(_) => Ok(()),
+) -> Result<i64, stogas_sigstore::Error> {
+    let verified = verify_build_attestation(trust, bundle, subjects, policy)?;
+    match verified.rekor_v2 {
+        Some(_) => Ok(verified.integrated_time),
         None => Err(stogas_sigstore::Error::Policy(
             "GitLab's build proof is not in Rekor v2".into(),
         )),
@@ -778,15 +791,64 @@ fn proof_bytes(proof: &Value) -> Result<Vec<u8>, Error> {
     serde_json::to_vec(proof).map_err(|error| Error::Release(error.to_string()))
 }
 
-/// A local staging build has one placeholder proof and no builder's.
+fn log_time_unix_ms(seconds: i64) -> Result<i64, Error> {
+    seconds
+        .checked_mul(1000)
+        .ok_or_else(|| Error::Release("the log time of a build proof overflows".into()))
+}
+
+/// The placeholders of a local staging build, which has no builders, or nothing when GitHub's
+/// proof is not one.
+///
+/// Each stands in one builder's place and has the form of its proof, so everything that reads
+/// proofs treats both alike. A throwaway key signs it where a builder has a certificate, so anyone
+/// can make one: it names the release's files and proves nothing.
 #[cfg(feature = "staging")]
-fn staging_provenance(gitlab: Option<&Value>) -> Result<(Option<i64>, ReleaseProvenance), Error> {
+fn read_staging_placeholders(
+    subjects: &[Subject<'_>],
+    github: &Value,
+    gitlab: Option<&Value>,
+) -> Result<Option<BuildProofs>, Error> {
+    if is_staging_development_provenance(&proof_bytes(github)?, subjects)? {
+        return staging_provenance(gitlab).map(Some);
+    }
+    if github.pointer("/verificationMaterial/publicKey").is_none() {
+        return Ok(None);
+    }
+    let logged_at_unix_ms = |builder: &str, proof: &Value| {
+        let claimed =
+            read_claimed_attestation(&proof_bytes(proof)?, subjects, STAGING_PROVENANCE_TYPE)
+                .map_err(|error| Error::Release(format!("{builder} placeholder: {error}")))?;
+        if claimed.predicate != serde_json::json!({ "environment": "staging", "builder": builder })
+        {
+            return Err(Error::Release(format!(
+                "{builder} placeholder: it stands for another proof"
+            )));
+        }
+        log_time_unix_ms(claimed.time)
+    };
+    let gitlab =
+        gitlab.ok_or_else(|| Error::Release("release has no GitLab placeholder".into()))?;
+    Ok(Some(BuildProofs {
+        github_logged_at_unix_ms: Some(logged_at_unix_ms("github", github)?),
+        gitlab_logged_at_unix_ms: Some(logged_at_unix_ms("gitlab", gitlab)?),
+        provenance: ReleaseProvenance::Staging,
+    }))
+}
+
+/// A bare statement stands in for both builders' proofs.
+#[cfg(feature = "staging")]
+fn staging_provenance(gitlab: Option<&Value>) -> Result<BuildProofs, Error> {
     if gitlab.is_some() {
         return Err(Error::Release(
             "a placeholder build proof excludes a GitLab build proof".into(),
         ));
     }
-    Ok((None, ReleaseProvenance::Staging))
+    Ok(BuildProofs {
+        github_logged_at_unix_ms: None,
+        gitlab_logged_at_unix_ms: None,
+        provenance: ReleaseProvenance::Staging,
+    })
 }
 
 /// Verify GitLab's build proof of a gateway release.
@@ -809,12 +871,14 @@ pub fn verify_gateway_gitlab_build(
         .and_then(serde_json::from_value)
         .map_err(|error| Error::Release(format!("invalid gateway release manifest: {error}")))?;
     validate_gateway_release_manifest(&manifest)?;
-    GATEWAY_BUILDERS.verify_gitlab(
-        &manifest.source,
-        &gateway_release_subjects(&manifest, &hex::encode(Sha256::digest(manifest_bytes))),
-        attestation,
-        trust,
-    )
+    GATEWAY_BUILDERS
+        .verify_gitlab(
+            &manifest.source,
+            &gateway_release_subjects(&manifest, &hex::encode(Sha256::digest(manifest_bytes))),
+            attestation,
+            trust,
+        )
+        .map(drop)
 }
 
 /// Verify GitLab's build proof of a catalog release.
@@ -837,12 +901,14 @@ pub fn verify_catalog_gitlab_build(
         .and_then(serde_json::from_value)
         .map_err(|error| Error::Release(format!("invalid catalog release manifest: {error}")))?;
     validate_catalog_shape(&manifest)?;
-    CATALOG_BUILDERS.verify_gitlab(
-        &manifest.source,
-        &catalog_release_subjects(&manifest, &hex::encode(Sha256::digest(manifest_bytes))),
-        attestation,
-        trust,
-    )
+    CATALOG_BUILDERS
+        .verify_gitlab(
+            &manifest.source,
+            &catalog_release_subjects(&manifest, &hex::encode(Sha256::digest(manifest_bytes))),
+            attestation,
+            trust,
+        )
+        .map(drop)
 }
 
 #[cfg(feature = "staging")]
@@ -1557,7 +1623,7 @@ mod tests {
         #[cfg(feature = "staging")]
         {
             let verified = verify_gateway_release(&release, production()).unwrap();
-            assert!(verified.github_integrated_time_unix_ms.is_none());
+            assert!(verified.github_logged_at_unix_ms.is_none());
             assert!(matches!(verified.provenance, ReleaseProvenance::Staging));
             assert_exact_subjects(&release.provenance, |provenance| {
                 let changed = AllowedIgvm {
@@ -1579,7 +1645,7 @@ mod tests {
         #[cfg(feature = "staging")]
         {
             let verified = verify_catalog_release(&catalog, production()).unwrap();
-            assert!(verified.github_integrated_time_unix_ms.is_none());
+            assert!(verified.github_logged_at_unix_ms.is_none());
             assert!(matches!(verified.provenance, ReleaseProvenance::Staging));
             assert_exact_subjects(&catalog.provenance, |provenance| {
                 let changed = AllowedCatalog {
@@ -1603,6 +1669,10 @@ mod tests {
         github: Value,
         gitlab: Value,
     }
+
+    /// When Rekor logged each proof of catalog 78, in Unix milliseconds.
+    const GITHUB_LOGGED: i64 = 1_797_053_705_000;
+    const GITLAB_LOGGED: i64 = 1_797_054_009_000;
 
     impl BuiltCatalog {
         fn new() -> Self {
@@ -1642,7 +1712,7 @@ mod tests {
         }
 
         /// Both proofs, checked as those of the product that the builders make.
-        fn verify(&self, builders: &Builders) -> Result<(Option<i64>, ReleaseProvenance), Error> {
+        fn verify(&self, builders: &Builders) -> Result<BuildProofs, Error> {
             let gitlab = (!self.gitlab.is_null()).then_some(&self.gitlab);
             builders.verify(
                 &self.source,
@@ -1656,9 +1726,11 @@ mod tests {
 
     #[test]
     fn a_release_that_github_built_needs_gitlabs_proof_of_the_same_files() {
-        let (logged, provenance) = BuiltCatalog::new().verify(&CATALOG_BUILDERS).unwrap();
-        assert!(matches!(provenance, ReleaseProvenance::Builders));
-        assert!(logged.is_some());
+        let proofs = BuiltCatalog::new().verify(&CATALOG_BUILDERS).unwrap();
+        assert!(matches!(proofs.provenance, ReleaseProvenance::Builders));
+        // Rekor v1 states the time of GitHub's entry, and a timestamp dates GitLab's in Rekor v2.
+        assert_eq!(proofs.github_logged_at_unix_ms, Some(GITHUB_LOGGED));
+        assert_eq!(proofs.gitlab_logged_at_unix_ms, Some(GITLAB_LOGGED));
 
         let rejected = |builders: &Builders, edit: fn(&mut BuiltCatalog), message: &str| {
             let mut changed = BuiltCatalog::new();
@@ -1716,6 +1788,116 @@ mod tests {
             let error = error.unwrap_err().to_string();
             assert!(error.contains("catalog GitLab provenance"), "{error}");
         }
+    }
+
+    /// The placeholders of a local staging build in GitHub's and in GitLab's place, which name the
+    /// release document, stored as `file`, and every file that it lists. The log entries are those
+    /// of catalog 78's proofs.
+    pub fn placeholders(document: &impl serde::Serialize, file: &str) -> [Value; 2] {
+        let catalog = BuiltCatalog::new();
+        [("github", catalog.github), ("gitlab", catalog.gitlab)].map(|(builder, mut proof)| {
+            let mut statement = placeholder_proof(document, file);
+            statement["predicate"]["builder"] = builder.into();
+            let material = proof["verificationMaterial"].as_object_mut().unwrap();
+            material.remove("certificate").unwrap();
+            material.insert(
+                "publicKey".into(),
+                serde_json::json!({ "hint": "00".repeat(32) }),
+            );
+            write_statement(proof, &statement)
+        })
+    }
+
+    fn write_statement(mut proof: Value, statement: &Value) -> Value {
+        proof["dsseEnvelope"]["payload"] = STANDARD.encode(statement.to_string()).into();
+        proof
+    }
+
+    #[test]
+    fn a_local_build_has_a_placeholder_in_each_builders_place() {
+        let catalog = catalog_fixture();
+        let [github, gitlab] = placeholders(&catalog.document, "catalog-release.json");
+        let verify = |github: &Value, gitlab: Option<&Value>| {
+            let release = AllowedCatalog {
+                provenance: github.clone(),
+                gitlab_provenance: gitlab.cloned(),
+                ..catalog.clone()
+            };
+            verify_catalog_release(&release, production())
+        };
+        let verified = verify(&github, Some(&gitlab));
+        #[cfg(not(feature = "staging"))]
+        assert!(verified.is_err());
+        #[cfg(feature = "staging")]
+        {
+            let verified = verified.unwrap();
+            assert!(matches!(verified.provenance, ReleaseProvenance::Staging));
+            assert_eq!(verified.github_logged_at_unix_ms, Some(GITHUB_LOGGED));
+            assert_eq!(verified.gitlab_logged_at_unix_ms, Some(GITLAB_LOGGED));
+
+            let rejected = |github: &Value, gitlab: Option<&Value>, message: &str| {
+                let error = verify(github, gitlab).unwrap_err().to_string();
+                assert!(error.contains(message), "{error}");
+            };
+            // One placeholder stands for one builder, and no builder's proof stands beside one.
+            let real = BuiltCatalog::new();
+            rejected(&github, None, "release has no GitLab placeholder");
+            rejected(&github, Some(&github), "gitlab placeholder: it stands for");
+            rejected(&gitlab, Some(&gitlab), "github placeholder: it stands for");
+            rejected(&github, Some(&real.gitlab), "gitlab placeholder");
+            rejected(&real.github, Some(&gitlab), "catalog provenance");
+            // A placeholder has the form of the proof that it stands for, and one log entry.
+            for (pointer, value) in [
+                (
+                    "/mediaType",
+                    "application/vnd.dev.sigstore.bundle+json;version=0.2".into(),
+                ),
+                ("/dsseEnvelope/payloadType", "text/plain".into()),
+                ("/dsseEnvelope/signatures", serde_json::json!([])),
+                ("/verificationMaterial/tlogEntries", serde_json::json!([])),
+            ] {
+                for (place, proof) in [&github, &gitlab].into_iter().enumerate() {
+                    let mut changed = proof.clone();
+                    *changed.pointer_mut(pointer).unwrap() = value.clone();
+                    let proofs = if place == 0 {
+                        (&changed, &gitlab)
+                    } else {
+                        (&github, &changed)
+                    };
+                    rejected(proofs.0, Some(proofs.1), "placeholder: ");
+                }
+            }
+            let mut undated = gitlab.clone();
+            undated["verificationMaterial"]["timestampVerificationData"] = serde_json::json!({});
+            rejected(&github, Some(&undated), "states no log time");
+            // Each names staging and exactly the release's files.
+            let mut production = placeholder_proof(&catalog.document, "catalog-release.json");
+            production["predicate"] =
+                serde_json::json!({ "environment": "production", "builder": "github" });
+            rejected(
+                &write_statement(github.clone(), &production),
+                Some(&gitlab),
+                "github placeholder: it stands for",
+            );
+            for (place, builder) in ["github", "gitlab"].into_iter().enumerate() {
+                let mut statement = placeholder_proof(&catalog.document, "catalog-release.json");
+                statement["predicate"]["builder"] = builder.into();
+                assert_exact_subjects(&statement, |statement| {
+                    let mut proofs = [github.clone(), gitlab.clone()];
+                    proofs[place] = write_statement(proofs[place].clone(), &statement);
+                    verify(&proofs[0], Some(&proofs[1])).is_ok()
+                });
+            }
+        }
+        // A gateway release takes them the same way.
+        let mut gateway = release_fixture();
+        let [github, gitlab] = placeholders(&gateway.document, "release-manifest.json");
+        gateway.provenance = github;
+        gateway.gitlab_provenance = Some(gitlab);
+        assert_eq!(
+            verify_gateway_release(&gateway, production()).is_ok(),
+            cfg!(feature = "staging")
+        );
     }
 
     #[cfg(feature = "staging")]

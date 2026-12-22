@@ -820,9 +820,12 @@ fn strict_boundary_rejects_unknown_duplicate_trailing_and_oversized_inputs() {
 fn staging_capable_verifier_rejects_placeholders_in_a_production_context() {
     let mut gateway = crate::tests::release_fixture();
     let mut catalog = crate::tests::catalog_fixture();
-    gateway.provenance =
-        crate::tests::placeholder_proof(&gateway.document, "release-manifest.json");
-    catalog.provenance = crate::tests::placeholder_proof(&catalog.document, "catalog-release.json");
+    let [github, gitlab] = crate::tests::placeholders(&gateway.document, "release-manifest.json");
+    gateway.provenance = github;
+    gateway.gitlab_provenance = Some(gitlab);
+    let [github, gitlab] = crate::tests::placeholders(&catalog.document, "catalog-release.json");
+    catalog.provenance = github;
+    catalog.gitlab_provenance = Some(gitlab);
     for (environment, allowed) in [
         (Environment::Staging, true),
         (Environment::Production, false),
