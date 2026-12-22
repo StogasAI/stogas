@@ -8,7 +8,7 @@ use super::{
     Error, Snapshot, Verifier,
     boot::{BOOT_PUBLICATION_SCHEMA, BOOT_SCHEMA, VerifiedBoot},
 };
-use crate::format;
+use crate::{format, platform::Platform};
 
 /// Maximum encoded boot archive size, including its inclusion proof.
 pub const MAX_ARCHIVE_BYTES: usize = 64 * 1024;
@@ -288,6 +288,7 @@ impl Verifier {
         let archive = crate::strict_json::from_slice(archive).map_err(super::invalid)?;
         format::check(&archive["document"], BOOT_PUBLICATION_SCHEMA)?;
         format::check(&archive["document"]["boot"], BOOT_SCHEMA)?;
+        Platform::check(&archive["document"]["boot"])?;
         let archive: Archive = serde_json::from_value(archive).map_err(super::invalid)?;
         // verify_logged_boot authenticates this exact time before returning anything.
         let at = logged_time(&archive.inclusion, now_unix_ms)?;

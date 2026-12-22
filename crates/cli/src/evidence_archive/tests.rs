@@ -13,18 +13,17 @@ fn evidence() -> Value {
 
 /// Every part of the document, named by its digest, as the ledger stores the large ones.
 fn objects(document: &Value) -> BTreeMap<String, Value> {
-    document
-        .as_object()
-        .unwrap()
-        .values()
-        .flat_map(|value| {
-            value
-                .as_array()
-                .cloned()
-                .unwrap_or_else(|| vec![value.clone()])
-        })
-        .map(|part| (payload_sha256(&part).unwrap(), part))
-        .collect()
+    let mut objects = BTreeMap::new();
+    let mut parts = vec![document];
+    while let Some(part) = parts.pop() {
+        match part {
+            Value::Array(items) => parts.extend(items),
+            Value::Object(members) => parts.extend(members.values()),
+            _ => continue,
+        }
+        objects.insert(payload_sha256(part).unwrap(), part.clone());
+    }
+    objects
 }
 
 #[test]
@@ -35,6 +34,12 @@ fn rebuilds_the_published_evidence() {
     let objects = objects(&evidence["document"]);
     let references = index.references().unwrap();
     // Every listed release, key, policy and certificate is an object that revisions share.
+    let platform = &evidence["document"]["platforms"]["sev_snp"];
+    for list in ["hardware_policies", "vendor_collateral"] {
+        for part in platform[list].as_array().unwrap() {
+            assert!(references.contains_key(&payload_sha256(part).unwrap()));
+        }
+    }
     assert!(references.len() > 8);
     for (hash, size) in &references {
         assert_eq!(
@@ -53,7 +58,7 @@ fn rebuilds_a_document_of_another_format() {
     let document = json!({
         "schema": "stogas.evidence.v9",
         "another_member": { "nested": ["kept"] },
-        "another_list": [1, "two", { "three": 3 }],
+        "another_list": [1, "two", { "three": { "nested": ["kept"] } }],
     });
     let expected = payload_sha256(&document).unwrap();
     let object = document["another_member"].clone();
@@ -63,13 +68,17 @@ fn rebuilds_a_document_of_another_format() {
         "document": {
             "schema": "stogas.evidence.v9",
             "another_member": { "object_sha256": hash, "size_bytes": 19 },
-            "another_list": [1, "two", { "three": 3 }],
+            "another_list": [1, "two", { "three": { "object_sha256": hash, "size_bytes": 19 } }],
         },
         "signature": "any",
         "inclusion": "any",
     });
-    let rebuilt = Index::parse(&serde_json::to_vec(&index).unwrap())
-        .unwrap()
+    let index = Index::parse(&serde_json::to_vec(&index).unwrap()).unwrap();
+    assert_eq!(
+        index.references().unwrap(),
+        BTreeMap::from([(hash.clone(), 19)])
+    );
+    let rebuilt = index
         .assemble(&BTreeMap::from([(hash, object)]), &expected)
         .unwrap();
     assert_eq!(
@@ -91,6 +100,14 @@ fn rejects_substituted_indexes_and_objects() {
         ("/document/keys/size_bytes", json!(-1)),
         ("/document/keys/unknown", json!(true)),
         ("/document/gateways/0/size_bytes", json!(MAX_INPUT_BYTES)),
+        (
+            "/document/platforms/sev_snp/vendor_collateral/0/size_bytes",
+            json!(MAX_INPUT_BYTES),
+        ),
+        (
+            "/document/platforms/sev_snp/vendor_collateral/0/unknown",
+            json!(true),
+        ),
     ] {
         let mut change = index.clone();
         let (parent, field) = pointer.rsplit_once('/').unwrap();

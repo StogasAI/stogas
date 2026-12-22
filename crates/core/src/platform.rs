@@ -51,6 +51,15 @@ impl Platform {
         })
     }
 
+    /// Rejects a document whose `platform` this version does not know. A missing name, and text
+    /// that names no platform, are left to the document's own checks, which reject them.
+    pub(crate) fn check(document: &Value) -> Result<(), FormatError> {
+        document
+            .get("platform")
+            .and_then(Value::as_str)
+            .map_or(Ok(()), |name| Self::named(name).map(drop))
+    }
+
     /// Where the platform's reports hold the 64 bytes that the guest chose.
     const fn report_data(self) -> std::ops::Range<usize> {
         match self {
@@ -134,6 +143,22 @@ mod tests {
         // An error quotes only text that a platform could be named.
         for name in ["", "SEV_SNP", "tdx ", "tdx\n", "<b>", &"a".repeat(33)] {
             assert_eq!(Platform::named(name), Ok(None), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_document_names_its_platform() {
+        assert_eq!(Platform::check(&json!({ "platform": "sev_snp" })), Ok(()));
+        let error = Platform::check(&json!({ "platform": "tdx" })).unwrap_err();
+        assert_eq!(error.code(), "newer_format");
+        for document in [
+            json!({}),
+            json!(null),
+            json!([]),
+            json!({ "platform": 1 }),
+            json!({ "platform": "Intel TDX" }),
+        ] {
+            assert_eq!(Platform::check(&document), Ok(()), "{document}");
         }
     }
 

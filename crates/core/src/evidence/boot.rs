@@ -450,10 +450,7 @@ fn parse_record(document: &[u8]) -> Result<BootRecord, Error> {
     }
     let value = crate::strict_json::from_slice(document).map_err(invalid)?;
     crate::format::check(&value, BOOT_SCHEMA)?;
-    // The record's own check below refuses a missing name and text that names no platform.
-    if let Some(name) = value.get("platform").and_then(serde_json::Value::as_str) {
-        Platform::named(name)?;
-    }
+    Platform::check(&value)?;
     // One byte identity is used by the log, archive and live-session commitment.
     if crate::canonical_json(&value).map_err(invalid)?.as_bytes() != document {
         return Err(invalid("noncanonical boot document"));

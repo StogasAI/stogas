@@ -2,8 +2,8 @@
 //!
 //! The public ledger stores each evidence revision as an index: the signed document with a
 //! reference in place of each large part, which is an object named by its digest. Revisions so
-//! share unchanged releases, keys and certificates. The index knows no member of the document, so
-//! this rebuilds every evidence format alike; `stogas proof` performs the appraisal.
+//! share unchanged releases, keys and certificates. A reference can stand anywhere in the
+//! document, so this rebuilds every evidence format alike; `stogas proof` performs the appraisal.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -11,7 +11,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use http::{HeaderMap, StatusCode};
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use stogas::{https::HttpsClient, network::Network};
 use stogas_core::{
@@ -134,7 +134,7 @@ async fn get(client: &HttpsClient, origin: &Url, path: &str, max_bytes: usize) -
 #[serde(deny_unknown_fields)]
 struct Index {
     schema: String,
-    document: Map<String, Value>,
+    document: Value,
     signature: Value,
     inclusion: Value,
 }
@@ -178,15 +178,17 @@ impl Index {
     fn references(&self) -> Result<BTreeMap<String, usize>> {
         let mut objects = BTreeMap::new();
         let mut total = 0_usize;
-        // A part is a member's value or, of a list, each item.
-        for part in self.document.values().flat_map(|value| {
-            value
-                .as_array()
-                .map_or_else(|| std::slice::from_ref(value), Vec::as_slice)
-        }) {
+        let mut parts = vec![&self.document];
+        while let Some(part) = parts.pop() {
             if let Some(reference) = Reference::read(part)? {
                 total = total.saturating_add(reference.size_bytes);
                 objects.insert(reference.object_sha256, reference.size_bytes);
+                continue;
+            }
+            match part {
+                Value::Array(items) => parts.extend(items),
+                Value::Object(members) => parts.extend(members.values()),
+                _ => {}
             }
         }
         ensure!(total <= MAX_INPUT_BYTES, "evidence archive is too large");
@@ -195,27 +197,7 @@ impl Index {
 
     /// Rebuilds the signed evidence and requires its document to match the archived digest.
     fn assemble(self, objects: &BTreeMap<String, Value>, evidence_sha256: &str) -> Result<Vec<u8>> {
-        let part = |part: Value| match Reference::read(&part)? {
-            Some(reference) => objects
-                .get(&reference.object_sha256)
-                .cloned()
-                .context("evidence archive object is missing"),
-            None => Ok(part),
-        };
-        let document = self
-            .document
-            .into_iter()
-            .map(|(name, value)| {
-                let value = match value {
-                    Value::Array(items) => {
-                        Value::Array(items.into_iter().map(part).collect::<Result<_>>()?)
-                    }
-                    value => part(value)?,
-                };
-                Ok((name, value))
-            })
-            .collect::<Result<Map<_, _>>>()?;
-        let document = Value::Object(document);
+        let document = rebuild(self.document, objects)?;
         ensure!(
             payload_sha256(&document)? == evidence_sha256,
             "rebuilt evidence differs from its archived digest"
@@ -226,6 +208,28 @@ impl Index {
             "inclusion": self.inclusion,
         }))?)
     }
+}
+
+/// The part of a document with the object that each reference in it names. The parser bounds how
+/// deep a part can be.
+fn rebuild(part: Value, objects: &BTreeMap<String, Value>) -> Result<Value> {
+    if let Some(reference) = Reference::read(&part)? {
+        return objects
+            .get(&reference.object_sha256)
+            .cloned()
+            .context("evidence archive object is missing");
+    }
+    Ok(match part {
+        Value::Array(items) => items
+            .into_iter()
+            .map(|item| rebuild(item, objects))
+            .collect::<Result<_>>()?,
+        Value::Object(members) => members
+            .into_iter()
+            .map(|(name, member)| Ok((name, rebuild(member, objects)?)))
+            .collect::<Result<_>>()?,
+        value => value,
+    })
 }
 
 fn is_sha256(value: &str) -> bool {
