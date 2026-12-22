@@ -49,7 +49,7 @@ pub struct Args {
     ///
     /// First comes `instructions`, the dashboard API's answer with the address or the payment
     /// page, then a `payment` from the payments list each time its state changes. The command
-    /// asks no questions, so a request that needs the billing country, state and ZIP code fails
+    /// asks no questions, so a request that needs the billing country and ZIP code fails
     /// until the billing details hold them. A saved card needs a person to read its price and
     /// agreement, so a program adds credit with automatic reload instead.
     #[arg(long, conflicts_with = "saved")]
@@ -457,8 +457,8 @@ fn choose(assets: Vec<Asset>, currency: &str, network: Option<&str>) -> Result<A
     }
 }
 
-/// Sends the request, and when the organization has no billing country, state and ZIP code yet,
-/// asks for them and sends the request again.
+/// Sends the request, and when the organization has no billing country and ZIP code yet, asks for
+/// them and sends the request again.
 pub async fn with_location<T>(
     dashboard: &Dashboard,
     base: &str,
@@ -484,7 +484,6 @@ async fn set_location(dashboard: &Dashboard, base: &str) -> Result<()> {
     if profile["address"].is_null() {
         profile["address"] = json!({
             "city": null, "countryCode": null, "line1": null, "line2": null, "postalCode": null,
-            "state": null,
         });
     }
     loop {
@@ -503,7 +502,6 @@ async fn set_location(dashboard: &Dashboard, base: &str) -> Result<()> {
         for issue in &refused.issues {
             let (field, prompt) = match issue.path.as_str() {
                 "address.countryCode" => ("countryCode", "Country (two-letter code, such as US): "),
-                "address.state" => ("state", "State (two-letter code, such as NJ): "),
                 "address.postalCode" => ("postalCode", "ZIP code: "),
                 _ => return Err(error),
             };
@@ -519,7 +517,7 @@ async fn set_location(dashboard: &Dashboard, base: &str) -> Result<()> {
             }
             let value = read_line(prompt)?;
             if value.is_empty() {
-                bail!("the top-up needs a billing country, state and ZIP code");
+                bail!("the top-up needs a billing country and ZIP code");
             }
             profile["address"][field] = json!(value.to_uppercase());
         }
