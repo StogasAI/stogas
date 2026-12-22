@@ -616,6 +616,47 @@ mod staging {
     }
 
     #[test]
+    fn a_platform_is_accepted_while_a_policy_names_its_chip_at_its_tcb() {
+        let (verifier, evidence, now) = fixture();
+        let report = registered_report();
+        let chip = hex::encode(&report[0x1a0..0x1e0]);
+        let tcb = hex::encode(&report[0x180..0x188]);
+        let accepted = |edit: &dyn Fn(&mut Value)| {
+            let mut document = evidence["document"].clone();
+            edit(&mut document["hardware_policies"][0]);
+            verifier
+                .check_unsigned(&encode(&document), now)
+                .unwrap()
+                .accepts_platform(&chip, &tcb)
+                .unwrap()
+        };
+        assert!(accepted(&|_| {}));
+        assert!(accepted(&|policy| {
+            let chips = policy["chip_ids"].as_array_mut().unwrap();
+            chips.insert(0, json!("0".repeat(128)));
+        }));
+        assert!(!accepted(
+            &|policy| policy["chip_ids"] = json!(["0".repeat(128)])
+        ));
+        for component in ["bootloader", "tee", "snp", "microcode"] {
+            assert!(
+                !accepted(&|policy| policy["minimum_tcb"][component] = json!(u8::MAX)),
+                "{component}"
+            );
+        }
+
+        let snapshot = verifier
+            .check_unsigned(&encode(&evidence["document"]), now)
+            .unwrap();
+        for (chip, tcb) in [("0".repeat(128), tcb.clone()), (chip, "0".repeat(16))] {
+            assert!(matches!(
+                snapshot.accepts_platform(&chip, &tcb),
+                Err(Error::MissingCollateral)
+            ));
+        }
+    }
+
+    #[test]
     fn genuine_snp_report_requires_current_evidence_binding_and_complete_hardware_appraisal() {
         let (mut verifier, evidence, now) = fixture();
         let report = registered_report();

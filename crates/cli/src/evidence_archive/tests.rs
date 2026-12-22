@@ -11,33 +11,71 @@ fn evidence() -> Value {
     session["evidence"].clone()
 }
 
+/// Every part of the document, named by its digest, as the ledger stores the large ones.
 fn objects(document: &Value) -> BTreeMap<String, Value> {
-    let releases = ["gateways", "catalogs"]
-        .into_iter()
-        .flat_map(|field| document[field].as_array().unwrap());
-    let collateral = document["vendor_collateral"]
-        .as_array()
+    document
+        .as_object()
         .unwrap()
-        .iter()
-        .map(|row| &row["der_base64url"]);
-    [
-        &document["keys"],
-        &document["sigstore"],
-        &document["hardware_policies"],
-    ]
-    .into_iter()
-    .chain(releases)
-    .chain(collateral)
-    .map(|value| (payload_sha256(value).unwrap(), value.clone()))
-    .collect()
+        .values()
+        .flat_map(|value| {
+            value
+                .as_array()
+                .cloned()
+                .unwrap_or_else(|| vec![value.clone()])
+        })
+        .map(|part| (payload_sha256(&part).unwrap(), part))
+        .collect()
 }
 
 #[test]
 fn rebuilds_the_published_evidence() {
     let evidence = evidence();
-    let index = Index::parse(INDEX, &payload_sha256(&evidence["document"]).unwrap()).unwrap();
-    let rebuilt = index.assemble(&objects(&evidence["document"])).unwrap();
+    let expected = payload_sha256(&evidence["document"]).unwrap();
+    let index = Index::parse(INDEX).unwrap();
+    let objects = objects(&evidence["document"]);
+    let references = index.references().unwrap();
+    // Every listed release, key, policy and certificate is an object that revisions share.
+    assert!(references.len() > 8);
+    for (hash, size) in &references {
+        assert_eq!(
+            serde_json_canonicalizer::to_vec(&objects[hash])
+                .unwrap()
+                .len(),
+            *size
+        );
+    }
+    let rebuilt = index.assemble(&objects, &expected).unwrap();
     assert_eq!(serde_json::from_slice::<Value>(&rebuilt).unwrap(), evidence);
+}
+
+#[test]
+fn rebuilds_a_document_of_another_format() {
+    let document = json!({
+        "schema": "stogas.evidence.v9",
+        "another_member": { "nested": ["kept"] },
+        "another_list": [1, "two", { "three": 3 }],
+    });
+    let expected = payload_sha256(&document).unwrap();
+    let object = document["another_member"].clone();
+    let hash = payload_sha256(&object).unwrap();
+    let index = json!({
+        "schema": ARCHIVE_SCHEMA,
+        "document": {
+            "schema": "stogas.evidence.v9",
+            "another_member": { "object_sha256": hash, "size_bytes": 19 },
+            "another_list": [1, "two", { "three": 3 }],
+        },
+        "signature": "any",
+        "inclusion": "any",
+    });
+    let rebuilt = Index::parse(&serde_json::to_vec(&index).unwrap())
+        .unwrap()
+        .assemble(&BTreeMap::from([(hash, object)]), &expected)
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&rebuilt).unwrap()["document"],
+        document
+    );
 }
 
 #[test]
@@ -45,59 +83,52 @@ fn rejects_substituted_indexes_and_objects() {
     let evidence = evidence();
     let expected = payload_sha256(&evidence["document"]).unwrap();
     let index: Value = serde_json::from_slice(INDEX).unwrap();
-    let mut changes = Vec::new();
-    for (field, value) in [
-        ("evidence_sha256", json!("f".repeat(64))),
-        ("keys", json!("../outside")),
-        ("sizes", json!({})),
-        ("unknown", json!(true)),
+    for (pointer, value) in [
+        ("/schema", json!("stogas.evidence-archive.v2")),
+        ("/unknown", json!(true)),
+        ("/document/keys/object_sha256", json!("../outside")),
+        ("/document/keys/size_bytes", json!(MAX_INPUT_BYTES)),
+        ("/document/keys/size_bytes", json!(-1)),
+        ("/document/keys/unknown", json!(true)),
+        ("/document/gateways/0/size_bytes", json!(MAX_INPUT_BYTES)),
     ] {
         let mut change = index.clone();
-        change[field] = value;
-        changes.push(change);
-    }
-    let mut oversized = index.clone();
-    for size in oversized["sizes"].as_object_mut().unwrap().values_mut() {
-        *size = json!(MAX_INPUT_BYTES);
-    }
-    changes.push(oversized);
-    for change in changes {
-        assert!(Index::parse(&serde_json::to_vec(&change).unwrap(), &expected).is_err());
+        let (parent, field) = pointer.rsplit_once('/').unwrap();
+        change.pointer_mut(parent).unwrap()[field] = value;
+        assert!(
+            Index::parse(&serde_json::to_vec(&change).unwrap())
+                .and_then(|index| index.references())
+                .is_err(),
+            "{pointer}"
+        );
     }
 
-    let mut objects = objects(&evidence["document"]);
-    let gateway = objects
-        .get_mut(index["gateways"][0].as_str().unwrap())
-        .unwrap();
-    gateway["document"]["sequence"] = json!(gateway["document"]["sequence"].as_u64().unwrap() + 1);
-    let error = Index::parse(INDEX, &expected)
-        .unwrap()
-        .assemble(&objects)
-        .unwrap_err();
-    assert!(error.to_string().contains("archived digest"));
-}
-
-#[test]
-fn rebuilds_signed_onion_addresses_and_rejects_an_index_without_them() {
-    let mut evidence = evidence();
-    evidence["document"]["onion_services"] = json!({
-        "api": format!("{}d.onion", "a".repeat(55)),
-        "app": format!("{}d.onion", "b".repeat(55)),
-        "website": format!("{}d.onion", "c".repeat(55)),
-    });
-    let expected = payload_sha256(&evidence["document"]).unwrap();
-    let mut index: Value = serde_json::from_slice(INDEX).unwrap();
-    index["evidence_sha256"] = json!(expected);
     let objects = objects(&evidence["document"]);
-
-    let without = Index::parse(&serde_json::to_vec(&index).unwrap(), &expected).unwrap();
-    let error = without.assemble(&objects).unwrap_err();
-    assert!(error.to_string().contains("archived digest"));
-
-    index["onion_services"] = evidence["document"]["onion_services"].clone();
-    let rebuilt = Index::parse(&serde_json::to_vec(&index).unwrap(), &expected)
+    let rebuild = |index: &Value, objects: &BTreeMap<String, Value>| {
+        Index::parse(&serde_json::to_vec(index).unwrap())
+            .unwrap()
+            .assemble(objects, &expected)
+            .unwrap_err()
+            .to_string()
+    };
+    let mut other_revision = index.clone();
+    other_revision["document"]["revision"] = json!(u32::MAX);
+    assert!(rebuild(&other_revision, &objects).contains("archived digest"));
+    let mut without_member = index.clone();
+    without_member["document"]
+        .as_object_mut()
         .unwrap()
-        .assemble(&objects)
+        .remove("sigstore");
+    assert!(rebuild(&without_member, &objects).contains("archived digest"));
+
+    let hash = index["document"]["gateways"][0]["object_sha256"]
+        .as_str()
         .unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&rebuilt).unwrap(), evidence);
+    let mut substituted = objects.clone();
+    let gateway = substituted.get_mut(hash).unwrap();
+    gateway["document"]["sequence"] = json!(gateway["document"]["sequence"].as_u64().unwrap() + 1);
+    assert!(rebuild(&index, &substituted).contains("archived digest"));
+    let mut missing = objects;
+    missing.remove(hash);
+    assert!(rebuild(&index, &missing).contains("missing"));
 }

@@ -244,6 +244,23 @@ impl Snapshot {
     pub fn vcek_validity(&self, chip_id: &str, reported_tcb: &str) -> Result<Validity, Error> {
         self.collateral.vcek_validity(chip_id, reported_tcb)
     }
+
+    /// Whether a listed hardware policy names this chip and accepts its reported TCB. Without
+    /// one no gateway can run there, so evidence no longer needs the chip's certificate.
+    ///
+    /// # Errors
+    /// Rejects a platform without verified collateral.
+    pub fn accepts_platform(&self, chip_id: &str, reported_tcb: &str) -> Result<bool, Error> {
+        let endorsement = self.collateral.endorsement(chip_id, reported_tcb)?;
+        Ok(self.platforms.iter().any(|rule| {
+            endorsement
+                .chip_id()
+                .is_some_and(|chip_id| rule.chip_ids.contains(chip_id))
+                && rule
+                    .minimum_tcb
+                    .is_none_or(|minimum| endorsement.tcb().at_least(minimum))
+        }))
+    }
 }
 
 /// Networkless verifier. The connector owns fetching, origin-specific `ETags` and acquisition bounds.

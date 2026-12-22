@@ -331,6 +331,17 @@ impl EvidenceSnapshot {
         }))?)
     }
 
+    /// Whether a listed hardware policy accepts this platform, for deciding when evidence no
+    /// longer needs its chip certificate.
+    ///
+    /// # Errors
+    /// Rejects a platform without verified collateral.
+    pub fn accepts_platform(&self, chip_id: &str, reported_tcb: &str) -> Result<bool, JsValue> {
+        self.core
+            .accepts_platform(chip_id, reported_tcb)
+            .map_err(|error| verification_error(&error))
+    }
+
     /// Verify the exact quote and the caller's one-use registration challenge.
     ///
     /// # Errors

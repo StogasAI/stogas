@@ -1,13 +1,11 @@
 //! Archived evidence for offline receipt checks.
 //!
-//! The public ledger stores each evidence revision as an index of content-addressed
-//! objects, so revisions share unchanged releases, keys and certificates. This rebuilds
-//! the signed evidence; `stogas proof` performs the appraisal.
+//! The public ledger stores each evidence revision as an index: the signed document with a
+//! reference in place of each large part, which is an object named by its digest. Revisions so
+//! share unchanged releases, keys and certificates. The index knows no member of the document, so
+//! this rebuilds every evidence format alike; `stogas proof` performs the appraisal.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::{collections::BTreeMap, time::Duration};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
@@ -18,14 +16,15 @@ use sha2::{Digest as _, Sha256};
 use stogas::{https::HttpsClient, network::Network};
 use stogas_core::{
     MAX_INPUT_BYTES,
-    authority::{EVIDENCE_SCHEMA, Environment, payload_sha256},
+    authority::{Environment, payload_sha256},
     evidence::MAX_ARCHIVE_BYTES,
 };
 use tokio::time::timeout;
 use url::Url;
 
+const ARCHIVE_SCHEMA: &str = "stogas.evidence-archive.v1";
+/// Also bounds how many objects an index can name.
 const MAX_INDEX_BYTES: usize = 128 * 1024;
-const MAX_OBJECTS: usize = 1024;
 const ORIGIN_DEADLINE: Duration = Duration::from_secs(30);
 
 /// A boot archive and the signed evidence it names.
@@ -96,25 +95,23 @@ async fn download_from(client: &HttpsClient, origin: &Url, boot_sha256: &str) ->
             MAX_INDEX_BYTES,
         )
         .await?,
-        &evidence_sha256,
     )?;
-    let sizes = &index.sizes;
-    let objects = stream::iter(index.references())
-        .map(|hash| async move {
+    let objects = stream::iter(index.references()?)
+        .map(|(hash, size)| async move {
             let path = format!("/ledger/objects/{hash}.json");
-            let bytes = get(client, origin, &path, sizes[hash]).await?;
+            let bytes = get(client, origin, &path, size).await?;
             ensure!(
-                hex::encode(Sha256::digest(&bytes)) == hash,
-                "evidence object {hash} differs from its digest"
+                bytes.len() == size && hex::encode(Sha256::digest(&bytes)) == hash,
+                "evidence object {hash} differs from its reference"
             );
-            Ok((hash.to_owned(), serde_json::from_slice::<Value>(&bytes)?))
+            Ok((hash, serde_json::from_slice::<Value>(&bytes)?))
         })
         .buffer_unordered(8)
         .try_collect::<BTreeMap<_, _>>()
         .await?;
     Ok(Archive {
         boot,
-        evidence: index.assemble(&objects)?,
+        evidence: index.assemble(&objects, &evidence_sha256)?,
     })
 }
 
@@ -137,101 +134,90 @@ async fn get(client: &HttpsClient, origin: &Url, path: &str, max_bytes: usize) -
 #[serde(deny_unknown_fields)]
 struct Index {
     schema: String,
-    evidence_sha256: String,
-    sizes: BTreeMap<String, usize>,
-    environment: Environment,
-    revision: u64,
-    keys: String,
-    sigstore: String,
-    gateways: Vec<String>,
-    catalogs: Vec<String>,
-    hardware_policies: String,
-    vendor_collateral: Vec<Collateral>,
-    // Signed evidence names its onion addresses inline once Stogas publishes them.
-    #[serde(default)]
-    onion_services: Option<Map<String, Value>>,
+    document: Map<String, Value>,
     signature: Value,
     inclusion: Value,
 }
 
+/// What stands in the index for a part of the document that is an object of its own.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Collateral {
-    der: String,
-    metadata: Map<String, Value>,
+struct Reference {
+    object_sha256: String,
+    size_bytes: usize,
+}
+
+impl Reference {
+    /// The reference that a part is, or none for a part that the index holds itself.
+    fn read(part: &Value) -> Result<Option<Self>> {
+        if part.get("object_sha256").is_none() {
+            return Ok(None);
+        }
+        let reference = Self::deserialize(part).context("invalid evidence archive reference")?;
+        ensure!(
+            is_sha256(&reference.object_sha256),
+            "invalid evidence archive reference"
+        );
+        Ok(Some(reference))
+    }
 }
 
 impl Index {
-    /// Checks identity, fan-out and declared sizes before any object is fetched.
-    fn parse(bytes: &[u8], evidence_sha256: &str) -> Result<Self> {
+    fn parse(bytes: &[u8]) -> Result<Self> {
         let index: Self =
             serde_json::from_slice(bytes).context("invalid evidence archive index")?;
         ensure!(
-            index.schema == "stogas.evidence-archive.v1"
-                && index.evidence_sha256 == evidence_sha256,
-            "evidence archive identity differs"
-        );
-        let references = index.references();
-        let total = index
-            .sizes
-            .values()
-            .try_fold(0_usize, |total, size| total.checked_add(*size));
-        ensure!(
-            references.len() <= MAX_OBJECTS
-                && references.iter().all(|hash| is_sha256(hash))
-                && index.sizes.len() == references.len()
-                && references
-                    .iter()
-                    .all(|hash| index.sizes.contains_key(*hash))
-                && total.is_some_and(|total| total <= MAX_INPUT_BYTES),
-            "invalid evidence archive references"
+            index.schema == ARCHIVE_SCHEMA,
+            "invalid evidence archive index"
         );
         Ok(index)
     }
 
-    fn references(&self) -> BTreeSet<&str> {
-        [&self.keys, &self.sigstore, &self.hardware_policies]
-            .into_iter()
-            .chain(&self.gateways)
-            .chain(&self.catalogs)
-            .chain(self.vendor_collateral.iter().map(|entry| &entry.der))
-            .map(String::as_str)
-            .collect()
+    /// Each object that the index names, with its size. Checks the declared sizes before any
+    /// object is fetched.
+    fn references(&self) -> Result<BTreeMap<String, usize>> {
+        let mut objects = BTreeMap::new();
+        let mut total = 0_usize;
+        // A part is a member's value or, of a list, each item.
+        for part in self.document.values().flat_map(|value| {
+            value
+                .as_array()
+                .map_or_else(|| std::slice::from_ref(value), Vec::as_slice)
+        }) {
+            if let Some(reference) = Reference::read(part)? {
+                total = total.saturating_add(reference.size_bytes);
+                objects.insert(reference.object_sha256, reference.size_bytes);
+            }
+        }
+        ensure!(total <= MAX_INPUT_BYTES, "evidence archive is too large");
+        Ok(objects)
     }
 
     /// Rebuilds the signed evidence and requires its document to match the archived digest.
-    fn assemble(self, objects: &BTreeMap<String, Value>) -> Result<Vec<u8>> {
-        let object = |hash: &String| {
-            objects
-                .get(hash)
+    fn assemble(self, objects: &BTreeMap<String, Value>, evidence_sha256: &str) -> Result<Vec<u8>> {
+        let part = |part: Value| match Reference::read(&part)? {
+            Some(reference) => objects
+                .get(&reference.object_sha256)
                 .cloned()
-                .context("evidence archive object is missing")
+                .context("evidence archive object is missing"),
+            None => Ok(part),
         };
-        let releases = |hashes: &[String]| hashes.iter().map(object).collect::<Result<Vec<_>>>();
-        let collateral = self
-            .vendor_collateral
+        let document = self
+            .document
             .into_iter()
-            .map(|Collateral { der, mut metadata }| {
-                metadata.insert("der_base64url".into(), object(&der)?);
-                Ok(Value::Object(metadata))
+            .map(|(name, value)| {
+                let value = match value {
+                    Value::Array(items) => {
+                        Value::Array(items.into_iter().map(part).collect::<Result<_>>()?)
+                    }
+                    value => part(value)?,
+                };
+                Ok((name, value))
             })
-            .collect::<Result<Vec<_>>>()?;
-        let mut document = json!({
-            "schema": EVIDENCE_SCHEMA,
-            "environment": self.environment,
-            "revision": self.revision,
-            "keys": object(&self.keys)?,
-            "sigstore": object(&self.sigstore)?,
-            "gateways": releases(&self.gateways)?,
-            "catalogs": releases(&self.catalogs)?,
-            "hardware_policies": object(&self.hardware_policies)?,
-            "vendor_collateral": collateral,
-        });
-        if let Some(services) = self.onion_services {
-            document["onion_services"] = Value::Object(services);
-        }
+            .collect::<Result<Map<_, _>>>()?;
+        let document = Value::Object(document);
         ensure!(
-            payload_sha256(&document)? == self.evidence_sha256,
+            payload_sha256(&document)? == evidence_sha256,
             "rebuilt evidence differs from its archived digest"
         );
         Ok(serde_json::to_vec(&json!({

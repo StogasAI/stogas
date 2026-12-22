@@ -1,14 +1,57 @@
 {
-  "catalogs": [
-    "f2a1b3af1c745f04c0c9f1b240524df61718ab82876423f48c6e9f8a06adc8b0",
-    "ebe0146ca6b11b91d580c359fcf5cc96dbb9da5b6f6ada848533284ec48fa7dd"
-  ],
-  "environment": "staging",
-  "evidence_sha256": "b1725866c21352280cc1beb4acc9cb74f0bf39bdfc279ed33120d7ae91cc5e2b",
-  "gateways": [
-    "4e9b9e9d27820e8ff8569733b70f2c04a2909cf2e55ce47072b62836f13b0059"
-  ],
-  "hardware_policies": "274700c9e11ebb9e8efe44e3d2c81042b770021ccdc27120d35c9f341395d2ec",
+  "document": {
+    "catalogs": [
+      {
+        "object_sha256": "f2a1b3af1c745f04c0c9f1b240524df61718ab82876423f48c6e9f8a06adc8b0",
+        "size_bytes": 1043
+      },
+      {
+        "object_sha256": "ebe0146ca6b11b91d580c359fcf5cc96dbb9da5b6f6ada848533284ec48fa7dd",
+        "size_bytes": 1043
+      }
+    ],
+    "environment": "staging",
+    "gateways": [
+      {
+        "object_sha256": "4e9b9e9d27820e8ff8569733b70f2c04a2909cf2e55ce47072b62836f13b0059",
+        "size_bytes": 4557
+      }
+    ],
+    "hardware_policies": [
+      {
+        "object_sha256": "b5936ca119046b8ba7903cdb31c35acf5be25a69274b99cfbbe903b7949ca6cc",
+        "size_bytes": 515
+      }
+    ],
+    "keys": {
+      "object_sha256": "df789a73bc9514d0268c301aaab1913a9590da881b0c6c2d969f438984c7d0da",
+      "size_bytes": 14323
+    },
+    "revision": 1,
+    "schema": "stogas.evidence.v1",
+    "sigstore": {
+      "object_sha256": "2bd8f485715eb029ab25c6282757d07058835b351d796e65897bf7daf8dc3a98",
+      "size_bytes": 15687
+    },
+    "vendor_collateral": [
+      {
+        "object_sha256": "f6d9562fbabf5ce2c0ae87cc02e88862fe30f0dac0579036e8ef38c84de72a0a",
+        "size_bytes": 2096
+      },
+      {
+        "object_sha256": "7e677059bb419d6f9e984f93c46221a701c6d1b5c4d76d42e8b34ae87752a328",
+        "size_bytes": 2256
+      },
+      {
+        "object_sha256": "492860e4fc2bbe3eac19184788057a5e014a0d36e09d1ee4f9a9338d0d191e1d",
+        "size_bytes": 2306
+      },
+      {
+        "object_sha256": "ab300628118c051b438aa9e29fd174341cabae58a7f815150dbf3f7f40d396ea",
+        "size_bytes": 1225
+      }
+    ]
+  },
   "inclusion": {
     "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
     "messageSignature": {
@@ -71,57 +114,9 @@
       ]
     }
   },
-  "keys": "df789a73bc9514d0268c301aaab1913a9590da881b0c6c2d969f438984c7d0da",
-  "revision": 1,
   "schema": "stogas.evidence-archive.v1",
   "signature": {
     "key_id": "stogas-fixture-online-20260920",
     "signature": "LPeNEKYxlufuw9w_YszS3-YgtTbbCTYEGja1QLQ3D9PunhxWJ7CtloZkxSKY8qn57ZjEZ3t7G-raUiYp4X7Cpun2FeMgvvNRDfRjOzBVJSQGrhJ_2zZeLfqGXmdDmlHl5iE6NjtZW7oGftiiFmNXu52bgXovCMkBm8AkMHvQY4ocrQXE63hhCOnnTvlw34JoTiOqzXxtcTo79Dk35JOAlEXuYWXsEhv4aFOTahXb9t44NC9HsgQzZ-BJdejDwnaikO_HTKSUJuZWy45UnsqORZh1AjtdeA-ZSRRf2H3kHPgYoreNhRV7Ht5tN799bc_yYIK5lBeT9CQQNkU3zdj8qT9nKeyWwXJqj7mQ6Lxw4npkV30RnDKTJC5LWIW6w8EOUkOyiL8rIprX5x-qDksKbONC4_twSCLNGnN7IJkJ-0KDh10y7Fe254-A66EsfuPi7yc6Nm-hKOrOSJ_VSSeVuGtYE6Eec-LVNGD9qzKAMGzaIOBXJiXmXEs6IVfKoAgjUsQUd3xW3NBuI8wNnPsqhHcXcOHm-XdTcsxPJCQyKrPW3Ihi4C1mAdaTrQnFLeCxhwm0b0Df2BJUZHdVbYWizwgaAG9cq871ZD0zUWvFpWMN8FvjEsq_cmUBSe1PoZkWv3bw9VYp-qkV3nlhJ4VuBz4lMzVXJ_0tHx2BB654DyH7wCPbeJIwzfu5bGHg0RBYKTwBijB11WABwC0EwsRzmYv5czNNXnBis0suUUfbYaAN6P-pF7Ay9iDhw8eJO2z6RRYa2Yd8E55SAk_To7lhz9XJFvSZpIkqsMzELZxccvBNNfRrNV2uQUuguBWevG5BD4H7b_jCtEi1xBf0R2GK7b2UV6SNe57t_dlc2M5vA6za1rlhV4Ed5kFZxLJ5UPVj7Fhiv0_xpFijdOZ_uyTaXMq8AdqqiG-qfexzZRQRkCS8PW3oswnaX3ze25X2GVHZZxWDj1zqnHZuiKmIEL1N1ivKVvARhOgnTmwt3g4J9BHfmdUwt2lT27cogpDkZmqe9qqUFtLKYQgR1qcYbXUk0NmrO35lfgUA4N5NMn96v_KgvbpHPlpOxJ2xQDJ3-2sEdRLI6WDN9uC7sen1ysO9icbyxoMA7fNdZafSZV2NowC7S3RZlDDA2i1_jpt66tt-ubjAg6_5WfHTu4t50aKi4h6JROz3yImAHnEt-w_W4797KjCPntcCQM1kai88RAmvc_ftwBM_f-Aej9io9H3SLd3vnS92fJItGN0TGIG_bNZhbQjHRgj0OUZFtQLIvAX71h7mCwHdBZv83XAGiGWJO_C9TYBPpcqmVoQPYVTYZI8sbj9yWlUR5qyjoXNlJHUyM5mbwDwQD4i5c4EaujX6EZAZiYnD-362DxbplMqe2ZU1INkIV_AIDo_eTrJ9sKGDKZ0tJBSKl8HYbJj3mX5zZy2RJq0tjN0XHoJ-B0i7weiU2ZnMkmcX7nPeGtOXLqcTqx8jvkOn8AvWNJPqqHb3dlKKjTXmDTkGKRj6JRVoPGUtGLm4LRGpspIAyWwRrhjxkNyjPOR-EzIT5bZMHLXeO8EKycmdQMST3N5FbmXJEpIuoiVW-fjYDBLS08VtU5ae7YdifJg7nezvcOCveK4kjlXK5C-Yyj_1H2BRiGWlQP1cVYEQmg418dAFmzs0XFnOkrRpElznYFHy11t8muRmdS-gWIwyvabwd_vwOoDbbuJskVJpSPD1nkwTv1b13m26YkRossqb5nc-SdjcB_7b6peRzzLUUQI_CRWTleJfdbLb2MxDzyYTyIHCA9pqAu8mnlZoVsksxdTE6TqT89r9WH8o7Yvd9_yBO0ZjRhA9Z09S37BLXEhYyBxp_kXD2yBudWtwYZj9zibRMljB9ViGWP8YtS2b_S0JngD9TxUgCHPvAYsU2L2csirInVKLgFJfOEQ61hvFzfi1YoyHfKUKdg5hvJlJkOJf0ldm3Pooo4rBclRaveBOei0p_PxJRb-YWMRiLJ6EDG8lHGXc01yGL5O1eWiax0Z6jbAwYzNoVkw4NQGl8GBo2Gkp-TF4k79bMi-qCr6w330NuKxXXJzv2aYRFRWwfytAX2TTwV-pCvA0b5edTO2xtDMfuvFP-Kijf-cdG7n25vdHx5WQs8rEMavHvNT5K3r5rswEzeVZGzSvZHpYzqOCYnoYffzQmHOBtJ6IZ1ZUbI-y0KKA-5j5ndxoBXbxn2oWAOBzNNNU9p1X3Y_Pupgjg6eTFJiJyE4_UZmpd0MOHyc4PstSqs_yOt184Zio0W9ZCaC8DwvJ-jYgKPCv9IEJaJQJUuKJHfo6jXNgUbj_etnEkcvG5Bl3xCqMng0utIC8VQ6gHQ9SKGZtY0_KDF0k57gWXr8bkOCKaInuTCj_qVay1EIXU8wKrv9enIQYqxph1iDerDgrs_DBOsTtCOys7c_hZX5jQbXZySBRIc8-ed4kxcU2x3i5uScxtpLXvRioZLRYxE6rRvIxMS4DQvqQkAhulGUnkV_-GI7-2RhdcL_julcd0IOYEx2fdHI0Ygt7T_Y_Jwqi_krXTkM7mUYMd80JHYWAc4B6A42M6-i4sAJuy-ys44z2TdtAVdYHfn-oKy_n92TNl7QAJqApvan650mTPSZ80ym18lLrdcQXQvtsxYfoZtGaeU8nfK7y0RMjqKHloWuelF9ZLiWzLu0Irb6cUnEF79VJjB8H4nCouByHaf6ffGp01YpY-B_AVO6Dg93BHUfpMGKAV7UsxJhHR2hee8_nzstiY8i2oTBY5pFcifqPKXJ8CQLyfzWhi3KuRiIF7FsK9HG41_Jz4aIcxWAvH_sebAcTy-NCKvKAsUqej-zLG4mh2QxVx9mt74nBohqrZ5WApKBTostIbCUdE7VpglW4RpaLGuXGK7x0zt3MECPsxaJCxGjHcWCZ348V222AMHbzNkdZ3CtOKLlixaEg2ty4WUyYnstE2VSCuDeuZtaONokmDZMPvW7WhjIM86ukKyU5SQMmGD-7z7Sm64la0AupcE8NFniGrmDRlxlqJ19rt3B1GmPIe9k15IG8MTuL8fX9Tg5Wt9fHEv3AODdF-Mc4yd9NExPXKvhEFxzwFJ2jbZe0Dj_L3mzDjOlgLnC9zNbd0w7o_lX-bjnZB5gLP12gfbV-nMLaSRdCwfzC6SJg11EzN5T6lMXBf9eA06m-6zUp2pvuvKHeRP5eic6akZEJPvhuhcS2OayRlcNornNXFvZG99G7fT4XpB3SfmO3ZL0CUVIsrHs6SP3Yi_fb3ZfZ9cLfdOE47crwDRta8aqKjsJ-4RShANYrR4jIyFZFsyU4nA1de91QUQHSfNm-TmKakbHvLN1dtEBzd90LSnSt73ebaiRI-vFoc_3CSQEKqJD1Dilwc1Dil9dLDvDKEDT1ofmDlo27_tSb9nwjNvBz6R7VzV8i1FBAYuzWD69CHUs6zdoQy0q44pZiLR9bAfTJuG_yeq4DUpxyOaXT3KB_iLx-4koKC1qvEm_yaoVc9OwTu3A28PkoLfZmLL_gRe_6dlYEINo5tSmagHTXK5YU2FincrRk-zg2CJZixPoElirtpY-UZA022WJxSIM2XHKq_QnNPoPWGY3aGSnXnL_1tj_2BAH7YtnVXJ7b1AUauFNrNZiRnYPEuMlaLhXsoWNLaXllWmfjEJTtVw-AmI2PQOJihNTMDcotZhhLoDxyZ5JYmKjkNnaYhWhzEJEz5ASfprFvc0dQwIGQErpFfUXENlVVRL5LEyOvx_6AEtpzl-L4hLjoTkI6k5X1sIDfxFoINcQ8tqx4PfeeUO9dfRuYRuHvRfZXOthnpikgrg8L8mAnGAUW5KtlhOFDayySIx-PXk-CKio1dl2JOubv6xqK8TxeviJZYfuVDrXwywAcvIkp76El7CZpK5FIQZmM_maw2GAh2kHDo4NAR7EcESBLsX8Hr5g1GVNI9WYD-zPZf57p790Or2lgxf4htqb6v3wGZOGoDADbQph80xhts1ihKHw8btRpS9q12bhwmxN46MPSHH0YnPdI9_Y0oljaQBLFtCqREhPT5MWZmQ5fTpSJenGAEuVzjfn__8HrDB6bKtH2ClXpbWHARiA_F0PTsyr0KL1FoC61r8Hqa8nQN2PeibaKW1xxWeAGS6_fe4_FMrIdX3jJjfih4qd0ftIxnvR0ZlvnwqFu172ABqJ5sNlzRdspH12yrYLWGxlD-eU1ArrdW3VtLN3AOn7Jnv_hlxL0YqRcl2BonD9zGDkG-wT8dceViv8mLgqTszMkVubEQAmP4fnwF33AIiu1boYLx8VTHQ9hIKaC_Dtca6wBJdCOlZdgHgbHmSVtOAl32odMHFgCdHt1CDYqrmDT6tTVNO70hz6KhT1KmAZXkkfyX6J1YWo8cbhRKRk8o0tRSlQEyuDxJfYAP3-oXanFBAY5dvgvHD3saTzQGJwxZiw9mvjCJ8gpoS9zNwqTofZvzUtkVDStbpMAss8LlYb_AsbiuJH-VJI8-7GBCeejq4DPoaojPNR3VdW9DDg_U_CGcAh8PzJagp6-McmjDkgBV1LLFihu1vYy2Cx_yjlaaNxMdBz7qi9aongzSQFQIRkEk0HLZmDEU8YuplyfCIiBCj-lhNefoF0BAfZXQWrAAeTgjpuuNCSNkuFc92oqSH-nyIe-RDc3RRrh0X0spsvBBuwMDj1oYvJP58Wiv0-ERSiTy1Rbjg73vOrrRxucsyiTAE7w7YaT7yj5IeM4kaLylwZ5m5zwGtDYIfJaC5PT40hnN2R6lNkSrymEjQMdGEscXvFjTnfhjXrLxyzZRdp3IZ2eFtSP1ntA89RVIs8lV1C6qAkuqGDL-Tw_lZHGFMIAmaaAh8mtIpiyo8QvLQK7LvM05GBKhUPFUnD1aD8eeiTAs533Y-kn2uQvr-t75mJkOhJFvgitMEPJ5kh6418EEcwwIhXLtJpvx4s2-Bi3FeZWavOyGaabJFbkTr9eDVNWlcV2gMjNbRam79ZPxyFyzS1x7ycRlBhTfEiftrrklwoEDOaamsOwRVTuQFZu75JCbtkApYudbTanP8oAkH0F5Xgpkz2vOetyawdsCXzqZ6Z3s7ZO7Zvimcm5gBW7Wndwau7ysAiEDKkMSt3_oLPJbzFy283ro1OBoZvoIpo8SZlJJwpk7-FS7KgKWfqUZ0kBEAqv1CfZwGkTII-xJQSoj4MpATX6L1oK_5Kyg9eh3BFbwwhmhgqTbucOyLlXrDsaIxI9UeUk1fHHIiXEI79_nRQnqkT6aNtspV5moTxue5RViG3OH3qewqz7PuFJM2Dhu6oDXu2ioahgCxhAcxWqrh0plxTnJPs9noLjSkAsDDn6GwE-MRPYNOCKicorINdROgvXauUo6c_OsA36b4pOZVtIGh8lBBmZKG9ZniTFXRRzOZje7A0EX0OJVJUJDupRteSK4OzuhOCABPioU_0qABSNDZB8OKxOQy4xE61gekXN6QYttG4u8ksCIV7399iJCOMpeM3DXcu4Jh8fNJLaPbxBLDY7deh1SAKV163Is7gHgSxPHk1EhPVCZmOkbF-VhKas8YQRDyJHQddKh91juLSJcomwydPfr2nOuIA855p3-lT79abXZPwHBN4p5bA2Y_lPejm1AR7Dse3wXkr3fXC8HRgUB6vvnz_du5gTfpmw-FRwog3hHWLAH2tTCQzmF1SeXUA0xfJUWTVTtSJ8HZKGD9Q3tEJVkH82onMZ_S1TulxQ6_8CJrktiRLm64caQM08wEj9Pdg6N-Y16b7dfQW2zq_gR2hU7yUfk0lv_IT_yZ8hO93IuE7N0XrqLrkXvAAs6qI8OfxbNWK45b7XWIJt1J8EIO3jskgPjiUMlfrfncaVj0uUJeN-kymIkpklG17IGHf543-G4B6prKsfuPFiz7wwUvuoD4DJWi0keU-G2ny4XKUnhr8OTzx3urnCT1Yyqck-rDIr49sx2p0tynppEuYT7zSoJQbf3II4dCVtGiz2g7au2_CsA-I99-UB403sJm-kQkwAl1QAT93jCp7Sg2M7VkpgngWCvuWp-SE74mkOdHYFnnP6d9NTKQhDCK6o2ykvBmUNUWWf7ff4DhgpMIQMFUxNVXaMkKir2eACOm50qrnt9P8hV11qwxtEUpD_BA0WPkJMYbEJIq672PkAAAAAAAAAAAAAAAAAAAAAAAAHDBghJiszOTBkAjBQBlrxYbNHmM1Q3uSSDcOKiLccbCRGZE0imv7lwwA6Vr5aY0ohAiEkItEj93M09o0CMAmaB8P8gmnzVTLp-I1e_7UYZiw_uDEPw08jaYbqYXX2THJ72hTn0D6db_yfw671EQ"
-  },
-  "sigstore": "2bd8f485715eb029ab25c6282757d07058835b351d796e65897bf7daf8dc3a98",
-  "sizes": {
-    "144ada3251564459f95703d131c29108feb626445f0c0e4a4e0a322d8cf53817": 1829,
-    "274700c9e11ebb9e8efe44e3d2c81042b770021ccdc27120d35c9f341395d2ec": 517,
-    "2bd8f485715eb029ab25c6282757d07058835b351d796e65897bf7daf8dc3a98": 15687,
-    "3d0e30ddd947d6b35cff6b45b85653c0dd4d0f0a465d7895e18d81d61726c6ab": 1157,
-    "4ba22b0b428118e9fe05fccb24f97d826072c5e0a39b3d6cad42c3c826ead24f": 2238,
-    "4e9b9e9d27820e8ff8569733b70f2c04a2909cf2e55ce47072b62836f13b0059": 4557,
-    "df789a73bc9514d0268c301aaab1913a9590da881b0c6c2d969f438984c7d0da": 14323,
-    "ebe0146ca6b11b91d580c359fcf5cc96dbb9da5b6f6ada848533284ec48fa7dd": 1043,
-    "f0745ca730fce43fa4a0ad3fd46c088acfe9a5e0ecde8e89b3b3e79e1d723721": 2188,
-    "f2a1b3af1c745f04c0c9f1b240524df61718ab82876423f48c6e9f8a06adc8b0": 1043
-  },
-  "vendor_collateral": [
-    {
-      "der": "144ada3251564459f95703d131c29108feb626445f0c0e4a4e0a322d8cf53817",
-      "metadata": {
-        "ca_product_name": "Milan",
-        "chip_id": "b2202e1f13696edf8e6f3e833df25da9278cfeb1105e70894a14452b2ec5fd2a263db3bdc596294925a01bfaff8b1dd65ad0dfb527a8e6381fed31f097d41e67",
-        "collateral_type": "vcek",
-        "product_name": "Milan",
-        "reported_tcb": "0400000000001de1"
-      }
-    },
-    {
-      "der": "f0745ca730fce43fa4a0ad3fd46c088acfe9a5e0ecde8e89b3b3e79e1d723721",
-      "metadata": {
-        "ca_product_name": "Milan",
-        "collateral_type": "ark"
-      }
-    },
-    {
-      "der": "4ba22b0b428118e9fe05fccb24f97d826072c5e0a39b3d6cad42c3c826ead24f",
-      "metadata": {
-        "ca_product_name": "Milan",
-        "collateral_type": "ask"
-      }
-    },
-    {
-      "der": "3d0e30ddd947d6b35cff6b45b85653c0dd4d0f0a465d7895e18d81d61726c6ab",
-      "metadata": {
-        "ca_product_name": "Milan",
-        "collateral_type": "crl"
-      }
-    }
-  ]
+  }
 }
