@@ -139,16 +139,22 @@ class CrateManifestTests(unittest.TestCase):
                     self.assertNotIn("preserve_order", features)
 
     def test_test_workspaces_lock_the_shipped_versions(self):
-        # The probe and fuzz targets must test the dependency versions that the crates ship with.
-        shipped = locked(ROOT / "Cargo.lock")
-        names = {name for name, _ in shipped}
+        # The probe and fuzz targets must test the dependency versions that the crates ship with. A
+        # crate that only a test needs may bring another one beside them, which Cargo never mixes.
+        def series(version):
+            major, minor, _ = version.split(".", 2)
+            return major if major != "0" else f"0.{minor}"
+
+        shipped = {
+            (name, series(version)): version for name, version in locked(ROOT / "Cargo.lock")
+        }
         for workspace in ("fuzz", "tests/security/probe"):
             with self.subTest(workspace=workspace):
                 self.assertEqual(
                     sorted(
-                        entry
-                        for entry in locked(ROOT / workspace / "Cargo.lock") - shipped
-                        if entry[0] in names
+                        (name, version)
+                        for name, version in locked(ROOT / workspace / "Cargo.lock")
+                        if shipped.get((name, series(version)), version) != version
                     ),
                     [],
                 )
