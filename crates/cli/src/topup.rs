@@ -10,7 +10,7 @@ use crate::{
 use anyhow::{Context as _, Result, bail};
 use http::StatusCode;
 use qrcode::{QrCode, render::unicode::Dense1x2};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -475,20 +475,29 @@ pub async fn with_location<T>(
     }
 }
 
+/// The billing details that a member saves. The dashboard also says when it saved them and whether
+/// email arrives, and takes back only these.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BillingProfile {
+    accounting_email: Option<String>,
+    accounting_reference: Option<String>,
+    address: Value,
+    customer_type: String,
+    legal_name: Option<String>,
+}
+
 /// Asks for each address field the dashboard refuses until it accepts the billing profile.
 async fn set_location(dashboard: &Dashboard, base: &str) -> Result<()> {
     let path = format!("{base}/billing-profile");
-    let mut profile: Value = dashboard.get(&path).await?;
-    if let Some(profile) = profile.as_object_mut() {
-        profile.remove("updatedAt");
-    }
-    if profile["address"].is_null() {
-        profile["address"] = json!({
+    let mut profile: BillingProfile = dashboard.get(&path).await?;
+    if profile.address.is_null() {
+        profile.address = json!({
             "city": null, "countryCode": null, "line1": null, "line2": null, "postalCode": null,
         });
     }
     loop {
-        let Err(error) = dashboard.put::<Value>(&path, &profile).await else {
+        let Err(error) = dashboard.put::<Value>(&path, &json!(profile)).await else {
             return Ok(());
         };
         let Some(refused) = error
@@ -510,7 +519,7 @@ async fn set_location(dashboard: &Dashboard, base: &str) -> Result<()> {
                 continue;
             }
             // Explain only a refused value; a missing one needs only the question.
-            if profile["address"][field]
+            if profile.address[field]
                 .as_str()
                 .is_some_and(|value| !value.is_empty())
             {
@@ -520,7 +529,7 @@ async fn set_location(dashboard: &Dashboard, base: &str) -> Result<()> {
             if value.is_empty() {
                 bail!("the top-up needs a billing country and ZIP code");
             }
-            profile["address"][field] = json!(value.to_uppercase());
+            profile.address[field] = json!(value.to_uppercase());
         }
     }
 }
@@ -932,6 +941,7 @@ pub fn uuid(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dashboard::fake::answering;
 
     #[test]
     fn sends_amounts_in_the_exact_form_the_api_accepts() {
@@ -1080,6 +1090,47 @@ mod tests {
             id: Some(id.into()),
             until: Some(until),
         }
+    }
+
+    #[tokio::test]
+    async fn saves_a_location_without_what_the_dashboard_says_about_it() {
+        let record = json!({
+            "accountingEmail": "billing@example.com",
+            "accountingEmailProblem": "undeliverable",
+            "accountingReference": "PO 42",
+            "address": null,
+            "customerType": "business",
+            "legalName": "Example Inc.",
+            "updatedAt": "2026-12-01T00:00:00.000Z",
+        });
+        let (dashboard, asked) = answering(vec![
+            Some((200, record.clone())),
+            Some((200, record.clone())),
+        ])
+        .await;
+        set_location(&dashboard, "/api/org/funding").await.unwrap();
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [
+                (
+                    "GET /api/org/funding/billing-profile".to_owned(),
+                    Value::Null
+                ),
+                (
+                    "PUT /api/org/funding/billing-profile".to_owned(),
+                    json!({
+                        "accountingEmail": "billing@example.com",
+                        "accountingReference": "PO 42",
+                        "address": {
+                            "city": null, "countryCode": null, "line1": null, "line2": null,
+                            "postalCode": null,
+                        },
+                        "customerType": "business",
+                        "legalName": "Example Inc.",
+                    })
+                ),
+            ]
+        );
     }
 
     #[test]
