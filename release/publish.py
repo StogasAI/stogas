@@ -1112,27 +1112,6 @@ def npm_trusted(document):
     )
 
 
-# npm publishes this version to hold the name of a package whose first version is staged, and its
-# page calls it a temporary holding version awaiting review.
-NPM_PLACEHOLDER = "0.0.0-stage"
-
-
-def npm_tidy(name, document):
-    """Remove npm's staging placeholder, moving `latest` off it first, and a `next` tag that
-    `latest` has reached, so that npm offers what the other package managers offer."""
-    releases = [version for version in document["versions"] if version != NPM_PLACEHOLDER]
-    latest, upcoming = document["dist-tags"].get("latest"), document["dist-tags"].get("next")
-    if NPM_PLACEHOLDER in document["versions"] and releases:
-        if latest == NPM_PLACEHOLDER:
-            latest = max(releases, key=channels.precedence)
-            terminal(["npm", "dist-tag", "add", f"{name}@{latest}", "latest"])
-        terminal(["npm", "unpublish", f"{name}@{NPM_PLACEHOLDER}"])
-    if {latest, upcoming} <= set(releases) and channels.precedence(upcoming) <= channels.precedence(
-        latest
-    ):
-        terminal(["npm", "dist-tag", "rm", name, "next"])
-
-
 def npm_owner(packages, version):
     """From the owner's browser sign-in, publish each package that npm lacks and make publish.yml
     the trusted publisher of each package that no workflow has published. npm discards a trusted
@@ -1198,13 +1177,6 @@ def npm_owner(packages, version):
                 )
                 # Require two-factor authentication and disallow tokens.
                 terminal(["npm", "access", "set", "mfa=publish", name])
-            for name, document in documents.items():
-                if document is not None:
-                    # Tags and placeholders hold up no publication.
-                    try:
-                        npm_tidy(name, document)
-                    except RuntimeError as error:
-                        print(f"npm: could not tidy {name}: {error}", file=sys.stderr)
         finally:
             with contextlib.suppress(RuntimeError):
                 terminal(["npm", "logout"])

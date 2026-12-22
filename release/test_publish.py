@@ -278,37 +278,6 @@ class NpmTests(unittest.TestCase):
             ],
         )
 
-    def test_owner_removes_the_staging_placeholder_and_a_next_tag_that_latest_reached(self):
-        # As the first preview left both packages that npm staged.
-        for name in ("stogas", "@stogas/sigstore"):
-            self.documents[name]["dist-tags"] = {"latest": "0.0.0-stage", "next": "0.1.0-alpha.1"}
-            self.documents[name]["versions"]["0.0.0-stage"] = {"_npmUser": {"name": "stogas"}}
-        self.owner()
-        tidied = [
-            command for _, *command in self.commands() if command[0] in ("dist-tag", "unpublish")
-        ]
-        self.assertEqual(
-            tidied,
-            [
-                ["dist-tag", "add", "@stogas/sigstore@0.1.0-alpha.1", "latest"],
-                ["unpublish", "@stogas/sigstore@0.0.0-stage"],
-                ["dist-tag", "rm", "@stogas/sigstore", "next"],
-                ["dist-tag", "add", "stogas@0.1.0-alpha.1", "latest"],
-                ["unpublish", "stogas@0.0.0-stage"],
-                ["dist-tag", "rm", "stogas", "next"],
-            ],
-        )
-        self.assertEqual(self.commands()[-1][1:], ["logout"])
-
-    def test_a_next_tag_ahead_of_latest_stays(self):
-        document = self.documents["stogas"]
-        document["dist-tags"]["next"] = "0.2.0-alpha.1"
-        document["versions"]["0.2.0-alpha.1"] = {"_npmUser": {"name": "stogas"}}
-        self.owner()
-        self.assertFalse(
-            [command for _, *command in self.commands() if command[0] in ("dist-tag", "unpublish")]
-        )
-
     def test_owner_signs_out_after_a_failure(self):
         with mock.patch.dict(os.environ, {"FAKE_NPM_FAIL": "trust"}):
             with self.assertRaisesRegex(RuntimeError, "^npm trust github failed"):
