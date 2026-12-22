@@ -110,7 +110,7 @@ pub struct Connection<T> {
 /// # Errors
 /// The original deadline covers initial evidence, both dials, handshakes and replica recovery.
 pub async fn connect_with_evidence<T, F, Fut>(
-    evidence: &EvidenceClient,
+    evidence: &Arc<EvidenceClient>,
     mut dial: F,
     server_name: ServerName<'static>,
     exchange: &'static dyn SupportedKxGroup,
@@ -124,13 +124,19 @@ where
     if Instant::now() >= deadline {
         return Err(Error::Deadline);
     }
-    let snapshot = match evidence.current()? {
-        Some(snapshot) => snapshot,
-        None => evidence.recover(deadline, |_| Ok(())).await?,
-    };
-    let stream = tokio::time::timeout_at(deadline, dial())
-        .await
-        .map_err(|_| Error::Deadline)??;
+    if evidence.current()?.is_none() {
+        evidence.recover(deadline, |_| Ok(())).await?;
+    }
+    // Evidence that a pause left old is renewed while the connection opens.
+    let (stream, ()) = tokio::time::timeout_at(deadline, async {
+        tokio::try_join!(dial(), async {
+            evidence.keep_recent(deadline).await;
+            Ok(())
+        })
+    })
+    .await
+    .map_err(|_| Error::Deadline)??;
+    let snapshot = evidence.current()?.ok_or(evidence_client::Error::State)?;
     match connect(stream, server_name.clone(), exchange, snapshot, deadline).await {
         Ok(connection) => Ok(connection),
         Err(Error::Verification(failure)) => {

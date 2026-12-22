@@ -97,17 +97,17 @@ impl Server {
         }
     }
 
-    fn client(&self, root: RootKey) -> EvidenceClient {
+    fn client(&self, root: RootKey) -> Arc<EvidenceClient> {
         let mut client =
             EvidenceClient::new(Environment::Staging, root, Network::direct(), None).unwrap();
         client.origins.clone_from(&self.origins);
-        client
+        Arc::new(client)
     }
 }
 
 /// Both origins serving the fixture evidence, or both answering `status` instead, and a client
 /// that reads them.
-pub async fn serving(status: StatusCode) -> (Server, EvidenceClient) {
+pub async fn serving(status: StatusCode) -> (Server, Arc<EvidenceClient>) {
     let (root, document) = fixture();
     let body = Bytes::from(signed(&document));
     let server = Server::new([0, 1].map(|_| Reply {
@@ -288,7 +288,7 @@ async fn concurrent_recovery_shares_success_and_failed_recovery_has_one_cooldown
         reply(signed(&document), "\"two\""),
     ])
     .await;
-    let client = Arc::new(server.client(root));
+    let client = server.client(root);
     let first = client.recover(deadline(), |_| Ok(()));
     let second = client.recover(deadline(), |_| Ok(()));
     let (first, second) = tokio::join!(first, second);
@@ -465,7 +465,7 @@ async fn native_pool_never_assigns_an_unattested_connection() {
     let dials = Arc::new(AtomicUsize::new(0));
     let peer = Arc::new(Mutex::new(None));
     let pool = crate::native_http::Client::new(
-        Arc::new(server.client(root)),
+        server.client(root),
         {
             let peer = Arc::clone(&peer);
             let dials = Arc::clone(&dials);
@@ -748,6 +748,122 @@ async fn warm_rejection_preserves_cause_and_old_requests_without_reusing_stale_e
         Err(crate::native_http::Error::Evidence(Error::Deadline))
     ));
     assert_eq!(server.state.requests.lock().unwrap().len(), 2);
+}
+
+/// Makes the client's last download as old as `age`.
+fn set_age(client: &EvidenceClient, age: Duration) {
+    *client.checked.lock().unwrap() = Some(SystemTime::now() - age);
+}
+
+/// The hardware fixture's evidence one revision later, without its gateway release.
+fn withdrawal(document: &Value) -> Vec<u8> {
+    let mut document = document.clone();
+    document["revision"] = json!(document["revision"].as_u64().unwrap() + 1);
+    document["gateways"] = json!([]);
+    signed(&document)
+}
+
+#[tokio::test]
+async fn a_request_asks_for_newer_evidence_after_four_minutes_and_waits_for_it_after_five() {
+    let (root, document) = fixture();
+    let newer = |etag| Reply {
+        delay: Duration::from_millis(200),
+        ..reply(withdrawal(&document), etag)
+    };
+    for (age, waits) in [(240, false), (300, true)] {
+        let server = Server::new([0, 1].map(|_| reply(signed(&document), "\"old\""))).await;
+        let client = server.client(root.clone());
+        // Without a copy there is none to renew, and the caller loads the first one itself.
+        client.keep_recent(deadline()).await;
+        assert!(server.state.requests.lock().unwrap().is_empty());
+        let old = client.refresh(deadline()).await.unwrap();
+        *server.state.replies.write().unwrap() = [newer("\"new\""), newer("\"new\"")];
+        set_age(&client, Duration::from_secs(230));
+        client.keep_recent(deadline()).await;
+        assert_eq!(server.state.requests.lock().unwrap().len(), 1);
+
+        set_age(&client, Duration::from_secs(age));
+        futures_util::future::join_all((0..20).map(|_| client.keep_recent(deadline()))).await;
+        let current = client.current().unwrap().unwrap();
+        assert_eq!(!Arc::ptr_eq(&current, &old), waits, "{age} seconds");
+        // Whoever comes next waits for the download that is under way, and one is enough for all.
+        set_age(&client, Duration::from_secs(300));
+        client.keep_recent(deadline()).await;
+        let current = client.current().unwrap().unwrap();
+        assert!(!Arc::ptr_eq(&current, &old));
+        let requests = server.state.requests.lock().unwrap().clone();
+        assert_eq!(requests[1], (0, Some("\"old\"".into())));
+        assert!(requests.len() <= 3, "{requests:?}");
+
+        // An unchanged copy counts as checked, and a clock that moved back shows no recent check.
+        let asked = requests.len();
+        client.keep_recent(deadline()).await;
+        assert_eq!(server.state.requests.lock().unwrap().len(), asked);
+        *client.checked.lock().unwrap() = Some(SystemTime::now() + Duration::from_secs(3600));
+        client.keep_recent(deadline()).await;
+        assert_eq!(server.state.requests.lock().unwrap().len(), asked + 1);
+        assert!(Arc::ptr_eq(&client.current().unwrap().unwrap(), &current));
+    }
+}
+
+#[tokio::test]
+async fn a_check_that_fails_or_takes_over_a_second_leaves_the_copy_in_use() {
+    let (root, document) = fixture();
+    let server = Server::new([0, 1].map(|_| reply(signed(&document), "\"old\""))).await;
+    let client = server.client(root);
+    let old = client.refresh(deadline()).await.unwrap();
+    let hour = Duration::from_secs(3600);
+    let failing = || Reply {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        ..reply(vec![], "")
+    };
+    *server.state.replies.write().unwrap() = [failing(), failing()];
+    set_age(&client, hour);
+    client.keep_recent(deadline()).await;
+    assert_eq!(server.state.requests.lock().unwrap().len(), 3);
+    assert!(Arc::ptr_eq(&client.current().unwrap().unwrap(), &old));
+    // The failure counts as the last check, so an outage costs one attempt in four minutes.
+    client.keep_recent(deadline()).await;
+    assert_eq!(server.state.requests.lock().unwrap().len(), 3);
+
+    let slow = || Reply {
+        delay: Duration::from_millis(1500),
+        ..reply(withdrawal(&document), "\"new\"")
+    };
+    *server.state.replies.write().unwrap() = [slow(), slow()];
+    set_age(&client, hour);
+    let started = Instant::now();
+    // The caller's own deadline counts too.
+    client
+        .keep_recent(started + Duration::from_millis(100))
+        .await;
+    assert!(started.elapsed() < Duration::from_millis(900));
+    let started = Instant::now();
+    client.keep_recent(deadline()).await;
+    assert!(started.elapsed() >= Duration::from_millis(900));
+    assert!(Arc::ptr_eq(&client.current().unwrap().unwrap(), &old));
+    // The download goes on for later requests.
+    client.keep_recent(deadline()).await;
+    assert!(!Arc::ptr_eq(&client.current().unwrap().unwrap(), &old));
+}
+
+#[tokio::test]
+async fn a_request_after_a_pause_refuses_a_gateway_whose_release_was_withdrawn() {
+    let fixture = hardware_fixture();
+    let now = fixture["verified_at_ms"].as_i64().unwrap();
+    let withdrawn = withdrawal(&fixture["evidence"]["document"]);
+    let server = Server::new([0, 1].map(|_| reply(withdrawn.clone(), "\"withdrawn\""))).await;
+    let client = server.client(serde_json::from_value(fixture["root"].clone()).unwrap());
+    let channel = hardware_channel(&client, &fixture);
+    set_age(&client, Duration::from_secs(200));
+    channel
+        .prepare(&client, deadline(), move || Ok(now))
+        .await
+        .unwrap();
+    assert!(server.state.requests.lock().unwrap().is_empty());
+    set_age(&client, Duration::from_secs(300));
+    let refused = channel.prepare(&client, deadline(), move || Ok(now)).await;
+    assert!(refused.is_err_and(|error| error.refuses_gateway()));
 }
 
 #[tokio::test]
@@ -1134,6 +1250,7 @@ impl Editions {
         *server.state.replies.write().unwrap() = case.origins.map(|behavior| self.reply(behavior));
         for (index, behavior) in case.origins.into_iter().enumerate() {
             if behavior == Behavior::Dropped {
+                let client = Arc::get_mut(&mut client).unwrap();
                 client.origins[index].clone_from(&self.dropping);
             }
         }

@@ -108,7 +108,7 @@ export async function runLoad(
 		connections,
 		environment: 'staging',
 		endpoint: 'https://fixture.example/v1/session',
-		evidence: { check: (use) => use(undefined) },
+		evidence: { check: (use) => use(undefined), keepRecent: async () => {} },
 		async fetch(_url, options) {
 			if (options.body instanceof Uint8Array)
 				return new Response(new Uint8Array([1]), {

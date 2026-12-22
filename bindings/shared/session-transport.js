@@ -142,6 +142,11 @@ export class SessionTransport {
 				// retires while evidence loads is not freed under the request.
 				const owner = usable.reduce((least, next) => (next.active < least.active ? next : least));
 				const busy = owner.active++ > 0;
+				await this.#evidence.keepRecent(deadline.signal);
+				if (this.#closed || owner.retired) {
+					this.#release(owner);
+					continue;
+				}
 				let exchange;
 				try {
 					const allocate = (snapshot) => owner.core.request(snapshot, receipt);
@@ -212,6 +217,8 @@ export class SessionTransport {
 			} catch {
 				await this.#evidence.acquire(signal);
 			}
+			// Evidence that a pause left old is renewed while the gateway answers.
+			const recent = this.#evidence.keepRecent(signal);
 			const response = await this.#fetch(this.#endpoint, {
 				method: 'POST',
 				body: setup.hello,
@@ -228,6 +235,7 @@ export class SessionTransport {
 				throw new Error('origin did not return an encrypted setup');
 			}
 			const bytes = await readBoundedBody(response, setup.maxResponseBytes, signal);
+			await recent;
 			const verify = (snapshot) => setup.complete(bytes, snapshot);
 			let core;
 			try {

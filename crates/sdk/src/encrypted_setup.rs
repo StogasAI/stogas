@@ -75,7 +75,7 @@ pub struct Connection {
 /// Every failure occurs before application submission. The original deadline
 /// bounds evidence acquisition, HTTP, queueing and cryptographic verification.
 pub async fn connect(
-    evidence: &EvidenceClient,
+    evidence: &Arc<EvidenceClient>,
     http: &HttpsClient,
     endpoint: Url,
     environment: Environment,
@@ -95,7 +95,7 @@ pub async fn connect(
 }
 
 async fn connect_inner(
-    evidence: &EvidenceClient,
+    evidence: &Arc<EvidenceClient>,
     http: &HttpsClient,
     endpoint: Url,
     environment: Environment,
@@ -103,24 +103,24 @@ async fn connect_inner(
     deadline: Instant,
 ) -> Result<Connection, Error> {
     let maximum = exchange.max_server_setup_bytes();
-    let snapshot = match evidence.current()? {
-        Some(current) => current,
-        None => evidence.recover(deadline, |_| Ok(())).await?,
-    };
+    if evidence.current()?.is_none() {
+        evidence.recover(deadline, |_| Ok(())).await?;
+    }
     let pending = evidence
         .compute(deadline, move || PendingSetup::new(environment, exchange))
         .await??;
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(CONTENT_TYPE));
     headers.insert(header::ACCEPT, HeaderValue::from_static(CONTENT_TYPE));
-    let mut response = http
-        .fetch(
-            Method::POST,
-            &endpoint,
-            headers,
-            https::full(pending.hello().to_vec()),
-        )
-        .await?;
+    let hello = https::full(pending.hello().to_vec());
+    // Evidence that a pause left old is renewed while the gateway answers.
+    let (mut response, ()) = tokio::try_join!(
+        async { Ok::<_, Error>(http.fetch(Method::POST, &endpoint, headers, hello).await?) },
+        async {
+            evidence.keep_recent(deadline).await;
+            Ok(())
+        },
+    )?;
     if response.status() != StatusCode::OK
         || response
             .headers()
@@ -144,6 +144,7 @@ async fn connect_inner(
         pending: Mutex::new(pending),
         bytes,
     });
+    let snapshot = evidence.current()?.ok_or(evidence_client::Error::State)?;
     match complete(evidence, Arc::clone(&attempt), snapshot, deadline).await {
         Err(Error::Setup(SetupError::Appraisal(verification))) => {
             let retained = Arc::clone(&attempt);

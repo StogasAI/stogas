@@ -10,6 +10,7 @@ function fixture({
 	verify = () => {},
 	request = () => {},
 	fetchSetup,
+	keepRecent = async () => {},
 	nodeID = (index) => `node-${index}`
 } = {}) {
 	const cores = [];
@@ -22,6 +23,7 @@ function fixture({
 	let snapshots = 1;
 	let acquisitions = 0;
 	const evidence = {
+		keepRecent,
 		check(check) {
 			return check(snapshots);
 		},
@@ -359,6 +361,42 @@ test('evidence that refuses a gateway ends its session; a failed download or a c
 	await (await state.send()).text();
 	assert.equal(state.setups, 2);
 	await state.transport.close();
+});
+
+test('a new session renews old evidence while the gateway answers, and a request on an open one waits for it', async () => {
+	const order = [];
+	const setup = Promise.withResolvers();
+	const renewals = [];
+	const fixtures = fixture({
+		keepRecent() {
+			order.push('check');
+			const renewal = Promise.withResolvers();
+			renewals.push(renewal);
+			return renewal.promise;
+		},
+		fetchSetup: () => {
+			order.push('setup');
+			return setup.promise;
+		},
+		verify: () => order.push('verify'),
+		request: () => order.push('request')
+	});
+	const settle = () => new Promise((resolve) => setTimeout(resolve));
+	const sent = fixtures.send();
+	await settle();
+	assert.deepEqual(order, ['check', 'setup']);
+	setup.resolve(
+		new Response(new Uint8Array([12]), { headers: { 'content-type': SESSION_CONTENT_TYPE } })
+	);
+	await settle();
+	assert.deepEqual(order, ['check', 'setup'], 'the setup waits for the evidence');
+	renewals[0].resolve();
+	await settle();
+	assert.deepEqual(order, ['check', 'setup', 'verify', 'check'], 'so does the request');
+	renewals[1].resolve();
+	assert.equal((await sent).status, 200);
+	assert.deepEqual(order, ['check', 'setup', 'verify', 'check', 'request']);
+	await fixtures.transport.close();
 });
 
 test('a session that retires while a request waits for evidence leaves that request to a new session', async () => {

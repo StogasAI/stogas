@@ -252,7 +252,7 @@ impl Channel {
 
     pub(crate) async fn prepare(
         &self,
-        evidence: &EvidenceClient,
+        evidence: &Arc<EvidenceClient>,
         deadline: Instant,
         now: impl Fn() -> Result<i64, evidence_client::Error> + Copy + Send + Sync + 'static,
     ) -> Result<Arc<RequestContext>, Error> {
@@ -260,6 +260,7 @@ impl Channel {
             return Err(Error::Evidence(evidence_client::Error::Deadline));
         }
         timeout_at(deadline, async {
+            evidence.keep_recent(deadline).await;
             let mut retained = self.current.lock().await;
             let latest = evidence.current()?.ok_or(evidence_client::Error::State)?;
             if Arc::ptr_eq(&latest, &retained.snapshot)

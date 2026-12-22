@@ -818,7 +818,6 @@ mod tests {
             .build()
             .unwrap();
         let (_origins, evidence) = runtime.block_on(serving(http::StatusCode::OK));
-        let evidence = Arc::new(evidence);
         let (transport, _running) = running_transport(&runtime, &evidence);
         assert!(transport.refresh_evidence().unwrap());
         assert!(!transport.refresh_evidence().unwrap(), "the same evidence");
@@ -829,7 +828,6 @@ mod tests {
         assert_eq!(error.code(), "invalid_operation");
 
         let (_origins, evidence) = runtime.block_on(serving(http::StatusCode::SERVICE_UNAVAILABLE));
-        let evidence = Arc::new(evidence);
         let (transport, _running) = running_transport(&runtime, &evidence);
         let error = transport.refresh_evidence().unwrap_err();
         assert!(matches!(error, TransportError::Evidence(_)), "{error}");

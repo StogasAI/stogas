@@ -1,6 +1,6 @@
 //! Demand-driven evidence acquisition. Network I/O and CPU verification have separate owners.
 
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::{
@@ -27,6 +27,10 @@ const ORIGIN_BUDGET: Duration = Duration::from_secs(5);
 // too and the first verified answer wins, so a slow origin costs about a second, not five.
 const HEDGE_DELAY: Duration = Duration::from_secs(1);
 const RECOVERY_BUDGET: Duration = Duration::from_secs(15);
+// A request asks for newer evidence once the last download ended this long ago, and waits for it
+// once that is the limit. In steady use the answer is there before any request has to wait.
+const CHECK_AHEAD: Duration = Duration::from_mins(4);
+const CHECK_LIMIT: Duration = Duration::from_mins(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -85,6 +89,8 @@ pub struct EvidenceClient {
     origins: [Url; 2],
     verifier: Arc<Mutex<evidence::Verifier>>,
     current: Arc<RwLock<Option<Arc<Snapshot>>>>,
+    /// When a download last ended, whatever came of it.
+    checked: Mutex<Option<SystemTime>>,
     acquisition: AsyncMutex<Acquisition>,
     cpu: Arc<Semaphore>,
 }
@@ -129,6 +135,7 @@ impl EvidenceClient {
             origins,
             verifier: Arc::new(Mutex::new(evidence::Verifier::new(environment, root)?)),
             current: Arc::default(),
+            checked: Mutex::default(),
             acquisition: AsyncMutex::default(),
             cpu: Arc::new(Semaphore::new(1)),
         })
@@ -196,6 +203,38 @@ impl EvidenceClient {
         self.acquire(deadline, None).await
     }
 
+    /// Keep the evidence of a request or a new session at most five minutes old, so that a client
+    /// in use stops trusting a withdrawn release within minutes and not when its copy expires.
+    /// After four minutes the check runs in the background. After five, as at the first request
+    /// after a pause, the caller waits for it, up to a second. A check that fails or takes longer
+    /// leaves the copy in use until it expires.
+    pub(crate) async fn keep_recent(self: &Arc<Self>, deadline: Instant) {
+        // Without an age nothing was ever loaded, and the caller does that itself.
+        let Some(age) = self.age().filter(|age| *age >= CHECK_AHEAD) else {
+            return;
+        };
+        let client = Arc::clone(self);
+        let check = tokio::spawn(async move {
+            // The first one here downloads for all that wait behind it.
+            let mut acquisition = client.acquisition.lock().await;
+            if client.age().is_some_and(|age| age >= CHECK_AHEAD) {
+                let deadline = Instant::now() + client.network().patient(RECOVERY_BUDGET);
+                let _ = client.load(&mut acquisition, None, deadline).await;
+            }
+        });
+        if age >= CHECK_LIMIT {
+            let wait = Instant::now() + self.network().patient(HEDGE_DELAY);
+            let _ = timeout_at(deadline.min(wait), check).await;
+        }
+    }
+
+    /// How long ago a download last ended. Wall time also counts while this device sleeps, and a
+    /// clock that moved back cannot show that the copy is recent.
+    fn age(&self) -> Option<Duration> {
+        let checked = *self.checked.lock().unwrap_or_else(PoisonError::into_inner);
+        checked.map(|checked| checked.elapsed().unwrap_or(Duration::MAX))
+    }
+
     /// Resolve a failed verification once. A successful HTTP response is insufficient unless
     /// the supplied offline check succeeds; otherwise the second origin is tried before redial.
     ///
@@ -247,6 +286,29 @@ impl EvidenceClient {
         {
             return Err(Error::Cooldown);
         }
+        let loaded = self.load(&mut acquisition, check, deadline).await;
+        drop(acquisition);
+        loaded
+    }
+
+    /// Ask both origins as needed and record when that ended.
+    async fn load(
+        &self,
+        acquisition: &mut Acquisition,
+        check: Option<Check>,
+        deadline: Instant,
+    ) -> Result<Arc<Snapshot>, Error> {
+        let loaded = self.ask_origins(acquisition, check, deadline).await;
+        *self.checked.lock().unwrap_or_else(PoisonError::into_inner) = Some(SystemTime::now());
+        loaded
+    }
+
+    async fn ask_origins(
+        &self,
+        acquisition: &mut Acquisition,
+        check: Option<Check>,
+        deadline: Instant,
+    ) -> Result<Arc<Snapshot>, Error> {
         let cached = acquisition.representations.clone();
         let started = Instant::now();
         let primary = self.attempt(0, cached[0].clone(), check.clone(), deadline);
@@ -263,21 +325,21 @@ impl EvidenceClient {
         let (mut primary_failed, mut replica_failed) = (false, false);
         let mut failure = Error::Deadline;
         match early {
-            Some(Ok(accepted)) => return Ok(Self::accept(&mut acquisition, 0, accepted)),
+            Some(Ok(accepted)) => return Ok(Self::accept(acquisition, 0, accepted)),
             Some(Err(failed)) => {
-                (primary_failed, failure) = (true, Self::keep(&mut acquisition, 0, failed));
+                (primary_failed, failure) = (true, Self::keep(acquisition, 0, failed));
             }
             None => {}
         }
         while !(primary_failed && replica_failed) {
             tokio::select! {
                 result = &mut primary, if !primary_failed => match result {
-                    Ok(accepted) => return Ok(Self::accept(&mut acquisition, 0, accepted)),
-                    Err(failed) => (primary_failed, failure) = (true, Self::keep(&mut acquisition, 0, failed)),
+                    Ok(accepted) => return Ok(Self::accept(acquisition, 0, accepted)),
+                    Err(failed) => (primary_failed, failure) = (true, Self::keep(acquisition, 0, failed)),
                 },
                 result = &mut replica, if !replica_failed => match result {
-                    Ok(accepted) => return Ok(Self::accept(&mut acquisition, 1, accepted)),
-                    Err(failed) => (replica_failed, failure) = (true, Self::keep(&mut acquisition, 1, failed)),
+                    Ok(accepted) => return Ok(Self::accept(acquisition, 1, accepted)),
+                    Err(failed) => (replica_failed, failure) = (true, Self::keep(acquisition, 1, failed)),
                 },
             }
         }
@@ -285,7 +347,6 @@ impl EvidenceClient {
         let jitter = getrandom::u32().map_or(500, |value| value % 1001);
         acquisition.retry_after =
             Some(Instant::now() + Duration::from_millis(4500 + u64::from(jitter)));
-        drop(acquisition);
         Err(failure)
     }
 

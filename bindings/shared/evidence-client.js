@@ -5,6 +5,10 @@ const ORIGIN_TIMEOUT_MS = 5_000;
 // The primary answers within a second about 98% of the time. When it has not, the replica starts
 // too and the first verified answer wins, so a slow origin costs about a second, not five.
 const HEDGE_DELAY_MS = 1_000;
+// A request asks for newer evidence once the last download ended this long ago, and waits for it
+// once that is the limit. In steady use the answer is there before any request has to wait.
+const CHECK_AHEAD_MS = 4 * 60 * 1_000;
+const CHECK_LIMIT_MS = 5 * 60 * 1_000;
 export const SETUP_TIMEOUT_MS = 15_000;
 
 export function deadlineSignal(signal, milliseconds) {
@@ -46,7 +50,7 @@ function deepFreeze(value) {
 }
 
 // One network acquisition, two origin-specific representations and one current
-// Rust snapshot. No polling, third-party fetches or per-missing-object registry.
+// Rust snapshot. No timers, third-party fetches or per-missing-object registry.
 export class EvidenceClient {
 	#verifier;
 	#fetch;
@@ -57,7 +61,9 @@ export class EvidenceClient {
 	#accepted;
 	#pending;
 	#onSnapshot;
-	// Wall time, as for sessions: a clock that moved back ends the cooldown instead of extending it.
+	// When a download last ended, whatever came of it. Wall time, as for sessions: a clock that moved
+	// back cannot show that the copy is recent, and it ends the cooldown instead of extending it.
+	#checkedAt = 0;
 	#failedAt = 0;
 	#retryAt = 0;
 	#closed = new AbortController();
@@ -77,6 +83,24 @@ export class EvidenceClient {
 		if (!this.#current) throw new Error('evidence has not been initialized');
 		this.#current.require_current_keys();
 		return check(this.#current);
+	}
+
+	// Keeps the evidence of a request or a new session at most five minutes old, so that a transport
+	// in use stops trusting a withdrawn release within minutes and not when its copy expires. After
+	// four minutes the check runs in the background. After five, as at the first request after a
+	// pause, the caller waits for it, up to a second. A check that fails or takes longer leaves the
+	// copy in use until it expires.
+	async keepRecent(signal) {
+		// Without a copy, the caller loads the first one itself.
+		if (!this.#current) return;
+		const elapsed = Date.now() - this.#checkedAt;
+		const age = elapsed < 0 ? Infinity : elapsed;
+		if (age < CHECK_AHEAD_MS) return;
+		if (!this.#pending) this.acquire().catch(() => {});
+		if (age < CHECK_LIMIT_MS) return;
+		const wait = deadlineSignal(signal, HEDGE_DELAY_MS * this.#patience);
+		await waitWithSignal(this.#pending ?? Promise.resolve(), wait.signal).catch(() => {});
+		wait.dispose();
 	}
 
 	// Check is synchronous and must not consume a setup secret on failure. A
@@ -228,6 +252,7 @@ export class EvidenceClient {
 				}
 			}
 		} finally {
+			this.#checkedAt = Date.now();
 			clearTimeout(hedge);
 			for (const { attempt, cancel } of running.values()) {
 				cancel.abort();

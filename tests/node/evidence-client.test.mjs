@@ -167,6 +167,110 @@ test('304 without origin representation fails and failed lookups share a cooldow
 	client.close();
 });
 
+test('a request asks for newer evidence in the background after four minutes and waits for it after five', async (t) => {
+	let now = Date.parse('2026-12-22T12:00:00Z');
+	mock(t, Date, 'now', () => now);
+	const calls = [];
+	let origin = async () => response(1, 'one');
+	const client = new EvidenceClient(verifier(), origins, (url, options) => {
+		calls.push(options.headers['if-none-match']);
+		return origin(url);
+	});
+	const revision = () => client.check((snapshot) => snapshot.revision);
+	const answers = () => {
+		const { promise, resolve } = Promise.withResolvers();
+		origin = () => promise;
+		return resolve;
+	};
+	// Without a copy there is none to renew, and the caller loads the first one itself.
+	await client.keepRecent();
+	assert.equal(calls.length, 0);
+	await client.acquire();
+	now += 4 * 60_000 - 1;
+	await client.keepRecent();
+	assert.equal(calls.length, 1);
+
+	now += 1;
+	let answer = answers();
+	await Promise.all(Array.from({ length: 20 }, () => client.keepRecent()));
+	assert.deepEqual(calls, [undefined, 'one'], 'one conditional download for all of them');
+	assert.equal(revision(), 1);
+	answer(response(2, 'two'));
+	await new Promise((resolve) => setTimeout(resolve));
+	assert.equal(revision(), 2);
+
+	now += 5 * 60_000;
+	answer = answers();
+	const waiting = Promise.all(
+		Array.from({ length: 20 }, async () => {
+			await client.keepRecent();
+			return revision();
+		})
+	);
+	answer(response(3, 'three'));
+	assert.deepEqual(await waiting, Array(20).fill(3));
+	assert.deepEqual(calls, [undefined, 'one', 'two']);
+
+	// An unchanged copy counts as checked, and a clock that moved back shows no recent check.
+	now += 5 * 60_000;
+	origin = async () => new Response(null, { status: 304 });
+	await client.keepRecent();
+	await client.keepRecent();
+	assert.equal(calls.length, 4);
+	now -= 60 * 60_000;
+	await client.keepRecent();
+	assert.equal(calls.length, 5);
+	assert.equal(revision(), 3);
+	client.close();
+});
+
+test('a check for newer evidence that fails or takes over a second leaves the copy in use', async (t) => {
+	let now = Date.parse('2026-12-22T12:00:00Z');
+	mock(t, Date, 'now', () => now);
+	let calls = 0;
+	let origin = async () => response(1, 'one');
+	const client = new EvidenceClient(verifier(), origins, (url, options) => {
+		calls++;
+		return origin(url, options);
+	});
+	await client.acquire();
+	now += 60 * 60_000;
+	origin = async () => new Response(null, { status: 503 });
+	await client.keepRecent();
+	assert.equal(calls, 3, 'both origins were asked');
+	assert.equal(client.check(requireRevision(1)), 1);
+	// The failure counts as the last check, so an outage costs one attempt in four minutes.
+	now += 4 * 60_000 - 1;
+	await client.keepRecent();
+	assert.equal(calls, 3);
+
+	now += 60 * 60_000;
+	const { promise, resolve } = Promise.withResolvers();
+	origin = () => promise;
+	const started = performance.now();
+	await client.keepRecent();
+	const waited = performance.now() - started;
+	assert.ok(waited >= 900 && waited < 3_000, `waited ${waited} ms`);
+	assert.equal(client.check(requireRevision(1)), 1);
+	// The download goes on for later requests.
+	resolve(response(2, 'two'));
+	await new Promise((resolve) => setTimeout(resolve));
+	assert.equal(client.check(requireRevision(2)), 2);
+
+	// A canceled request stops waiting, and closing ends the download.
+	now += 60 * 60_000;
+	origin = (_url, { signal }) =>
+		new Promise((_resolve, reject) => {
+			signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+		});
+	const canceled = new AbortController();
+	const request = client.keepRecent(canceled.signal);
+	canceled.abort();
+	await request;
+	client.close();
+	await new Promise((resolve) => setTimeout(resolve));
+});
+
 test('a slow primary starts the replica after a second, and the first verified answer wins', async () => {
 	await Promise.all(
 		origins.map(async (winner, index) => {
