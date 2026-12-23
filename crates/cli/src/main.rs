@@ -1490,10 +1490,11 @@ fn print_log_row_output(record: &VerifiedRecord, shared: Option<&str>, json: boo
         row.leaf_count
     )?;
     out!(
-        "  batch: boot {}, opened {}, signed {}",
+        "  batch: boot {}, opened {}, signed {} with {}",
         row.boot_sha256,
         row.opened_at,
-        row.sealed_at
+        row.sealed_at,
+        row.signature_algorithms.join(", ")
     )?;
     if let Some(commitments) = &row.receipt_commitments {
         out!(
