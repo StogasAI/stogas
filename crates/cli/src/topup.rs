@@ -5,7 +5,6 @@ use crate::{
     account::{read_line, signed_in},
     cards,
     dashboard::{ApiError, Dashboard, printable},
-    explain,
     organizations::default_organization,
 };
 use anyhow::{Context as _, Result, bail};
@@ -20,9 +19,13 @@ use std::{
 };
 use stogas::network::Network;
 use stogas_sigstore::rfc3339;
+use tokio::time::Instant;
 
 pub const CHECK_EVERY: Duration = Duration::from_secs(15);
 pub const WAITING: &str = "Waiting for the payment. Press Ctrl-C to stop waiting.";
+pub const NO_ANSWER: &str = "No answer yet. Still checking.";
+/// How long a command that waits goes on without an answer.
+const GIVE_UP_AFTER: Duration = Duration::from_mins(5);
 /// Why the command fails after it stated the status of a payment that ended the wait.
 pub const NO_CREDIT: &str = "no credit was added; the Balance page shows the payment";
 /// The dashboard's minute sweep records a payment made just before its page closed within two
@@ -140,7 +143,8 @@ pub struct Payment {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Card {
-    canceled_reason: Option<String>,
+    /// Why the payment did not charge the card.
+    detail: Option<String>,
 }
 
 pub async fn run(args: Args, network: &Network, onion: bool) -> Result<()> {
@@ -661,6 +665,7 @@ pub async fn wait(
         out!("{WAITING}")?;
     }
     let mut reported = HashMap::new();
+    let mut missed = Missed::default();
     loop {
         tokio::time::sleep(CHECK_EVERY).await;
         // Taken before the list is read, so a payment recorded during the last wait still shows.
@@ -668,11 +673,14 @@ pub async fn wait(
         let payments = match payments(dashboard, base).await {
             Ok(payments) => payments,
             Err(error) if transient(&error) => {
-                eprintln!("Could not check for the payment: {}", explain(&error));
+                missed
+                    .note(error, NO_ANSWER)
+                    .context("could not check for the payment; the Balance page shows it")?;
                 continue;
             }
             Err(error) => return Err(error),
         };
+        missed = Missed::default();
         let (changes, next) = follow(&payments, expected, earlier, &mut reported);
         for change in changes {
             if json {
@@ -798,8 +806,8 @@ pub fn describe(payment: &Payment) -> (String, Next) {
             Next::Stop,
         ),
         "failed" => (
-            card.and_then(|card| card.canceled_reason.as_deref())
-                .map_or_else(|| format!("{received}. The payment failed."), not_charged),
+            card.and_then(|card| card.detail.as_deref())
+                .map_or_else(|| format!("{received}. The payment failed."), printable),
             Next::Stop,
         ),
         "too_small" => (
@@ -812,7 +820,11 @@ pub fn describe(payment: &Payment) -> (String, Next) {
             ),
             Next::Stop,
         ),
-        "refunding" | "refunded" => (format!("{received}. We refunded this payment."), Next::Stop),
+        "refunding" => (
+            format!("{received}. We're refunding this payment."),
+            Next::Stop,
+        ),
+        "refunded" => (format!("{received}. We refunded this payment."), Next::Stop),
         "partly_refunded" => (
             format!("{received}. We refunded part of this payment."),
             Next::Stop,
@@ -822,30 +834,26 @@ pub fn describe(payment: &Payment) -> (String, Next) {
     }
 }
 
-/// Why a card payment did not charge the card, in the words of the Balance page.
-fn not_charged(reason: &str) -> String {
-    let why = match reason {
-        // The bank approved nothing, so there was no charge to mention.
-        "authentication_failed" => return "Your bank didn't confirm this payment.".to_owned(),
-        "card_declined" => return "Your card was declined.".to_owned(),
-        "tax_changed" => {
-            return "Your sales tax changed during this payment, so your card wasn't charged. Pay \
-                    again at the new total."
-                .to_owned();
+/// The answers in a row that a waiting command missed. The next one can come, so the first failure
+/// says only that the command still checks, and the wait ends with the error once none came for
+/// `GIVE_UP_AFTER`.
+#[derive(Default)]
+pub struct Missed {
+    since: Option<Instant>,
+}
+
+impl Missed {
+    pub fn note(&mut self, error: anyhow::Error, said: &str) -> Result<()> {
+        let since = *self.since.get_or_insert_with(|| {
+            eprintln!("{said}");
+            Instant::now()
+        });
+        if since.elapsed() < GIVE_UP_AFTER {
+            Ok(())
+        } else {
+            Err(error)
         }
-        "authorization_expired" => "Your bank's approval expired.",
-        "card_blocked" | "card_unidentified" => "This card can't be used here.",
-        "card_limit" => "This card reached its limit of $10,000 of credit in 24 hours.",
-        "elevated_risk" | "high_risk" => "This payment was declined.",
-        "operator" => "We canceled this payment after a review.",
-        "organization_deleted" => "The organization was deleted.",
-        "organization_restricted" => "This organization is restricted.",
-        "prepaid_limit" => "This payment is over the prepaid limits.",
-        "risk_unknown" => "We couldn't process this payment.",
-        // `canceled_at_stripe`, and a reason that a newer dashboard API adds.
-        _ => "We canceled this payment.",
-    };
-    format!("{why} Your card wasn't charged.")
+    }
 }
 
 /// Whether a request leaves open what the dashboard did with it: no answer came, or an error that
@@ -1046,9 +1054,9 @@ mod tests {
     }
 
     /// A card payment of $26.62 for $25.00 of credit, as the payments list returns it.
-    fn card_payment(id: &str, state: &str, status: &str, canceled: &Value) -> Payment {
+    fn card_payment(id: &str, state: &str, status: &str, detail: Option<&str>) -> Payment {
         payment(json!({
-            "amount": "26.62", "card": { "brand": "visa", "last4": "4242", "canceledReason": canceled },
+            "amount": "26.62", "card": { "brand": "visa", "last4": "4242", "detail": detail },
             "creditStatus": "waiting_settlement", "creditUsd": "25", "currency": "USD", "id": id,
             "method": "card", "payerIsViewer": true, "provider": "stripe", "providerHold": false,
             "state": state, "status": status,
@@ -1216,26 +1224,26 @@ mod tests {
 
     #[test]
     fn describes_every_state_of_a_card_payment() {
-        for (state, status, canceled, text, next) in [
+        for (state, status, detail, text, next) in [
             // The bank approved the payment, and the card is not charged yet.
             (
                 "confirming",
                 "pending",
-                Value::Null,
+                None,
                 "Your bank approved this payment. The charge is pending.",
                 Next::Wait,
             ),
             (
                 "crediting",
                 "settled",
-                Value::Null,
+                None,
                 "Paid $26.62 by card. Adding the credit.",
                 Next::Wait,
             ),
             (
                 "credited",
                 "settled",
-                Value::Null,
+                None,
                 "Paid $26.62 by card. Added $25.00 in credit.",
                 Next::Done,
             ),
@@ -1243,88 +1251,97 @@ mod tests {
             (
                 "review",
                 "pending",
-                Value::Null,
+                None,
                 "We're reviewing this payment. Your card won't be charged.",
                 Next::Stop,
             ),
             (
                 "review",
                 "settled",
-                Value::Null,
+                None,
                 "Paid $26.62 by card. We're reviewing this payment.",
                 Next::Stop,
             ),
             (
                 "failed",
                 "failed",
-                Value::Null,
+                Some("Your card was declined.\u{7}"),
+                "Your card was declined.\u{fffd}",
+                Next::Stop,
+            ),
+            (
+                "failed",
+                "failed",
+                None,
                 "Paid $26.62 by card. The payment failed.",
                 Next::Stop,
             ),
             (
                 "pending",
                 "settled",
-                Value::Null,
+                None,
                 "Paid $26.62 by card. The credit is held until the prepaid limits allow it or the restriction is lifted.",
                 Next::Stop,
             ),
             (
                 "partly_refunded",
                 "settled",
-                Value::Null,
+                None,
                 "Paid $26.62 by card. We refunded part of this payment.",
+                Next::Stop,
+            ),
+            (
+                "refunding",
+                "settled",
+                None,
+                "Paid $26.62 by card. We're refunding this payment.",
+                Next::Stop,
+            ),
+            (
+                "refunded",
+                "settled",
+                None,
+                "Paid $26.62 by card. We refunded this payment.",
+                Next::Stop,
+            ),
+            (
+                "disputed",
+                "settled",
+                None,
+                "Paid $26.62 by card. Your bank disputed this payment, and the credit is held until the bank decides.",
                 Next::Stop,
             ),
             // A refund or a lost dispute took the payment back.
             (
                 "not_credited",
                 "settled",
-                Value::Null,
+                None,
                 "Paid $26.62 by card. It adds no credit.",
                 Next::Stop,
             ),
         ] {
             assert_eq!(
-                describe(&card_payment("a", state, status, &canceled)),
+                describe(&card_payment("a", state, status, detail)),
                 (text.to_owned(), next),
                 "{state} {status}"
             );
         }
     }
 
-    #[test]
-    fn says_why_a_card_was_not_charged() {
-        for (reason, text) in [
-            // The bank approved nothing, so there was no charge to mention.
-            ("card_declined", "Your card was declined."),
-            (
-                "authentication_failed",
-                "Your bank didn't confirm this payment.",
-            ),
-            (
-                "tax_changed",
-                "Your sales tax changed during this payment, so your card wasn't charged. Pay again at the new total.",
-            ),
-            (
-                "elevated_risk",
-                "This payment was declined. Your card wasn't charged.",
-            ),
-            (
-                "card_limit",
-                "This card reached its limit of $10,000 of credit in 24 hours. Your card wasn't charged.",
-            ),
-            // A reason that this version does not know still says that nothing was charged.
-            (
-                "bank_closed",
-                "We canceled this payment. Your card wasn't charged.",
-            ),
-        ] {
-            assert_eq!(
-                describe(&card_payment("a", "failed", "failed", &json!(reason))),
-                (text.to_owned(), Next::Stop),
-                "{reason}"
-            );
-        }
+    /// A lost answer is no failure of the payment, and a wait without any answer still ends.
+    #[tokio::test(start_paused = true)]
+    async fn keeps_checking_for_minutes_without_an_answer() {
+        let mut missed = Missed::default();
+        let mut note = async |after: Duration| {
+            tokio::time::advance(after).await;
+            missed.note(anyhow::anyhow!("connection reset"), NO_ANSWER)
+        };
+        assert!(note(Duration::ZERO).await.is_ok());
+        assert!(note(GIVE_UP_AFTER / 2).await.is_ok());
+        assert_eq!(
+            note(GIVE_UP_AFTER / 2).await.unwrap_err().to_string(),
+            "connection reset"
+        );
     }
 
     #[test]
@@ -1456,8 +1473,8 @@ mod tests {
         let mut reported = HashMap::new();
         // Another card payment of the same member, started in another terminal, is not this one.
         let payments = [
-            card_payment("other", "credited", "settled", &Value::Null),
-            card_payment("mine", "confirming", "pending", &Value::Null),
+            card_payment("other", "credited", "settled", None),
+            card_payment("mine", "confirming", "pending", None),
         ];
         assert_eq!(
             statuses(follow(&payments, &expected, &HashSet::new(), &mut reported)),
@@ -1470,7 +1487,7 @@ mod tests {
             "mine",
             "failed",
             "failed",
-            &json!("prepaid_limit"),
+            Some("This payment is over the prepaid limits. Your card wasn't charged."),
         )];
         assert_eq!(
             statuses(follow(&canceled, &expected, &HashSet::new(), &mut reported)),

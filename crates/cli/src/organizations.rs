@@ -6,7 +6,7 @@ use crate::{
     dashboard::{Dashboard, ORIGIN, printable},
     explain,
     sign_in::open_browser,
-    topup::{parse_organization, transient, uuid},
+    topup::{Missed, NO_ANSWER, parse_organization, transient, uuid},
 };
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde::Deserialize;
@@ -203,14 +203,15 @@ async fn signed_in_there(
     wait: Duration,
 ) -> Result<Access> {
     let deadline = Instant::now() + wait;
+    let mut missed = Missed::default();
     loop {
         sleep(every).await;
         match Access::read(dashboard, &organization.id).await {
             Ok(access) if access.single_sign_on_url.is_none() => return Ok(access),
-            Ok(_) => {}
-            Err(error) if transient(&error) => {
-                eprintln!("Could not check for the sign-in: {}", explain(&error));
-            }
+            Ok(_) => missed = Missed::default(),
+            Err(error) if transient(&error) => missed
+                .note(error, NO_ANSWER)
+                .context("could not check for the sign-in")?,
             Err(error) => return Err(error),
         }
         if Instant::now() >= deadline {
