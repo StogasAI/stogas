@@ -567,7 +567,7 @@ fn print_instructions(
     match estimate {
         Some(estimate) => out!("{}", quote(estimate))?,
         None => out!(
-            "There is no current exchange rate. The credit uses the rate when the payment arrives."
+            "There is no current exchange rate. The credit uses the rate at the payment's first confirmation."
         )?,
     }
     match credit_minutes {
