@@ -392,51 +392,16 @@ def pypi(packages, version):
     wait_for(check, f"stogas {python_version} on PyPI")
 
 
-def gem_push(path, bundle, key):
-    """Push a gem with GitHub's build proof, as `gem push --attestation` does from RubyGems 3.6
-    on; the runner's RubyGems is 3.4. RubyGems.org accepts the proof only when this workflow made
-    it for these exact bytes, and shows it on the version's page."""
-    boundary = os.urandom(16).hex()
-    body = b"".join(
-        [
-            f'--{boundary}\r\nContent-Disposition: form-data; name="gem"; filename="{path.name}"\r\n'
-            "Content-Type: application/octet-stream\r\n\r\n".encode(),
-            path.read_bytes(),
-            f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="attestations"\r\n\r\n'
-            f"{json.dumps([bundle])}\r\n--{boundary}--\r\n".encode(),
-        ]
-    )
-    request = urllib.request.Request(
-        "https://rubygems.org/api/v1/gems",
-        data=body,
-        method="POST",
-        headers={
-            "Authorization": key,
-            "Content-Type": f"multipart/form-data; boundary={boundary}",
-            "User-Agent": "stogas-sdk-release/1 (https://github.com/StogasAI/stogas)",
-        },
-    )
-    try:
-        with urllib.request.build_opener(NoRedirect).open(request, timeout=300) as response:
-            response.read(64 * 1024)
-    except urllib.error.HTTPError as error:
-        # RubyGems.org explains a refusal in plain text, which never repeats the key.
-        reason = error.read(4096).decode(errors="replace").strip()
-        raise RuntimeError(
-            f"RubyGems.org refused {path.name} (HTTP {error.code}): {reason}"
-        ) from None
-
-
 def ruby(packages, attestation):
     """Push each platform gem with the build proof in `attestation`, a Sigstore bundle whose
-    subjects are every gem."""
-    bundle = json.loads(attestation.read_text())
-    key = os.environ["GEM_HOST_API_KEY"]
+    subjects are every gem. RubyGems.org accepts the proof only when this workflow made it for
+    these exact bytes, and shows it on the version's page."""
     for path in sorted(packages.glob("*.gem")):
         url = f"https://rubygems.org/downloads/{path.name}"
         check = lambda: exact_remote(path, url, STORAGE_ABSENT)
         if not published(check, path.name):
-            gem_push(path, bundle, key)
+            # RubyGems sends the gem's argument as its file name, so it takes no folder.
+            run(["gem", "push", "--attestation", str(attestation), path.name], cwd=packages)
         wait_for(check, path.name)
 
 
@@ -637,8 +602,10 @@ def go(packages, version, source):
         compare()
 
 
-# GitHub publishes its host keys at https://api.github.com/meta, and the AUR lists its keys'
-# fingerprints on https://aur.archlinux.org; this one's is SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4.
+# GitHub publishes its host keys
+# (https://api.github.com/meta#:~:text=AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl)
+# and the AUR the fingerprints of its own
+# (https://aur.archlinux.org/#:~:text=SHA256%3ARFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11%2B4).
 GITHUB_HOST_KEY = (
     "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 )
