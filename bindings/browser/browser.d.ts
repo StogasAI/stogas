@@ -41,7 +41,7 @@ export interface StogasTransportOptions {
 	requirements?: Requirements;
 	/**
 	 * The workload to sign in as: every request then carries its access token in place of the
-	 * client's API key.
+	 * client's API key. Transports that you create with the same object share the token.
 	 */
 	workloadIdentity?: StogasWorkloadIdentity;
 }
@@ -52,11 +52,14 @@ export interface StogasWorkloadIdentity {
 	apiKeyId: string;
 	/**
 	 * A file with the platform's token, read again for every exchange. Without it or
-	 * `identityToken`, the transport requests the job's token in GitHub Actions. Node, Bun and Deno
-	 * only.
+	 * `identityToken`, the transport takes the token from the variable `STOGAS_IDENTITY_TOKEN`, or
+	 * requests the job's token in GitHub Actions. Node, Bun and Deno only.
 	 */
 	identityTokenFile?: string;
-	/** Returns the platform's token, called for every exchange, in place of `identityTokenFile`. */
+	/**
+	 * Returns the platform's token, called for every exchange, in place of `identityTokenFile`. It
+	 * has 15 seconds, or a minute with `proxied`.
+	 */
 	identityToken?: () => string | Promise<string>;
 	/** The audience of the token that the transport requests in GitHub Actions. Default: `stogas`. */
 	audience?: string;

@@ -46,10 +46,11 @@ class Transport:
         is no limit: the transport opens further connections by itself when requests need them.
         `requirements` are requirements of your own that every gateway's hardware report must
         meet, on top of what signed evidence requires. `workload_identity` signs the transport in
-        as a workload: `api_key_id` names the API key that trusts it, `identity_token_file` is a
-        file with the platform's token, and `audience` is for the token that GitHub Actions gives
-        without a file. The transport then sends the workload's access token with every request,
-        in place of the API key that the client sends, and renews it."""
+        as a workload: `api_key_id` names the API key that trusts it, and `identity_token_file` is
+        a file with the platform's token. Without a file, the token comes from the variable
+        `STOGAS_IDENTITY_TOKEN`, or from GitHub Actions for `audience`. The transport then sends
+        the workload's access token with every request, in place of the API key that the client
+        sends, and renews it."""
     @property
     def base_url(self) -> str: ...
     @property

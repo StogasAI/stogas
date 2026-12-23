@@ -485,6 +485,52 @@ fn a_workload_s_access_token_replaces_the_api_key_that_the_client_sends() {
     assert_eq!(failure.reason, "credential");
 }
 
+#[tokio::test]
+async fn a_request_whose_access_token_the_gateway_refuses_goes_once_more_with_a_new_one() {
+    use crate::workload::tests::{Endpoint, granted};
+    let endpoint = Endpoint::start().await;
+    endpoint.answers(StatusCode::OK, granted("second", 3600));
+    let (workload, _file) = endpoint.workload();
+    let workload = Renewing::new(workload);
+    let credentials = Mutex::new(Vec::new());
+    let answers = Mutex::new(vec![401, 401, 200, 401]);
+    let send = |request: Request<Bytes>| {
+        let credential = request.headers()[header::AUTHORIZATION].to_str().unwrap();
+        assert_eq!(request.body(), "{}");
+        credentials.lock().unwrap().push(credential.to_owned());
+        let status = answers.lock().unwrap().pop().unwrap();
+        std::future::ready(Ok(Response::builder()
+            .status(status)
+            .body(Body::empty())
+            .unwrap()))
+    };
+    let ask = async || {
+        let request = Request::new(Bytes::from_static(b"{}"));
+        send_as_workload(&workload, request, &send)
+            .await
+            .unwrap()
+            .status()
+    };
+    workload.hold("first", Duration::from_hours(1), 3600);
+    assert_eq!(ask().await, StatusCode::OK);
+    assert_eq!(
+        *credentials.lock().unwrap(),
+        ["Bearer first", "Bearer second"]
+    );
+    // The gateway refuses the new token too, which no other one could change.
+    assert_eq!(ask().await, StatusCode::UNAUTHORIZED);
+    assert_eq!(credentials.lock().unwrap().split_off(2), ["Bearer second"]);
+    // A second refusal of one request is its answer.
+    workload.hold("third", Duration::from_hours(1), 3600);
+    answers.lock().unwrap().push(401);
+    assert_eq!(ask().await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        credentials.lock().unwrap().split_off(2),
+        ["Bearer third", "Bearer second"]
+    );
+    assert_eq!(endpoint.count(), 2);
+}
+
 #[test]
 fn a_proof_key_goes_only_with_inference_requests_that_send_none() {
     let key = ProofKey::parse("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap();

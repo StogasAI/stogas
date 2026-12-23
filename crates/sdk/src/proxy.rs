@@ -576,12 +576,6 @@ async fn forward_request(
             )
         })?;
     remove_local_request_headers(&mut parts.headers);
-    if let Some(workload) = &state.workload {
-        let token = workload.token().await.map_err(|error| {
-            Failure::before(StatusCode::BAD_GATEWAY, "credential", error.to_string())
-        })?;
-        set_credential(&mut parts.headers, &token)?;
-    }
     if let Some(key) = &state.config.proof_key {
         add_proof_key(&mut parts.headers, key, path);
     }
@@ -600,15 +594,21 @@ async fn forward_request(
         body
     };
     let request = Request::from_parts(parts, body);
-    let response = match &state.upstream {
-        Upstream::Tls(client) => client
-            .send(request, deadline)
-            .await
-            .map_err(|error| Failure::native(&error))?,
-        Upstream::E2ee(client) => client
-            .send(request, deadline)
-            .await
-            .map_err(|error| Failure::encrypted(&error))?,
+    let send = |request| async move {
+        match &state.upstream {
+            Upstream::Tls(client) => client
+                .send(request, deadline)
+                .await
+                .map_err(|error| Failure::native(&error)),
+            Upstream::E2ee(client) => client
+                .send(request, deadline)
+                .await
+                .map_err(|error| Failure::encrypted(&error)),
+        }
+    };
+    let response = match &state.workload {
+        Some(workload) => send_as_workload(workload, request, send).await?,
+        None => send(request).await?,
     };
     let (mut parts, body) = response.into_parts();
     let names: Vec<_> = parts
@@ -638,6 +638,31 @@ async fn forward_request(
     }));
     Ok(Response::from_parts(parts, body))
 }
+
+/// Sends the request with the workload's access token, and once more with another token when the
+/// gateway refuses the first. The gateway checks the credential before anything else, so a request
+/// that it answers with 401 did nothing.
+async fn send_as_workload<F: Future<Output = Result<Response<Body>, Failure>>>(
+    workload: &Arc<Renewing>,
+    mut request: Request<Bytes>,
+    send: impl Fn(Request<Bytes>) -> F,
+) -> Result<Response<Body>, Failure> {
+    let token = workload.token().await.map_err(|error| {
+        Failure::before(StatusCode::BAD_GATEWAY, "credential", error.to_string())
+    })?;
+    set_credential(request.headers_mut(), &token)?;
+    let response = send(request.clone()).await?;
+    if response.status() != StatusCode::UNAUTHORIZED {
+        return Ok(response);
+    }
+    let Some(token) = workload.replacement(&token).await else {
+        return Ok(response);
+    };
+    drop(response);
+    set_credential(request.headers_mut(), &token)?;
+    send(request).await
+}
+
 /// Removes the headers that describe only the client's connection to this proxy.
 fn remove_local_request_headers(headers: &mut HeaderMap) {
     let hop_headers: HashSet<String> = headers

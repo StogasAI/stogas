@@ -56,6 +56,15 @@ test('packaged Worker never follows evidence, setup or inference redirects', asy
 						handler: async (request) => {
 							calls.push({ url: request.url, headers: Object.fromEntries(request.headers) });
 							assert.equal(request.headers.has('authorization'), false);
+							if (request.url === 'https://app.example/api/auth/token') {
+								const form = new URLSearchParams(await request.text());
+								assert.equal(form.get('subject_token'), 'platform-token');
+								return Response.json({
+									access_token: 'granted',
+									token_type: 'Bearer',
+									expires_in: 3600
+								});
+							}
 							if (request.url === 'https://aws.example/latest.json') {
 								return request.headers.has('if-none-match')
 									? new Response(null, { status: 304 })
@@ -100,6 +109,13 @@ test('packaged Worker never follows evidence, setup or inference redirects', asy
 			released: 1
 		});
 		assert.equal(calls.length, 6);
+		// Each event has a transport of its own, and all of them use the token of the first.
+		assert.equal(await get('/workload'), 'granted');
+		assert.deepEqual(await Promise.all([get('/workload'), get('/workload')]), [
+			'granted',
+			'granted'
+		]);
+		assert.equal(calls.length, 7);
 	} finally {
 		await runtime.dispose();
 	}

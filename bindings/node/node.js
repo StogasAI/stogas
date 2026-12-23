@@ -11,7 +11,7 @@ import { createTransportClass } from '../shared/transport.js';
 const wasm = readFileSync(new URL('../../pkg/browser/stogas_bg.wasm', import.meta.url));
 initSync({ module: wasm });
 
-// Node, Bun and Deno load this entry. Their workloads read a token file or GitHub's variables.
+// Node, Bun and Deno load this entry. Their workloads read a token file or the environment.
 const platform = {
 	// At most `limit` bytes, so that a wrong path, such as a device, cannot fill memory.
 	async readFile(path, limit) {

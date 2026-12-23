@@ -212,7 +212,8 @@ export function createTransportClass({
 					origin: config.app_origin,
 					fetch,
 					patience,
-					platform
+					platform,
+					source: options.workloadIdentity
 				});
 			}
 			this.#origins = config.evidence_origins;
@@ -334,48 +335,58 @@ export function createTransportClass({
 				);
 			}
 			const keyed = this.#encryptionKeys && KEYED.has(url.pathname);
+			if (!keyed && !url.search && !this.#workload)
+				return this.#sessionsFor(keyExchange).send(request, init?.onProgress);
 			let token;
 			try {
-				token = await this.#workload?.token();
+				token = await this.#workload?.token(request.signal);
 			} catch (error) {
 				await request.body?.cancel().catch(() => {});
 				throw error;
 			}
-			const sent =
-				keyed || url.search || token
-					? await this.#rewritten(request, `${url.origin}${url.pathname}`, keyed, token)
-					: request;
-			return this.#sessionsFor(keyExchange).send(sent, init?.onProgress);
+			const copy = await this.#rewritten(request, `${url.origin}${url.pathname}`, keyed);
+			const response = await this.#sessionsFor(keyExchange).send(copy(token), init?.onProgress);
+			if (response.status !== 401 || !token) return response;
+			// The gateway checks the credential before anything else, so a request that it refuses
+			// with 401 did nothing and can go again with another token.
+			const next = await this.#workload.replacement(token, request.signal);
+			if (next === null) return response;
+			await response.body?.cancel().catch(() => {});
+			// The first attempt already reported each progress phase.
+			return this.#sessionsFor(keyExchange).send(copy(next));
 		}
 
-		// The request at `target`, the URL without its query, with the transport's keys when
-		// `keyed` and the workload's access token when there is one.
-		async #rewritten(request, target, keyed, token) {
+		// Makes the request at `target`, the URL without its query, with the transport's keys when
+		// `keyed` and with a workload's access token when it gets one.
+		async #rewritten(request, target, keyed) {
+			const { method, signal } = request;
 			const headers = new Headers(request.headers);
-			if (token) withAccessToken(headers, token);
-			if (request.method === 'GET') return new Request(target, { headers, signal: request.signal });
-			const bytes = new Uint8Array(await request.arrayBuffer());
-			const withKeys = keyed
-				? await withEncryptionKeys(
-						bytes,
-						request.headers.get('content-encoding'),
-						this.#encryptionKeys
-					)
-				: null;
-			headers.delete('content-length');
-			if (withKeys !== null) headers.delete('content-encoding');
-			return new Request(target, {
-				method: 'POST',
-				headers,
-				body: withKeys ?? bytes,
-				signal: request.signal
-			});
+			let body;
+			if (method !== 'GET') {
+				body = new Uint8Array(await request.arrayBuffer());
+				const withKeys = keyed
+					? await withEncryptionKeys(body, headers.get('content-encoding'), this.#encryptionKeys)
+					: null;
+				headers.delete('content-length');
+				if (withKeys !== null) {
+					headers.delete('content-encoding');
+					body = withKeys;
+				}
+			}
+			return (token) =>
+				new Request(target, {
+					method,
+					headers: token ? withAccessToken(new Headers(headers), token) : headers,
+					body,
+					signal
+				});
 		}
 
 		close() {
 			if (this.#closing) return this.#closing;
 			this.#closed = true;
 			this.#listeners.clear();
+			this.#workload?.close();
 			// Close exchanges are constructed while current evidence is still owned.
 			this.#closing = Promise.allSettled([...this.#sessions.values()].map((pool) => pool.close()))
 				.then((closed) => closed.find(({ status }) => status === 'rejected'))

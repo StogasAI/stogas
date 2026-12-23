@@ -5,6 +5,7 @@ import {
 	FIRST_PAUSE_MS,
 	identityTokenText,
 	MAX_TOKEN_BYTES,
+	REPLACE_AFTER_MS,
 	withAccessToken,
 	Workload,
 	workloadIdentity
@@ -22,10 +23,15 @@ const granted = (token, expiresIn) => ({
 function workload(answer = granted('first', 3600), files = ['platform-token\n']) {
 	const exchanges = [];
 	let reads = 0;
-	const state = { answer };
+	// `before` runs before each answer.
+	const state = { answer, before: async () => {} };
 	const fetch = async (url, init) => {
 		assert.equal(String(url), ENDPOINT);
+		// A redirect could take the platform's token elsewhere.
+		assert.equal(init.redirect, 'manual');
+		assert.equal(init.credentials, 'omit');
 		exchanges.push(Object.fromEntries(new URLSearchParams(String(init.body))));
+		await state.before(init.signal);
 		return Response.json(state.answer.body, { status: state.answer.status });
 	};
 	const platform = {
@@ -145,7 +151,11 @@ test('an exchange sends the platform token for the key and names each refusal', 
 			{ status: 200, body: { access_token: 't', token_type: 'bearer' } },
 			'the token endpoint sent an access token without its lifetime'
 		],
-		[{ status: 200, body: { token: 't' } }, 'the token endpoint sent an unexpected response']
+		[{ status: 302, body: null }, 'the token endpoint answered 302'],
+		[{ status: 200, body: { token: 't' } }, 'the token endpoint sent an unexpected response'],
+		// Neither could go in a header, and an empty one would leave the client's own key in it.
+		[granted('', 60), 'the token endpoint sent an unexpected response'],
+		[granted('line\nbreak', 60), 'the token endpoint sent an unexpected response']
 	]) {
 		state.answer = answer;
 		await assert.rejects(exchanging.exchange(), (error) => {
@@ -184,9 +194,42 @@ test("in GitHub Actions without a file, the job's token is requested for the aud
 		fetch,
 		platform: { readFile: assert.fail, variable: () => undefined }
 	});
+	await assert.rejects(outside.exchange(), {
+		message:
+			"the workload identity needs the platform's token: name its file, set STOGAS_IDENTITY_TOKEN, or in GitHub Actions give the job the `id-token: write` permission"
+	});
+});
+
+test("a variable can hold the platform's token, after a named file and before GitHub's", async () => {
+	const subjects = [];
+	const fetch = async (_url, init) => {
+		subjects.push(new URLSearchParams(String(init.body)).get('subject_token'));
+		return Response.json(granted('first', 3600).body);
+	};
+	const variables = {
+		STOGAS_IDENTITY_TOKEN: 'variable-token\n',
+		ACTIONS_ID_TOKEN_REQUEST_URL: 'https://actions.example/token',
+		ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token'
+	};
+	const platform = {
+		readFile: async () => new TextEncoder().encode('file-token'),
+		variable: (name) => variables[name]
+	};
+	for (const identity of [{}, { identityTokenFile: '/run/token' }])
+		await new Workload(workloadIdentity({ apiKeyId: KEY_ID, ...identity }), {
+			origin: 'https://app.example',
+			fetch,
+			platform
+		}).exchange();
+	assert.deepEqual(subjects, ['variable-token', 'file-token']);
+	variables.STOGAS_IDENTITY_TOKEN = ' ';
 	await assert.rejects(
-		outside.exchange(),
-		/in GitHub Actions give the job the `id-token: write` permission/
+		new Workload(workloadIdentity({ apiKeyId: KEY_ID }), {
+			origin: 'https://app.example',
+			fetch,
+			platform
+		}).exchange(),
+		{ message: 'STOGAS_IDENTITY_TOKEN holds no token' }
 	);
 });
 
@@ -218,6 +261,58 @@ test('a function can give the platform token in any runtime', async () => {
 		});
 		await assert.rejects(failing.exchange(), { submission: 'not_sent', message });
 	}
+	// A function or a dashboard that never answers would hold up every request that waits for the
+	// exchange. No request keeps this process alive meanwhile, and a deadline does not.
+	const alive = setInterval(() => {}, 1_000);
+	const silent = (_url, { signal }) =>
+		new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+	for (const [identityToken, fetch, message] of [
+		[() => new Promise(() => {}), silent, 'identityToken returned no token in time'],
+		[() => 'platform-token', silent, 'the token exchange got no answer in time']
+	]) {
+		const waiting = new Workload(workloadIdentity({ apiKeyId: KEY_ID, identityToken }), {
+			origin: 'https://app.example',
+			fetch,
+			platform: null,
+			patience: 0.001
+		});
+		await assert.rejects(waiting.token(), { submission: 'not_sent', message });
+	}
+	clearInterval(alive);
+});
+
+test('a request that is aborted stops waiting, and the exchange answers the others', async () => {
+	const { workload: renewing, exchanges, state } = workload();
+	let answer;
+	const answered = new Promise((resolve) => {
+		answer = resolve;
+	});
+	state.before = () => answered;
+	const aborted = new AbortController();
+	const waiting = [renewing.token(aborted.signal), renewing.token(new AbortController().signal)];
+	aborted.abort();
+	await assert.rejects(waiting[0], { name: 'AbortError' });
+	answer();
+	assert.equal(await waiting[1], 'first');
+	assert.equal(exchanges.length, 1);
+});
+
+test('closing ends the exchange that runs', async () => {
+	const { workload: renewing, state } = workload();
+	const started = new Promise((resolve) => {
+		state.before = (signal) =>
+			new Promise((_, reject) => {
+				signal.addEventListener('abort', () => reject(signal.reason));
+				resolve();
+			});
+	});
+	const waiting = assert.rejects(renewing.token(), {
+		submission: 'not_sent',
+		message: 'the token exchange failed: Transport closed'
+	});
+	await started;
+	renewing.close();
+	await waiting;
 });
 
 test('requests without a token share one exchange', async () => {
@@ -322,6 +417,64 @@ timed('a short token renews in its last fifth and serves until its last tenth', 
 	await assert.rejects(renewing.token(), /the token endpoint answered 503/);
 });
 
+timed('a token counts its lifetime from before its exchange', async (t) => {
+	const { workload: renewing, exchanges, state } = workload(granted('slow', 100));
+	// The dashboard issues the token and its answer takes 14 seconds.
+	state.before = async () => t.mock.timers.tick(14_000);
+	assert.equal(await renewing.token(), 'slow');
+	t.mock.timers.tick(75_999);
+	assert.equal(await renewing.token(), 'slow');
+	await settled();
+	assert.equal(exchanges.length, 2);
+	state.before = async () => {};
+	t.mock.timers.tick(14_000);
+	assert.equal(await renewing.token(), 'slow');
+	assert.equal(exchanges.length, 2);
+});
+
+timed('a token that a gateway refuses is replaced once for every request', async (t) => {
+	const { workload: renewing, exchanges, state } = workload();
+	assert.equal(await renewing.token(), 'first');
+	// A gateway that refuses a new token would refuse another one too.
+	assert.equal(await renewing.replacement('first'), null);
+	t.mock.timers.tick(REPLACE_AFTER_MS);
+	state.answer = granted('second', 3600);
+	const replaced = await Promise.all(
+		Array.from({ length: 20 }, () => renewing.replacement('first'))
+	);
+	assert.ok(replaced.every((token) => token === 'second'));
+	assert.equal(exchanges.length, 2);
+	// A later refusal of the first token gets the second one without another exchange.
+	assert.equal(await renewing.replacement('first'), 'second');
+	assert.equal(await renewing.token(), 'second');
+	assert.equal(exchanges.length, 2);
+});
+
+timed('a refused token stays in use only while the dashboard gives no answer', async (t) => {
+	const { workload: renewing, exchanges, state } = workload();
+	assert.equal(await renewing.token(), 'first');
+	t.mock.timers.tick(REPLACE_AFTER_MS);
+	state.answer = { status: 503, body: null };
+	assert.equal(await renewing.replacement('first'), null);
+	assert.equal(await renewing.token(), 'first');
+	// The pause after a failure holds here too.
+	assert.equal(await renewing.replacement('first'), null);
+	assert.equal(await renewing.token(), 'first');
+	assert.equal(exchanges.length, 2);
+
+	// Once the dashboard says that the key trusts the workload no longer, requests say so.
+	t.mock.timers.tick(FIRST_PAUSE_MS * 1.25);
+	state.answer = {
+		status: 400,
+		body: { error: 'invalid_request', error_description: 'No identity matches' }
+	};
+	assert.equal(await renewing.replacement('first'), null);
+	await assert.rejects(renewing.token(), {
+		message: 'the token exchange was refused: No identity matches'
+	});
+	assert.equal(exchanges.length, 3);
+});
+
 test('a transport sends the access token, and browsers and Workers take it from a function', async () => {
 	const binding = (platform) =>
 		createTransportClass({
@@ -391,3 +544,56 @@ test('a transport sends the access token, and browsers and Workers take it from 
 async function settled() {
 	for (let turn = 0; turn < 10; turn++) await new Promise((resolve) => setImmediate(resolve));
 }
+
+test('transports of one identity object share its token and its last failure', async () => {
+	const { exchanges, state, workload: alone } = workload();
+	let subjects = 0;
+	const fetch = async (url, init) => {
+		exchanges.push(`${url} ${new URLSearchParams(String(init.body)).get('key_id')}`);
+		await state.before(init.signal);
+		return Response.json(state.answer.body, { status: state.answer.status });
+	};
+	const source = { apiKeyId: KEY_ID, identityToken: () => `platform-token-${++subjects}` };
+	const open = (from = source, origin = 'https://app.example') =>
+		new Workload(workloadIdentity(from), { origin, fetch, source: from });
+	assert.equal(await open().token(), 'first');
+	assert.equal(await open().token(), 'first');
+	assert.equal(exchanges.length, 1);
+
+	// Another object, another dashboard and an object that changed each describe another workload.
+	state.answer = granted('second', 3600);
+	assert.equal(await open({ ...source }).token(), 'second');
+	assert.equal(await open(source, 'https://other.example').token(), 'second');
+	assert.equal(await open().token(), 'first');
+	const other = KEY_ID.replace('0190c3f4', '0190c3f5');
+	source.apiKeyId = other;
+	assert.equal(await open().token(), 'second');
+	assert.deepEqual(exchanges.slice(1), [
+		`${ENDPOINT} ${KEY_ID}`,
+		`https://other.example/api/auth/token ${KEY_ID}`,
+		`${ENDPOINT} ${other}`
+	]);
+
+	// The pause after a failure holds for the next transport too, but closing a transport is none.
+	source.apiKeyId = KEY_ID;
+	exchanges.length = 0;
+	const closing = open();
+	let ended;
+	await new Promise((sent) => {
+		state.before = (signal) => {
+			sent();
+			return new Promise((_, reject) =>
+				signal.addEventListener('abort', () => reject(signal.reason))
+			);
+		};
+		ended = closing.token();
+	});
+	closing.close();
+	await assert.rejects(ended, /Transport closed/);
+	state.before = async () => {};
+	state.answer = { status: 503, body: {} };
+	await assert.rejects(open().token(), /answered 503/);
+	await assert.rejects(open().token(), /answered 503/);
+	assert.equal(exchanges.length, 2);
+	alone.close();
+});

@@ -53,6 +53,7 @@ async function fixture(inference, maxRetries = 0, workloadIdentity) {
 			free() {}
 		}
 	});
+	let issued = 0;
 	const transport = await Transport.create({
 		workloadIdentity,
 		fetch: async (url, options) => {
@@ -60,7 +61,7 @@ async function fixture(inference, maxRetries = 0, workloadIdentity) {
 			if (url === 'https://app.example/api/auth/token') {
 				assert.equal(new URLSearchParams(options.body).get('subject_token'), 'platform-token');
 				return Response.json({
-					access_token: 'stogas_workload_v1.token',
+					access_token: `stogas_workload_v1.token-${++issued}`,
 					token_type: 'Bearer',
 					expires_in: 3600
 				});
@@ -315,8 +316,60 @@ test("a workload's access token replaces the key that the client sends", async (
 			'Hello'
 		);
 		const sealed = JSON.parse(new TextDecoder().decode(state.exchanges[0].sealed[0].bytes));
-		assert.equal(sealed.headers.authorization, 'Bearer stogas_workload_v1.token');
+		assert.equal(sealed.headers.authorization, 'Bearer stogas_workload_v1.token-1');
 	} finally {
+		await state.transport.close();
+	}
+});
+
+test('a request whose access token the gateway refuses goes once more with a new one', async (t) => {
+	const statuses = [200, 401, 200, 401, 401];
+	const state = await fixture(
+		() => {
+			const status = statuses.shift();
+			return response([
+				record(4),
+				record(4),
+				record(1, JSON.stringify({ status, headers: { 'content-type': 'application/json' } })),
+				record(
+					2,
+					status === 200
+						? '{"choices":[{"message":{"content":"Hello"}}]}'
+						: '{"error":{"message":"Invalid API key","code":"invalid_api_key"}}'
+				),
+				record(3)
+			]);
+		},
+		0,
+		{ apiKeyId: '0190c3f4-5b6a-7c8d-9e0f-a1b2c3d4e5f6', identityTokenFile: '/run/token' }
+	);
+	const now = Date.now();
+	t.mock.timers.enable({ apis: ['Date'], now });
+	const phases = [];
+	const ask = () =>
+		state.client.chat.completions.create(request, {
+			fetchOptions: { onProgress: (phase) => phases.push(phase) }
+		});
+	const sent = () =>
+		state.exchanges.map(({ sealed }) => [
+			JSON.parse(new TextDecoder().decode(sealed[0].bytes)).headers.authorization,
+			JSON.parse(new TextDecoder().decode(sealed[1].bytes))
+		]);
+	const token = (number) => [`Bearer stogas_workload_v1.token-${number}`, request];
+	try {
+		await ask();
+		// An hour's token that the gateway refuses early, as after its identity was replaced.
+		t.mock.timers.tick(10 * 60_000);
+		phases.length = 0;
+		assert.equal((await ask()).choices[0].message.content, 'Hello');
+		assert.deepEqual(phases, ['securing', 'encrypting', 'sending', 'acknowledged']);
+		assert.deepEqual(sent(), [token(1), token(1), token(2)]);
+		// A second refusal is the answer.
+		t.mock.timers.tick(10 * 60_000);
+		await assert.rejects(ask(), { status: 401, code: 'invalid_api_key' });
+		assert.deepEqual(sent().slice(3), [token(2), token(3)]);
+	} finally {
+		t.mock.timers.reset();
 		await state.transport.close();
 	}
 });

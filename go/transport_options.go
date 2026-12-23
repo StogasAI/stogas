@@ -33,8 +33,9 @@ type TransportOptions struct {
 
 // WorkloadIdentity names the API key that trusts this workload and where the platform's token
 // comes from. IdentityTokenFile is a file with the token, such as a Kubernetes service account
-// token, read again for every exchange; without one, the transport requests the job's token in
-// GitHub Actions, for Audience or else for "stogas".
+// token, read again for every exchange. Without one, the transport takes the token from the
+// variable STOGAS_IDENTITY_TOKEN, or requests the job's token in GitHub Actions, for Audience or
+// else for "stogas".
 type WorkloadIdentity struct {
 	APIKeyID          string `json:"api_key_id"`
 	IdentityTokenFile string `json:"identity_token_file,omitempty"`

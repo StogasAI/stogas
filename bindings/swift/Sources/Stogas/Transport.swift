@@ -5,7 +5,8 @@ import Foundation
 public struct WorkloadIdentity: Encodable, Sendable {
     public var apiKeyID: String
     /// A file with the platform's token, such as a Kubernetes service account token, read again for
-    /// every exchange. Without one, the transport requests the job's token in GitHub Actions.
+    /// every exchange. Without one, the transport takes the token from the variable
+    /// `STOGAS_IDENTITY_TOKEN`, or requests the job's token in GitHub Actions.
     public var identityTokenFile: String?
     /// The audience of the token that the transport requests in GitHub Actions.
     public var audience: String

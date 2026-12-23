@@ -2,9 +2,15 @@ import { EvidenceVerifier } from '../../bindings/worker/worker.js';
 import { EvidenceClient } from '../../bindings/shared/evidence-client.js';
 import { SessionTransport } from '../../bindings/shared/session-transport.js';
 import { sendSessionRequest } from '../../bindings/shared/channel-http.js';
+import { Workload, workloadIdentity } from '../../bindings/shared/workload.js';
 import root from './root.js';
 
 const fetchOrigin = (input, init) => globalThis.fetch(input, init);
+// Outside the handler, so that every event uses the same object.
+const identity = {
+	apiKeyId: '0190c3f4-5b6a-7c8d-9e0f-a1b2c3d4e5f6',
+	identityToken: async () => 'platform-token'
+};
 
 // Transport checks use network-boundary doubles around the packaged Wasm core.
 export default {
@@ -19,6 +25,18 @@ export default {
 				return Response.json({ code: error.code });
 			} finally {
 				verifier.free();
+			}
+		}
+		if (path === '/workload') {
+			const workload = new Workload(workloadIdentity(identity), {
+				origin: 'https://app.example',
+				fetch: fetchOrigin,
+				source: identity
+			});
+			try {
+				return Response.json(await workload.token(request.signal));
+			} finally {
+				workload.close();
 			}
 		}
 		if (path === '/evidence') {

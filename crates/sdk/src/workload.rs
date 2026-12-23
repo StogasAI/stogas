@@ -28,6 +28,8 @@ const SUBJECT_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:jwt";
 const MAX_TOKEN_BYTES: u64 = 16 * 1024;
 /// Far above an access token and its few fields, or GitHub's token and its count.
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+/// Holds the platform's token where the platform sets a variable, as GitLab CI does.
+const IDENTITY_TOKEN: &str = "STOGAS_IDENTITY_TOKEN";
 /// GitHub Actions sets these for a job with the `id-token: write` permission.
 const GITHUB_URL: &str = "ACTIONS_ID_TOKEN_REQUEST_URL";
 const GITHUB_TOKEN: &str = "ACTIONS_ID_TOKEN_REQUEST_TOKEN";
@@ -43,6 +45,9 @@ const KEEP_UNTIL_BEFORE: Duration = Duration::from_secs(30);
 /// [`LONGEST_PAUSE`].
 const FIRST_PAUSE: Duration = Duration::from_secs(2);
 const LONGEST_PAUSE: Duration = Duration::from_mins(1);
+/// A token that a gateway refuses is replaced from this age on. The gateway would refuse another
+/// one as well if it refuses a younger one, and without a limit every request would exchange again.
+const REPLACE_AFTER: Duration = Duration::from_mins(1);
 /// Far above the 24 hours that an access token may last, and within what a clock can add.
 const LONGEST_LIFETIME: Duration = Duration::from_hours(24 * 366);
 
@@ -53,8 +58,8 @@ pub struct WorkloadIdentity {
     /// The ID of the API key that trusts this workload.
     pub api_key_id: String,
     /// A file with the platform's token, such as a Kubernetes service account token. It is read
-    /// again for every exchange, because platforms replace it. Without one, the job's token is
-    /// requested in GitHub Actions.
+    /// again for every exchange, because platforms replace it. Without one, the token comes from
+    /// the variable `STOGAS_IDENTITY_TOKEN`, or is requested for the job in GitHub Actions.
     #[serde(default)]
     pub identity_token_file: Option<PathBuf>,
     /// The audience of the token that is requested in GitHub Actions.
@@ -69,7 +74,7 @@ impl WorkloadIdentity {
         "stogas".into()
     }
 
-    /// The workload of the API key with this ID, with its token from GitHub Actions.
+    /// The workload of the API key with this ID, with its token from the environment.
     #[must_use]
     pub fn new(api_key_id: impl Into<String>) -> Self {
         Self {
@@ -263,7 +268,9 @@ impl Workload {
             ));
         }
         let granted: Granted = serde_json::from_slice(&body)
-            .map_err(|_| unavailable("the token endpoint sent an unexpected response".into()))?;
+            .ok()
+            .filter(|granted: &Granted| is_bearer_token(&granted.access_token))
+            .ok_or_else(|| unavailable("the token endpoint sent an unexpected response".into()))?;
         if !granted.token_type.eq_ignore_ascii_case("bearer") {
             return Err(unavailable(format!(
                 "the token endpoint sent a {} token, not a bearer token",
@@ -278,31 +285,40 @@ impl Workload {
         })
     }
 
-    /// The platform's token: the file's, or GitHub's for this job.
+    /// The platform's token: the file's, the variable's, or GitHub's for this job.
     ///
     /// # Errors
-    /// Fails when the file holds no token that the token endpoint takes, or GitHub gives none.
+    /// Fails when the file or the variable holds no token that the token endpoint takes, or GitHub
+    /// gives none.
     pub async fn identity_token(&self) -> Result<Zeroizing<String>, WorkloadError> {
-        match &self.identity.identity_token_file {
-            Some(path) => {
-                let name = path.display().to_string();
-                let file = tokio::fs::File::open(path).await.map_err(|error| {
-                    WorkloadError::IdentityToken(format!("could not read {name}: {error}"))
-                })?;
-                read_identity_token(file, &name).await
-            }
-            None => match (std::env::var(GITHUB_URL), std::env::var(GITHUB_TOKEN)) {
-                (Ok(url), Ok(token)) => self
-                    .github_token(&url, &token)
-                    .await
-                    .map_err(WorkloadError::IdentityToken),
-                _ => Err(WorkloadError::IdentityToken(
-                    "the workload identity needs the platform's token: name its file, or in \
-                     GitHub Actions give the job the `id-token: write` permission"
-                        .into(),
-                )),
-            },
+        self.token_from(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+            .await
+    }
+
+    /// [`Self::identity_token`] with the environment's variables from `variable`.
+    async fn token_from(
+        &self,
+        variable: impl Fn(&str) -> Option<String>,
+    ) -> Result<Zeroizing<String>, WorkloadError> {
+        if let Some(path) = &self.identity.identity_token_file {
+            let name = path.display().to_string();
+            let file = tokio::fs::File::open(path).await.map_err(|error| {
+                WorkloadError::IdentityToken(format!("could not read {name}: {error}"))
+            })?;
+            return read_identity_token(file, &name).await;
         }
+        if let Some(token) = variable(IDENTITY_TOKEN).map(Zeroizing::new) {
+            return read_identity_token(token.as_bytes(), IDENTITY_TOKEN).await;
+        }
+        let (Some(url), Some(token)) = (variable(GITHUB_URL), variable(GITHUB_TOKEN)) else {
+            return Err(WorkloadError::IdentityToken(format!(
+                "the workload identity needs the platform's token: name its file, set \
+                 {IDENTITY_TOKEN}, or in GitHub Actions give the job the `id-token: write` permission"
+            )));
+        };
+        self.github_token(&url, &token)
+            .await
+            .map_err(WorkloadError::IdentityToken)
     }
 
     /// Requests the job's token for the audience, as GitHub's `actions/core` getIDToken does. It
@@ -332,7 +348,9 @@ impl Workload {
             return Err(format!("GitHub's token service answered {status}"));
         }
         let issued: Issued = serde_json::from_slice(&body)
-            .map_err(|_| "GitHub's token service sent an unexpected response")?;
+            .ok()
+            .filter(|issued: &Issued| !issued.value.is_empty())
+            .ok_or("GitHub's token service sent an unexpected response")?;
         Ok(Zeroizing::new(issued.value))
     }
 
@@ -361,6 +379,16 @@ impl Workload {
             .await
             .unwrap_or_else(|_| Err("got no answer in time".into()))
     }
+}
+
+/// Whether `token` has only the characters of a bearer token (RFC 6750 section 2.1). A header could
+/// not carry others.
+fn is_bearer_token(token: &str) -> bool {
+    let token = token.trim_end_matches('=');
+    !token.is_empty()
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/".contains(&byte))
 }
 
 const fn user_agent() -> HeaderValue {
@@ -417,6 +445,8 @@ struct Held {
 
 struct Token {
     value: Zeroizing<String>,
+    /// When another token may take its place because a gateway refused it.
+    replace: Instant,
     /// When a renewal may start.
     renew: Instant,
     /// When the token is too old to send.
@@ -501,9 +531,36 @@ impl Renewing {
         }
     }
 
+    /// Another token to send in place of `refused`, or none. A gateway refuses a token before we
+    /// expect it to expire when the key's identity was removed and added again with other values,
+    /// or when the machine slept. While the token endpoint gives no answer, the held token stays
+    /// in use.
+    pub(crate) async fn replacement(self: &Arc<Self>, refused: &str) -> Option<Zeroizing<String>> {
+        let replaced = {
+            let mut held = self.held();
+            match &held.token {
+                Some(token) if token.value.as_str() != refused => None,
+                Some(token) if Instant::now() < token.replace => return None,
+                _ => held.token.take(),
+            }
+        };
+        match self.token().await {
+            Ok(token) => Some(token),
+            Err(error) => {
+                if !matches!(error, WorkloadError::Refused { .. }) {
+                    let mut held = self.held();
+                    held.token = held.token.take().or(replaced);
+                }
+                None
+            }
+        }
+    }
+
     async fn renew(&self) -> Result<Zeroizing<String>, WorkloadError> {
-        let issued = self.workload.exchange().await;
+        // The lifetime counts from before the exchange, so a slow answer cannot make the token
+        // look younger than it is.
         let now = Instant::now();
+        let issued = self.workload.exchange().await;
         match issued {
             Ok(issued) => {
                 let lifetime = Duration::from_secs(issued.expires_in).min(LONGEST_LIFETIME);
@@ -514,6 +571,7 @@ impl Renewing {
                 *self.held() = Held {
                     token: Some(Token {
                         value: issued.token.clone(),
+                        replace: now + REPLACE_AFTER,
                         renew: now + lifetime.saturating_sub(renew_before),
                         stale: now + lifetime.saturating_sub(KEEP_UNTIL_BEFORE.min(lifetime / 10)),
                     }),
@@ -530,7 +588,7 @@ impl Renewing {
                     .min(LONGEST_PAUSE);
                 held.failure = Some(Failure {
                     error: error.clone(),
-                    retry: now + pause.mul_f64(jitter),
+                    retry: Instant::now() + pause.mul_f64(jitter),
                     count,
                 });
                 drop(held);
@@ -550,4 +608,4 @@ fn random() -> f64 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -1,5 +1,9 @@
 use super::*;
-use axum::{Form, Json, Router, extract::State, routing::post};
+use axum::{
+    Form, Json, Router,
+    extract::{Query, State},
+    routing::{get, post},
+};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -10,7 +14,7 @@ use tokio::{net::TcpListener, task::JoinHandle};
 const KEY: &str = "0b9a8c7d-6e5f-4a3b-9c2d-1e0f2a3b4c5d";
 
 /// A token endpoint that counts its exchanges and answers each with `answer`'s current value.
-struct Endpoint {
+pub struct Endpoint {
     origin: Url,
     exchanges: Arc<AtomicU32>,
     answer: Arc<Mutex<(StatusCode, Value)>>,
@@ -22,7 +26,7 @@ impl Drop for Endpoint {
     }
 }
 impl Endpoint {
-    async fn start() -> Self {
+    pub async fn start() -> Self {
         type Shared = (Arc<AtomicU32>, Arc<Mutex<(StatusCode, Value)>>);
         let exchanges = Arc::new(AtomicU32::new(0));
         let answer = Arc::new(Mutex::new((StatusCode::OK, granted("first", 3600))));
@@ -44,6 +48,21 @@ impl Endpoint {
                     },
                 ),
             )
+            // GitHub's token service for one job.
+            .route(
+                "/github",
+                get(
+                    |State((_, answer)): State<Shared>,
+                     Query(query): Query<HashMap<String, String>>,
+                     headers: HeaderMap| async move {
+                        assert_eq!(query["job"], "1");
+                        assert_eq!(query["audience"], "stogas");
+                        assert_eq!(headers[header::AUTHORIZATION], "Bearer request");
+                        let (status, body) = answer.lock().unwrap().clone();
+                        (status, Json(body))
+                    },
+                ),
+            )
             .with_state((Arc::clone(&exchanges), Arc::clone(&answer)));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
@@ -55,16 +74,16 @@ impl Endpoint {
         }
     }
 
-    fn answers(&self, status: StatusCode, body: Value) {
+    pub fn answers(&self, status: StatusCode, body: Value) {
         *self.answer.lock().unwrap() = (status, body);
     }
 
-    fn count(&self) -> u32 {
+    pub fn count(&self) -> u32 {
         self.exchanges.load(Ordering::SeqCst)
     }
 
     /// A workload whose platform token is in a file, as a Kubernetes pod's is.
-    fn workload(&self) -> (Workload, TokenFile) {
+    pub fn workload(&self) -> (Workload, TokenFile) {
         let mut name = [0_u8; 8];
         getrandom::fill(&mut name).unwrap();
         let file =
@@ -87,14 +106,14 @@ impl Endpoint {
 }
 
 /// A platform token's file, deleted with the test.
-struct TokenFile(PathBuf);
+pub struct TokenFile(PathBuf);
 impl Drop for TokenFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
 }
 
-fn granted(token: &str, expires_in: u64) -> Value {
+pub fn granted(token: &str, expires_in: u64) -> Value {
     json!({ "access_token": token, "token_type": "Bearer", "expires_in": expires_in })
 }
 
@@ -208,6 +227,15 @@ async fn exchanges_the_platform_token_and_names_each_refusal() {
             .contains("not a bearer token")
     );
 
+    // Neither token could go in a header.
+    for token in ["", "line\nbreak", "==="] {
+        endpoint.answers(StatusCode::OK, granted(token, 60));
+        assert_eq!(
+            workload.exchange().await.err().unwrap().to_string(),
+            "the token endpoint sent an unexpected response"
+        );
+    }
+
     // A platform that gives no token fails before the endpoint.
     let before = endpoint.count();
     drop(file);
@@ -216,13 +244,100 @@ async fn exchanges_the_platform_token_and_names_each_refusal() {
     assert_eq!(endpoint.count(), before);
 }
 
+#[tokio::test]
+async fn a_variable_can_hold_the_platform_s_token_after_a_named_file_and_before_github_s() {
+    let mut workload = Workload::new(
+        Environment::Production,
+        WorkloadIdentity::new(KEY),
+        Network::direct(),
+    )
+    .unwrap();
+    let both = variables(&[
+        (IDENTITY_TOKEN, "platform.token\n"),
+        (GITHUB_URL, "https://127.0.0.1:1/token"),
+        (GITHUB_TOKEN, "request"),
+    ]);
+    assert_eq!(
+        workload.token_from(both).await.unwrap().as_str(),
+        "platform.token"
+    );
+    assert_eq!(
+        workload
+            .token_from(variables(&[(IDENTITY_TOKEN, " ")]))
+            .await
+            .unwrap_err()
+            .to_string(),
+        "STOGAS_IDENTITY_TOKEN holds no token"
+    );
+    assert_eq!(
+        workload.token_from(|_| None).await.unwrap_err().to_string(),
+        "the workload identity needs the platform's token: name its file, set \
+         STOGAS_IDENTITY_TOKEN, or in GitHub Actions give the job the `id-token: write` permission"
+    );
+    // A named file is the token's only source.
+    let missing = std::env::temp_dir().join("stogas-identity-missing");
+    workload.identity.identity_token_file = Some(missing);
+    assert!(
+        workload
+            .token_from(both)
+            .await
+            .unwrap_err()
+            .to_string()
+            .starts_with("could not read ")
+    );
+}
+
+#[tokio::test]
+async fn a_github_job_requests_its_token_for_the_audience() {
+    let endpoint = Endpoint::start().await;
+    let (mut workload, _file) = endpoint.workload();
+    workload.identity.identity_token_file = None;
+    let url = endpoint.origin.join("github?job=1").unwrap();
+    let job = &[(GITHUB_URL, url.as_str()), (GITHUB_TOKEN, "request")];
+    endpoint.answers(
+        StatusCode::OK,
+        json!({ "count": 1, "value": "platform.token" }),
+    );
+    assert_eq!(
+        workload.token_from(variables(job)).await.unwrap().as_str(),
+        "platform.token"
+    );
+    for (status, body, message) in [
+        (
+            StatusCode::FORBIDDEN,
+            json!({}),
+            "GitHub's token service answered 403 Forbidden",
+        ),
+        (
+            StatusCode::OK,
+            json!({ "value": "" }),
+            "GitHub's token service sent an unexpected response",
+        ),
+    ] {
+        endpoint.answers(status, body);
+        let refused = workload.token_from(variables(job)).await.unwrap_err();
+        assert_eq!(refused.to_string(), message);
+    }
+}
+
+/// An environment that holds only these variables.
+fn variables<'a>(set: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + Copy + 'a {
+    move |name| {
+        set.iter()
+            .find(|(variable, _)| *variable == name)
+            .map(|(_, value)| (*value).to_owned())
+    }
+}
+
 impl Renewing {
-    /// Holds `value` as a token that expires in `seconds` and renews two minutes earlier.
-    fn hold(&self, value: &str, seconds: u64) {
+    /// Holds `value` as a token from `age` ago that expires in `seconds` and renews two minutes
+    /// earlier.
+    pub fn hold(&self, value: &str, age: Duration, seconds: u64) {
         let now = Instant::now();
         let lifetime = Duration::from_secs(seconds);
         self.held().token = Some(Token {
             value: Zeroizing::new(value.to_owned()),
+            replace: now + REPLACE_AFTER.saturating_sub(age),
             renew: now + lifetime.saturating_sub(RENEW_BEFORE),
             stale: now + lifetime.saturating_sub(KEEP_UNTIL_BEFORE),
         });
@@ -281,7 +396,7 @@ async fn a_renewal_runs_beside_the_requests_that_the_held_token_serves() {
     let renewing = Renewing::new(workload);
     // Within two minutes of expiry, every request gets the held token at once, and one renewal
     // starts.
-    renewing.hold("held", 60);
+    renewing.hold("held", REPLACE_AFTER, 60);
     let started = Instant::now();
     let tokens = futures_util::future::join_all((0..20).map(|_| renewing.token())).await;
     assert!(
@@ -305,7 +420,7 @@ async fn a_failed_renewal_keeps_the_token_until_it_is_stale_and_then_pauses() {
     );
     let (workload, _file) = endpoint.workload();
     let renewing = Renewing::new(workload);
-    renewing.hold("held", 60);
+    renewing.hold("held", REPLACE_AFTER, 60);
     assert_eq!(renewing.token().await.unwrap().as_str(), "held");
     renewing.settled().await;
     assert_eq!(endpoint.count(), 1);
@@ -319,7 +434,7 @@ async fn a_failed_renewal_keeps_the_token_until_it_is_stale_and_then_pauses() {
 
     // Within 30 seconds of expiry the token is too old to send, and requests get the failure at
     // once until the pause ends.
-    renewing.hold("held", 20);
+    renewing.hold("held", REPLACE_AFTER, 20);
     for _ in 0..5 {
         let refused = renewing.token().await.err().unwrap();
         assert_eq!(
@@ -359,4 +474,61 @@ async fn a_short_token_renews_in_its_last_fifth_and_serves_until_its_last_tenth(
     assert!(renew <= after + Duration::from_secs(80));
     assert!(stale >= before + Duration::from_secs(90));
     assert!(stale <= after + Duration::from_secs(90));
+}
+
+#[tokio::test]
+async fn a_token_that_a_gateway_refuses_is_replaced_once_for_every_request() {
+    let endpoint = Endpoint::start().await;
+    endpoint.answers(StatusCode::OK, granted("second", 3600));
+    let (workload, _file) = endpoint.workload();
+    let renewing = Renewing::new(workload);
+    // A gateway that refuses a new token would refuse another one too.
+    renewing.hold("first", Duration::ZERO, 3600);
+    assert!(renewing.replacement("first").await.is_none());
+    assert_eq!(renewing.token().await.unwrap().as_str(), "first");
+    assert_eq!(endpoint.count(), 0);
+
+    renewing.hold("first", REPLACE_AFTER, 3600);
+    let replaced =
+        futures_util::future::join_all((0..20).map(|_| renewing.replacement("first"))).await;
+    assert!(
+        replaced
+            .iter()
+            .all(|token| token.as_ref().unwrap().as_str() == "second")
+    );
+    // A later refusal of the first token gets the second one without another exchange.
+    assert_eq!(
+        renewing.replacement("first").await.unwrap().as_str(),
+        "second"
+    );
+    assert_eq!(renewing.token().await.unwrap().as_str(), "second");
+    assert_eq!(endpoint.count(), 1);
+}
+
+#[tokio::test]
+async fn a_refused_token_stays_in_use_only_while_the_dashboard_gives_no_answer() {
+    let endpoint = Endpoint::start().await;
+    endpoint.answers(StatusCode::SERVICE_UNAVAILABLE, Value::Null);
+    let (workload, _file) = endpoint.workload();
+    let renewing = Renewing::new(workload);
+    renewing.hold("held", REPLACE_AFTER, 3600);
+    // The pause after the first failure holds for the second refusal.
+    for _ in 0..2 {
+        assert!(renewing.replacement("held").await.is_none());
+        assert_eq!(renewing.token().await.unwrap().as_str(), "held");
+        assert_eq!(endpoint.count(), 1);
+    }
+
+    // Once the dashboard says that the key trusts the workload no longer, requests say so.
+    endpoint.answers(
+        StatusCode::BAD_REQUEST,
+        json!({ "error": "invalid_request", "error_description": "No identity matches" }),
+    );
+    renewing.retry_now();
+    assert!(renewing.replacement("held").await.is_none());
+    assert_eq!(
+        renewing.token().await.unwrap_err().to_string(),
+        "the token exchange was refused: No identity matches"
+    );
+    assert_eq!(endpoint.count(), 2);
 }
