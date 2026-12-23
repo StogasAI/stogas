@@ -20,7 +20,7 @@ Then start a local endpoint:
 stogas serve --security tls
 ```
 
-The install script names one release and refuses an archive with another SHA-256 than the one it lists. We set both in a signed commit after each release. To check an archive with your own tools instead, see [Verify a release](#verify-a-release).
+The install script names one release and the SHA-512 of its archives, and refuses any other bytes. We set both in a signed commit, after we checked the release's build proofs. To check an archive with your own tools instead, see [Verify a release](#verify-a-release).
 
 `stogas serve` checks the gateway's hardware attestation and build, and then prints a base URL for OpenAI clients and one for Anthropic clients, such as Claude Code. Keep the URL private. The [CLI guide](https://stogas.ai/docs/cli) lists every command and the other ways to install.
 

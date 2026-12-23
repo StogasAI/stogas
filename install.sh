@@ -7,7 +7,7 @@
 # --dir <directory> installs into that directory instead of ~/.local/bin. STOGAS_VERSION and
 # STOGAS_INSTALL_DIR set the same.
 #
-# The script names one release and the SHA-256 of each of its archives, so whoever replaces an
+# The script names one release and the SHA-512 of each of its archives, so whoever replaces an
 # archive or publishes a release in our name changes nothing that it installs. We write both here,
 # in a signed commit, after we checked the release's build proofs. Another release is checked
 # against its own manifest, which only catches a damaged download.
@@ -19,13 +19,13 @@ set -eu
 REPOSITORY="https://github.com/StogasAI/stogas"
 # `release/publish.py scripts` writes these.
 VERSION="0.1.0-alpha.17"
-SHA256="
-darwin-amd64 f2d2b8bc1c101fdb87a3093ae48392649045b7a69109cec2952699e30184d20b
-darwin-arm64 c5004fccee3aea9b6da2ec220eadd607e880bf1c92ade063d7d70ccfd51f1532
-linux-amd64 5a47a87d70ae454c36ab75b7921e0fad63c02aaf7b111e1a9665fc1033e1f617
-linux-arm64 63097bf1ab32aa20a54e1bc1add3ff7839a2e2d222b9e5d886639b1cd950bb80
-linux-musl-amd64 f489883df67897537ef43434c82d9d84538e5ebea294f302506602bf21c80ec3
-linux-musl-arm64 61a70a5af302d31dd1f75fdc3d5d4aee55182c17f5a61da8a79844120e630176
+SHA512="
+darwin-amd64 3d1e71623ff874851de01f74a868bdc4a34ba3a4e6ffa79172fe0cc8ed92760dec14b5344d3a452d146acacafe9c44bb3afdda6f9e4dada820ac5bfc080be17b
+darwin-arm64 74713f212fe411fc5491b4c9737f28f6ead16edee730faf039b5d3171e9d0b81e3d27856afc29ebb8eabe966f64919ab693c513e46f5c3195cbefffa87267a26
+linux-amd64 c045717106e698e138fc4aa3b951cd346a50243e4ec4414a1c1975ade020460722b8b54a69277d0779ccce892e1e8d59d36f532ed8f0ecf412f62688c6c6cfdc
+linux-arm64 99860fbb398fdcdc9b1c6423a8540389271ef21143483771cf8518d8eee1c88690c410a8a97664b940e0289332136bbb0e7e077aba79f1e4da53020b79fb11dd
+linux-musl-amd64 8488f2f9a2c2ca9210901a6f102a98a941e963bbb0d6bf207f550032cb8dad1eec503e519297f48c42ea28dfa2256544c9869fa1f020e40b9c3a6b1444eba269
+linux-musl-arm64 a7df2e13231e27b59c181b7466e2dfdf45127656fb62001eb93c21912f8d641ef2ba9a48a86a05f367f0c8679c78439dc429fe0e1b6b009bd14f7a55276bc574
 "
 
 fail() {
@@ -58,13 +58,13 @@ download() {
 	done
 }
 
-sha256() {
-	if command -v sha256sum >/dev/null 2>&1; then
-		sha256sum "$1" | cut -d ' ' -f 1
+sha512() {
+	if command -v sha512sum >/dev/null 2>&1; then
+		sha512sum <"$1" | cut -d ' ' -f 1
 	elif command -v shasum >/dev/null 2>&1; then
-		shasum -a 256 "$1" | cut -d ' ' -f 1
+		shasum -a 512 <"$1" | cut -d ' ' -f 1
 	else
-		fail "sha256sum or shasum is required"
+		fail "sha512sum or shasum is required"
 	fi
 }
 
@@ -129,16 +129,17 @@ main() {
 	# Some shells run the EXIT trap only on a normal exit, so a signal exits through it.
 	trap 'exit 1' HUP INT TERM
 	if [ "$version" = "$VERSION" ]; then
-		expected=$(echo "$SHA256" | sed -n "s/^$platform //p")
+		expected=$(echo "$SHA512" | sed -n "s/^$platform //p")
 	else
 		download release-manifest.json
-		expected=$(sed -n "s/.*\"name\":\"$archive\",\"sha256\":\"\([0-9a-f]*\)\".*/\1/p" \
+		expected=$(sed -n \
+			"s/.*\"name\":\"$archive\",\"sha256\":\"[0-9a-f]*\",\"sha512\":\"\([0-9a-f]*\)\".*/\1/p" \
 			"$work/release-manifest.json")
 	fi
-	[ -n "$expected" ] || fail "found no $platform archive of release v$version"
+	[ -n "$expected" ] || fail "release v$version names no $platform archive with its SHA-512"
 	download "$archive"
-	actual=$(sha256 "$work/$archive")
-	[ "$actual" = "$expected" ] || fail "$archive does not match its SHA-256, so it was not installed"
+	actual=$(sha512 "$work/$archive")
+	[ "$actual" = "$expected" ] || fail "$archive does not match its SHA-512, so it was not installed"
 	tar -xzf "$work/$archive" -C "$work"
 
 	mkdir -p "$directory"

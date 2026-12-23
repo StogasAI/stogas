@@ -221,7 +221,7 @@ class Installs:
         self.pin(self.serve("1.2.3"))
         # Its new manifest matches its archives, as whoever can replace one can replace the other.
         self.serve("1.2.3", self.program("6.6.6"))
-        message = "does not match its SHA-256, so it was not installed"
+        message = "does not match its SHA-512, so it was not installed"
         self.assertRefused(self.install(), message)
         self.pin(self.serve("1.2.4"))
         self.assertInstalled(self.install(), "1.2.4")
@@ -237,7 +237,7 @@ class Installs:
         self.page(archive, b"damaged")
         self.assertRefused(
             self.install(STOGAS_VERSION="1.3.0-alpha.1"),
-            "does not match its SHA-256, so it was not installed",
+            "does not match its SHA-512, so it was not installed",
             kept="1.3.0-alpha.1",
         )
 
@@ -249,10 +249,16 @@ class Installs:
         self.assertRefused(self.install(STOGAS_VERSION="1.2.4"), "release v1.2.4")
         others = [name for name in self.platforms if name != self.platform()]
         self.serve("1.2.5", platforms=others)
-        self.assertRefused(
-            self.install(STOGAS_VERSION="1.2.5"),
-            f"found no {self.platform()} archive of release v1.2.5",
-        )
+        # The first previews list their files by SHA-256 alone.
+        manifest = self.serve("1.2.6")
+        for artifact in manifest["artifacts"]:
+            del artifact["sha512"]
+        self.page("v1.2.6/release-manifest.json", canonical(manifest))
+        for version in ("1.2.5", "1.2.6"):
+            self.assertRefused(
+                self.install(STOGAS_VERSION=version),
+                f"release v{version} names no {self.platform()} archive with its SHA-512",
+            )
 
     def test_a_download_that_fails_starts_again(self):
         self.pin(self.serve("1.2.3"))
@@ -499,7 +505,7 @@ class ShellInstallTests(Installs, unittest.TestCase):
         (self.tools / "curl").unlink()
         self.tool("wget", DOWNLOADER)
         common = "cat chmod cp cut gzip ls mkdir mktemp mv rm sed sh sysctl tar uname".split()
-        digests = [name for name in ("sha256sum", "shasum") if shutil.which(name)]
+        digests = [name for name in ("sha512sum", "shasum") if shutil.which(name)]
         for name in (*common, *digests):
             if found := shutil.which(name):
                 (self.tools / name).symlink_to(found)
@@ -511,7 +517,7 @@ class ShellInstallTests(Installs, unittest.TestCase):
             with self.subTest(digest=digest):
                 self.assertInstalled(self.install(**only), "1.2.3")
         for name, message in (
-            (digest, "sha256sum or shasum is required"),
+            (digest, "sha512sum or shasum is required"),
             ("tar", "tar is required"),
             ("wget", "curl or wget is required"),
         ):

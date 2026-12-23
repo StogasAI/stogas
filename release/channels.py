@@ -1,7 +1,7 @@
 """What package managers that install a release's own files receive: a Homebrew formula and a
 Scoop manifest for the StogasAI/homebrew-tap repository, an Arch User Repository package and a
-container image. Each takes the CLI from the release's CLI archives and names them by SHA-256, so
-they install exactly the files that the release's build proof covers, and so do install.sh and
+container image. Each takes the CLI from the release's CLI archives and names them by digest, so they
+install exactly the files that the release's build proof covers, and so do install.sh and
 install.ps1. The container image and its dependency list are release files themselves, written here
 when the release is packaged."""
 
@@ -93,17 +93,18 @@ def offered(releases):
 
 
 def archive(manifest, platform, extension):
-    """The URL and SHA-256 of a platform's CLI archive."""
+    """The URL of a platform's CLI archive, and what the manifest says of it. Every channel names it
+    by SHA-512, which is as strong as our signatures, except Homebrew, which takes only SHA-256."""
     version = manifest["version"]
     name = f"stogas-cli-v{version}-{platform}.{extension}"
     matches = [artifact for artifact in manifest["artifacts"] if artifact["name"] == name]
     if len(matches) != 1:
         raise ValueError(f"The release has no {name}")
-    return f"{REPOSITORY}/releases/download/v{version}/{name}", matches[0]["sha256"]
+    return f"{REPOSITORY}/releases/download/v{version}/{name}", matches[0]
 
 
 def install_script(text, manifest, extension):
-    """`text`, which is install.sh or install.ps1, naming this release and the SHA-256 of its
+    """`text`, which is install.sh or install.ps1, naming this release and the SHA-512 of its
     archives for the platforms that the script lists."""
     text, versions = re.subn(
         r"""^(VERSION=|\t\$pinned = )(["'])[^"'\n]*\2$""",
@@ -112,8 +113,8 @@ def install_script(text, manifest, extension):
         flags=re.MULTILINE,
     )
     text, archives = re.subn(
-        r"""^((?:\t\t')?([a-z0-9-]+)(?:' = '| ))[0-9a-f]{64}('?)$""",
-        lambda match: f"{match[1]}{archive(manifest, match[2], extension)[1]}{match[3]}",
+        r"""^((?:\t\t')?([a-z0-9-]+)(?:' = '| ))[0-9a-f]{128}('?)$""",
+        lambda match: f"{match[1]}{archive(manifest, match[2], extension)[1]['sha512']}{match[3]}",
         text,
         flags=re.MULTILINE,
     )
@@ -128,8 +129,8 @@ def formula(manifest):
     Linux refuses a formula that names one anywhere else."""
 
     def files(platform):
-        url, sha256 = archive(manifest, platform, "tar.gz")
-        return f'      url "{url}"\n      sha256 "{sha256}"\n'
+        url, file = archive(manifest, platform, "tar.gz")
+        return f'      url "{url}"\n      sha256 "{file["sha256"]}"\n'
 
     return (
         f"# Generated from each {REPOSITORY} release; edits here are overwritten.\n"
@@ -173,8 +174,12 @@ def scoop(manifest):
     version = manifest["version"]
 
     def files(platform):
-        url, sha256 = archive(manifest, platform, "zip")
-        return {"url": url, "hash": sha256, "extract_dir": f"stogas-cli-v{version}-{platform}"}
+        url, file = archive(manifest, platform, "zip")
+        return {
+            "url": url,
+            "hash": f"sha512:{file['sha512']}",
+            "extract_dir": f"stogas-cli-v{version}-{platform}",
+        }
 
     return (
         json.dumps(
@@ -229,8 +234,8 @@ def pkgbuild(manifest, pkgrel=1):
         "conflicts=('stogas')\n"
         "options=('!strip' '!debug')\n"
         + "".join(
-            f"source_{arch}=('{url}')\nsha256sums_{arch}=('{sha256}')\n"
-            for arch, (url, sha256) in sources.items()
+            f"source_{arch}=('{url}')\nsha512sums_{arch}=('{file['sha512']}')\n"
+            for arch, (url, file) in sources.items()
         )
         + "\n"
         "package() {\n"
@@ -262,8 +267,8 @@ def srcinfo(manifest, pkgrel=1):
         "\toptions = !debug",
     ]
     for arch, platform in (("x86_64", "linux-amd64"), ("aarch64", "linux-arm64")):
-        url, sha256 = archive(manifest, platform, "tar.gz")
-        lines += [f"\tsource_{arch} = {url}", f"\tsha256sums_{arch} = {sha256}"]
+        url, file = archive(manifest, platform, "tar.gz")
+        lines += [f"\tsource_{arch} = {url}", f"\tsha512sums_{arch} = {file['sha512']}"]
     return "\n".join([*lines, "", "pkgname = stogas-bin", ""])
 
 

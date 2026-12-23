@@ -6,7 +6,7 @@
 # installs into that directory instead of %LOCALAPPDATA%\Programs\stogas. The script adds the
 # directory to your user PATH.
 #
-# The script names one release and the SHA-256 of each of its archives, so whoever replaces an
+# The script names one release and the SHA-512 of each of its archives, so whoever replaces an
 # archive or publishes a release in our name changes nothing that it installs. We write both here,
 # in a signed commit, after we checked the release's build proofs. Another release is checked
 # against its own manifest, which only catches a damaged download.
@@ -22,9 +22,9 @@
 	$repository = 'https://github.com/StogasAI/stogas'
 	# `release/publish.py scripts` writes these.
 	$pinned = '0.1.0-alpha.17'
-	$sha256 = @{
-		'windows-amd64' = '2321305973f1c961557a7492d6bc1f667eabf58937fc0b4d985676810ff310b4'
-		'windows-arm64' = 'b585696c844077f1b179dc948808336d14386126fa9844fa799b6a3de1e76fc1'
+	$sha512 = @{
+		'windows-amd64' = 'fc9a4722b2ade54978932e2002fd11b61307c9c502e061260427f916c46282434595aa0f1b0b1114278514de32a17020bf6155a9120404d7feb5e0290e50d489'
+		'windows-arm64' = 'be582f4c70c7788d171df830a6b869d9d382f271f387913b4a0c4b13a036a73ffd538d2c45788116aad8965e9da3a0168935682391320995662fd2ab47c47a09'
 	}
 
 	$version = if ($env:STOGAS_VERSION) { $env:STOGAS_VERSION -replace '^v' } else { $pinned }
@@ -66,18 +66,18 @@
 			}
 		}
 		$expected = if ($version -eq $pinned) {
-			$sha256[$platform]
+			$sha512[$platform]
 		} else {
 			$manifest = Get-Content -Raw -LiteralPath (& $download 'release-manifest.json') | ConvertFrom-Json
-			($manifest.artifacts | Where-Object { $_.name -eq "$name.zip" }).sha256
+			($manifest.artifacts | Where-Object { $_.name -eq "$name.zip" }).sha512
 		}
-		if (-not $expected) { throw "Found no $platform archive of release v$version" }
+		if (-not $expected) { throw "Release v$version names no $platform archive with its SHA-512" }
 		$archive = & $download "$name.zip"
 		# Get-FileHash and Expand-Archive are in modules that Windows PowerShell can't load when it
 		# inherits the module path of PowerShell 7, as through a program that PowerShell 7 started.
-		$hash = [Security.Cryptography.SHA256CryptoServiceProvider]::new().ComputeHash([IO.File]::ReadAllBytes($archive))
+		$hash = [Security.Cryptography.SHA512CryptoServiceProvider]::new().ComputeHash([IO.File]::ReadAllBytes($archive))
 		if (([BitConverter]::ToString($hash) -replace '-') -ne $expected) {
-			throw "$name.zip does not match its SHA-256, so it was not installed"
+			throw "$name.zip does not match its SHA-512, so it was not installed"
 		}
 		Add-Type -AssemblyName System.IO.Compression.FileSystem
 		[IO.Compression.ZipFile]::ExtractToDirectory($archive, $work)

@@ -249,7 +249,7 @@ class ManifestTests(unittest.TestCase):
                 value["architecture"][key],
                 {
                     "url": f"https://github.com/StogasAI/stogas/releases/download/v{VERSION}/stogas-cli-v{VERSION}-{platform}.zip",
-                    "hash": hashlib.sha256(platform.encode()).hexdigest(),
+                    "hash": f"sha512:{hashlib.sha512(platform.encode()).hexdigest()}",
                     "extract_dir": f"stogas-cli-v{VERSION}-{platform}",
                 },
             )
@@ -262,9 +262,9 @@ class ManifestTests(unittest.TestCase):
         self.assertIn("\tpkgver = 0.1.0alpha.1\n\tpkgrel = 1\n", srcinfo)
         for arch, platform in (("x86_64", "linux-amd64"), ("aarch64", "linux-arm64")):
             url = f"https://github.com/StogasAI/stogas/releases/download/v{VERSION}/stogas-cli-v{VERSION}-{platform}.tar.gz"
-            sha256 = hashlib.sha256(platform.encode()).hexdigest()
-            self.assertIn(f"source_{arch}=('{url}')\nsha256sums_{arch}=('{sha256}')\n", pkgbuild)
-            self.assertIn(f"\tsource_{arch} = {url}\n\tsha256sums_{arch} = {sha256}\n", srcinfo)
+            sha512 = hashlib.sha512(platform.encode()).hexdigest()
+            self.assertIn(f"source_{arch}=('{url}')\nsha512sums_{arch}=('{sha512}')\n", pkgbuild)
+            self.assertIn(f"\tsource_{arch} = {url}\n\tsha512sums_{arch} = {sha512}\n", srcinfo)
         self.assertTrue(srcinfo.endswith("\npkgname = stogas-bin\n"))
 
     def test_pkgrel_changes_only_with_the_package(self):
@@ -917,8 +917,8 @@ class PublisherTests(unittest.TestCase):
         for name, platforms in scripts.items():
             self.assertEqual(named[name].count(VERSION), 1)
             self.assertEqual(
-                re.findall(r"\b[0-9a-f]{64}\b", named[name]),
-                [hashlib.sha256(platform.encode()).hexdigest() for platform in platforms],
+                re.findall(r"\b[0-9a-f]{64,}\b", named[name]),
+                [hashlib.sha512(platform.encode()).hexdigest() for platform in platforms],
             )
         # The same release again changes nothing, and neither does an older one.
         write_json(self.packages / "release-manifest.json", manifest("0.1.0-alpha.0"))
