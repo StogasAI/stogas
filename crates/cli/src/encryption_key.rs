@@ -3,12 +3,15 @@
 //! under.
 
 use crate::{
-    account, credentials,
+    account,
+    byok::PROVIDERS,
+    credentials,
     customer_encryption::{self, OrganizationKey},
     explain, policy_check,
     topup::parse_organization,
 };
 use anyhow::{Context as _, Result, bail};
+use clap::builder::PossibleValuesParser;
 use std::{
     io::{self, IsTerminal as _, Read as _, Write as _},
     path::{Path, PathBuf},
@@ -114,7 +117,7 @@ pub struct EncryptArgs {
     #[arg(long, requires = "policy")]
     path: Vec<String>,
     /// The provider of a credential to encrypt.
-    #[arg(long, value_parser = ["anthropic", "aws", "azure", "chutes", "google-cloud", "openai"])]
+    #[arg(long, value_parser = PossibleValuesParser::new(PROVIDERS.map(|(id, _)| id)))]
     credential: Option<String>,
     /// The file with the credential to encrypt.
     ///

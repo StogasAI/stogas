@@ -1,3 +1,4 @@
+use crate::byok::{PROVIDERS, provider_name};
 use anyhow::{Context, Result, bail};
 use aws_lc_rs::{aead, hkdf};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -187,8 +188,12 @@ fn seal(
     });
     let maximum = match purpose {
         _ if part => MAX_SEALED_PART,
-        "byok/openai" | "byok/anthropic" | "byok/chutes" | "byok/aws" | "byok/azure"
-        | "byok/google-cloud" => 4096,
+        _ if purpose
+            .strip_prefix("byok/")
+            .is_some_and(|provider| PROVIDERS.iter().any(|(id, _)| *id == provider)) =>
+        {
+            4096
+        }
         _ => bail!("Unsupported encryption purpose"),
     };
     if root.len() != 32
@@ -687,26 +692,22 @@ pub fn read_policy(path: &Path) -> Result<serde_json::Value> {
 /// Reads the credential to encrypt for the provider: the file, or without one what is piped in. On
 /// a terminal an API key is typed without echo; a document has lines that a prompt cannot take.
 pub fn read_credential(provider: &str, input: Option<&Path>) -> Result<Zeroizing<Vec<u8>>> {
+    let document = matches!(provider, "aws" | "azure" | "google-cloud");
     // A document can be larger than the credential that it becomes: Google's key file, and a
     // file that Windows PowerShell saved in UTF-16.
-    let maximum = match provider {
-        "aws" | "azure" | "google-cloud" => 16_384,
-        _ => 4096,
-    };
+    let maximum = if document { 16_384 } else { 4096 };
     if let Some(path) = input {
         return read_private(path, maximum);
     }
     if !io::stdin().is_terminal() {
         return read_limited(io::stdin(), maximum);
     }
-    let name = match provider {
-        "anthropic" => "Anthropic",
-        "chutes" => "Chutes",
-        "openai" => "OpenAI",
-        _ => usage!("pass the file to encrypt with --input, or pipe it in"),
-    };
+    if document {
+        usage!("pass the file to encrypt with --input, or pipe it in");
+    }
     let typed = Zeroizing::new(rpassword::prompt_password(format!(
-        "The {name} API key (hidden): "
+        "The {} API key (hidden): ",
+        provider_name(provider)
     ))?);
     if typed.len() > maximum {
         bail!("Input exceeds its size limit");
@@ -808,6 +809,7 @@ mod tests {
             ("plugins/exports", b"{}"),
             ("plugins/redaction", b"not json"),
             ("plugins/redaction", b""),
+            ("byok/unknown", b"secret"),
             ("byok/openai", b"secret\n"),
             ("byok/openai", b""),
         ] {

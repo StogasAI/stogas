@@ -358,16 +358,23 @@ fn outcome(provider: &str, name: &str, check_error: Option<String>) -> Result<St
     }
 }
 
-fn provider_name(provider: &str) -> &str {
-    match provider {
-        "anthropic" => "Anthropic",
-        "aws" => "AWS",
-        "azure" => "Azure",
-        "chutes" => "Chutes",
-        "google-cloud" => "Google Cloud",
-        "openai" => "OpenAI",
-        other => other,
-    }
+/// The providers that take a customer's credential, with their names.
+pub const PROVIDERS: [(&str, &str); 7] = [
+    ("anthropic", "Anthropic"),
+    ("aws", "AWS"),
+    ("azure", "Azure"),
+    ("chutes", "Chutes"),
+    ("google-ai-studio", "Google AI Studio"),
+    ("google-cloud", "Google Cloud"),
+    ("openai", "OpenAI"),
+];
+
+/// A provider's name, or the ID of one that this version does not know.
+pub fn provider_name(provider: &str) -> &str {
+    PROVIDERS
+        .iter()
+        .find(|(id, _)| *id == provider)
+        .map_or(provider, |(_, name)| name)
 }
 
 #[cfg(test)]
