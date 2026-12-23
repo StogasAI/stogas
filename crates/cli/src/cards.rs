@@ -693,7 +693,7 @@ mod tests {
             cards,
             reload: Some(reload(
                 "paused",
-                Some("No selected card could be charged."),
+                Some("No selected card can be charged."),
                 &["b", "a"],
             )),
         };
@@ -708,8 +708,8 @@ mod tests {
         for (named, detail, line) in [
             (
                 "paused",
-                Some("No selected card could be charged."),
-                "Automatic reload is paused. No selected card could be charged.",
+                Some("No selected card can be charged."),
+                "Automatic reload is paused. No selected card can be charged.",
             ),
             (
                 "on",
