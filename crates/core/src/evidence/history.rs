@@ -6,20 +6,19 @@ use serde_json::Value;
 
 use super::{
     Error, Snapshot, Verifier,
-    boot::{BOOT_PUBLICATION_SCHEMA, BOOT_SCHEMA, VerifiedBoot},
+    boot::{BOOT_PUBLICATION_SCHEMA, BOOT_SCHEMA, BootInclusion, VerifiedBoot},
 };
 use crate::{format, platform::Platform};
 
-/// Maximum encoded boot archive size, including its inclusion proof.
-pub const MAX_ARCHIVE_BYTES: usize = 64 * 1024;
+/// Maximum encoded boot archive size, including its signature and inclusion proof.
+pub const MAX_ARCHIVE_BYTES: usize = 128 * 1024;
 
 type Archive = crate::LoggedDocument<super::boot::BootPublication>;
 
 #[cfg(all(test, feature = "staging"))]
 mod tests {
     use super::*;
-    use crate::{attestation::certificate::ParsedNativeCertificate, authority::Environment};
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use crate::authority::Environment;
     use serde_json::json;
 
     fn fixture() -> (Verifier, Value, Value, i64) {
@@ -32,23 +31,9 @@ mod tests {
             serde_json::from_value(fixture["root"].clone()).unwrap(),
         )
         .unwrap();
-        let certificate = URL_SAFE_NO_PAD
-            .decode(fixture["certificate"].as_str().unwrap())
-            .unwrap();
-        let parsed = ParsedNativeCertificate::parse(&certificate).unwrap();
-        let proof: Value = serde_json::from_slice(parsed.evidence.boot_inclusion).unwrap();
-        let archive = json!({
-            "document": {
-                "schema": "stogas.node-registration.v1",
-                "boot": serde_json::from_slice::<Value>(parsed.evidence.boot_document).unwrap(),
-                "evidence_sha256": proof["evidence_sha256"]
-            },
-            "signature": proof["signature"],
-            "inclusion": proof["inclusion"]
-        });
         (
             verifier,
-            archive,
+            fixture["boot_archive"].clone(),
             fixture["evidence"].clone(),
             fixture["verified_at_ms"].as_i64().unwrap(),
         )
@@ -156,7 +141,7 @@ mod tests {
                 "/inclusion/verificationMaterial/tlogEntries/0/inclusionProof/rootHash",
                 json!("AAAA"),
             ),
-            ("/signature/signature", json!("AAAA")),
+            ("/signature/mldsa87", json!("AAAA")),
         ] {
             let mut changed = archive.clone();
             *changed.pointer_mut(pointer).unwrap() = replacement;
@@ -187,12 +172,26 @@ mod tests {
                 .verify_boot_archive(&bytes(&archive), &bytes(&changed), now)
                 .is_err()
         );
-        let mut extra = archive;
+        let mut extra = archive.clone();
         extra["current"] = json!(true);
         assert!(
             verifier
                 .verify_boot_archive(&bytes(&extra), &bytes(&evidence), now)
                 .is_err()
+        );
+        // The three parts that a session carries verify, and an archive needs the fourth.
+        let mut session = archive;
+        let part = session["signature"]
+            .as_object_mut()
+            .unwrap()
+            .remove("slhdsa_sha2_256s");
+        assert!(part.is_some());
+        let error = verifier
+            .verify_boot_archive(&bytes(&session), &bytes(&evidence), now)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("no SLH-DSA signature"),
+            "{error}"
         );
         for malformed in [
             b"{}".as_slice(),
@@ -298,17 +297,23 @@ impl Verifier {
         {
             return Err(super::invalid("boot archive evidence identity differs"));
         }
+        // An archived boot has to stay verifiable for as long as the records that its key signed.
+        if !archive.signature.signature.is_lasting() {
+            return Err(super::invalid("boot archive has no SLH-DSA signature"));
+        }
         let document = crate::canonical_json(
             &serde_json::to_value(&archive.document.boot).map_err(super::invalid)?,
         )
         .map_err(super::invalid)?;
-        let inclusion = serde_json::to_vec(&serde_json::json!({
-            "evidence_sha256": archive.document.evidence_sha256,
-            "signature": archive.signature,
-            "inclusion": archive.inclusion,
-        }))
-        .map_err(super::invalid)?;
-        let boot = snapshot.verify_logged_boot(document.as_bytes(), &inclusion, at)?;
+        let boot = snapshot.verify_published_boot(
+            document.as_bytes(),
+            BootInclusion {
+                evidence_sha256: archive.document.evidence_sha256,
+                signature: archive.signature,
+                inclusion: archive.inclusion,
+            },
+            at,
+        )?;
         if boot.logged_at_unix_ms() != at {
             return Err(super::invalid("boot archive log time differs"));
         }

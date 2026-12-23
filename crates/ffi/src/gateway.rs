@@ -11,7 +11,7 @@ use stogas_core::{
     evidence::boot::BootRequestPurpose,
     gateway::{self, Error, NodeKeys, TlsKey},
     log_batch,
-    signing::mldsa,
+    signing::{self, mldsa},
 };
 use zeroize::Zeroize as _;
 
@@ -131,37 +131,31 @@ unsafe fn array<'a, const N: usize>(data: *const u8) -> Result<&'a [u8; N], Stat
     unsafe { data.cast::<[u8; N]>().as_ref() }.ok_or(Status::Input)
 }
 
-/// Derive one boot's keys from independent random bytes, erasing them: 80 bytes for the
-/// composite signing key (the 32-byte ML-DSA-87 seed, then the 48-byte ECDSA P-384 secret) and
-/// 32 for provisioning.
+/// Derive one boot's keys from independent random bytes, erasing them: 233 bytes for the four
+/// signing keys and 32 for provisioning.
 ///
 /// # Safety
-/// The signing seed addresses 80 writable bytes and the provisioning seed 32; the
+/// The signing secrets address 233 writable bytes and the provisioning seed 32; the
 /// output pointer is writable and receives one owner to free exactly once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_node_keys_new(
-    signing_seed: *mut u8,
+    signing_secrets: *mut u8,
     provisioning_seed: *mut u8,
     keys: *mut *mut StogasNodeKeys,
 ) -> u32 {
     status(|| {
-        if keys.is_null() || signing_seed.is_null() || provisioning_seed.is_null() {
+        if keys.is_null() || signing_secrets.is_null() || provisioning_seed.is_null() {
             return Err(Status::Input);
         }
-        // SAFETY: the caller supplies writable, disjoint seeds and output.
+        // SAFETY: the caller supplies writable, disjoint secrets and output.
         let (signing, provisioning) = unsafe {
             keys.write(ptr::null_mut());
             (
-                &mut *signing_seed.cast::<[u8; 80]>(),
+                &mut *signing_secrets.cast::<[u8; signing::SECRET_BYTES]>(),
                 &mut *provisioning_seed.cast::<[u8; 32]>(),
             )
         };
-        let (mldsa_seed, ecdsa_secret) = signing.split_at(32);
-        let derived = NodeKeys::from_secrets(
-            mldsa_seed.try_into().map_err(|_| Status::Input)?,
-            ecdsa_secret.try_into().map_err(|_| Status::Input)?,
-            provisioning,
-        );
+        let derived = NodeKeys::from_secrets(signing, provisioning);
         signing.zeroize();
         provisioning.zeroize();
         let owner = Box::new(StogasNodeKeys(derived?));
@@ -238,7 +232,7 @@ pub unsafe extern "C" fn stogas_node_boot_document(
     })
 }
 
-/// Purpose 1 renews the TLS certificate; 2 acknowledges registration.
+/// Purpose 1 renews the TLS certificate; 2 acknowledges registration. The signature is JSON.
 ///
 /// # Safety
 /// Keys are live; the node ID addresses its readable length; the signature output is writable.
@@ -270,7 +264,8 @@ pub unsafe extern "C" fn stogas_node_sign_boot_request(
             )
         };
         let node_id = std::str::from_utf8(node_id).map_err(|_| Status::Input)?;
-        let bytes = keys.0.sign_boot_request(purpose, node_id, issued_at_ms)?;
+        let signed = keys.0.sign_boot_request(purpose, node_id, issued_at_ms)?;
+        let bytes = serde_json::to_vec(&signed).map_err(|_| Status::Input)?;
         // SAFETY: the output is writable.
         unsafe { signature.write(StogasBuffer::owned(bytes)) };
         Ok(())
@@ -326,8 +321,10 @@ pub unsafe extern "C" fn stogas_node_sign_receipt(
     })
 }
 
-/// Seal one batch of request records from their leaves, which `stogas_log_row_leaf` computes,
-/// and return the signed batch as JSON. Times are Unix milliseconds.
+/// Seal one batch of request records and return the signed batch as JSON.
+///
+/// `stogas_log_row_leaf` computes the leaves. Times are Unix milliseconds. Lasting 1 adds the
+/// SLH-DSA part, which takes about half a second; 0 leaves it out.
 ///
 /// # Safety
 /// Keys are live; the boot digest addresses 32 bytes; the node ID addresses its readable length;
@@ -343,10 +340,16 @@ pub unsafe extern "C" fn stogas_node_sign_log_batch(
     sealed_at_ms: i64,
     leaves: *const u8,
     count: usize,
+    lasting: u8,
     batch: *mut StogasBuffer,
 ) -> u32 {
     status(|| {
-        if batch.is_null() || leaves.is_null() || count == 0 || count > MAX_LOG_BATCH_LEAVES {
+        if batch.is_null()
+            || leaves.is_null()
+            || count == 0
+            || count > MAX_LOG_BATCH_LEAVES
+            || lasting > 1
+        {
             return Err(Status::Input);
         }
         // SAFETY: the output is writable.
@@ -367,6 +370,7 @@ pub unsafe extern "C" fn stogas_node_sign_log_batch(
                 sequence,
                 [opened_at_ms, sealed_at_ms],
                 leaves,
+                lasting == 1,
             )?
         };
         let bytes = serde_json::to_vec(&signed).map_err(|_| Status::Input)?;
@@ -442,7 +446,7 @@ pub unsafe extern "C" fn stogas_node_keys_free(keys: *mut StogasNodeKeys) {
 }
 
 /// # Safety
-/// The key output is writable; the public key output addresses 1,952 writable bytes.
+/// The key output is writable; the public key output addresses 2,592 writable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_tls_key_generate(
     key: *mut *mut StogasTlsKey,
@@ -467,7 +471,7 @@ pub unsafe extern "C" fn stogas_tls_key_generate(
 
 /// # Safety
 /// The key is live; the message addresses its readable length; the signature
-/// output addresses 3,309 writable bytes.
+/// output addresses 4,627 writable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_tls_key_sign(
     key: *const StogasTlsKey,
@@ -486,7 +490,7 @@ pub unsafe extern "C" fn stogas_tls_key_sign(
                 .0
                 .sign(input(message, message_len)?)?
         };
-        // SAFETY: the output addresses 3,309 writable bytes.
+        // SAFETY: the output addresses 4,627 writable bytes.
         unsafe { signature.copy_from_nonoverlapping(bytes.as_ptr(), mldsa::SIGNATURE_BYTES) };
         Ok(())
     })
@@ -602,28 +606,28 @@ pub unsafe extern "C" fn stogas_quote_batch(
 /// Sign one quote batch's report data with this boot's key.
 ///
 /// # Safety
-/// Keys are live; report data addresses 64 readable bytes; the signature output is writable.
+/// Keys are live; report data addresses 64 readable bytes; the signature output addresses 4,837
+/// writable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_node_sign_quote_batch(
     keys: *const StogasNodeKeys,
     report_data: *const u8,
-    signature: *mut StogasBuffer,
+    signature: *mut u8,
 ) -> u32 {
     status(|| {
         if signature.is_null() {
             return Err(Status::Input);
         }
-        // SAFETY: the output is writable.
-        unsafe { signature.write(StogasBuffer::EMPTY) };
         // SAFETY: the caller supplies live keys and 64 readable bytes.
         let signed = unsafe {
             keys.as_ref()
                 .ok_or(Status::Input)?
                 .0
                 .sign_quote_batch(array(report_data)?)?
-        };
-        // SAFETY: the output is writable.
-        unsafe { signature.write(StogasBuffer::owned(signed)) };
+        }
+        .to_bytes();
+        // SAFETY: the output addresses 4,837 writable bytes.
+        unsafe { signature.copy_from_nonoverlapping(signed.as_ptr(), signed.len()) };
         Ok(())
     })
 }
@@ -632,13 +636,13 @@ pub unsafe extern "C" fn stogas_node_sign_quote_batch(
 /// bare payload used by encrypted setup.
 ///
 /// # Safety
-/// Each input addresses its declared readable length; the output is writable.
+/// The boot signature addresses 4,837 bytes and each other input its declared readable length; the
+/// output is writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_session_evidence(
     report: *const u8,
     report_len: usize,
     boot_signature: *const u8,
-    boot_signature_len: usize,
     proof: *const u8,
     proof_len: usize,
     boot_document: *const u8,
@@ -662,7 +666,7 @@ pub unsafe extern "C" fn stogas_session_evidence(
         let bytes = unsafe {
             gateway::session_evidence(
                 input(report, report_len)?,
-                input(boot_signature, boot_signature_len)?,
+                array(boot_signature)?,
                 input(proof, proof_len)?,
                 input(boot_document, boot_document_len)?,
                 input(boot_inclusion, boot_inclusion_len)?,

@@ -22,17 +22,9 @@ pub mod secret_release;
 pub mod signing;
 pub use types::*;
 
-use base64::{
-    Engine as _,
-    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
-};
-#[cfg(feature = "staging")]
-use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256, Sha512};
-#[cfg(feature = "staging")]
-use std::collections::BTreeMap;
-use stogas_sev_snp::{PlatformRule, Product, guest_policy};
+use stogas_sev_snp::{PlatformRule, Product};
 #[cfg(feature = "staging")]
 use stogas_sigstore::read_claimed_attestation;
 use stogas_sigstore::{BuildPolicy, Subject, TrustedRoot, verify_build_attestation};
@@ -49,84 +41,9 @@ const MAX_NODES: usize = 1_024;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const MAX_VENDOR_COLLATERAL: usize = 4_096;
 const MAX_CLOCK_SKEW_MS: i64 = 60_000;
-/// Guest policy flags that every gateway launch sets: no page swapping, one socket and the
-/// reserved bit.
-const LAUNCH_REQUIRED: u64 =
-    guest_policy::PAGE_SWAP_DISABLE | guest_policy::SINGLE_SOCKET | guest_policy::RESERVED_ONE;
-/// Flags that no gateway launch sets: CXL, debugging and a migration agent.
-const LAUNCH_FORBIDDEN: u64 =
-    guest_policy::CXL_ALLOW | guest_policy::DEBUG | guest_policy::MIGRATE_MA;
-/// The oldest firmware ABI that gateways launch on.
-const LAUNCH_MINIMUM_ABI: (u8, u8) = (1, 58);
 #[cfg(feature = "staging")]
 const STAGING_PROVENANCE_TYPE: &str = "https://stogas.ai/attestations/staging-development/v1";
 const STOGAS_SIGNATURE_DOMAIN: &[u8] = b"stogas signed document v1\n";
-
-/// The flags that a product's gateway launches set. Genoa and later encrypt memory with
-/// AES-256-XTS, which Milan cannot, and Turin is the first to hide ciphertext from the host.
-const fn launch_required(product: Product) -> u64 {
-    match product {
-        Product::Milan => LAUNCH_REQUIRED,
-        Product::Genoa => LAUNCH_REQUIRED | guest_policy::MEM_AES_256_XTS,
-        Product::Turin => {
-            LAUNCH_REQUIRED | guest_policy::MEM_AES_256_XTS | guest_policy::CIPHERTEXT_HIDING
-        }
-    }
-}
-
-fn validate_snp_launch_policy(policy: u64, product: Product) -> Result<(), Error> {
-    if policy >> 26 != 0 {
-        return Err(Error::Node(
-            "authorized SNP launch policy sets reserved high bits".into(),
-        ));
-    }
-    let required = launch_required(product);
-    if policy & required != required {
-        return Err(Error::Node(format!(
-            "authorized SNP launch policy lacks required {product} protections"
-        )));
-    }
-    if policy & LAUNCH_FORBIDDEN != 0 {
-        return Err(Error::Node(
-            "authorized SNP launch policy permits CXL, debugging, or migration".into(),
-        ));
-    }
-    let (major, minor) = guest_policy::abi(policy);
-    let (minimum_major, minimum_minor) = LAUNCH_MINIMUM_ABI;
-    if (major, minor) < LAUNCH_MINIMUM_ABI {
-        return Err(Error::Node(format!(
-            "authorized SNP launch policy ABI {major}.{minor} is older than required {minimum_major}.{minimum_minor}"
-        )));
-    }
-    Ok(())
-}
-
-#[cfg(feature = "staging")]
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StagingDevelopmentProvenance {
-    #[serde(rename = "_type")]
-    statement_type: String,
-    #[serde(rename = "predicateType")]
-    predicate_type: String,
-    predicate: StagingDevelopmentPredicate,
-    subject: Vec<StagingDevelopmentSubject>,
-}
-
-#[cfg(feature = "staging")]
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StagingDevelopmentPredicate {
-    environment: String,
-}
-
-#[cfg(feature = "staging")]
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StagingDevelopmentSubject {
-    digest: BTreeMap<String, String>,
-    name: String,
-}
 
 /// Failure to authenticate or appraise supplied evidence.
 #[derive(Debug, Error)]
@@ -464,15 +381,17 @@ fn validate_gateway_launch_policies(policies: &LaunchPolicies) -> Result<(), Err
             ));
         }
         previous_product = Some(product_name);
-        let product = product_name.parse::<Product>().map_err(|_| {
+        product_name.parse::<Product>().map_err(|_| {
             Error::InvalidEvidence("gateway launch policy names an unsupported AMD product".into())
         })?;
-        validate_gateway_launch_policy(&policy.launch, product)?;
+        validate_gateway_launch_policy(&policy.launch)?;
     }
     Ok(())
 }
 
-fn validate_gateway_launch_policy(launch: &LaunchValues, product: Product) -> Result<(), Error> {
+/// The build proofs name the manifest with these values, and each report must hold exactly them. So
+/// they say how a gateway launches, and nothing here sets a minimum of its own.
+fn validate_gateway_launch_policy(launch: &LaunchValues) -> Result<(), Error> {
     if !is_lower_hex(&launch.family_id, 16)
         || !is_lower_hex(&launch.image_id, 16)
         || !is_lower_hex(&launch.host_data, 32)
@@ -485,10 +404,7 @@ fn validate_gateway_launch_policy(launch: &LaunchValues, product: Product) -> Re
             "invalid gateway launch policy".into(),
         ));
     }
-    let launch_policy = u64::from_str_radix(&launch.policy[2..], 16)
-        .map_err(|_| Error::InvalidEvidence("invalid SNP launch policy".into()))?;
-    validate_snp_launch_policy(launch_policy, product)
-        .map_err(|error| Error::InvalidEvidence(format!("invalid gateway launch policy: {error}")))
+    Ok(())
 }
 
 /// Launch values depend on the processor generation, not on the individual chip, so a new host
@@ -591,7 +507,7 @@ fn verify_catalog_release(
         &manifest.source,
         &catalog_release_subjects(manifest, &manifest_digest),
         &catalog.provenance,
-        catalog.gitlab_provenance.as_ref(),
+        &catalog.gitlab_provenance,
         trust,
     )?;
 
@@ -638,7 +554,7 @@ fn verify_gateway_release(
         &manifest.source,
         &gateway_release_subjects(manifest, &manifest_digest),
         &release.provenance,
-        release.gitlab_provenance.as_ref(),
+        &release.gitlab_provenance,
         trust,
     )?;
 
@@ -708,8 +624,8 @@ const CATALOG_BUILDERS: Builders = Builders {
 /// The two build proofs of a release: who made them, and when Rekor logged each.
 #[derive(Debug)]
 struct BuildProofs {
-    github_logged_at_unix_ms: Option<i64>,
-    gitlab_logged_at_unix_ms: Option<i64>,
+    github_logged_at_unix_ms: i64,
+    gitlab_logged_at_unix_ms: i64,
     provenance: ReleaseProvenance,
 }
 
@@ -721,7 +637,7 @@ impl Builders {
         source: &ReleaseSource,
         subjects: &[Subject<'_>],
         github: &Value,
-        gitlab: Option<&Value>,
+        gitlab: &Value,
         trust: &TrustedRoot,
     ) -> Result<BuildProofs, Error> {
         #[cfg(feature = "staging")]
@@ -741,13 +657,10 @@ impl Builders {
         let logged = verify_build_attestation(trust, &github, subjects, &policy)
             .map_err(|error| Error::Release(format!("{product} provenance: {error}")))?
             .integrated_time;
-        let gitlab = gitlab
-            .ok_or_else(|| Error::Release("release has no GitLab build proof".into()))
-            .and_then(proof_bytes)?;
-        let gitlab_logged = self.verify_gitlab(source, subjects, &gitlab, trust)?;
+        let gitlab_logged = self.verify_gitlab(source, subjects, &proof_bytes(gitlab)?, trust)?;
         Ok(BuildProofs {
-            github_logged_at_unix_ms: Some(log_time_unix_ms(logged)?),
-            gitlab_logged_at_unix_ms: Some(log_time_unix_ms(gitlab_logged)?),
+            github_logged_at_unix_ms: log_time_unix_ms(logged)?,
+            gitlab_logged_at_unix_ms: log_time_unix_ms(gitlab_logged)?,
             provenance: ReleaseProvenance::Builders,
         })
     }
@@ -814,11 +727,8 @@ fn log_time_unix_ms(seconds: i64) -> Result<i64, Error> {
 fn read_staging_placeholders(
     subjects: &[Subject<'_>],
     github: &Value,
-    gitlab: Option<&Value>,
+    gitlab: &Value,
 ) -> Result<Option<BuildProofs>, Error> {
-    if is_staging_development_provenance(&proof_bytes(github)?, subjects)? {
-        return staging_provenance(gitlab).map(Some);
-    }
     if github.pointer("/verificationMaterial/publicKey").is_none() {
         return Ok(None);
     }
@@ -834,28 +744,11 @@ fn read_staging_placeholders(
         }
         log_time_unix_ms(claimed.time)
     };
-    let gitlab =
-        gitlab.ok_or_else(|| Error::Release("release has no GitLab placeholder".into()))?;
     Ok(Some(BuildProofs {
-        github_logged_at_unix_ms: Some(logged_at_unix_ms("github", github)?),
-        gitlab_logged_at_unix_ms: Some(logged_at_unix_ms("gitlab", gitlab)?),
+        github_logged_at_unix_ms: logged_at_unix_ms("github", github)?,
+        gitlab_logged_at_unix_ms: logged_at_unix_ms("gitlab", gitlab)?,
         provenance: ReleaseProvenance::Staging,
     }))
-}
-
-/// A bare statement stands in for both builders' proofs.
-#[cfg(feature = "staging")]
-fn staging_provenance(gitlab: Option<&Value>) -> Result<BuildProofs, Error> {
-    if gitlab.is_some() {
-        return Err(Error::Release(
-            "a placeholder build proof excludes a GitLab build proof".into(),
-        ));
-    }
-    Ok(BuildProofs {
-        github_logged_at_unix_ms: None,
-        gitlab_logged_at_unix_ms: None,
-        provenance: ReleaseProvenance::Staging,
-    })
 }
 
 /// Verify GitLab's build proof of a gateway release.
@@ -918,81 +811,6 @@ pub fn verify_catalog_gitlab_build(
         .map(drop)
 }
 
-#[cfg(feature = "staging")]
-fn is_staging_development_provenance(
-    bytes: &[u8],
-    expected_subjects: &[Subject<'_>],
-) -> Result<bool, Error> {
-    let value: Value = serde_json::from_slice(bytes)
-        .map_err(|error| Error::Release(format!("invalid provenance JSON: {error}")))?;
-    if value.get("predicateType").and_then(Value::as_str) != Some(STAGING_PROVENANCE_TYPE) {
-        return Ok(false);
-    }
-    let statement: StagingDevelopmentProvenance =
-        serde_json::from_value(value).map_err(|error| {
-            Error::Release(format!("invalid staging development provenance: {error}"))
-        })?;
-    if statement.statement_type != "https://in-toto.io/Statement/v1"
-        || statement.predicate_type != STAGING_PROVENANCE_TYPE
-        || statement.predicate.environment != "staging"
-        || statement.subject.len() != expected_subjects.len()
-    {
-        return Err(Error::Release(
-            "invalid staging development provenance policy".into(),
-        ));
-    }
-    let expected = expected_subjects
-        .iter()
-        .map(|subject| (subject.name.to_owned(), subject.sha256.to_owned()))
-        .collect::<BTreeMap<_, _>>();
-    let mut actual = BTreeMap::new();
-    for subject in statement.subject {
-        if subject.digest.len() != 1 {
-            return Err(Error::Release(
-                "staging development provenance subject digest is invalid".into(),
-            ));
-        }
-        let Some(digest) = subject.digest.get("sha256") else {
-            return Err(Error::Release(
-                "staging development provenance requires SHA-256 subjects".into(),
-            ));
-        };
-        if actual.insert(subject.name, digest.clone()).is_some() {
-            return Err(Error::Release(
-                "staging development provenance has duplicate subjects".into(),
-            ));
-        }
-    }
-    if actual != expected {
-        return Err(Error::Release(
-            "staging development provenance subjects differ".into(),
-        ));
-    }
-    Ok(true)
-}
-fn verify_stogas_signature(
-    public_der_b64: &str,
-    payload: &[u8],
-    signature_b64url: &str,
-) -> Result<(), String> {
-    let der = STANDARD
-        .decode(public_der_b64)
-        .map_err(|error| error.to_string())?;
-    if STANDARD.encode(&der) != public_der_b64 {
-        return Err("non-canonical Stogas public key".into());
-    }
-    let key = signing::public_key_from_spki(&der).map_err(|error| error.to_string())?;
-    let signature = URL_SAFE_NO_PAD
-        .decode(signature_b64url)
-        .map_err(|error| error.to_string())?;
-    if signature.len() > signing::MAX_SIGNATURE_BYTES
-        || URL_SAFE_NO_PAD.encode(&signature) != signature_b64url
-    {
-        return Err("invalid Stogas signature encoding".into());
-    }
-    signing::verify(key, payload, &signature).map_err(|error| error.to_string())
-}
-
 fn canonical_json(value: &Value) -> Result<String, Error> {
     let mut output = serde_json_canonicalizer::to_string(value)
         .map_err(|error| Error::InvalidEvidence(format!("canonical JSON: {error}")))?;
@@ -1004,6 +822,10 @@ fn canonical_json(value: &Value) -> Result<String, Error> {
 mod tests {
 
     use super::*;
+    use base64::{
+        Engine as _,
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    };
     use stogas_sev_snp::PlatformFacts;
 
     fn production() -> &'static TrustedRoot {
@@ -1287,6 +1109,7 @@ mod tests {
         let launch_policies_sha512 = hex::encode(Sha512::digest(launch_policies_bytes.as_bytes()));
         serde_json::from_value(serde_json::json!({
             "provenance": {},
+            "gitlab_provenance": {},
             "document": {
                 "artifacts": {
                     "LICENSE": file_fixture("01"),
@@ -1347,6 +1170,7 @@ mod tests {
     pub fn catalog_fixture() -> AllowedCatalog {
         serde_json::from_value(serde_json::json!({
             "provenance": {},
+            "gitlab_provenance": {},
             "document": {
                 "minimum_gateway_sequence": 1,
                 "artifacts": {
@@ -1365,9 +1189,9 @@ mod tests {
         .unwrap()
     }
 
-    /// The placeholder proof of a local staging build, which names the release document, stored as
-    /// `file`, and every file that it lists.
-    pub fn placeholder_proof(document: &impl serde::Serialize, file: &str) -> Value {
+    /// The statement of a builder's placeholder in a local staging build, which names the release
+    /// document, stored as `file`, and every file that it lists.
+    fn placeholder_statement(document: &impl serde::Serialize, file: &str, builder: &str) -> Value {
         let document = serde_json::to_value(document).unwrap();
         let digest = hex::encode(Sha256::digest(canonical_json(&document).unwrap()));
         let mut subject = vec![serde_json::json!({ "name": file, "digest": { "sha256": digest } })];
@@ -1377,7 +1201,7 @@ mod tests {
         serde_json::json!({
             "_type": "https://in-toto.io/Statement/v1",
             "predicateType": "https://stogas.ai/attestations/staging-development/v1",
-            "predicate": { "environment": "staging" },
+            "predicate": { "environment": "staging", "builder": builder },
             "subject": subject
         })
     }
@@ -1408,7 +1232,7 @@ mod tests {
     }
 
     #[test]
-    fn release_launch_policies_follow_the_rules_of_their_amd_product() {
+    fn a_release_has_one_launch_policy_for_each_amd_product() {
         let launch_policies = sev_snp(&mut release_fixture()).launch_policies.clone();
         let milan = launch_policies.policies[0].clone();
         let with = |policies: Vec<AmdSevSnpLaunchPolicy>| {
@@ -1417,60 +1241,23 @@ mod tests {
                 schema: launch_policies.schema.clone(),
             })
         };
-        let product = |name: &str, policy: &str| {
+        let product = |name: &str| {
             let mut entry = milan.clone();
             entry.product_name = name.into();
-            entry.launch.policy = policy.into();
             entry
         };
 
-        with(vec![
-            product("Genoa", "0x000000000253013a"),
-            product("Milan", "0x000000000213013a"),
-            product("Turin", "0x000000000353013a"),
-        ])
-        .unwrap();
+        with(vec![product("Genoa"), product("Milan"), product("Turin")]).unwrap();
         for (policies, message) in [
             (vec![], "invalid gateway launch policies"),
-            (
-                vec![product("Milan", "0x000000000013013a")],
-                "required Milan protections",
-            ),
-            (
-                vec![product("Genoa", "0x000000000213013a")],
-                "required Genoa protections",
-            ),
-            (
-                vec![product("Turin", "0x000000000253013a")],
-                "required Turin protections",
-            ),
-            (
-                vec![product("Milan", "0x000000000213012f")],
-                "ABI 1.47 is older",
-            ),
-            (
-                vec![product("Venice", "0x000000000253013a")],
-                "unsupported AMD product",
-            ),
+            (vec![product("Venice")], "unsupported AMD product"),
             // Siena takes Genoa's certificates and launch values.
+            (vec![product("Siena")], "unsupported AMD product"),
             (
-                vec![product("Siena", "0x000000000253013a")],
-                "unsupported AMD product",
-            ),
-            (
-                vec![
-                    product("Milan", "0x000000000213013a"),
-                    product("Genoa", "0x000000000253013a"),
-                ],
+                vec![product("Milan"), product("Genoa")],
                 "not sorted by product",
             ),
-            (
-                vec![
-                    product("Milan", "0x000000000213013a"),
-                    product("Milan", "0x000000000213013a"),
-                ],
-                "duplicated",
-            ),
+            (vec![product("Milan"), product("Milan")], "duplicated"),
         ] {
             let error = with(policies).unwrap_err().to_string();
             assert!(error.contains(message), "{error}");
@@ -1655,50 +1442,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn staging_release_policy_is_fixed_by_the_compiled_artifact() {
-        let mut release = release_fixture();
-        release.provenance = placeholder_proof(&release.document, "release-manifest.json");
-
-        #[cfg(feature = "staging")]
-        {
-            let verified = verify_gateway_release(&release, production()).unwrap();
-            assert!(verified.github_logged_at_unix_ms.is_none());
-            assert!(matches!(verified.provenance, ReleaseProvenance::Staging));
-            assert_exact_subjects(&release.provenance, |provenance| {
-                let changed = AllowedIgvm {
-                    provenance,
-                    ..release.clone()
-                };
-                verify_gateway_release(&changed, production()).is_ok()
-            });
-        }
-        #[cfg(not(feature = "staging"))]
-        assert!(verify_gateway_release(&release, production()).is_err());
-    }
-
-    #[test]
-    fn staging_catalog_policy_is_fixed_by_the_compiled_artifact() {
-        let mut catalog = catalog_fixture();
-        catalog.provenance = placeholder_proof(&catalog.document, "catalog-release.json");
-
-        #[cfg(feature = "staging")]
-        {
-            let verified = verify_catalog_release(&catalog, production()).unwrap();
-            assert!(verified.github_logged_at_unix_ms.is_none());
-            assert!(matches!(verified.provenance, ReleaseProvenance::Staging));
-            assert_exact_subjects(&catalog.provenance, |provenance| {
-                let changed = AllowedCatalog {
-                    provenance,
-                    ..catalog.clone()
-                };
-                verify_catalog_release(&changed, production()).is_ok()
-            });
-        }
-        #[cfg(not(feature = "staging"))]
-        assert!(verify_catalog_release(&catalog, production()).is_err());
-    }
-
     /// Catalog 78, which GitHub Actions and a GitLab.com hosted runner each built from its tag on
     /// December 12, 2026. Its manifest predates the SHA-512 of each file, so only its source and
     /// the names and digests of its two files come from it.
@@ -1753,12 +1496,11 @@ mod tests {
 
         /// Both proofs, checked as those of the product that the builders make.
         fn verify(&self, builders: &Builders) -> Result<BuildProofs, Error> {
-            let gitlab = (!self.gitlab.is_null()).then_some(&self.gitlab);
             builders.verify(
                 &self.source,
                 &self.files(),
                 &self.github,
-                gitlab,
+                &self.gitlab,
                 production(),
             )
         }
@@ -1769,8 +1511,8 @@ mod tests {
         let proofs = BuiltCatalog::new().verify(&CATALOG_BUILDERS).unwrap();
         assert!(matches!(proofs.provenance, ReleaseProvenance::Builders));
         // Rekor v1 states the time of GitHub's entry, and a timestamp dates GitLab's in Rekor v2.
-        assert_eq!(proofs.github_logged_at_unix_ms, Some(GITHUB_LOGGED));
-        assert_eq!(proofs.gitlab_logged_at_unix_ms, Some(GITLAB_LOGGED));
+        assert_eq!(proofs.github_logged_at_unix_ms, GITHUB_LOGGED);
+        assert_eq!(proofs.gitlab_logged_at_unix_ms, GITLAB_LOGGED);
 
         let rejected = |builders: &Builders, edit: fn(&mut BuiltCatalog), message: &str| {
             let mut changed = BuiltCatalog::new();
@@ -1781,7 +1523,7 @@ mod tests {
         rejected(
             &CATALOG_BUILDERS,
             |catalog| catalog.gitlab = Value::Null,
-            "release has no GitLab build proof",
+            "catalog GitLab provenance",
         );
         // Neither builder's proof stands in for the other's.
         rejected(
@@ -1836,8 +1578,7 @@ mod tests {
     pub fn placeholders(document: &impl serde::Serialize, file: &str) -> [Value; 2] {
         let catalog = BuiltCatalog::new();
         [("github", catalog.github), ("gitlab", catalog.gitlab)].map(|(builder, mut proof)| {
-            let mut statement = placeholder_proof(document, file);
-            statement["predicate"]["builder"] = builder.into();
+            let statement = placeholder_statement(document, file, builder);
             let material = proof["verificationMaterial"].as_object_mut().unwrap();
             material.remove("certificate").unwrap();
             material.insert(
@@ -1857,35 +1598,35 @@ mod tests {
     fn a_local_build_has_a_placeholder_in_each_builders_place() {
         let catalog = catalog_fixture();
         let [github, gitlab] = placeholders(&catalog.document, "catalog-release.json");
-        let verify = |github: &Value, gitlab: Option<&Value>| {
+        let verify = |github: &Value, gitlab: &Value| {
             let release = AllowedCatalog {
                 provenance: github.clone(),
-                gitlab_provenance: gitlab.cloned(),
+                gitlab_provenance: gitlab.clone(),
                 ..catalog.clone()
             };
             verify_catalog_release(&release, production())
         };
-        let verified = verify(&github, Some(&gitlab));
+        let verified = verify(&github, &gitlab);
         #[cfg(not(feature = "staging"))]
         assert!(verified.is_err());
         #[cfg(feature = "staging")]
         {
             let verified = verified.unwrap();
             assert!(matches!(verified.provenance, ReleaseProvenance::Staging));
-            assert_eq!(verified.github_logged_at_unix_ms, Some(GITHUB_LOGGED));
-            assert_eq!(verified.gitlab_logged_at_unix_ms, Some(GITLAB_LOGGED));
+            assert_eq!(verified.github_logged_at_unix_ms, GITHUB_LOGGED);
+            assert_eq!(verified.gitlab_logged_at_unix_ms, GITLAB_LOGGED);
 
-            let rejected = |github: &Value, gitlab: Option<&Value>, message: &str| {
+            let rejected = |github: &Value, gitlab: &Value, message: &str| {
                 let error = verify(github, gitlab).unwrap_err().to_string();
                 assert!(error.contains(message), "{error}");
             };
             // One placeholder stands for one builder, and no builder's proof stands beside one.
             let real = BuiltCatalog::new();
-            rejected(&github, None, "release has no GitLab placeholder");
-            rejected(&github, Some(&github), "gitlab placeholder: it stands for");
-            rejected(&gitlab, Some(&gitlab), "github placeholder: it stands for");
-            rejected(&github, Some(&real.gitlab), "gitlab placeholder");
-            rejected(&real.github, Some(&gitlab), "catalog provenance");
+            rejected(&github, &Value::Null, "gitlab placeholder");
+            rejected(&github, &github, "gitlab placeholder: it stands for");
+            rejected(&gitlab, &gitlab, "github placeholder: it stands for");
+            rejected(&github, &real.gitlab, "gitlab placeholder");
+            rejected(&real.github, &gitlab, "catalog provenance");
             // A placeholder has the form of the proof that it stands for, and one log entry.
             for (pointer, value) in [
                 (
@@ -1904,28 +1645,28 @@ mod tests {
                     } else {
                         (&github, &changed)
                     };
-                    rejected(proofs.0, Some(proofs.1), "placeholder: ");
+                    rejected(proofs.0, proofs.1, "placeholder: ");
                 }
             }
             let mut undated = gitlab.clone();
             undated["verificationMaterial"]["timestampVerificationData"] = serde_json::json!({});
-            rejected(&github, Some(&undated), "states no log time");
+            rejected(&github, &undated, "states no log time");
             // Each names staging and exactly the release's files.
-            let mut production = placeholder_proof(&catalog.document, "catalog-release.json");
-            production["predicate"] =
-                serde_json::json!({ "environment": "production", "builder": "github" });
+            let mut production =
+                placeholder_statement(&catalog.document, "catalog-release.json", "github");
+            production["predicate"]["environment"] = "production".into();
             rejected(
                 &write_statement(github.clone(), &production),
-                Some(&gitlab),
+                &gitlab,
                 "github placeholder: it stands for",
             );
             for (place, builder) in ["github", "gitlab"].into_iter().enumerate() {
-                let mut statement = placeholder_proof(&catalog.document, "catalog-release.json");
-                statement["predicate"]["builder"] = builder.into();
+                let statement =
+                    placeholder_statement(&catalog.document, "catalog-release.json", builder);
                 assert_exact_subjects(&statement, |statement| {
                     let mut proofs = [github.clone(), gitlab.clone()];
                     proofs[place] = write_statement(proofs[place].clone(), &statement);
-                    verify(&proofs[0], Some(&proofs[1])).is_ok()
+                    verify(&proofs[0], &proofs[1]).is_ok()
                 });
             }
         }
@@ -1933,23 +1674,11 @@ mod tests {
         let mut gateway = release_fixture();
         let [github, gitlab] = placeholders(&gateway.document, "release-manifest.json");
         gateway.provenance = github;
-        gateway.gitlab_provenance = Some(gitlab);
+        gateway.gitlab_provenance = gitlab;
         assert_eq!(
             verify_gateway_release(&gateway, production()).is_ok(),
             cfg!(feature = "staging")
         );
-    }
-
-    #[cfg(feature = "staging")]
-    #[test]
-    fn a_placeholder_proof_excludes_gitlabs_proof() {
-        let mut catalog = catalog_fixture();
-        catalog.provenance = placeholder_proof(&catalog.document, "catalog-release.json");
-        catalog.gitlab_provenance = Some(BuiltCatalog::new().gitlab);
-        let error = verify_catalog_release(&catalog, production())
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("excludes a GitLab build proof"), "{error}");
     }
 
     #[test]

@@ -1,4 +1,7 @@
-use crate::platform::GatewayReleasePlatforms;
+use crate::{
+    platform::GatewayReleasePlatforms,
+    signing::{EncodedSignature, Signature},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -20,8 +23,7 @@ pub struct ReleaseEvidence<T> {
     /// GitHub's build proof, or in staging the placeholder of a local build.
     pub provenance: Value,
     /// GitLab's build proof of the same files, or in staging the placeholder of a local build.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gitlab_provenance: Option<Value>,
+    pub gitlab_provenance: Value,
 }
 
 /// One group of the signed hardware policy: chips that share a location, a processor and
@@ -177,11 +179,32 @@ pub struct AmdSevSnpLaunchPolicy {
     pub product_name: String,
 }
 
+/// The signature of a document, with the name of the key that made it. JSON holds the name beside
+/// the signature's parts.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "EncodedSignature", into = "EncodedSignature")]
 pub struct StogasSignature {
     pub key_id: String,
-    pub signature: String,
+    pub signature: Signature,
+}
+
+impl TryFrom<EncodedSignature> for StogasSignature {
+    type Error = crate::signing::Error;
+
+    fn try_from(mut encoded: EncodedSignature) -> Result<Self, Self::Error> {
+        Ok(Self {
+            key_id: encoded.key_id.take().ok_or(Self::Error::Encoding)?,
+            signature: encoded.try_into()?,
+        })
+    }
+}
+
+impl From<StogasSignature> for EncodedSignature {
+    fn from(signed: StogasSignature) -> Self {
+        let mut encoded = Self::from(signed.signature);
+        encoded.key_id = Some(signed.key_id);
+        encoded
+    }
 }
 
 /// Identity fields extracted from an untrusted raw report for collateral lookup only.
@@ -240,11 +263,9 @@ pub enum ReleaseProvenance {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct VerifiedRelease {
     /// When Rekor logged GitHub's build proof.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub github_logged_at_unix_ms: Option<i64>,
+    pub github_logged_at_unix_ms: i64,
     /// When Rekor logged GitLab's build proof.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub gitlab_logged_at_unix_ms: Option<i64>,
+    pub gitlab_logged_at_unix_ms: i64,
     pub igvm_sha512: String,
     pub minimum_catalog_sequence: u64,
     /// How the release starts on each platform that its image supports.
@@ -261,11 +282,9 @@ pub struct VerifiedRelease {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct VerifiedCatalogRelease {
     /// When Rekor logged GitHub's build proof.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub github_logged_at_unix_ms: Option<i64>,
+    pub github_logged_at_unix_ms: i64,
     /// When Rekor logged GitLab's build proof.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub gitlab_logged_at_unix_ms: Option<i64>,
+    pub gitlab_logged_at_unix_ms: i64,
     pub minimum_gateway_sequence: u64,
     pub provenance: ReleaseProvenance,
     pub root_digest: String,

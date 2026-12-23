@@ -5,11 +5,11 @@
 //! commitment hides its side's content digest under a salt that only the client receives (see
 //! [`canonical`]), so a receipt proves either side without revealing the other.
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 
 use crate::evidence::boot::VerifiedBoot;
 use crate::format::FormatError;
+use crate::signing::{PublicKey, Signature};
 
 pub mod canonical;
 mod chat;
@@ -71,7 +71,7 @@ pub struct Receipt {
     pub boot_sha256: String,
     pub request_commitment: String,
     pub response_commitment: String,
-    pub signature: String,
+    pub signature: Signature,
 }
 
 /// The salts that the receipt commits each side under, as lowercase hex.
@@ -153,7 +153,7 @@ impl Receipt {
 
     fn verify_key(
         &self,
-        public_key: &str,
+        public_key: &PublicKey,
         boot: &[u8; 32],
         sides: [(Option<&ContentDigest>, &Option<String>); 2],
         metadata: &[u8; 64],
@@ -182,17 +182,12 @@ impl Receipt {
                 }
             }
         }
-        let key = decode(public_key)?;
-        if key.len() != crate::signing::PUBLIC_KEY_BYTES {
-            return Err(Error::Identity);
-        }
-        let signature = decode(&self.signature)?;
-        crate::signing::verify(
-            &key,
-            &message(&commitments[0], &commitments[1], metadata),
-            &signature,
-        )
-        .map_err(|_| Error::Signature)
+        public_key
+            .verify(
+                &message(&commitments[0], &commitments[1], metadata),
+                &self.signature,
+            )
+            .map_err(|_| Error::Signature)
     }
 }
 
@@ -438,14 +433,6 @@ pub(crate) fn metadata_digest(metadata: &serde_json::Value) -> Result<[u8; 64], 
         return Err(Error::Invalid);
     }
     Ok(Sha512::digest(canonical).into())
-}
-
-fn decode(value: &str) -> Result<Vec<u8>, Error> {
-    let bytes = URL_SAFE_NO_PAD.decode(value).map_err(|_| Error::Invalid)?;
-    if URL_SAFE_NO_PAD.encode(&bytes) != value {
-        return Err(Error::Invalid);
-    }
-    Ok(bytes)
 }
 
 /// Lowercase hex of exactly `N` bytes.

@@ -1,20 +1,16 @@
 use super::*;
-use crate::signing::SigningKey;
+use crate::signing::{Signature, tests::signer};
 use serde_json::json;
 use stogas_sigstore::LogPosition;
 
 const NOW: i64 = 1_789_900_000_000;
 
-fn key(seed: u8) -> (OnlineKey, SigningKey) {
-    let signer = SigningKey::from_secrets(&[seed; 32], &[seed; 48]).unwrap();
-    (
-        OnlineKey {
-            key_id: format!("key-{seed}"),
-            public_key: STANDARD.encode(signer.public_key_spki()),
-            rekor_public_key: STANDARD.encode(rekor_key(seed)),
-        },
-        signer,
-    )
+fn key(seed: u8) -> OnlineKey {
+    OnlineKey {
+        key_id: format!("key-{seed}"),
+        public_key: signer(seed).public_key().clone(),
+        rekor_public_key: STANDARD.encode(rekor_key(seed)),
+    }
 }
 
 /// The P-256 `SubjectPublicKeyInfo` DER of a test Rekor key.
@@ -29,7 +25,7 @@ fn rekor_key(seed: u8) -> Vec<u8> {
 }
 
 fn root(seed: u8) -> RootKey {
-    let key = key(seed).0;
+    let key = key(seed);
     RootKey {
         key_id: key.key_id,
         public_key: key.public_key,
@@ -39,14 +35,14 @@ fn root(seed: u8) -> RootKey {
 }
 
 fn keys(generation: u64, seed: u8, retired: &[u8]) -> KeyManifest {
-    let mut retired_keys: Vec<_> = retired.iter().map(|seed| key(*seed).0).collect();
+    let mut retired_keys: Vec<_> = retired.iter().map(|seed| key(*seed)).collect();
     retired_keys.sort_by(|a, b| a.key_id.cmp(&b.key_id));
     KeyManifest {
         schema: KEY_MANIFEST_SCHEMA.into(),
         environment: Environment::Production,
         generation,
         expires_at: "2100-01-01T00:00:00Z".into(),
-        active_key: key(seed).0,
+        active_key: key(seed),
         retired_keys,
     }
 }
@@ -88,14 +84,29 @@ fn onion_services() -> OnionServices {
     }
 }
 
-fn sign(document: &Value, seed: u8) -> StogasSignature {
-    let (key, signer) = key(seed);
-    let mut payload = STOGAS_SIGNATURE_DOMAIN.to_vec();
-    payload.extend_from_slice(&canonical_payload(document).unwrap());
+fn message(document: &Value) -> Vec<u8> {
+    [
+        STOGAS_SIGNATURE_DOMAIN,
+        &canonical_payload(document).unwrap(),
+    ]
+    .concat()
+}
+
+fn signed_by(seed: u8, signature: Signature) -> StogasSignature {
     StogasSignature {
-        key_id: key.key_id,
-        signature: URL_SAFE_NO_PAD.encode(signer.sign(&payload).unwrap()),
+        key_id: format!("key-{seed}"),
+        signature,
     }
+}
+
+/// A signature without the SLH-DSA part, which takes half a second to make.
+fn sign(document: &Value, seed: u8) -> StogasSignature {
+    signed_by(seed, signer(seed).sign(&message(document)).unwrap())
+}
+
+/// The signature that evidence and key manifests need.
+fn sign_lasting(document: &Value, seed: u8) -> StogasSignature {
+    signed_by(seed, signer(seed).sign_lasting(&message(document)).unwrap())
 }
 
 fn verified_keys(keys: &KeyManifest) -> VerifiedKeys {
@@ -198,13 +209,15 @@ fn actual_logged_evidence_verifies_and_rejects_substituted_material() {
     for pointer in [
         "/document/keys/document/active_key/public_key",
         "/document/keys/document/active_key/rekor_public_key",
-        "/document/keys/signature/signature",
+        "/document/keys/signature/mldsa87",
+        "/document/keys/signature/slhdsa_sha2_256s",
         "/document/keys/inclusion/verificationMaterial/publicKey/hint",
         "/document/keys/inclusion/verificationMaterial/tlogEntries/0/canonicalizedBody",
         "/document/keys/inclusion/verificationMaterial/timestampVerificationData/rfc3161Timestamps/0/signedTimestamp",
         "/document/keys/inclusion/verificationMaterial/tlogEntries/0/inclusionProof/rootHash",
         "/document/keys/inclusion/verificationMaterial/tlogEntries/0/inclusionProof/checkpoint/envelope",
-        "/signature/signature",
+        "/signature/ed448",
+        "/signature/slhdsa_sha2_256s",
         "/inclusion/verificationMaterial/tlogEntries/0/canonicalizedBody",
         "/inclusion/verificationMaterial/tlogEntries/0/inclusionProof/rootHash",
     ] {
@@ -342,15 +355,16 @@ fn roots_name_rekor_v2_scopes_exactly() {
             "{origin}"
         );
     }
+    let public_key = serde_json::to_value(signer(1).public_key()).unwrap();
     let scoped: RootKey = serde_json::from_value(serde_json::json!({
-        "key_id": "k", "public_key": "p", "rekor_public_key": "r",
+        "key_id": "k", "public_key": public_key, "rekor_public_key": "r",
         "rekor_v2": {"first_indexes": {V2_LOG: 5}, "opened_from": "2026-10-31T00:00:00Z"}
     }))
     .unwrap();
     assert_eq!(scoped.rekor_v2, scope(5, "2026-10-31T00:00:00Z"));
     assert!(
         serde_json::from_value::<RootKey>(serde_json::json!({
-            "key_id": "k", "public_key": "p", "rekor_public_key": "r",
+            "key_id": "k", "public_key": public_key, "rekor_public_key": "r",
             "rekor_v2": {"first_indexes": {}, "opened_from": "2026-10-31T00:00:00Z", "other": 1}
         }))
         .is_err()
@@ -358,7 +372,7 @@ fn roots_name_rekor_v2_scopes_exactly() {
     // A root names its scope, since no entry counts without one.
     assert!(
         serde_json::from_value::<RootKey>(serde_json::json!({
-            "key_id": "k", "public_key": "p", "rekor_public_key": "r"
+            "key_id": "k", "public_key": public_key, "rekor_public_key": "r"
         }))
         .is_err()
     );
@@ -581,9 +595,10 @@ fn signatures_are_bound_to_the_active_key_document_and_purpose() {
         let mut candidate = check(document)?;
         verify_proof(&mut candidate, signature, Value::Null)
     };
+    let signed = sign_lasting(&value, 3);
     // The signature passes; only the absent unit-test log entry remains.
     assert!(matches!(
-        verify(original.clone(), sign(&value, 3)),
+        verify(original.clone(), signed.clone()),
         Err(Error::Transparency(_))
     ));
     for seed in [1, 2, 4] {
@@ -592,21 +607,17 @@ fn signatures_are_bound_to_the_active_key_document_and_purpose() {
             Error::InactiveKey
         );
     }
-    let mut other_signer = sign(&value, 3);
-    other_signer.signature = sign(&value, 4).signature;
-    assert_eq!(
-        verify(original.clone(), other_signer).unwrap_err(),
-        Error::Signature
-    );
-    let without_domain = StogasSignature {
-        key_id: keys.active_key.key_id.clone(),
-        signature: URL_SAFE_NO_PAD
-            .encode(key(3).1.sign(&canonical_payload(&value).unwrap()).unwrap()),
-    };
-    assert_eq!(
-        verify(original.clone(), without_domain).unwrap_err(),
-        Error::Signature
-    );
+    let other_signer = signed_by(3, sign_lasting(&value, 4).signature);
+    let payload = canonical_payload(&value).unwrap();
+    let without_domain = signed_by(3, signer(3).sign_lasting(&payload).unwrap());
+    // Evidence has to stay verifiable for decades, so its signature holds all four parts.
+    let without_slhdsa = signed_by(3, signed.signature.without_slhdsa());
+    for refused in [other_signer, without_domain, without_slhdsa] {
+        assert_eq!(
+            verify(original.clone(), refused).unwrap_err(),
+            Error::Signature
+        );
+    }
     let edits: [fn(&mut EvidenceDocument); 4] = [
         |document| document.revision += 1,
         |document| {
@@ -614,13 +625,13 @@ fn signatures_are_bound_to_the_active_key_document_and_purpose() {
             sev_snp.hardware_policies[0].minimum_tcb.snp -= 1;
         },
         |document| document.gateways.clear(),
-        |document| document.keys.signature.signature.clear(),
+        |document| document.keys.signature.key_id.clear(),
     ];
     for edit in edits {
         let mut tampered = original.clone();
         edit(&mut tampered);
         assert_eq!(
-            verify(tampered, sign(&value, 3)).unwrap_err(),
+            verify(tampered, signed.clone()).unwrap_err(),
             Error::Signature
         );
     }
@@ -670,8 +681,9 @@ fn platforms_that_this_version_does_not_know_are_signed_and_never_used() {
         assert_eq!(serde_json::to_value(&received).unwrap(), value);
         let mut tampered = received.clone();
         tampered.platforms.others.clear();
+        let signed = sign_lasting(&value, 2);
         let verify = |document| {
-            verify_proof(&mut check(document).unwrap(), sign(&value, 2), Value::Null).unwrap_err()
+            verify_proof(&mut check(document).unwrap(), signed.clone(), Value::Null).unwrap_err()
         };
         // The signature passes; only the absent unit-test log entry remains.
         assert!(matches!(verify(received), Error::Transparency(_)));
@@ -688,10 +700,20 @@ fn documents_reject_ambiguous_ids_keys_versions_and_counters() {
     for invalid in [keys(1, 1, &[]), keys(1, 2, &[2]), keys(1, 2, &[3, 3])] {
         assert!(validate_keys(&invalid, Environment::Production, &root).is_err());
     }
-    let mut duplicate_public_key = keys(1, 2, &[3]);
-    duplicate_public_key.retired_keys[0].public_key =
-        duplicate_public_key.active_key.public_key.clone();
-    assert!(validate_keys(&duplicate_public_key, Environment::Production, &root).is_err());
+    // Two signers share no key of any algorithm.
+    let original = serde_json::to_value(keys(1, 2, &[3])).unwrap();
+    for algorithm in ["mldsa87", "ecdsa_p384", "ed448", "slhdsa_sha2_256s"] {
+        for shared in [&original["active_key"], &json!(key(1))] {
+            let mut manifest = original.clone();
+            manifest["retired_keys"][0]["public_key"][algorithm] =
+                shared["public_key"][algorithm].clone();
+            let manifest: KeyManifest = serde_json::from_value(manifest).unwrap();
+            assert!(
+                validate_keys(&manifest, Environment::Production, &root).is_err(),
+                "{algorithm}"
+            );
+        }
+    }
     let mut unordered = keys(1, 2, &[3, 4]);
     unordered.retired_keys.reverse();
     assert!(validate_keys(&unordered, Environment::Production, &root).is_err());
@@ -699,9 +721,12 @@ fn documents_reject_ambiguous_ids_keys_versions_and_counters() {
     unknown_version.schema = "stogas.keys.v2".into();
     assert!(validate_keys(&unknown_version, Environment::Production, &root).is_err());
     for id in ["", "a b", "../key", "é", &"a".repeat(129)] {
-        let mut invalid_key = key(2).0;
-        invalid_key.key_id = id.into();
-        assert!(decode_key(&invalid_key.key_id, &invalid_key.public_key).is_err());
+        let mut invalid = keys(1, 2, &[]);
+        invalid.active_key.key_id = id.into();
+        assert!(validate_keys(&invalid, Environment::Production, &root).is_err());
+        let mut invalid = self::root(1);
+        invalid.key_id = id.into();
+        assert!(Authority::new(Environment::Production, invalid).is_err());
     }
     let keys = keys(1, 2, &[]);
     for revision in [0, MAX_REVISION + 1, u64::MAX] {
@@ -742,18 +767,22 @@ fn documents_reject_ambiguous_ids_keys_versions_and_counters() {
 fn root_inclusion_is_mandatory_and_failure_never_advances_state() {
     let mut authority = authority();
     admit(&mut authority, document(&keys(1, 2, &[]), 1), 2).unwrap();
-    let keys = SignedKeyManifest {
-        signature: sign(&serde_json::to_value(keys(2, 3, &[2])).unwrap(), 1),
+    let mut keys = SignedKeyManifest {
+        signature: sign_lasting(&serde_json::to_value(keys(2, 3, &[2])).unwrap(), 1),
         document: keys(2, 3, &[2]),
         inclusion: json!({}),
     };
-    let error = authority
-        .observe_keys(
-            &serde_json::to_vec(&keys).unwrap(),
-            sigstore_fixture().1.trusted_root(),
-        )
-        .unwrap_err();
-    assert!(matches!(error, Error::Transparency(_)));
+    let observe = |keys: &SignedKeyManifest| {
+        authority
+            .observe_keys(
+                &serde_json::to_vec(keys).unwrap(),
+                sigstore_fixture().1.trusted_root(),
+            )
+            .unwrap_err()
+    };
+    assert!(matches!(observe(&keys), Error::Transparency(_)));
+    keys.signature.signature = keys.signature.signature.without_slhdsa();
+    assert_eq!(observe(&keys), Error::Signature);
     assert_eq!(authority.accepted().unwrap().keys().generation, 1);
 }
 
@@ -868,10 +897,10 @@ fn staging_capable_verifier_rejects_placeholders_in_a_production_context() {
     let mut catalog = crate::tests::catalog_fixture();
     let [github, gitlab] = crate::tests::placeholders(&gateway.document, "release-manifest.json");
     gateway.provenance = github;
-    gateway.gitlab_provenance = Some(gitlab);
+    gateway.gitlab_provenance = gitlab;
     let [github, gitlab] = crate::tests::placeholders(&catalog.document, "catalog-release.json");
     catalog.provenance = github;
-    catalog.gitlab_provenance = Some(gitlab);
+    catalog.gitlab_provenance = gitlab;
     for (environment, allowed) in [
         (Environment::Staging, true),
         (Environment::Production, false),
@@ -924,7 +953,7 @@ fn compiled_staging_root_verifies_actual_logged_operational_delegation() {
     let keys = verifier.verify_key_manifest(bytes, sigstore, now).unwrap();
     assert_eq!(
         keys.active_key.key_id,
-        "staging-stogas-online-2026-12-04-02"
+        "staging-stogas-online-2026-12-23-01"
     );
     assert_eq!(keys.generation, 1);
     assert_eq!(keys.retired_keys, []);

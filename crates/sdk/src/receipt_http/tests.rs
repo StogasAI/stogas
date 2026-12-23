@@ -9,7 +9,7 @@ use stogas_core::receipt::{
     ContentDigest,
     canonical::{self, Side},
 };
-use stogas_core::signing::SigningKey;
+use stogas_core::signing::{SECRET_BYTES, SigningKey};
 use stogas_core::{authority::Environment, evidence};
 
 fn peer() -> Arc<VerifiedSession> {
@@ -45,7 +45,7 @@ const SALTS: [canonical::Salt; 2] = [[0x11; 32], [0x22; 32]];
 
 /// The bag that the hardware sample's boot key signs for this content, with no other metadata.
 fn metadata(peer: &VerifiedSession, request: &ContentDigest, response: &ContentDigest) -> Vec<u8> {
-    let key = SigningKey::from_secrets(&[42; 32], &[42; 48]).unwrap();
+    let key = SigningKey::from_secrets(&[42; SECRET_BYTES]).unwrap();
     let commitments = [
         canonical::commitment(Side::Request, &SALTS[0], request),
         canonical::commitment(Side::Response, &SALTS[1], response),
@@ -65,7 +65,7 @@ fn metadata(peer: &VerifiedSession, request: &ContentDigest, response: &ContentD
             "boot_sha256": hex::encode(peer.boot().document_sha256()),
             "request_commitment": hex::encode(commitments[0]),
             "response_commitment": hex::encode(commitments[1]),
-            "signature": URL_SAFE_NO_PAD.encode(key.sign(&message).unwrap()),
+            "signature": key.sign(&message).unwrap(),
         },
         "salts": {"request": hex::encode(SALTS[0]), "response": hex::encode(SALTS[1])},
     }))

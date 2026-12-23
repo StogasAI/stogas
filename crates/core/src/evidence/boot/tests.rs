@@ -5,13 +5,9 @@ use serde_json::{Value, json};
 fn certificate_renewal_matches_independent_vector_and_rejects_replay_outside_its_window() {
     let vector = fixture();
     let request = &vector["certificate_renewal"];
-    let key = URL_SAFE_NO_PAD
-        .decode(
-            vector["record"]["report_data"]["signing_public_key"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
+    let key: PublicKey =
+        serde_json::from_value(vector["record"]["report_data"]["signing_public_key"].clone())
+            .unwrap();
     let node = request["node_id"].as_str().unwrap();
     let now = request["issued_at_ms"].as_i64().unwrap();
     let bytes = serde_json::to_vec(request).unwrap();
@@ -49,15 +45,10 @@ fn certificate_renewal_matches_independent_vector_and_rejects_replay_outside_its
         .is_err()
     );
     assert!(
-        verify_boot_request(&bytes, node, &[0; 32], now, BootRequestPurpose::Certificate).is_err()
-    );
-    let mut another_key = key.clone();
-    another_key[0] ^= 1;
-    assert!(
         verify_boot_request(
             &bytes,
             node,
-            &another_key,
+            crate::signing::tests::signer(9).public_key(),
             now,
             BootRequestPurpose::Certificate
         )
@@ -159,17 +150,11 @@ fn canonical_boot_document_and_commitment_match_independent_and_go_vectors() {
     ] {
         let mut data = vector["record"]["report_data"].clone();
         *data.pointer_mut(pointer).unwrap() = json!("invalid");
-        assert!(
-            serde_json::from_value::<BootReportData>(data)
-                .unwrap()
-                .commitment()
-                .is_err(),
-            "accepted {pointer}"
-        );
+        let commitment = serde_json::from_value::<BootReportData>(data)
+            .map_err(invalid)
+            .and_then(|data| data.commitment());
+        assert!(commitment.is_err(), "accepted {pointer}");
     }
-    let mut weak = record.report_data;
-    weak.signing_public_key = URL_SAFE_NO_PAD.encode([0_u8; 32]);
-    assert!(weak.commitment().is_err());
 }
 
 #[test]

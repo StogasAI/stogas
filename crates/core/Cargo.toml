@@ -23,6 +23,10 @@ aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "al
 base64.workspace = true
 const-oid = { version = "0.10.3", features = ["db"] }
 der = { version = "0.8.3", features = ["derive", "oid"] }
+# RustCrypto has released no stable Ed448 or X448. A flaw in either leaves the signature or key
+# exchange that has it as strong as its other parts, because every part must verify and every secret
+# enters the same derivation.
+ed448-goldilocks = { version = "0.14.0-pre.15", default-features = false, features = ["signing"] }
 getrandom = { workspace = true, features = ["sys_rng"] }
 ghash = { version = "0.6.0", default-features = false, features = ["zeroize"] }
 hex.workspace = true
@@ -37,14 +41,12 @@ libcrux-ml-dsa = { version = "0.0.13", default-features = false, features = ["ml
 libcrux-ml-kem = { version = "0.0.13", default-features = false, features = ["mlkem1024"] }
 libcrux-sha3 = { version = "0.0.13", default-features = false }
 p384 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa", "precomputed-tables", "std"] }
-# RustCrypto has released no stable X448. A flaw here leaves the key exchange that has it as strong
-# as its other parts, because every secret enters the same derivation.
 x448 = { version = "0.14.0-pre.12", default-features = false, features = ["static_secrets"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 serde_json_canonicalizer.workspace = true
 sha2 = { workspace = true, features = ["zeroize"] }
-spki = "0.8.1"
+slh-dsa = { version = "0.2.0", default-features = false, features = ["zeroize"] }
 stogas-sev-snp = { workspace = true, features = ["serde"] }
 stogas-sigstore.workspace = true
 stogas-sntrup.workspace = true

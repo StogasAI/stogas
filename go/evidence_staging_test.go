@@ -88,6 +88,7 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 		Root        TrustRoot       `json:"root"`
 		Evidence    json.RawMessage `json:"evidence"`
 		Certificate string          `json:"certificate"`
+		BootArchive json.RawMessage `json:"boot_archive"`
 		Now         int64           `json:"verified_at_ms"`
 	}
 	if err := json.Unmarshal(data, &fixture); err != nil {
@@ -115,7 +116,7 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 		ResponseDigest string            `json:"response_digest"`
 		Metadata       map[string]any    `json:"metadata"`
 		Salts          map[string]string `json:"salts"`
-		Receipt        map[string]string `json:"receipt"`
+		Receipt        map[string]any    `json:"receipt"`
 	}
 	if err := json.Unmarshal(vectorBytes, &vector); err != nil {
 		t.Fatal(err)
@@ -152,40 +153,16 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 	if _, err := snapshot.VerifyReceiptAt(boot, inclusion, responseOnly, &request, &response, now); err == nil {
 		t.Fatal("checked a request without its salt")
 	}
-	summary, err := snapshot.Summary()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var current struct {
-		Digest string `json:"evidence_sha256"`
-	}
-	if err := json.Unmarshal(summary, &current); err != nil {
-		t.Fatal(err)
-	}
-	var proof struct {
-		Signature json.RawMessage `json:"signature"`
-		Inclusion json.RawMessage `json:"inclusion"`
-	}
-	if err := json.Unmarshal(inclusion, &proof); err != nil {
-		t.Fatal(err)
-	}
-	archive, err := json.Marshal(map[string]any{
-		"document":  map[string]any{"schema": "stogas.node-registration.v1", "boot": json.RawMessage(boot), "evidence_sha256": current.Digest},
-		"signature": proof.Signature, "inclusion": proof.Inclusion,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if summary, err := owner.VerifyEvidenceArchive(fixture.Evidence); err != nil || !json.Valid(summary) {
 		t.Fatalf("archive evidence verification: %s %v", summary, err)
 	}
-	if identity, err := owner.VerifyBootArchive(archive, fixture.Evidence); err != nil || identity.NodeID != verified.NodeID {
+	if identity, err := owner.VerifyBootArchive(fixture.BootArchive, fixture.Evidence); err != nil || identity.NodeID != verified.NodeID {
 		t.Fatalf("archive boot verification: %+v %v", identity, err)
 	}
-	if historical, err := owner.VerifyReceiptArchive(archive, fixture.Evidence, encoded, &request, &response); err != nil || historical != verified {
+	if historical, err := owner.VerifyReceiptArchive(fixture.BootArchive, fixture.Evidence, encoded, &request, &response); err != nil || historical != verified {
 		t.Fatalf("archive receipt verification: %+v %v", historical, err)
 	}
-	if _, err := owner.VerifyReceiptArchive(archive, fixture.Evidence, encoded, &response, &response); err == nil {
+	if _, err := owner.VerifyReceiptArchive(fixture.BootArchive, fixture.Evidence, encoded, &response, &response); err == nil {
 		t.Fatal("archive accepted substituted content")
 	}
 	for _, change := range []struct {
@@ -226,10 +203,10 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 	if _, err := owner.VerifyEvidenceArchive(fixture.Evidence); !errors.Is(err, ErrClosed) {
 		t.Fatalf("closed archive verifier: %v", err)
 	}
-	if _, err := owner.VerifyBootArchive(archive, fixture.Evidence); !errors.Is(err, ErrClosed) {
+	if _, err := owner.VerifyBootArchive(fixture.BootArchive, fixture.Evidence); !errors.Is(err, ErrClosed) {
 		t.Fatalf("closed boot verifier: %v", err)
 	}
-	if _, err := owner.VerifyReceiptArchive(archive, fixture.Evidence, encoded, &request, &response); !errors.Is(err, ErrClosed) {
+	if _, err := owner.VerifyReceiptArchive(fixture.BootArchive, fixture.Evidence, encoded, &request, &response); !errors.Is(err, ErrClosed) {
 		t.Fatalf("closed receipt verifier: %v", err)
 	}
 }
@@ -252,11 +229,9 @@ func fixtureBoot(t *testing.T, encoded string) ([]byte, []byte) {
 		}
 		payload := extension.Value[4+3+len("application/vnd.stogas.native-tls.v1")+3:]
 		// The platform's name and the report, each after its length, then the boot key's signature:
-		// 4,627 bytes of ML-DSA-87 and a DER ECDSA signature, whose second byte is the length of
-		// the rest.
+		// ML-DSA-87, r and s of ECDSA P-384, and Ed448.
 		payload = payload[1+int(payload[0]):]
-		payload = payload[4+int(binary.BigEndian.Uint32(payload))+4627:]
-		payload = payload[2+int(payload[1]):]
+		payload = payload[4+int(binary.BigEndian.Uint32(payload))+4627+96+114:]
 		payload = payload[2+int(binary.BigEndian.Uint16(payload)):]
 		var fields [][]byte
 		for range 2 {

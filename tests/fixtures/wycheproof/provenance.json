@@ -5,11 +5,12 @@
   "files": {
     "ecdh_secp384r1_ecpoint_test.json": "ffa7835fe1de359dff762c8f1272b98acebd5578e2f855d969051ff956c6dca3",
     "ecdsa_secp384r1_sha384_test.json": "8a5b3ae1760975143414811f13588c24d951d9d8c904195087ba327591dfe9cc",
+    "ed448_test.json": "3b3c7995853deb2fbbb49fba0fd292f314dc081f9154bd33252f294ca211289a",
     "mldsa_87_sign_seed_test.json": "e83c292318134faa6af777e86c619c4643e2705dba91dfa5adcd1fddfd4f40ce",
     "mldsa_87_verify_test.json": "e9e04216d4217265a5affba2568476d35742dbd8ffc9d4c23b3441334a08a224",
     "mlkem_1024_encaps_test.json": "da41e8daf57e40a6b334a722e3f56067817352f5583fdb2434da1a2cd611358e",
     "mlkem_1024_keygen_seed_test.json": "cd9241bf5d65a78e005866ea2c660615c17f50caa9afc2b96fd1573cc65617b5",
     "mlkem_1024_test.json": "17c5b764d78c05522f1980fcb41d82add573f11de5d13004ae0b83bf46d9c43a"
   },
-  "scope": "Complete ML-KEM-1024 seed generation, encapsulation and decapsulation suites. Expanded private-key import is not exposed by this protocol. Raw P-384 ECDH vectors exercise ratchet agreement and the point checks of setup, including points off the curve and the compressed and infinity encodings. Complete ML-DSA-87 verification suite, and its seeded signing suite for every case with a message: the signature and FIPS 204's external message representative, which a remote signer takes. Complete ECDSA P-384 with SHA-384 suite in DER against the verification of the composite signature's classical part, which also refuses the higher of the two s values."
+  "scope": "Complete ML-KEM-1024 seed generation, encapsulation and decapsulation suites. Expanded private-key import is not exposed by this protocol. Raw P-384 ECDH vectors exercise ratchet agreement and the point checks of setup, including points off the curve and the compressed and infinity encodings. Complete ML-DSA-87 verification suite, and its seeded signing suite for every case with a message. Complete ECDSA P-384 with SHA-384 suite in DER, where the higher of the two s values is refused as well. Complete Ed448 suite, including the encodings of points that RFC 8032 forbids."
 }

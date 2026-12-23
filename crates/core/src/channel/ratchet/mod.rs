@@ -43,8 +43,6 @@ pub const MAX_SESSION_REQUESTS: u64 = 1 << 30;
 /// The unused keys that the server keeps at most, in nodes of the two trees. Requests that arrive
 /// in a random order need about a third as many as there are requests under way.
 const MAX_UNUSED: usize = 2_048;
-/// The largest header, which bounds the wire size of a request or response.
-pub const MAX_HEADER_BYTES: usize = header_bytes(KeyExchange::Full);
 
 /// Each header of a session has the same size, in both directions.
 pub const fn header_bytes(exchange: KeyExchange) -> usize {

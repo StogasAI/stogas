@@ -2,12 +2,16 @@ use super::*;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256, Sha512};
+use std::sync::LazyLock;
 use stogas_core::attestation::certificate::ParsedNativeCertificate;
 use stogas_core::log_batch;
 use stogas_core::receipt::canonical::{self, Side};
-use stogas_core::signing::SigningKey;
+use stogas_core::signing::{SECRET_BYTES, SigningKey};
 
 const SALTS: [canonical::Salt; 2] = [[0x11; 32], [0x22; 32]];
+/// The public deterministic key of the diagnostic boot that produced the hardware sample.
+static BOOT_KEY: LazyLock<SigningKey> =
+    LazyLock::new(|| SigningKey::from_secrets(&[42; SECRET_BYTES]).unwrap());
 /// The request whose record the receipt tests link to: the second row of their batch.
 const RECORDED_REQUEST: &str = "01a1a1a1-0000-7000-8000-000000000001";
 /// A request as a client writes it, with a customer key that a proof must never reveal.
@@ -40,19 +44,9 @@ impl Files {
             serde_json::to_vec(&fixture["evidence"]).unwrap(),
         )
         .unwrap();
-        let proof: Value = serde_json::from_slice(parsed.evidence.boot_inclusion).unwrap();
-        let archive = json!({
-            "document": {
-                "schema": "stogas.node-registration.v1",
-                "boot": serde_json::from_slice::<Value>(parsed.evidence.boot_document).unwrap(),
-                "evidence_sha256": proof["evidence_sha256"]
-            },
-            "signature": proof["signature"],
-            "inclusion": proof["inclusion"]
-        });
         std::fs::write(
             directory.join("boot"),
-            serde_json::to_vec(&archive).unwrap(),
+            serde_json::to_vec(&fixture["boot_archive"]).unwrap(),
         )
         .unwrap();
         std::fs::write(directory.join("request"), REQUEST).unwrap();
@@ -123,7 +117,7 @@ impl Files {
                 "boot_sha256": self.boot_hash,
                 "request_commitment": hex::encode(commitments[0]),
                 "response_commitment": hex::encode(commitments[1]),
-                "signature": URL_SAFE_NO_PAD.encode(SigningKey::from_secrets(&[42; 32], &[42; 48]).unwrap().sign(&message).unwrap()),
+                "signature": BOOT_KEY.sign(&message).unwrap(),
             },
             "salts": {"request": hex::encode(SALTS[0]), "response": hex::encode(SALTS[1])},
             "request_id": RECORDED_REQUEST,
@@ -435,15 +429,9 @@ fn batch_proof(files: &Files, node: &str, rows: &[Value]) -> impl Fn(&Value) -> 
         sealed_at: "2026-11-03T08:36:00.004Z".into(),
         leaf_count: u32::try_from(rows.len()).unwrap(),
         root: hex::encode(log_batch::root(&leaves)),
-        signature: String::new(),
+        signature: BOOT_KEY.sign(b"").unwrap(),
     };
-    // The public deterministic key of the diagnostic boot that produced the hardware sample.
-    batch.signature = URL_SAFE_NO_PAD.encode(
-        SigningKey::from_secrets(&[42; 32], &[42; 48])
-            .unwrap()
-            .sign(&batch.message().unwrap())
-            .unwrap(),
-    );
+    batch.signature = BOOT_KEY.sign(&batch.message().unwrap()).unwrap();
     move |row| {
         json!({
             "schema": log_batch::PROOF_SCHEMA,

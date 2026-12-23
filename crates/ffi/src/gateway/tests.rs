@@ -7,7 +7,8 @@ use stogas_core::{
         evidence::{MAX_EVIDENCE_BYTES, SessionEvidence},
     },
     authority::Environment,
-    secret_release, signing,
+    secret_release,
+    signing::{PublicKey, SIGNATURE_BYTES, Signature},
 };
 
 fn take(buffer: StogasBuffer) -> Vec<u8> {
@@ -29,10 +30,8 @@ impl Drop for Boot {
 }
 
 impl Boot {
-    fn public(&self, field: &str) -> Vec<u8> {
-        URL_SAFE_NO_PAD
-            .decode(self.report_data[field].as_str().unwrap())
-            .unwrap()
+    fn signing_key(&self) -> PublicKey {
+        serde_json::from_value(self.report_data["signing_public_key"].clone()).unwrap()
     }
 }
 
@@ -44,9 +43,7 @@ fn boot() -> Boot {
     let mut document = StogasBuffer::EMPTY;
     // SAFETY: every pointer addresses live storage of the documented size.
     unsafe {
-        // The ML-DSA seed, then the ECDSA secret.
-        let mut signing = [7; 80];
-        signing[32..].fill(8);
+        let mut signing = [7; signing::SECRET_BYTES];
         let mut provisioning = [9; 32];
         assert_eq!(
             stogas_node_keys_new(
@@ -56,9 +53,12 @@ fn boot() -> Boot {
             ),
             0
         );
-        assert_eq!((signing, provisioning), ([0; 80], [0; 32]));
+        assert_eq!(
+            (signing, provisioning),
+            ([0; signing::SECRET_BYTES], [0; 32])
+        );
         // An ECDSA secret outside the curve's order makes no keys, and is erased too.
-        let mut invalid = [0xff; 80];
+        let mut invalid = [0xff; signing::SECRET_BYTES];
         let mut refused = ptr::null_mut();
         assert_ne!(
             stogas_node_keys_new(
@@ -68,7 +68,7 @@ fn boot() -> Boot {
             ),
             0
         );
-        assert!(refused.is_null() && invalid == [0; 80]);
+        assert!(refused.is_null() && invalid == [0; signing::SECRET_BYTES]);
         let data = report[0x50..].as_mut_ptr();
         assert_eq!(
             stogas_node_report_data(keys, 3, spki.as_ptr(), challenge.as_ptr(), data),
@@ -151,8 +151,8 @@ fn boot_requests_and_receipts_sign_under_the_logged_boot_key() {
         &1i64.to_be_bytes(),
     ]
     .concat();
-    let public = boot.public("signing_public_key");
-    assert!(signing::verify(&public, &message, &take(signature)).is_ok());
+    let signature: Signature = serde_json::from_slice(&take(signature)).unwrap();
+    assert!(boot.signing_key().verify(&message, &signature).is_ok());
     let signed: serde_json::Value = serde_json::from_slice(&take(receipt)).unwrap();
     assert_eq!(signed["receipt"]["boot_sha256"], hex::encode(boot.sha256));
     for side in ["request", "response"] {
@@ -189,7 +189,7 @@ fn log_batches_seal_the_shared_vectors_under_the_boot_key() {
         .unwrap()
         .try_into()
         .unwrap();
-    let sign = |node: &[u8], sequence, [opened, sealed]: [i64; 2], count| {
+    let sign = |node: &[u8], sequence, [opened, sealed]: [i64; 2], count, lasting| {
         let mut batch = StogasBuffer::EMPTY;
         // SAFETY: inputs address their declared lengths and the output is writable.
         let status = unsafe {
@@ -203,33 +203,36 @@ fn log_batches_seal_the_shared_vectors_under_the_boot_key() {
                 sealed,
                 leaves.as_flattened().as_ptr(),
                 count,
+                lasting,
                 &raw mut batch,
             )
         };
         (status, (status == 0).then(|| take(batch)))
     };
     let times = [1_793_694_840_000, 1_793_694_900_004];
-    let (status, batch) = sign(expected.node_id.as_bytes(), 12, times, leaves.len());
-    assert_eq!(status, 0);
-    let signed: log_batch::Batch = serde_json::from_slice(&batch.unwrap()).unwrap();
-    assert_eq!(
-        log_batch::Batch {
-            signature: expected.signature.clone(),
-            ..signed.clone()
-        },
-        expected
-    );
-    signed
-        .verify_key(&boot.public("signing_public_key"))
-        .unwrap();
     let node = expected.node_id.as_bytes();
+    for lasting in [0, 1] {
+        let (status, batch) = sign(node, 12, times, leaves.len(), lasting);
+        assert_eq!(status, 0);
+        let signed: log_batch::Batch = serde_json::from_slice(&batch.unwrap()).unwrap();
+        assert_eq!(
+            log_batch::Batch {
+                signature: expected.signature.clone(),
+                ..signed.clone()
+            },
+            expected
+        );
+        assert_eq!(signed.signature.is_lasting(), lasting == 1);
+        signed.verify_key(&boot.signing_key()).unwrap();
+    }
     for (case, (status, _)) in [
-        ("empty", sign(node, 12, times, 0)),
-        ("unnumbered", sign(node, 0, times, 5)),
-        ("reversed", sign(node, 12, [times[1], times[0]], 5)),
-        ("unnamed", sign(b"", 12, times, 5)),
-        ("uppercase", sign(b"Quiet-harbor", 12, times, 5)),
-        ("too large", sign(node, 12, times, 8_193)),
+        ("empty", sign(node, 12, times, 0, 0)),
+        ("unnumbered", sign(node, 0, times, 5, 0)),
+        ("reversed", sign(node, 12, [times[1], times[0]], 5, 0)),
+        ("unnamed", sign(b"", 12, times, 5, 0)),
+        ("uppercase", sign(b"Quiet-harbor", 12, times, 5, 0)),
+        ("too large", sign(node, 12, times, 8_193, 0)),
+        ("unknown lasting flag", sign(node, 12, times, 5, 2)),
     ] {
         assert_eq!(status, 1, "{case}");
     }
@@ -250,9 +253,10 @@ fn log_batches_seal_the_shared_vectors_under_the_boot_key() {
 #[cfg_attr(miri, ignore = "too slow under Miri; CI runs it under Valgrind")]
 fn provisioning_opens_once_into_an_erasable_buffer_for_its_boot() {
     let boot = boot();
-    let sealed =
-        secret_release::seal_provisioning(&boot.public("hpke_public_key"), &boot.sha256, b"{}")
-            .unwrap();
+    let recipient = URL_SAFE_NO_PAD
+        .decode(boot.report_data["hpke_public_key"].as_str().unwrap())
+        .unwrap();
+    let sealed = secret_release::seal_provisioning(&recipient, &boot.sha256, b"{}").unwrap();
     let envelope = serde_json::to_vec(&sealed).unwrap();
     let mut tampered = envelope.clone();
     let at = tampered.len() - 4;
@@ -309,11 +313,11 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
     let framed = take(proofs);
     let report_data: [u8; 64] = report[0x50..0x90].try_into().unwrap();
     let boot = boot();
-    let mut signature = StogasBuffer::EMPTY;
-    // SAFETY: the keys are live, report data addresses 64 bytes and the output is writable.
+    let mut signature = [0; SIGNATURE_BYTES];
+    // SAFETY: the keys are live, report data addresses 64 bytes and the output 4,837.
     unsafe {
         assert_eq!(
-            stogas_node_sign_quote_batch(boot.keys, report_data.as_ptr(), &raw mut signature),
+            stogas_node_sign_quote_batch(boot.keys, report_data.as_ptr(), signature.as_mut_ptr()),
             0
         );
         assert_eq!(
@@ -321,7 +325,6 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
             1
         );
     }
-    let signature = take(signature);
     let evidence = |proof: &[u8], document_len| {
         let mut output = StogasBuffer::EMPTY;
         // SAFETY: inputs address their declared lengths or fail before any read.
@@ -330,7 +333,6 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
                 report.as_ptr(),
                 report.len(),
                 signature.as_ptr(),
-                signature.len(),
                 proof.as_ptr(),
                 proof.len(),
                 b"{}".as_ptr(),
@@ -392,5 +394,5 @@ fn native_tls_keys_sign_only_through_a_live_owner() {
         );
         stogas_tls_key_free(key);
     }
-    assert!(mldsa::verify(&public, b"hello", &[], &signature).is_ok());
+    assert!(mldsa::verify(&public, b"hello", &signature).is_ok());
 }

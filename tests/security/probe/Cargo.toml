@@ -23,6 +23,7 @@ zeroize = "1.8.1"
 p384 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa", "precomputed-tables", "std"] }
 frodo-kem = { version = "0.2.0", default-features = false, features = ["frodo1344aes"] }
 x448 = { version = "0.14.0-pre.12", default-features = false, features = ["static_secrets"] }
+ed448-goldilocks = { version = "0.14.0-pre.15", default-features = false, features = ["signing"] }
 getrandom = { version = "0.4.3", features = ["sys_rng"] }
 
 [build-dependencies]

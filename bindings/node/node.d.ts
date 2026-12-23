@@ -19,6 +19,7 @@ export {
 } from '../../pkg/browser/stogas.js';
 export type {
 	PlatformRequirement,
+	PublicKey,
 	Requirements,
 	RootKey,
 	SavedStream,

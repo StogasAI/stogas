@@ -14,10 +14,11 @@ use wasm_bindgen::JsCast as _;
 use web_sys::{AesGcmParams, CryptoKey, SubtleCrypto};
 use zeroize::Zeroizing;
 
-// Every record has a fresh key. Up to this size, Rust is no slower than a
-// WebCrypto key import plus operation in Node, Chromium, Firefox or WebKit;
-// Chromium's WebCrypto wins on larger records. The key is already in Wasm memory.
-const RUST_RECORD_BYTES: usize = 256;
+// Every record has a fresh key, which is already in Wasm memory. The size is one block of padding
+// and the kind, so of the metadata and of most events of a stream. There Rust takes 12 to 15 µs,
+// and a WebCrypto key import plus operation 54 to 60 µs in Node, Firefox and WebKit and 9 µs in
+// Chromium, whose WebCrypto wins more on larger records.
+const RUST_RECORD_BYTES: usize = 512 + 1;
 
 thread_local! {
     // Capabilities are stable for this Wasm instance; never switch after a failed

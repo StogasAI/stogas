@@ -150,7 +150,7 @@ fn authentic_invalid_grammar_and_usage_bounds_permanently_close_both_directions(
         }
         let size = prefix.len() + 1 + data.len() + 16;
         prefix[..4].copy_from_slice(&u32::try_from(size).unwrap().to_be_bytes());
-        let mut plaintext = [vec![kind as u8], data.clone()].concat();
+        let mut plaintext = [data.clone(), vec![kind as u8]].concat();
         let (key, nonce) = encoder.next_key().unwrap();
         let tag = SoftwareCipher::from_key(key)
             .unwrap()
@@ -168,6 +168,195 @@ fn authentic_invalid_grammar_and_usage_bounds_permanently_close_both_directions(
         assert!(decoder.keys.is_none());
         assert_eq!(encoder.seal(Kind::Keepalive, &[]), Err(Error::Closed));
         assert_eq!(decoder.complete(), Err(Error::Truncated));
+    }
+}
+
+#[test]
+fn padding_completes_content_to_the_next_size_of_a_small_set() {
+    for (size, block, expected) in [
+        (0, BLOCK, 0),
+        (1, BLOCK, 512),
+        (512, BLOCK, 512),
+        (513, BLOCK, 1_024),
+        (8_193, BLOCK, 8_704),
+        // Padmé's steps grow past a block here: a sixteenth of the largest power of two within the
+        // size, and a thirty-second from 64 KiB on.
+        (16_385, BLOCK, 17_408),
+        (1, BODY_BLOCK, 4_096),
+        (4_097, BODY_BLOCK, 8_192),
+        (65_537, BODY_BLOCK, 69_632),
+        (1_048_577, BODY_BLOCK, 1_081_344),
+        (MAX_REQUEST_BODY, BODY_BLOCK, MAX_REQUEST_BODY),
+    ] {
+        assert_eq!(padded(size, block), expected, "{size}");
+    }
+    // Each size grows by less than a block or a sixteenth, and never beyond a larger size's.
+    let mut previous = 0;
+    for size in (1..200_000).chain((200_000..MAX_REQUEST_BODY).step_by(99_991)) {
+        for block in [BLOCK, BODY_BLOCK] {
+            let grown = padded(size, block) - size;
+            assert!(grown < block || grown * 16 < size, "{size}");
+        }
+        let next = padded(size, BODY_BLOCK);
+        assert!(next >= previous);
+        previous = next;
+    }
+}
+
+/// The lengths of the records that carry these contents after the metadata record.
+fn lengths(direction: Direction, contents: &[&[u8]]) -> Vec<usize> {
+    let (mut encoder, mut decoder) = (records(direction), records(direction));
+    let mut send = |kind, content: &[u8]| {
+        let mut wire = encoder.seal(kind, content).unwrap();
+        let length = wire.len();
+        assert_eq!(record_size(&wire[..4]), Ok(length));
+        assert_eq!(decoder.open(&mut wire).unwrap(), (kind, content));
+        length
+    };
+    send(Kind::Metadata, b"metadata");
+    let lengths = contents
+        .iter()
+        .map(|content| send(Kind::Data, content))
+        .collect();
+    assert_eq!(send(Kind::Finished, &[]), RECORD_OVERHEAD);
+    lengths
+}
+
+#[test]
+fn padding_matches_an_independent_implementation() {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/channel-records.json"
+    ))
+    .unwrap();
+    for vector in vectors["bodies"].as_array().unwrap() {
+        let direction = if vector["direction"] == 1 {
+            Direction::Request
+        } else {
+            Direction::Response
+        };
+        let body = vec![7; usize::try_from(vector["size"].as_u64().unwrap()).unwrap()];
+        let contents: Vec<&[u8]> = body.chunks(MAX_RECORD_PLAINTEXT).collect();
+        assert_eq!(
+            serde_json::json!(lengths(direction, &contents)),
+            vector["record_lengths"],
+            "{}",
+            vector["size"]
+        );
+    }
+}
+
+#[test]
+fn a_request_shows_only_the_padded_size_of_its_whole_body() {
+    let full = vec![7; MAX_RECORD_PLAINTEXT];
+    for (body, padded) in [(1, 4_096), (4_095, 4_096), (4_096, 4_096), (4_097, 8_192)] {
+        assert_eq!(
+            lengths(Direction::Request, &[&full[..body]]),
+            [RECORD_OVERHEAD + padded]
+        );
+    }
+    // The last record completes the size of all records together, in the steps for that size.
+    for last in [1, 20, 10_000, 32_000] {
+        let sizes = lengths(Direction::Request, &[&full, &full, &full[..last]]);
+        let total = 2 * MAX_RECORD_PLAINTEXT + last;
+        assert_eq!(sizes[..2], [MAX_RECORD_BYTES; 2]);
+        assert_eq!(
+            sizes[2] - RECORD_OVERHEAD,
+            last + (total.next_multiple_of(4_096) - total)
+        );
+    }
+    // A body whose next size lies beyond a record ends in a full one.
+    assert_eq!(
+        lengths(Direction::Request, &[&full[..MAX_RECORD_PLAINTEXT - 1]]),
+        [MAX_RECORD_BYTES]
+    );
+    assert_eq!(lengths(Direction::Request, &[&full]), [MAX_RECORD_BYTES]);
+}
+
+#[test]
+fn a_short_request_travels_in_the_packets_that_a_connection_sends_first() {
+    // RFC 6928 allows ten packets of 1,460 bytes. HTTP and TLS add less than 1 KB.
+    let first_packets = 10 * 1_460 - 1_024;
+    let size = |block| {
+        let headers = super::super::session::REQUEST_PREFIX_BYTES
+            + 2
+            + ratchet::header_bytes(KeyExchange::Full);
+        (headers + 3 * RECORD_OVERHEAD) as u64 + padded(1, BLOCK) + padded(1, block)
+    };
+    assert!(size(BODY_BLOCK) <= first_packets);
+    assert!(size(2 * BODY_BLOCK) > first_packets);
+}
+
+#[test]
+fn the_records_of_a_stream_have_one_size_whatever_its_tokens_are() {
+    let events: Vec<Vec<u8>> = [1, 17, 200, 511, 512].map(|size| vec![9; size]).into();
+    let events: Vec<&[u8]> = events.iter().map(Vec::as_slice).collect();
+    assert_eq!(
+        lengths(Direction::Response, &events),
+        [RECORD_OVERHEAD + 512; 5]
+    );
+    let page = vec![9; 40_000];
+    assert_eq!(
+        lengths(Direction::Response, &[&page[..513], &page]),
+        [RECORD_OVERHEAD + 1_024, RECORD_OVERHEAD + 40_960]
+    );
+}
+
+#[test]
+fn metadata_is_padded_within_the_room_that_the_header_leaves() {
+    let length = |size| {
+        let mut wire = records(Direction::Request)
+            .seal(Kind::Metadata, &vec![7; size])
+            .unwrap();
+        let length = wire.len();
+        let mut decoder = records(Direction::Request);
+        assert_eq!(decoder.open(&mut wire).unwrap().1.len(), size);
+        length
+    };
+    let framing = RECORD_OVERHEAD + 2 + ratchet::header_bytes(KeyExchange::MlKem1024P384);
+    assert_eq!(length(1), framing + 512);
+    assert_eq!(length(600), framing + 1_024);
+    let room = MAX_RECORD_BYTES - framing;
+    assert_eq!(length(room - 1), MAX_RECORD_BYTES);
+    assert_eq!(length(room), MAX_RECORD_BYTES);
+}
+
+#[test]
+fn content_may_end_in_zeros_and_padding_holds_nothing_else() {
+    let mut encoder = records(Direction::Response);
+    let mut decoder = records(Direction::Response);
+    for (kind, content) in [
+        (Kind::Metadata, [0; 9].as_slice()),
+        (Kind::Data, &[5, 3, 0, 0]),
+        (Kind::Data, &[0]),
+        (Kind::Finished, &[]),
+    ] {
+        let mut wire = encoder.seal(kind, content).unwrap();
+        assert_eq!(decoder.open(&mut wire).unwrap(), (kind, content));
+    }
+
+    // Authentic plaintexts whose last byte other than zero names no kind.
+    for plaintext in [vec![0], vec![0; 512], vec![1, 2, 0, 9], vec![1, 0, 5, 0, 0]] {
+        let (mut encoder, mut decoder) =
+            (records(Direction::Response), records(Direction::Response));
+        for state in [&mut encoder, &mut decoder] {
+            state.phase = Phase::Body;
+            state.sequence = 1;
+        }
+        let size = u32::try_from(4 + plaintext.len() + TAG_BYTES).unwrap();
+        let (prefix, mut sealed) = (size.to_be_bytes(), plaintext);
+        let (key, nonce) = encoder.next_key().unwrap();
+        let tag = SoftwareCipher::from_key(key)
+            .unwrap()
+            .encrypt_now(nonce, &prefix, &mut sealed)
+            .unwrap();
+        let mut wire = [prefix.to_vec(), sealed, tag.to_vec()].concat();
+        assert_eq!(decoder.open(&mut wire), Err(Error::Record));
+        assert!(
+            wire[4..wire.len() - TAG_BYTES]
+                .iter()
+                .all(|byte| *byte == 0)
+        );
+        assert!(decoder.keys.is_none());
     }
 }
 

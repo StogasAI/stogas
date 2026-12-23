@@ -5,11 +5,10 @@ use serde_json::json;
 use sha2::{Digest as _, Sha256, Sha512};
 
 fn node_keys() -> NodeKeys {
-    let (mut mldsa, mut ecdsa, mut provisioning) = ([0; 32], [0; 48], [0; 32]);
-    for secret in [mldsa.as_mut_slice(), &mut ecdsa, &mut provisioning] {
-        getrandom::fill(secret).unwrap();
-    }
-    NodeKeys::from_secrets(&mldsa, &ecdsa, &provisioning).unwrap()
+    let (mut signing, mut provisioning) = ([0; signing::SECRET_BYTES], [0; 32]);
+    getrandom::fill(&mut signing).unwrap();
+    getrandom::fill(&mut provisioning).unwrap();
+    NodeKeys::from_secrets(&signing, &provisioning).unwrap()
 }
 
 #[derive(Deserialize)]
@@ -76,11 +75,11 @@ fn session_evidence_reproduces_the_independent_certificate_extension() {
     let extension = bytes("extension");
     let parsed = SessionEvidence::from_extension(&extension).unwrap();
     let proof = parsed.proof.to_bytes();
-    let signature = parsed.boot_signature;
+    let signature = parsed.boot_signature.to_bytes();
     let encode = |certificate| {
         session_evidence(
             parsed.report,
-            signature,
+            &signature,
             &proof,
             parsed.boot_document,
             parsed.boot_inclusion,
@@ -96,8 +95,10 @@ fn session_evidence_reproduces_the_independent_certificate_extension() {
     assert_eq!(certificate.evidence.boot_document, parsed.boot_document);
     // Evidence beyond the transport bound is never produced.
     let large = vec![b'x'; crate::attestation::evidence::MAX_EVIDENCE_BYTES];
-    assert!(session_evidence(parsed.report, signature, &proof, &large, b"{}", false).is_err());
-    assert!(session_evidence(&parsed.report[1..], signature, &proof, b"{}", b"{}", false).is_err());
+    assert!(session_evidence(parsed.report, &signature, &proof, &large, b"{}", false).is_err());
+    assert!(
+        session_evidence(&parsed.report[1..], &signature, &proof, b"{}", b"{}", false).is_err()
+    );
 }
 
 #[test]
@@ -134,23 +135,18 @@ fn boot_documents_commit_the_quote_and_boot_requests_verify_under_the_boot_key()
         )
         .is_err()
     );
-    let public = URL_SAFE_NO_PAD
-        .decode(&record.report_data.signing_public_key)
-        .unwrap();
+    let public = &record.report_data.signing_public_key;
+    assert_eq!(public, keys.signing.public_key());
 
     let node = "amber-anchor-00";
     let signature = keys
         .sign_boot_request(BootRequestPurpose::Complete, node, 1_000)
         .unwrap();
-    let request = |signature: &[u8]| {
-        serde_json::to_vec(&json!({
-            "node_id": node, "issued_at_ms": 1_000,
-            "signature": URL_SAFE_NO_PAD.encode(signature)
-        }))
-        .unwrap()
-    };
-    let verify =
-        |purpose| boot::verify_boot_request(&request(&signature), node, &public, 1_000, purpose);
+    let request = serde_json::to_vec(&json!({
+        "node_id": node, "issued_at_ms": 1_000, "signature": signature
+    }))
+    .unwrap();
+    let verify = |purpose| boot::verify_boot_request(&request, node, public, 1_000, purpose);
     assert!(verify(BootRequestPurpose::Complete).is_ok());
     assert!(verify(BootRequestPurpose::Certificate).is_err());
 }
@@ -158,7 +154,7 @@ fn boot_documents_commit_the_quote_and_boot_requests_verify_under_the_boot_key()
 #[test]
 fn receipts_commit_freshly_salted_content_and_verify_under_the_boot_key() {
     let keys = node_keys();
-    let public = keys.signing.public_key().as_slice();
+    let public = keys.signing.public_key();
     let boot = [6; 32];
     let metadata = br#"{"node_id":"amber-anchor-00","receipt":{"ignored":true},"salts":{"ignored":true},"usage":{"b":1,"a":2}}"#;
     let (request, response) = ([7; 64], [8; 64]);
@@ -180,23 +176,17 @@ fn receipts_commit_freshly_salted_content_and_verify_under_the_boot_key() {
         hex::encode(commitments[1])
     );
     let digest = receipt::metadata_digest(&serde_json::from_slice(metadata).unwrap()).unwrap();
-    let signature = URL_SAFE_NO_PAD.decode(&signed.receipt.signature).unwrap();
+    let signature = &signed.receipt.signature;
     let message = |request, response| receipt::message(request, response, &digest);
     assert!(
-        signing::verify(
-            public,
-            &message(&commitments[0], &commitments[1]),
-            &signature
-        )
-        .is_ok()
+        public
+            .verify(&message(&commitments[0], &commitments[1]), signature)
+            .is_ok()
     );
     assert!(
-        signing::verify(
-            public,
-            &message(&commitments[1], &commitments[0]),
-            &signature
-        )
-        .is_err()
+        public
+            .verify(&message(&commitments[1], &commitments[0]), signature)
+            .is_err()
     );
     // Each receipt has its own salts, so two receipts for the same content share no commitment.
     let again = keys
@@ -281,8 +271,8 @@ fn native_tls_keys_are_fresh_context_free_signers() {
     let (first, second) = (TlsKey::generate().unwrap(), TlsKey::generate().unwrap());
     assert_ne!(first.public_key(), second.public_key());
     let signature = first.sign(b"transcript").unwrap();
-    assert!(mldsa::verify(first.public_key(), b"transcript", &[], &signature).is_ok());
-    assert!(mldsa::verify(second.public_key(), b"transcript", &[], &signature).is_err());
+    assert!(mldsa::verify(first.public_key(), b"transcript", &signature).is_ok());
+    assert!(mldsa::verify(second.public_key(), b"transcript", &signature).is_err());
 }
 
 #[test]
@@ -299,7 +289,7 @@ fn provisioning_opens_the_committed_control_vector_and_rejects_malformed_envelop
     };
     let sealed = &vector["sealed"];
     let (seed, boot) = (digest(&vector["seed_hex"]), digest(&sealed["boot_sha256"]));
-    let keys = NodeKeys::from_secrets(&[42; 32], &[42; 48], &seed).unwrap();
+    let keys = NodeKeys::from_secrets(&[42; signing::SECRET_BYTES], &seed).unwrap();
     let ciphertext = sealed["ciphertext"].as_str().unwrap();
     let encapsulated = sealed["encapsulated_key"].as_str().unwrap();
     let mut flipped = URL_SAFE_NO_PAD.decode(ciphertext).unwrap();
@@ -340,10 +330,10 @@ fn write_content_receipt_sample() {
     .unwrap();
     let boot: [u8; 32] =
         Sha256::digest(crate::canonical_json(&registration["boot"]).unwrap()).into();
-    // The diagnostic boot that produced the hardware samples derived its key from these seeds.
-    let keys = NodeKeys::from_secrets(&[42; 32], &[42; 48], &[0; 32]).unwrap();
+    // The diagnostic boot that produced the hardware samples derived its key from these secrets.
+    let keys = NodeKeys::from_secrets(&[42; signing::SECRET_BYTES], &[0; 32]).unwrap();
     assert_eq!(
-        URL_SAFE_NO_PAD.encode(keys.signing.public_key()),
+        json!(keys.signing.public_key()),
         registration["boot"]["report_data"]["signing_public_key"]
     );
     // Formatting, key order, an escaped character, a number's spelling and the encryption
@@ -392,7 +382,7 @@ fn write_content_receipt_sample() {
         "metadata": metadata,
         "salts": signed.salts,
         "receipt": signed.receipt,
-        "public_key": URL_SAFE_NO_PAD.encode(keys.signing.public_key()),
+        "public_key": keys.signing.public_key(),
     });
     std::fs::write(
         format!("{fixtures}/content-receipt-v1.json"),

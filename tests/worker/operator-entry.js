@@ -2,9 +2,8 @@ import wasmModule from '../../target/operator/stogas_bg.wasm';
 import {
 	initSync,
 	EvidenceVerifier,
-	verify_composite_signature,
-	composite_signing_input,
-	join_composite_signature,
+	verify_signature,
+	join_signature,
 	prepare_rekor_submission
 } from '../../target/operator/stogas.js';
 import { verify_build_attestation } from '../../packages/sigstore/bindings/worker/worker.js';
@@ -14,7 +13,6 @@ initSync({ module: wasmModule });
 
 const bytes = (hex) => Uint8Array.from(hex.match(/../g), (part) => Number.parseInt(part, 16));
 const base64 = (value) => Uint8Array.from(atob(value), (character) => character.charCodeAt(0));
-const hex = (value) => Array.from(value, (byte) => byte.toString(16).padStart(2, '0')).join('');
 const rejects = (operation) => {
 	try {
 		operation();
@@ -25,30 +23,18 @@ const rejects = (operation) => {
 };
 
 // Operator primitives in the Workers runtime that runs them, and the Sigstore
-// package beside them. Signatures come from OpenBao Transit vectors; nothing
-// here holds a signing private key.
+// package beside them. Nothing here holds a signing private key.
 export default {
 	async fetch() {
-		const { signing, remote, root, manifest, sigstore, alteredSigstore, attestation } = fixtures;
+		const { signing, signed, root, manifest, sigstore, alteredSigstore, attestation } = fixtures;
 		const message = bytes(signing.message);
-		const remoteKey = base64(remote.public_key);
-		const representatives = remote.vectors.map((vector) => {
-			const [message, signature] = [vector.message, vector.signature].map(base64);
-			verify_composite_signature(remoteKey, message, signature);
-			const input = composite_signing_input(remoteKey, message);
-			// Transit's two signatures join into the vector's signature, with the lower s.
-			const joined = join_composite_signature(
-				remoteKey,
-				message,
-				base64(vector.mldsa_signature),
-				base64(vector.ecdsa_signature)
-			);
-			return (
-				hex(input.mldsa_mu) === hex(base64(vector.mldsa_mu)) &&
-				hex(input.ecdsa_digest) === hex(base64(vector.ecdsa_digest)) &&
-				hex(joined) === hex(signature)
-			);
-		});
+		const text = new TextEncoder().encode(signed.message);
+		verify_signature(signed.public_key, text, signed.signature);
+		const { mldsa87, ecdsa_p384, ed448, slhdsa_sha2_256s } = signed.signature;
+		// The four parts that remote keys returned join into the signature of a document.
+		const parts = [mldsa87, ecdsa_p384, ed448, slhdsa_sha2_256s].map(base64);
+		const joined = join_signature(signed.public_key, text, ...parts);
+		const { slhdsa_sha2_256s: _, ...withoutLastPart } = signed.signature;
 		// A Rekor key's signature over the document's SHA-256 becomes its exact submission.
 		const rekorKey = bytes(signing.rekor_spki);
 		const rekorSignature = bytes(signing.rekor_signature);
@@ -73,10 +59,15 @@ export default {
 			);
 		try {
 			return Response.json({
-				wrongMessage: rejects(() =>
-					verify_composite_signature(remoteKey, message, base64(remote.vectors[0].signature))
+				joined,
+				wrongMessage: rejects(() => verify_signature(signed.public_key, message, signed.signature)),
+				missingPart: rejects(() => verify_signature(signed.public_key, text, withoutLastPart)),
+				swappedPart: rejects(() =>
+					join_signature(signed.public_key, text, parts[0], parts[1], parts[1], parts[3])
 				),
-				representatives,
+				unknownField: rejects(() =>
+					verify_signature({ ...signed.public_key, rsa: '' }, text, signed.signature)
+				),
 				rekorSignature: submission.hashedRekordRequestV002.signature.content,
 				digest: submission.hashedRekordRequestV002.digest,
 				otherDocument,

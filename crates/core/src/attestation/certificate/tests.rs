@@ -1,4 +1,5 @@
 use super::*;
+use crate::signing::SIGNATURE_BYTES;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 
@@ -89,16 +90,12 @@ fn framing_rejects_all_truncations_trailing_bytes_and_length_overflows() {
             "accepted header mutation at {index}"
         );
     }
-    let signature = PAYLOAD + REPORT + REPORT_BYTES;
-    let signature_bytes = SessionEvidence::from_extension(&extension)
-        .unwrap()
-        .boot_signature
-        .len();
+    let proof = PAYLOAD + REPORT + REPORT_BYTES + SIGNATURE_BYTES;
     for (index, width) in [
         (PAYLOAD, 1),
         (PAYLOAD + REPORT - 4, 4),
-        (signature + signature_bytes, 2),
-        (signature + signature_bytes + 2 + 4, 4),
+        (proof, 2),
+        (proof + 2 + 4, 4),
     ] {
         let mut changed = extension.clone();
         changed[index..index + width].fill(255);
@@ -167,13 +164,9 @@ fn altered_boot_and_report_are_not_valid_channel_bindings() {
     let mut challenge = [0; 32];
     challenge[0] = 1;
     let report = PAYLOAD + REPORT;
-    let signature_bytes = SessionEvidence::from_extension(&extension)
-        .unwrap()
-        .boot_signature
-        .len();
     for index in [
         report + 0x50,
-        report + REPORT_BYTES + signature_bytes + 2 + 4 + 4,
+        report + REPORT_BYTES + SIGNATURE_BYTES + 2 + 4 + 4,
     ] {
         let mut changed = extension.clone();
         changed[index] ^= 1;

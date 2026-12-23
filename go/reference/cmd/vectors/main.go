@@ -1,4 +1,4 @@
-// Generate independent protocol vectors with the Go standard library, without loading Rust.
+// Generate independent protocol vectors in Go, without loading Rust.
 package main
 
 import (
@@ -7,8 +7,6 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/hkdf"
 	"crypto/hpke"
 	"crypto/mldsa"
@@ -46,9 +44,6 @@ func write(dir, name string, value any) {
 	if err := os.WriteFile(filepath.Join(dir, name), append(encoded, '\n'), 0644); err != nil {
 		panic(err)
 	}
-}
-func record(secret, id []byte, number uint64, direction byte, sequence uint64, header []byte, kind byte, content []byte) map[string]any {
-	return map[string]any{"kind": kind, "plaintext_hex": hx(content), "encoded_hex": hx(ref.SealRecord(secret, id, number, direction, sequence, header, kind, content))}
 }
 
 var exchanges = []ref.Exchange{ref.MLKEM1024, ref.MLKEM1024P384, ref.Full}
@@ -205,8 +200,11 @@ func (key deterministic) Sign(_ io.Reader, message []byte, opts crypto.SignerOpt
 	return key.SignDeterministic(message, opts)
 }
 
+// node signs as the boots of the vectors, whose secrets are all bytes of 42.
+var node = ref.NewSigner(bytes.Repeat([]byte{42}, ref.SecretBytes))
+
 // A native TLS certificate as the gateway issues it, under the public test key of
-// mldsa87-v1.json, with a synthetic SNP report, boot and inclusion and a placeholder boot signature.
+// mldsa87-v1.json, with a synthetic SNP report, boot and inclusion.
 func certificate(out string) {
 	var signer struct {
 		Seed string `json:"seed"`
@@ -234,9 +232,9 @@ func certificate(out string) {
 	batch.Write([]byte("stogas.quote-batch.v1\x00"))
 	batch.Write([]byte{0, 1})
 	batch.Write(leaf[:])
-	report := make([]byte, ref.ReportBytes)
-	copy(report[0x50:0x90], batch.Sum(nil))
-	payload := append(ref.PlatformReport(report), ref.PlaceholderSignature...)
+	report, reportData := make([]byte, ref.ReportBytes), [64]byte(batch.Sum(nil))
+	copy(report[0x50:0x90], reportData[:])
+	payload := append(ref.PlatformReport(report), node.SignBatch(reportData)...)
 	payload = append(payload, 0, 4, 0, 1, 0, 0)
 	for _, field := range []string{boot, inclusion} {
 		payload = binary.BigEndian.AppendUint32(payload, uint32(len(field)))
@@ -277,8 +275,9 @@ func codec(out string, header []byte) {
 				contents = [][]byte{nil, []byte(`{"status":200}`), []byte("data: {\"ok\":true}\n\n"), nil, nil}
 			}
 			var records []map[string]any
+			writer := ref.NewRecordWriter(root, id, number, direction, header)
 			for i, kind := range kinds {
-				records = append(records, record(root, id, number, direction, uint64(i), header, kind, contents[i]))
+				records = append(records, map[string]any{"kind": kind, "plaintext_hex": hx(contents[i]), "encoded_hex": hx(writer.Seal(kind, contents[i]))})
 			}
 			streams = append(streams, map[string]any{"number": fmt.Sprint(number), "direction": direction, "records": records})
 		}
@@ -288,24 +287,30 @@ func codec(out string, header []byte) {
 		dir, kind byte
 		body      []byte
 	}{{1, 1, nil}, {1, 2, nil}, {1, 4, nil}, {1, 3, nil}, {2, 1, nil}, {2, 4, []byte{0}}} {
-		invalid = append(invalid, map[string]any{"direction": c.dir, "encoded_hex": hx(ref.SealRecord(root, id, 0, c.dir, 0, header, c.kind, c.body))})
+		invalid = append(invalid, map[string]any{"direction": c.dir, "encoded_hex": hx(ref.NewRecordWriter(root, id, 0, c.dir, header).Seal(c.kind, c.body))})
 	}
-	write(out, "channel-records.json", map[string]any{"description": "Independent Go HKDF-SHA512 one-way per-record chains and AES-256-GCM vectors with a fixed encrypted ratchet header; root_hex is the supplied message secret.", "root_hex": hx(root), "session_id_hex": hx(id), "header_hex": hx(header), "streams": streams, "invalid_firsts": invalid})
+	// The sizes around each block, each step of Padmé and each full record.
+	var bodies []map[string]any
+	for _, direction := range []byte{1, 2} {
+		for _, size := range []int{1, 511, 512, 513, 4096, 4097, 8193, 16385, 32769, 65514, 65515, 65516, 69612, 131030, 131073, 1048577, 5000000} {
+			bodies = append(bodies, map[string]any{"direction": direction, "size": size, "record_lengths": ref.BodyLengths(direction, size)})
+		}
+	}
+	write(out, "channel-records.json", map[string]any{"description": "Independent Go HKDF-SHA512 one-way per-record chains and AES-256-GCM vectors with a fixed encrypted ratchet header; root_hex is the supplied message secret. Each body lists the lengths of the padded records that carry it.", "root_hex": hx(root), "session_id_hex": hx(id), "header_hex": hx(header), "streams": streams, "invalid_firsts": invalid, "bodies": bodies})
 }
 
-// Length-prefixed session evidence with a synthetic, unsigned SNP report and a placeholder boot
-// signature.
+// Length-prefixed session evidence with a synthetic, unsigned SNP report.
 func sessionEvidence(boot, inclusion []byte, bootHash, transcript [64]byte) []byte {
 	leaf := ref.E2EELeaf(1, bootHash, transcript)
 	batch := sha512.New()
 	batch.Write([]byte("stogas.quote-batch.v1\x00"))
 	batch.Write([]byte{0, 1})
 	batch.Write(leaf[:])
-	report := make([]byte, ref.ReportBytes)
+	report, reportData := make([]byte, ref.ReportBytes), [64]byte(batch.Sum(nil))
 	binary.LittleEndian.PutUint32(report, 3)
 	binary.LittleEndian.PutUint32(report[0x34:], 1)
-	copy(report[0x50:0x90], batch.Sum(nil))
-	evidence := append(ref.PlatformReport(report), ref.PlaceholderSignature...)
+	copy(report[0x50:0x90], reportData[:])
+	evidence := append(ref.PlatformReport(report), node.SignBatch(reportData)...)
 	evidence = append(evidence, 0, 4, 0, 1, 0, 0)
 	for _, field := range [][]byte{boot, inclusion} {
 		evidence = binary.BigEndian.AppendUint32(evidence, uint32(len(field)))
@@ -483,36 +488,7 @@ func setups(out string) {
 		vector["hello_hex"], vector["response_hex"], vector["root_hex"] = hx(hello), hx(response), hx(context.export(root))
 		vectors = append(vectors, vector)
 	}
-	write(out, "channel-setup.json", map[string]any{"description": "One setup of each key exchange, from Go's standard library: HPKE's key schedule with HKDF-SHA512, checked against Go's own HPKE, and the pre-shared key mode of RFC 9180 for the second exchange. That one has the key pair, ciphertext and shared secret of frodokem-1344-aes.json, and the X448 keys of RFC 7748, section 6.2. The ratchet's seed gives the server's first keys, as in channel-ratchet.json. The SNP report is synthetic and unsigned, and the boot signature a placeholder, so the vectors test the framing and the keys only.", "setups": vectors})
-}
-
-// sign makes an id-MLDSA87-ECDSA-P384-SHA512 signature (RFC 10073) with Go's standard library.
-// Both parts are deterministic, and the ECDSA part has the lower s.
-func sign(lattice *mldsa.PrivateKey, curve *ecdsa.PrivateKey, message []byte) []byte {
-	const label = "COMPSIG-MLDSA87-ECDSA-P384-SHA512"
-	digest := sha512.Sum512(message)
-	representative := append([]byte("CompositeAlgorithmSignatures2025"+label+"\x00"), digest[:]...)
-	signature, err := lattice.SignDeterministic(representative, &mldsa.Options{Context: label})
-	if err != nil {
-		panic(err)
-	}
-	hashed := sha512.Sum384(representative)
-	der, err := curve.Sign(nil, hashed[:], crypto.SHA384)
-	if err != nil {
-		panic(err)
-	}
-	var parts struct{ R, S *big.Int }
-	if _, err := asn1.Unmarshal(der, &parts); err != nil {
-		panic(err)
-	}
-	order := elliptic.P384().Params().N
-	if parts.S.Cmp(new(big.Int).Rsh(order, 1)) > 0 {
-		parts.S.Sub(order, parts.S)
-	}
-	if der, err = asn1.Marshal(parts); err != nil {
-		panic(err)
-	}
-	return append(signature, der...)
+	write(out, "channel-setup.json", map[string]any{"description": "One setup of each key exchange, from Go's standard library: HPKE's key schedule with HKDF-SHA512, checked against Go's own HPKE, and the pre-shared key mode of RFC 9180 for the second exchange. That one has the key pair, ciphertext and shared secret of frodokem-1344-aes.json, and the X448 keys of RFC 7748, section 6.2. The ratchet's seed gives the server's first keys, as in channel-ratchet.json. The SNP report is synthetic and unsigned, so the vectors test the framing and the keys only.", "setups": vectors})
 }
 
 // canonical is RFC 8785 for the fixtures' objects, whose strings are ASCII with no escapes.
@@ -528,18 +504,6 @@ func canonical(value any) []byte {
 // provisioning envelope sealed to that node. Rust reads both and Go alone makes them.
 func boot(out string) {
 	b64 := base64.RawURLEncoding.EncodeToString
-	lattice, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), filled(42))
-	if err != nil {
-		panic(err)
-	}
-	curve, err := ecdsa.ParseRawPrivateKey(elliptic.P384(), bytes.Repeat([]byte{42}, 48))
-	if err != nil {
-		panic(err)
-	}
-	point, err := curve.PublicKey.Bytes()
-	if err != nil {
-		panic(err)
-	}
 	seed := make([]byte, 32)
 	for i := range seed {
 		seed[i] = byte(i)
@@ -551,7 +515,7 @@ func boot(out string) {
 	data := map[string]any{
 		"environment": "prod", "schema": "stogas.node-report.v1",
 		"hpke_public_key":        b64(recipient.PublicKey().Bytes()),
-		"signing_public_key":     b64(append(lattice.PublicKey().Bytes(), point...)),
+		"signing_public_key":     node.Public,
 		"registration_challenge": hx(filled(0x44)), "tls_spki_sha256": hx(filled(0x33)),
 	}
 	commitment := sha512.Sum512(canonical(data))
@@ -559,14 +523,14 @@ func boot(out string) {
 	copy(report[0x50:0x90], commitment[:])
 	record := map[string]any{"schema": "stogas.node-boot.v1", "platform": ref.Platform, "gateway_release_id": hx(filled(0x11)), "report": b64(report), "report_data": data}
 	document := sha256.Sum256(append(canonical(record), '\n'))
-	const node, issued = "amber-beacon-0100000000000000000000000000000000000000000000000000000000000000", int64(1789980000000)
-	message := append([]byte("stogas.certificate-renewal.v1\x00"+node+"\x00"), binary.BigEndian.AppendUint64(nil, uint64(issued))...)
+	const name, issued = "amber-beacon-0100000000000000000000000000000000000000000000000000000000000000", int64(1789980000000)
+	message := append([]byte("stogas.certificate-renewal.v1\x00"+name+"\x00"), binary.BigEndian.AppendUint64(nil, uint64(issued))...)
 	write(out, "node-boot-v1.json", map[string]any{
-		"description":         "Synthetic unsigned SNP framing, SHA-512 boot commitment and composite ML-DSA-87 and ECDSA P-384 renewal vector, made with Go's standard library; the ML-DSA seed is 32 bytes of 42, the ECDSA secret 48 bytes of 42 and the provisioning seed bytes 0 through 31. This is not hardware appraisal evidence.",
+		"description":         "Synthetic unsigned SNP framing, SHA-512 boot commitment and signed renewal vector, made with Go's standard library and CIRCL; the signing secrets are 233 bytes of 42 and the provisioning seed bytes 0 through 31. This is not hardware appraisal evidence.",
 		"record":              record,
 		"report_data_sha512":  hx(commitment[:]),
 		"document_sha256":     hx(document[:]),
-		"certificate_renewal": map[string]any{"node_id": node, "issued_at_ms": issued, "signature": b64(sign(lattice, curve, message))},
+		"certificate_renewal": map[string]any{"node_id": name, "issued_at_ms": issued, "signature": node.Sign(message, false)},
 	})
 
 	plaintext := map[string]any{

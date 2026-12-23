@@ -26,9 +26,13 @@ pub fn framed(boot: &[u8], transcript: &[u8]) -> Vec<u8> {
     report[0x50..0x90].copy_from_slice(&report_data);
     let mut evidence = b"\x07sev_snp\0\0\x04\xa0".to_vec();
     evidence.extend_from_slice(&report);
-    // The shape of one composite signature: ML-DSA-87, then a DER ECDSA signature.
-    evidence.extend_from_slice(&[0; 4627]);
-    evidence.extend_from_slice(&[0x30, 6, 2, 1, 1, 2, 1, 1]);
+    // The shape of a boot key's signature: ML-DSA-87, then `r` and `s` of ECDSA, both 1 here, then
+    // Ed448, whose point is the curve's neutral one.
+    let mut signature = [0; 4627 + 96 + 114];
+    signature[4627 + 47] = 1;
+    signature[4627 + 95] = 1;
+    signature[4627 + 96] = 1;
+    evidence.extend_from_slice(&signature);
     evidence.extend_from_slice(&[0, 4, 0, 1, 0, 0]);
     for field in [boot, b"test inclusion"] {
         evidence.extend_from_slice(&u32::try_from(field.len()).unwrap().to_be_bytes());

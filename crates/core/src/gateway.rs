@@ -11,7 +11,7 @@ use crate::{
     platform::Platform,
     receipt::{self, ContentDigest, Receipt, Salt, Salts, Side, SignedReceipt, canonical},
     secret_release,
-    signing::{self, SigningKey, mldsa},
+    signing::{self, Signature, SigningKey, mldsa},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hpke::{Kem as _, Serializable as _};
@@ -54,22 +54,20 @@ pub struct NodeKeys {
 }
 
 impl NodeKeys {
-    /// Derive both keys from independent random secrets: the ML-DSA-87 seed and the P-384
-    /// scalar of the composite signing key, and the MLKEM1024-P384 seed for provisioning.
-    /// The caller erases its copies.
+    /// Derive both keys from independent random secrets: those of the signing key, and the
+    /// MLKEM1024-P384 seed for provisioning. The caller erases its copies.
     ///
     /// # Errors
-    /// Rejects a P-384 scalar that is zero or not below the order, from the signing secret or
+    /// Rejects a P-384 scalar that is zero or not below the order, from the signing secrets or
     /// from the provisioning seed's expansion.
     pub fn from_secrets(
-        mldsa_seed: &[u8; signing::SEED_BYTES],
-        ecdsa_secret: &[u8; signing::ECDSA_SECRET_BYTES],
+        signing: &[u8; signing::SECRET_BYTES],
         provisioning: &[u8; 32],
     ) -> Result<Self, Error> {
         let recipient = PrivateKey::from_seed(Zeroizing::new(*provisioning))
             .map_err(|_| Error::Input("provisioning seed"))?;
         Ok(Self {
-            signing: SigningKey::from_secrets(mldsa_seed, ecdsa_secret)?,
+            signing: SigningKey::from_secrets(signing)?,
             recipient_public: URL_SAFE_NO_PAD
                 .encode(MlKem1024P384::sk_to_pk(&recipient).to_bytes()),
             recipient: Mutex::new(Some(recipient)),
@@ -134,7 +132,7 @@ impl NodeKeys {
         purpose: BootRequestPurpose,
         node_id: &str,
         issued_at_ms: i64,
-    ) -> Result<Vec<u8>, Error> {
+    ) -> Result<Signature, Error> {
         Ok(self
             .signing
             .sign(&boot::request_message(purpose, node_id, issued_at_ms))?)
@@ -145,7 +143,7 @@ impl NodeKeys {
     ///
     /// # Errors
     /// Fails only when signing fails.
-    pub fn sign_quote_batch(&self, report_data: &[u8; 64]) -> Result<Vec<u8>, Error> {
+    pub fn sign_quote_batch(&self, report_data: &[u8; 64]) -> Result<Signature, Error> {
         Ok(self
             .signing
             .sign(&crate::attestation::batch_signature_message(report_data))?)
@@ -202,7 +200,7 @@ impl NodeKeys {
                 boot_sha256: hex::encode(boot_sha256),
                 request_commitment: hex::encode(request_commitment),
                 response_commitment: hex::encode(response_commitment),
-                signature: URL_SAFE_NO_PAD.encode(signature),
+                signature,
             },
             salts: Salts {
                 request: Some(hex::encode(request_salt)),
@@ -213,6 +211,7 @@ impl NodeKeys {
 
     /// Seal one batch of request records: the root of their leaves, signed with this boot's
     /// key together with the batch's number, the times it opened and was sealed, and its size.
+    /// The signature of a finished batch is a `lasting` one, which holds the SLH-DSA part.
     ///
     /// # Errors
     /// Rejects an empty or oversized batch, batch number zero, a node ID that is not one, times
@@ -224,6 +223,7 @@ impl NodeKeys {
         sequence: u32,
         [opened_at_ms, sealed_at_ms]: [i64; 2],
         leaves: &[log_batch::Hash],
+        lasting: bool,
     ) -> Result<Batch, Error> {
         let leaf_count = u32::try_from(leaves.len())
             .ok()
@@ -246,14 +246,19 @@ impl NodeKeys {
             return Err(Error::Input("log batch identity"));
         }
         let root = log_batch::root(leaves);
-        let signature = self.signing.sign(&log_batch::message(
+        let message = log_batch::message(
             boot_sha256,
             sequence,
             opened_at_ms,
             sealed_at_ms,
             leaf_count,
             &root,
-        ))?;
+        );
+        let signature = if lasting {
+            self.signing.sign_lasting(&message)?
+        } else {
+            self.signing.sign(&message)?
+        };
         Ok(Batch {
             schema: log_batch::SCHEMA.into(),
             node_id: node_id.into(),
@@ -263,7 +268,7 @@ impl NodeKeys {
             sealed_at,
             leaf_count,
             root: hex::encode(root),
-            signature: URL_SAFE_NO_PAD.encode(signature),
+            signature,
         })
     }
 
@@ -303,7 +308,7 @@ impl NodeKeys {
         BootReportData {
             schema: boot::REPORT_DATA_SCHEMA.into(),
             environment,
-            signing_public_key: URL_SAFE_NO_PAD.encode(self.signing.public_key()),
+            signing_public_key: self.signing.public_key().clone(),
             hpke_public_key: self.recipient_public.clone(),
             tls_spki_sha256: hex::encode(tls_spki_sha256),
             registration_challenge: hex::encode(challenge),
@@ -332,7 +337,7 @@ impl TlsKey {
     /// # Errors
     /// Fails only when signing fails.
     pub fn sign(&self, message: &[u8]) -> Result<[u8; mldsa::SIGNATURE_BYTES], Error> {
-        Ok(self.0.sign(message, &[])?)
+        Ok(self.0.sign(message)?)
     }
 }
 
@@ -389,13 +394,15 @@ pub fn quote_batch(leaves: &[[u8; 64]]) -> Result<([u8; 64], Vec<BatchProof>), E
 }
 
 /// Encode the session evidence shared by native certificates and encrypted setup.
-/// `certificate` selects the CMW extension value instead of the bare payload.
+///
+/// The boot signature is the quote batch's, as [`Signature::to_bytes`] writes it. `certificate`
+/// selects the CMW extension value instead of the bare payload.
 ///
 /// # Errors
 /// Rejects invalid fields and evidence beyond the transport limit.
 pub fn session_evidence(
     report: &[u8],
-    boot_signature: &[u8],
+    boot_signature: &[u8; signing::SIGNATURE_BYTES],
     proof: &[u8],
     boot_document: &[u8],
     boot_inclusion: &[u8],

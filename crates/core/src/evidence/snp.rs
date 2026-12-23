@@ -53,8 +53,8 @@ impl Snapshot {
     /// report's embedded report data as the expected binding.
     ///
     /// # Errors
-    /// Rejects unapproved releases/platforms, wrong bindings, host/other-VMPL reports, weak
-    /// launch policies, bad signatures and missing, revoked or expired vendor material.
+    /// Rejects unapproved releases and platforms, wrong bindings, launch values other than the
+    /// release's, bad signatures and missing, revoked or expired vendor material.
     pub fn verify_snp_report(
         &self,
         report: &[u8],
@@ -117,7 +117,8 @@ impl Snapshot {
 }
 
 /// What a gateway's report must show: the release's measurement and launch values at VMPL 0,
-/// signed with a VCEK, and the report data that the protocol expects. The platform rules apply
+/// signed with a VCEK, and the report data that the protocol expects. The hardware crate's
+/// default rule also refuses a launch that opens the guest to its host. The platform rules apply
 /// separately, so that a check does not copy them.
 fn launch_policy(
     measurement: &str,
@@ -160,4 +161,37 @@ fn launch_policy(
 
 fn attestation_error(error: impl std::fmt::Display) -> Error {
     Error::Attestation(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use stogas_sev_snp::guest_policy;
+
+    #[test]
+    fn no_release_can_open_its_guests_to_the_host() {
+        let accepted = |policy: u64| {
+            let launch = crate::LaunchValues {
+                author_key_digest: "00".repeat(48),
+                family_id: "00".repeat(16),
+                host_data: "00".repeat(32),
+                id_key_digest: "00".repeat(48),
+                image_id: "00".repeat(16),
+                policy: format!("{policy:#018x}"),
+                vmpl: 0,
+            };
+            super::launch_policy(&"00".repeat(48), &launch, &[0; 64])
+                .unwrap()
+                .validate()
+                .is_ok()
+        };
+        let policy = 0x0213_013a;
+        assert!(accepted(policy));
+        for flag in [
+            guest_policy::DEBUG,
+            guest_policy::MIGRATE_MA,
+            guest_policy::CXL_ALLOW,
+        ] {
+            assert!(!accepted(policy | flag));
+        }
+    }
 }

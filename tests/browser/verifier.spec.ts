@@ -39,18 +39,6 @@ test('browser boot history remains offline and separate from current evidence', 
 	const fixture = JSON.parse(
 		await readFile(resolve(ROOT, 'tests/fixtures/hardware-session-v1.json'), 'utf8')
 	);
-	const registration = JSON.parse(
-		await readFile(resolve(ROOT, 'tests/fixtures/hardware-registration-v1.json'), 'utf8')
-	);
-	const archive = {
-		document: {
-			schema: 'stogas.node-registration.v1',
-			boot: registration.boot,
-			evidence_sha256: registration.inclusion.evidence_sha256
-		},
-		signature: registration.inclusion.signature,
-		inclusion: registration.inclusion.inclusion
-	};
 	// A receipt and a request log proof that the sample's boot key signed.
 	const receipt = JSON.parse(
 		await readFile(resolve(ROOT, 'tests/fixtures/content-receipt-v1.json'), 'utf8')
@@ -59,13 +47,14 @@ test('browser boot history remains offline and separate from current evidence', 
 		await readFile(resolve(ROOT, 'tests/fixtures/log-proof-v1.json'), 'utf8')
 	);
 	const result = await page.evaluate(
-		({ fixture, archive, receipt, proof }) => {
+		({ fixture, receipt, proof }) => {
 			const api = (
 				globalThis as unknown as {
 					stogasVerifierBindings: typeof import('../../pkg/browser/stogas.js');
 				}
 			).stogasVerifierBindings;
 			const core = new api.EvidenceVerifier('staging', fixture.root);
+			const archive = fixture.boot_archive;
 			const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 			const text = (value: string) => new TextEncoder().encode(value);
 			const unchecked = new Uint8Array();
@@ -179,13 +168,26 @@ test('browser boot history remains offline and separate from current evidence', 
 				Date.now = previousNow;
 			}
 		},
-		{ fixture, archive, receipt, proof }
+		{ fixture, receipt, proof }
 	);
 	const signed = {
 		node_id: result.node,
 		boot_sha256: receipt.receipt.boot_sha256,
 		request_commitment: receipt.receipt.request_commitment,
 		response_commitment: receipt.receipt.response_commitment
+	};
+	const row = {
+		request_id: proof.row.request_id,
+		node_id: proof.batch.node_id,
+		boot_sha256: receipt.receipt.boot_sha256,
+		sequence: 4,
+		index: 2,
+		leaf_count: 3,
+		opened_at: proof.batch.opened_at,
+		sealed_at: proof.batch.sealed_at,
+		// The sample's batch was still open, so SLH-DSA had not signed it yet.
+		signature_algorithms: ['ML-DSA-87', 'ECDSA P-384', 'Ed448'],
+		receipt_commitments: proof.row.receipt_commitments
 	};
 	expect(result).toEqual({
 		digest: receipt.receipt.boot_sha256,
@@ -199,28 +201,8 @@ test('browser boot history remains offline and separate from current evidence', 
 			digest: 'invalid_operation',
 			content: 'inexact_integer',
 			stream: 'invalid_receipt',
-			row: {
-				request_id: proof.row.request_id,
-				node_id: proof.batch.node_id,
-				boot_sha256: receipt.receipt.boot_sha256,
-				sequence: 4,
-				index: 2,
-				leaf_count: 3,
-				opened_at: proof.batch.opened_at,
-				sealed_at: proof.batch.sealed_at,
-				receipt_commitments: proof.row.receipt_commitments
-			},
-			rowUnchecked: {
-				request_id: proof.row.request_id,
-				node_id: proof.batch.node_id,
-				boot_sha256: receipt.receipt.boot_sha256,
-				sequence: 4,
-				index: 2,
-				leaf_count: 3,
-				opened_at: proof.batch.opened_at,
-				sealed_at: proof.batch.sealed_at,
-				receipt_commitments: proof.row.receipt_commitments
-			},
+			row,
+			rowUnchecked: row,
 			rowContent: 'log_content',
 			rowSalt: 'log_salt',
 			rowSalts: 'invalid_operation',

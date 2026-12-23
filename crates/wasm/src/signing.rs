@@ -1,61 +1,58 @@
 //! Publication primitives for remote signers; no network or stored keys.
 
-use js_sys::{Object, Reflect, Uint8Array};
-use stogas_core::signing;
+use stogas_core::signing::{self, PublicKey, Signature};
 use wasm_bindgen::prelude::*;
 
-/// Verify a composite ML-DSA-87 and ECDSA P-384 signature with a DER public key.
+#[wasm_bindgen(typescript_custom_section)]
+const SIGNATURE: &str = r"
+/** One signature of each algorithm in standard base64, with ECDSA as DER. */
+export interface Signature {
+    mldsa87: string;
+    ecdsa_p384: string;
+    ed448: string;
+    slhdsa_sha2_256s: string;
+}
+";
+
+/// Verify a signature with all four parts.
 ///
 /// # Errors
-/// Rejects other algorithms, malformed encodings or a signature mismatch.
+/// Rejects malformed keys and parts, a missing part and any part that does not verify.
 #[wasm_bindgen]
-pub fn verify_composite_signature(
-    public_key_spki: &[u8],
+pub fn verify_signature(
+    #[wasm_bindgen(unchecked_param_type = "PublicKey")] public_key: &JsValue,
     message: &[u8],
-    signature: &[u8],
-) -> Result<(), JsError> {
+    #[wasm_bindgen(unchecked_param_type = "Signature")] signature: &JsValue,
+) -> Result<(), JsValue> {
     if message.len() > stogas_core::MAX_INPUT_BYTES {
-        return Err(JsError::new("signature message exceeds the input limit"));
+        return Err(js_sys::Error::new("signature message exceeds the input limit").into());
     }
-    let key = signing::public_key_from_spki(public_key_spki).map_err(error)?;
-    signing::verify(key, message, signature).map_err(error)
+    let public_key: PublicKey = super::from_js_value(public_key, "public key")?;
+    let signature: Signature = super::from_js_value(signature, "signature")?;
+    public_key
+        .verify_lasting(message, &signature)
+        .map_err(error)
 }
 
-/// Prepare composite signing by two remote component keys: ML-DSA-87 signs
-/// `mldsa_mu`, and ECDSA P-384 signs `ecdsa_digest` as a SHA-384 digest that it does not hash
-/// again. `join_composite_signature` makes the signature from the two results.
+/// Join the parts that four remote keys made of the same message into one signature, with the
+/// lower `s` of ECDSA, and verify it.
 ///
 /// # Errors
-/// Rejects malformed public keys and oversized messages.
-#[wasm_bindgen(unchecked_return_type = "{ mldsa_mu: Uint8Array; ecdsa_digest: Uint8Array }")]
-pub fn composite_signing_input(public_key_spki: &[u8], message: &[u8]) -> Result<JsValue, JsError> {
-    let key = signing::public_key_from_spki(public_key_spki).map_err(error)?;
-    let input = signing::remote_signing_input(key, message).map_err(error)?;
-    let output = Object::new();
-    for (name, value) in [
-        ("mldsa_mu", input.mldsa_mu.as_slice()),
-        ("ecdsa_digest", input.ecdsa_digest.as_slice()),
-    ] {
-        Reflect::set(&output, &name.into(), &Uint8Array::from(value))
-            .map_err(|_| JsError::new("signing input could not be returned"))?;
-    }
-    Ok(output.into())
-}
-
-/// Join the two remote component signatures of `composite_signing_input` into one composite
-/// signature, with the ECDSA part as DER in its lower `s` form, and verify the result.
-///
-/// # Errors
-/// Rejects malformed keys and component signatures, and a result that does not verify.
-#[wasm_bindgen]
-pub fn join_composite_signature(
-    public_key_spki: &[u8],
+/// Rejects malformed keys and parts, and a result that does not verify.
+#[wasm_bindgen(unchecked_return_type = "Signature")]
+pub fn join_signature(
+    #[wasm_bindgen(unchecked_param_type = "PublicKey")] public_key: &JsValue,
     message: &[u8],
-    mldsa_signature: &[u8],
-    ecdsa_signature: &[u8],
-) -> Result<Vec<u8>, JsError> {
-    let key = signing::public_key_from_spki(public_key_spki).map_err(error)?;
-    signing::join_remote_signature(key, message, mldsa_signature, ecdsa_signature).map_err(error)
+    mldsa87: &[u8],
+    ecdsa_p384: &[u8],
+    ed448: &[u8],
+    slhdsa_sha2_256s: &[u8],
+) -> Result<JsValue, JsValue> {
+    let public_key: PublicKey = super::from_js_value(public_key, "public key")?;
+    let signature = public_key
+        .join(message, mldsa87, ecdsa_p384, ed448, slhdsa_sha2_256s)
+        .map_err(error)?;
+    Ok(super::to_js_value(&signature)?)
 }
 
 /// Prepare the Rekor v2 request that logs exact signed bytes under the `submitter` P-256
@@ -107,6 +104,6 @@ pub fn verify_rekor_document_inclusion(
     Ok(time as f64)
 }
 
-fn error(error: signing::Error) -> JsError {
-    JsError::new(&error.to_string())
+fn error(error: signing::Error) -> JsValue {
+    js_sys::Error::new(&error.to_string()).into()
 }

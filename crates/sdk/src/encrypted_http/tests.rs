@@ -366,6 +366,56 @@ async fn binary_upload_streams_bounded_records_and_authenticates_fragmented_resp
     );
 }
 
+#[tokio::test]
+async fn short_requests_have_one_size_whatever_they_ask_and_of_which_api() {
+    let (session, server) = session();
+    let server = shared(server);
+    let sizes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let arrived = Arc::clone(&sizes);
+    let server = Server::new(Router::new().route(
+        "/v1/session",
+        post(move |request: Request<Body>| {
+            let (server, arrived) = (Arc::clone(&server), Arc::clone(&arrived));
+            async move {
+                assert!(!request.headers().contains_key(header::CONTENT_LENGTH));
+                let wire = to_bytes(request.into_body(), 1024 * 1024).await.unwrap();
+                arrived.lock().unwrap().push(wire.len());
+                let mut records = Records::from_request(&server, &wire);
+                let wire = [
+                    records.seal(Kind::Metadata, br#"{"status":200,"headers":{}}"#),
+                    records.seal(Kind::Finished, &[]),
+                ]
+                .concat();
+                Response::builder()
+                    .header(header::CONTENT_TYPE, CONTENT_TYPE)
+                    .body(Body::from(wire))
+                    .unwrap()
+            }
+        }),
+    ))
+    .await;
+    let http = http();
+    for (path, length) in [
+        ("/v1/responses", 1),
+        ("/v1/chat/completions", 1_000),
+        ("/v1/messages", 4_096),
+        ("/v1/responses", 4_097),
+    ] {
+        let request = Request::post(path)
+            .header("authorization", "Bearer inside")
+            .body(Bytes::from(vec![b'a'; length]))
+            .unwrap();
+        let exchange = session.request().unwrap();
+        let endpoint = server.endpoint.clone();
+        let response = send(&http, endpoint, "owner", exchange, request, deadline())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+    }
+    let sizes = sizes.lock().unwrap();
+    assert_eq!(sizes[1..], [sizes[0], sizes[0], sizes[0] + 4_096]);
+}
+
 /// Holds every request until `release` lets it finish, and counts what arrived.
 #[derive(Clone)]
 struct Held {

@@ -7,7 +7,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
 
 use super::{Error, Snapshot, VerifiedSnpReport};
-use crate::{authority::Environment, platform::Platform};
+use crate::{
+    authority::Environment,
+    platform::Platform,
+    signing::{PublicKey, Signature},
+};
 
 pub const BOOT_SCHEMA: &str = "stogas.node-boot.v1";
 pub const BOOT_PUBLICATION_SCHEMA: &str = "stogas.node-registration.v1";
@@ -24,7 +28,7 @@ pub enum BootRequestPurpose {
 struct BootRequestAuthorization {
     node_id: String,
     issued_at_ms: i64,
-    signature: String,
+    signature: Signature,
 }
 
 /// Authenticate a bounded request using the key from its verified boot evidence.
@@ -35,7 +39,7 @@ struct BootRequestAuthorization {
 pub fn verify_boot_request(
     request: &[u8],
     expected_node_id: &str,
-    public_key: &[u8],
+    public_key: &PublicKey,
     now_unix_ms: i64,
     purpose: BootRequestPurpose,
 ) -> Result<(), Error> {
@@ -51,14 +55,10 @@ pub fn verify_boot_request(
     {
         return Err(invalid("boot request identity or time differs"));
     }
-    let signature = URL_SAFE_NO_PAD
-        .decode(&request.signature)
-        .map_err(invalid)?;
-    if URL_SAFE_NO_PAD.encode(&signature) != request.signature {
-        return Err(invalid("noncanonical boot request signature"));
-    }
     let message = request_message(purpose, &request.node_id, request.issued_at_ms);
-    crate::signing::verify(public_key, &message, &signature).map_err(invalid)
+    public_key
+        .verify(&message, &request.signature)
+        .map_err(invalid)
 }
 
 pub(crate) fn request_message(
@@ -84,7 +84,7 @@ pub(crate) fn request_message(
 pub struct BootReportData {
     pub schema: String,
     pub environment: Environment,
-    pub signing_public_key: String,
+    pub signing_public_key: PublicKey,
     pub hpke_public_key: String,
     pub tls_spki_sha256: String,
     pub registration_challenge: String,
@@ -110,12 +110,13 @@ pub(super) struct BootPublication {
     pub evidence_sha256: String,
 }
 
+/// The online key's signature and Rekor entry that published a boot.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct BootInclusion {
-    evidence_sha256: String,
-    signature: crate::StogasSignature,
-    inclusion: serde_json::Value,
+pub(super) struct BootInclusion {
+    pub evidence_sha256: String,
+    pub signature: crate::StogasSignature,
+    pub inclusion: serde_json::Value,
 }
 
 /// Compact facts for an authority's verified registration database. Deserialization
@@ -265,7 +266,6 @@ impl BootReportData {
         }
         lower_hex::<32>(&self.tls_spki_sha256)?;
         lower_hex::<32>(&self.registration_challenge)?;
-        decode(&self.signing_public_key, crate::signing::PUBLIC_KEY_BYTES)?;
         let recipient = decode(&self.hpke_public_key, crate::kem::PUBLIC_KEY_BYTES)?;
         <MlKem1024P384 as hpke::Kem>::PublicKey::from_bytes(&recipient).map_err(invalid)?;
         let canonical = crate::canonical_json(&serde_json::to_value(self).map_err(invalid)?)
@@ -370,7 +370,6 @@ impl Snapshot {
         inclusion: &[u8],
         now_unix_ms: i64,
     ) -> Result<VerifiedBoot, Error> {
-        let record = parse_record(document)?;
         if document.len().saturating_add(inclusion.len())
             > crate::attestation::evidence::MAX_EVIDENCE_BYTES
         {
@@ -379,6 +378,16 @@ impl Snapshot {
         let proof: BootInclusion =
             serde_json::from_value(crate::strict_json::from_slice(inclusion).map_err(invalid)?)
                 .map_err(invalid)?;
+        self.verify_published_boot(document, proof, now_unix_ms)
+    }
+
+    pub(super) fn verify_published_boot(
+        &self,
+        document: &[u8],
+        proof: BootInclusion,
+        now_unix_ms: i64,
+    ) -> Result<VerifiedBoot, Error> {
+        let record = parse_record(document)?;
         if proof.evidence_sha256.len() != 64
             || !proof
                 .evidence_sha256
@@ -489,7 +498,7 @@ fn decode(value: &str, size: usize) -> Result<Vec<u8>, Error> {
 }
 
 fn invalid(error: impl std::fmt::Display) -> Error {
-    Error::Attestation(error.to_string())
+    Error::Attestation(crate::format::brief(error))
 }
 
 #[cfg(test)]

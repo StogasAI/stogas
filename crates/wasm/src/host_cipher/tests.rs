@@ -22,7 +22,7 @@ fn mock_cipher(body: &str) -> HostCipher {
 
 #[wasm_bindgen_test]
 async fn records_match_rust_and_only_large_records_use_nonextractable_webcrypto_keys() {
-    for length in [0, 1, 15, 16, 17, 255, 256, 257, 4096, 65_516] {
+    for length in [0, 1, 15, 16, 17, 512, 513, 514, 4097, 65_516] {
         let mut cipher = browser_cipher();
         let mut rust = SoftwareCipher::from_key(Zeroizing::new([42; 32])).unwrap();
         let mut plaintext = vec![7; length];

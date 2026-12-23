@@ -2,7 +2,11 @@
 //! Parsing supplies untrusted bytes; hardware, boot and current evidence appraisal follow.
 
 use super::BatchProof;
-use crate::{format::FormatError, platform::Platform, signing::signature_length};
+use crate::{
+    format::FormatError,
+    platform::Platform,
+    signing::{SIGNATURE_BYTES, Signature},
+};
 use thiserror::Error;
 
 pub const MAX_EVIDENCE_BYTES: usize = 56 * 1024;
@@ -27,7 +31,7 @@ pub struct SessionEvidence<'a> {
     pub report: &'a [u8],
     /// The boot key's signature over the report data. The hardware signature on the report is
     /// classical, so a session must not rest on it alone.
-    pub boot_signature: &'a [u8],
+    pub boot_signature: Signature,
     pub proof: BatchProof,
     pub boot_document: &'a [u8],
     pub boot_inclusion: &'a [u8],
@@ -51,9 +55,11 @@ impl<'a> SessionEvidence<'a> {
         if platform.read_report_data(report).is_none() {
             return Err(Error::Framing);
         }
-        // A composite signature states its own length.
-        let length = signature_length(payload).ok_or(Error::Framing)?;
-        let boot_signature = take(&mut payload, length)?;
+        let boot_signature = take(&mut payload, SIGNATURE_BYTES)?
+            .try_into()
+            .ok()
+            .and_then(|bytes| Signature::from_bytes(bytes).ok())
+            .ok_or(Error::Framing)?;
         let proof_len = take(&mut payload, 2)?;
         let proof_len = usize::from(u16::from_be_bytes([proof_len[0], proof_len[1]]));
         let proof = BatchProof::from_bytes(take(&mut payload, proof_len)?)?;
@@ -92,7 +98,7 @@ impl SessionEvidence<'_> {
     pub fn encode(
         platform: Platform,
         report: &[u8],
-        boot_signature: &[u8],
+        boot_signature: &[u8; SIGNATURE_BYTES],
         proof: &BatchProof,
         boot_document: &[u8],
         boot_inclusion: &[u8],
@@ -100,7 +106,6 @@ impl SessionEvidence<'_> {
         let name = platform.name().as_bytes();
         let proof = proof.to_bytes();
         if platform.read_report_data(report).is_none()
-            || signature_length(boot_signature) != Some(boot_signature.len())
             || boot_document.is_empty()
             || boot_inclusion.is_empty()
         {
@@ -110,7 +115,7 @@ impl SessionEvidence<'_> {
             + name.len()
             + 4
             + report.len()
-            + boot_signature.len()
+            + SIGNATURE_BYTES
             + 2
             + proof.len()
             + 4

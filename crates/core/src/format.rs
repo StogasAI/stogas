@@ -83,6 +83,20 @@ fn version(schema: &str) -> Option<(&str, u32)> {
     Some((name, version.parse().ok()?))
 }
 
+/// An error's text, a long one without its middle: serde quotes a value of the wrong type, which
+/// can hold megabytes, and then says what it expected.
+pub(crate) fn brief(error: impl std::fmt::Display) -> String {
+    const EACH_END: usize = 120;
+    let text = error.to_string();
+    let characters = text.chars().count();
+    if characters <= 2 * EACH_END {
+        return text;
+    }
+    let first = text.chars().take(EACH_END);
+    let last = text.chars().skip(characters - EACH_END);
+    first.chain(['…']).chain(last).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,6 +123,21 @@ mod tests {
             "this version reads stogas.evidence.v2, not the retired stogas.evidence.v1"
         );
         assert!(error("stogas.evidence.v10").unwrap().newer);
+    }
+
+    #[test]
+    fn a_long_error_keeps_its_beginning_and_what_it_expected() {
+        let error = |value: &str| {
+            brief(serde_json::from_value::<crate::signing::PublicKey>(json!(value)).unwrap_err())
+        };
+        assert!(error("é").starts_with("invalid type: string \"é\", expected "));
+        let long = error(&"é".repeat(1 << 20));
+        assert_eq!(long.chars().count(), 241);
+        assert!(long.starts_with("invalid type: string \"éé"), "{long}");
+        assert!(
+            long.contains("é…é") && long.contains("é\", expected "),
+            "{long}"
+        );
     }
 
     #[test]

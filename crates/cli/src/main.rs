@@ -125,8 +125,10 @@ struct Cli {
     security: SecurityMode,
     /// A key exchange of the security mode, when not its default.
     ///
-    /// `mlkem1024-p384` leaves FrodoKEM-1344 and X448 out of each `e2ee` session setup, which is
-    /// then 43 KB smaller.
+    /// The default of `tls` combines ML-KEM-1024 with P-384, and that of `e2ee` adds X448,
+    /// FrodoKEM-1344 and sntrup1277, so a session stays private while any of the five holds.
+    /// Where rules allow only NIST's algorithms, use `mlkem1024-p384` with `e2ee`. Where they
+    /// require CNSA 2.0, use `mlkem1024` with either mode.
     #[arg(
         long,
         global = true,

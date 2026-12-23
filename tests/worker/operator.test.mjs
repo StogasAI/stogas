@@ -20,7 +20,7 @@ test('operator Worker verifies remote signatures, Rekor submissions, key manifes
 	);
 	const fixtures = {
 		signing,
-		remote: await json('tests/fixtures/mldsa87-ecdsa-p384-remote-v1.json'),
+		signed: await json('tests/fixtures/signature-openssl-v1.json'),
 		root: session.root,
 		manifest: session.evidence.document.keys,
 		sigstore: session.evidence.document.sigstore,
@@ -99,8 +99,11 @@ test('operator Worker verifies remote signatures, Rekor submissions, key manifes
 		const response = await runtime.dispatchFetch('http://operator/');
 		assert.equal(response.status, 200, await response.clone().text());
 		assert.deepEqual(await response.json(), {
+			joined: fixtures.signed.signature,
 			wrongMessage: true,
-			representatives: [true, true, true],
+			missingPart: true,
+			swappedPart: true,
+			unknownField: true,
 			rekorSignature: Buffer.from(signing.rekor_signature, 'hex').toString('base64'),
 			digest: createHash('sha256').update(Buffer.from(signing.message, 'hex')).digest('base64'),
 			otherDocument: true,

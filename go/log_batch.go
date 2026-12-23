@@ -8,7 +8,7 @@ package stogas
 typedef struct StogasNodeKeys StogasNodeKeys;
 typedef struct StogasBuffer { uint8_t *data; size_t len; } StogasBuffer;
 uint32_t stogas_log_row_leaf(const uint8_t *, size_t, uint8_t *);
-uint32_t stogas_node_sign_log_batch(const StogasNodeKeys *, const uint8_t *, const uint8_t *, size_t, uint32_t, int64_t, int64_t, const uint8_t *, size_t, StogasBuffer *);
+uint32_t stogas_node_sign_log_batch(const StogasNodeKeys *, const uint8_t *, const uint8_t *, size_t, uint32_t, int64_t, int64_t, const uint8_t *, size_t, uint8_t, StogasBuffer *);
 */
 import "C"
 
@@ -37,16 +37,21 @@ func LogRowLeaf(row []byte) (LogLeaf, error) {
 
 // SignLogBatch seals the leaves as this boot's batch number sequence, open from openedAt until
 // sealedAt, and returns the signed batch as JSON. The batch carries its root but not its leaves.
-// Times are kept to the millisecond.
-func (k *NodeKeys) SignLogBatch(bootSHA256 [32]byte, nodeID string, sequence uint32, openedAt, sealedAt time.Time, leaves []LogLeaf) ([]byte, error) {
+// Times are kept to the millisecond. A lasting signature also holds the part of SLH-DSA, which
+// takes about half a second of one processor and adds 40 KB of text.
+func (k *NodeKeys) SignLogBatch(bootSHA256 [32]byte, nodeID string, sequence uint32, openedAt, sealedAt time.Time, leaves []LogLeaf, lasting bool) ([]byte, error) {
 	if len(leaves) == 0 || len(leaves) > MaxLogBatchLeaves {
 		return nil, ErrGatewayInput
+	}
+	parts := C.uint8_t(0)
+	if lasting {
+		parts = 1
 	}
 	var buffer C.StogasBuffer
 	id := []byte(nodeID)
 	err := k.call(func(handle *C.StogasNodeKeys) C.uint32_t {
 		return C.stogas_node_sign_log_batch(handle, bytePointer(bootSHA256[:]), bytePointer(id), C.size_t(len(id)), C.uint32_t(sequence),
-			C.int64_t(openedAt.UnixMilli()), C.int64_t(sealedAt.UnixMilli()), (*C.uint8_t)(unsafe.Pointer(&leaves[0][0])), C.size_t(len(leaves)), &buffer)
+			C.int64_t(openedAt.UnixMilli()), C.int64_t(sealedAt.UnixMilli()), (*C.uint8_t)(unsafe.Pointer(&leaves[0][0])), C.size_t(len(leaves)), parts, &buffer)
 	})
 	runtime.KeepAlive(leaves)
 	if err != nil {

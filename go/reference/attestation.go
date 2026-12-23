@@ -122,11 +122,10 @@ func ParseSessionEvidence(payload []byte) (SessionEvidence, error) {
 	}
 	evidence := SessionEvidence{Report: payload[len(prefix):len(start)]}
 	payload = payload[len(start):]
-	signature, err := SignatureLength(payload)
-	if err != nil || len(payload) < signature+2 {
+	if len(payload) < SignatureBytes+2 {
 		return SessionEvidence{}, errors.New("truncated evidence")
 	}
-	evidence.BootSignature, payload = payload[:signature], payload[signature:]
+	evidence.BootSignature, payload = payload[:SignatureBytes], payload[SignatureBytes:]
 	length := int(binary.BigEndian.Uint16(payload))
 	if len(payload) < 2+length {
 		return SessionEvidence{}, errors.New("truncated proof")
@@ -146,8 +145,17 @@ func ParseSessionEvidence(payload []byte) (SessionEvidence, error) {
 }
 
 // VerifyBatchSignature checks the boot key's signature over a batch's report data.
-func VerifyBatchSignature(bootPublicKey []byte, reportData [64]byte, signature []byte) error {
-	return VerifySignature(bootPublicKey, append([]byte(batchSignatureDomain), reportData[:]...), signature)
+func VerifyBatchSignature(bootPublicKey PublicKey, reportData [64]byte, signature []byte) error {
+	parsed, err := ParseSignature(signature)
+	if err != nil {
+		return err
+	}
+	return bootPublicKey.Verify(append([]byte(batchSignatureDomain), reportData[:]...), parsed)
+}
+
+// SignBatch signs a batch's report data as a boot does.
+func (s *Signer) SignBatch(reportData [64]byte) []byte {
+	return s.Sign(append([]byte(batchSignatureDomain), reportData[:]...), false).Bytes()
 }
 
 // ParseCertificateExtension decodes the CMW record carried in a native certificate.

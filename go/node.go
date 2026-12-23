@@ -12,7 +12,7 @@ uint32_t stogas_node_keys_new(uint8_t *, uint8_t *, StogasNodeKeys **);
 uint32_t stogas_node_report_data(const StogasNodeKeys *, uint8_t, const uint8_t *, const uint8_t *, uint8_t *);
 uint32_t stogas_node_boot_document(const StogasNodeKeys *, uint8_t, const uint8_t *, const uint8_t *, const uint8_t *, size_t, const uint8_t *, StogasBuffer *);
 uint32_t stogas_node_sign_boot_request(const StogasNodeKeys *, uint8_t, const uint8_t *, size_t, int64_t, StogasBuffer *);
-uint32_t stogas_node_sign_quote_batch(const StogasNodeKeys *, const uint8_t *, StogasBuffer *);
+uint32_t stogas_node_sign_quote_batch(const StogasNodeKeys *, const uint8_t *, uint8_t *);
 uint32_t stogas_node_sign_receipt(const StogasNodeKeys *, const uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, size_t, StogasBuffer *);
 uint32_t stogas_node_open_provisioning(const StogasNodeKeys *, const uint8_t *, const uint8_t *, size_t, StogasBuffer *);
 void stogas_node_keys_free(StogasNodeKeys *);
@@ -26,6 +26,7 @@ import "C"
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io"
 	"runtime"
@@ -35,10 +36,13 @@ import (
 )
 
 const (
-	// MaxSignatureBytes bounds one composite ML-DSA-87 and ECDSA P-384 signature, as the boot
-	// key makes: the ML-DSA signature, then a DER ECDSA signature of at most 104 bytes.
-	MaxSignatureBytes = 4627 + 104
-	// Pure ML-DSA-87 for per-connection TLS keys.
+	// QuoteSignatureBytes is the size of the signature over a quote batch: ML-DSA-87, then r and
+	// s of ECDSA P-384, then Ed448.
+	QuoteSignatureBytes = 4627 + 96 + 114
+	// The secrets of a boot's four signing keys: ML-DSA-87, ECDSA P-384, Ed448 and
+	// SLH-DSA-SHA2-256s.
+	signingSecretBytes = 32 + 48 + 57 + 96
+	// ML-DSA-87 alone signs with the per-connection TLS keys.
 	tlsPublicKeyBytes = 2592
 	tlsSignatureBytes = 4627
 )
@@ -75,15 +79,15 @@ const (
 	BootRegistrationComplete BootRequestPurpose = 2
 )
 
-// NodeKeys holds the boot's signing and provisioning keys inside Rust. Its
-// methods sign only receipts and boot requests; no private key reaches Go.
+// NodeKeys holds the boot's signing keys and its provisioning key inside Rust, so no private key
+// reaches Go. Its methods sign only boot requests, quote batches, receipts and log batches.
 type NodeKeys struct {
 	mu     sync.RWMutex
 	handle *C.StogasNodeKeys
 }
 
-// GenerateNodeKeys derives one boot's keys from 112 bytes of random, which defaults
-// to crypto/rand: 80 for the composite signing key and 32 for provisioning. Rust
+// GenerateNodeKeys derives one boot's keys from 265 bytes of random, which defaults
+// to crypto/rand: 233 for the four signing keys and 32 for provisioning. Rust
 // erases the seeds after deriving the keys.
 func GenerateNodeKeys(random io.Reader) (*NodeKeys, error) {
 	if err := checkNativeABI(); err != nil {
@@ -92,13 +96,13 @@ func GenerateNodeKeys(random io.Reader) (*NodeKeys, error) {
 	if random == nil {
 		random = rand.Reader
 	}
-	seeds := make([]byte, 112)
+	seeds := make([]byte, signingSecretBytes+32)
 	defer clear(seeds)
 	if _, err := io.ReadFull(random, seeds); err != nil {
 		return nil, err
 	}
 	var handle *C.StogasNodeKeys
-	if err := gatewayStatus(C.stogas_node_keys_new(bytePointer(seeds[:80]), bytePointer(seeds[80:]), &handle)); err != nil {
+	if err := gatewayStatus(C.stogas_node_keys_new(bytePointer(seeds[:signingSecretBytes]), bytePointer(seeds[signingSecretBytes:]), &handle)); err != nil {
 		return nil, err
 	}
 	return &NodeKeys{handle: handle}, nil
@@ -136,8 +140,9 @@ func (k *NodeKeys) BootDocument(environment byte, tlsSPKISHA256, challenge [32]b
 	return takeBuffer(buffer), nil
 }
 
-// SignBootRequest authorizes one renewal or registration acknowledgement at issuedAt.
-func (k *NodeKeys) SignBootRequest(purpose BootRequestPurpose, nodeID string, issuedAt time.Time) ([]byte, error) {
+// SignBootRequest authorizes one renewal or registration acknowledgement at issuedAt. It returns
+// the signature as a JSON object with one member for each algorithm.
+func (k *NodeKeys) SignBootRequest(purpose BootRequestPurpose, nodeID string, issuedAt time.Time) (json.RawMessage, error) {
 	var buffer C.StogasBuffer
 	id := []byte(nodeID)
 	err := k.call(func(handle *C.StogasNodeKeys) C.uint32_t {
@@ -151,15 +156,15 @@ func (k *NodeKeys) SignBootRequest(purpose BootRequestPurpose, nodeID string, is
 
 // SignQuoteBatch signs the report data of one quote batch, which binds its sessions to this
 // boot under a key that hardware attestation does not hold.
-func (k *NodeKeys) SignQuoteBatch(reportData [64]byte) ([]byte, error) {
-	var buffer C.StogasBuffer
+func (k *NodeKeys) SignQuoteBatch(reportData [64]byte) (*[QuoteSignatureBytes]byte, error) {
+	signature := new([QuoteSignatureBytes]byte)
 	err := k.call(func(handle *C.StogasNodeKeys) C.uint32_t {
-		return C.stogas_node_sign_quote_batch(handle, bytePointer(reportData[:]), &buffer)
+		return C.stogas_node_sign_quote_batch(handle, bytePointer(reportData[:]), bytePointer(signature[:]))
 	})
 	if err != nil {
 		return nil, err
 	}
-	return takeBuffer(buffer), nil
+	return signature, nil
 }
 
 // SignReceipt signs content digests from RequestDigest, ResponseDigest or a StreamContent
@@ -198,7 +203,7 @@ func (k *NodeKeys) OpenProvisioning(bootSHA256 [32]byte, envelope []byte) ([]byt
 	return C.GoBytes(unsafe.Pointer(buffer.data), C.int(buffer.len)), nil
 }
 
-// Close erases both keys after concurrent calls finish.
+// Close erases every key after concurrent calls finish.
 func (k *NodeKeys) Close() {
 	k.mu.Lock()
 	defer k.mu.Unlock()

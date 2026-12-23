@@ -13,10 +13,20 @@ type VerificationError struct {
 
 func (err *VerificationError) Error() string { return err.Message }
 
+// PublicKey holds a signer's public key of each algorithm: the standard base64 of its DER
+// SubjectPublicKeyInfo, which is the text inside a PEM file.
+type PublicKey struct {
+	MLDSA87   string `json:"mldsa87"`
+	ECDSAP384 string `json:"ecdsa_p384"`
+	Ed448     string `json:"ed448"`
+	// SLHDSASHA2256s is the key of SLH-DSA-SHA2-256s.
+	SLHDSASHA2256s string `json:"slhdsa_sha2_256s"`
+}
+
 // TrustRoot is a local offline trust seed. Never construct it from downloaded evidence.
 type TrustRoot struct {
-	KeyID     string `json:"key_id"`
-	PublicKey string `json:"public_key"`
+	KeyID     string    `json:"key_id"`
+	PublicKey PublicKey `json:"public_key"`
 	// RekorPublicKey is the only key that may log this root's key manifests.
 	RekorPublicKey string `json:"rekor_public_key"`
 	// RekorV2 is where this root's documents count in Rekor v2.
@@ -44,17 +54,17 @@ type EvidenceOptions struct {
 
 // BootIdentity contains fields returned only after hardware and binding verification.
 type BootIdentity struct {
-	NodeID           string `json:"node_id"`
-	ChipID           string `json:"chip_id"`
-	ReportedTCB      string `json:"reported_tcb"`
-	BootSHA256       string `json:"boot_sha256"`
-	GatewayReleaseID string `json:"gateway_release_id"`
-	SigningPublicKey string `json:"signing_public_key"`
-	HPKEPublicKey    string `json:"hpke_public_key"`
-	TLSSPKISHA256    string `json:"tls_spki_sha256"`
-	ValidFromUnixMS  int64  `json:"valid_from_unix_ms"`
-	ValidUntilUnixMS int64  `json:"valid_until_unix_ms"`
-	LoggedAtUnixMS   *int64 `json:"logged_at_unix_ms"`
+	NodeID           string    `json:"node_id"`
+	ChipID           string    `json:"chip_id"`
+	ReportedTCB      string    `json:"reported_tcb"`
+	BootSHA256       string    `json:"boot_sha256"`
+	GatewayReleaseID string    `json:"gateway_release_id"`
+	SigningPublicKey PublicKey `json:"signing_public_key"`
+	HPKEPublicKey    string    `json:"hpke_public_key"`
+	TLSSPKISHA256    string    `json:"tls_spki_sha256"`
+	ValidFromUnixMS  int64     `json:"valid_from_unix_ms"`
+	ValidUntilUnixMS int64     `json:"valid_until_unix_ms"`
+	LoggedAtUnixMS   *int64    `json:"logged_at_unix_ms"`
 }
 
 // VerifiedReceipt confirms the metadata, and each side whose digest was given, under a

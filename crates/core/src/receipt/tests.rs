@@ -61,7 +61,7 @@ fn released_events_do_not_keep_the_whole_read_allocated() {
 
 struct Sample {
     receipt: Receipt,
-    key: String,
+    key: PublicKey,
     boot: [u8; 32],
     request: ContentDigest,
     response: ContentDigest,
@@ -82,7 +82,7 @@ fn sample() -> Sample {
     assert_eq!(hex::encode(request), vector["request_digest"]);
     assert_eq!(hex::encode(response), vector["response_digest"]);
     Sample {
-        key: vector["public_key"].as_str().unwrap().to_owned(),
+        key: serde_json::from_value(vector["public_key"].clone()).unwrap(),
         boot: decode_hex(&receipt.boot_sha256).unwrap(),
         salts: serde_json::from_value(vector["salts"].clone()).unwrap(),
         metadata: metadata_digest(&vector["metadata"]).unwrap(),
@@ -175,7 +175,7 @@ fn a_receipt_in_a_later_version_of_its_format_is_newer() {
 fn the_receipt_sample_binds_its_metadata_boot_and_key() {
     let sample = sample();
     let (request, response) = (Some(&sample.request), Some(&sample.response));
-    let check = |receipt: &Receipt, key: &str, boot: &[u8; 32], metadata: &[u8; 64]| {
+    let check = |receipt: &Receipt, key: &PublicKey, boot: &[u8; 32], metadata: &[u8; 64]| {
         receipt.verify_key(
             key,
             boot,
@@ -205,21 +205,16 @@ fn the_receipt_sample_binds_its_metadata_boot_and_key() {
         check(&sample.receipt, &sample.key, &[0; 32], &sample.metadata),
         Err(Error::Identity)
     ));
-    assert!(
-        check(
-            &sample.receipt,
-            &URL_SAFE_NO_PAD.encode([4; 32]),
-            &sample.boot,
-            &sample.metadata
-        )
-        .is_err()
-    );
+    let other = crate::signing::tests::signer(4).public_key();
+    assert!(matches!(
+        check(&sample.receipt, other, &sample.boot, &sample.metadata),
+        Err(Error::Signature)
+    ));
     for field in [
         "schema",
         "boot_sha256",
         "request_commitment",
         "response_commitment",
-        "signature",
     ] {
         let mut changed = sample.vector["receipt"].clone();
         changed[field] = json!("invalid");
@@ -229,9 +224,12 @@ fn the_receipt_sample_binds_its_metadata_boot_and_key() {
             "{field}"
         );
     }
+    let mut changed = sample.vector["receipt"].clone();
+    changed["signature"] = json!("invalid");
+    assert!(Receipt::parse(&serde_json::to_vec(&changed).unwrap()).is_err());
     let raw = serde_json::to_string(&sample.vector["receipt"]).unwrap();
-    assert!(Receipt::parse(raw.replace('{', "{\"schema\":\"other\",").as_bytes()).is_err());
-    assert!(Receipt::parse(raw.replace('{', "{\"salts\":{},").as_bytes()).is_err());
+    assert!(Receipt::parse(raw.replacen('{', "{\"schema\":\"other\",", 1).as_bytes()).is_err());
+    assert!(Receipt::parse(raw.replacen('{', "{\"salts\":{},", 1).as_bytes()).is_err());
     assert!(Receipt::parse(&[b' '; MAX_BYTES + 1]).is_err());
     let v1 = raw
         .replace("request_commitment", "request_sha256")
@@ -242,7 +240,8 @@ fn the_receipt_sample_binds_its_metadata_boot_and_key() {
 #[cfg(feature = "staging")]
 mod hardware {
     use super::*;
-    use crate::signing::SigningKey;
+    use crate::signing::tests::signer;
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
     const SALTS: [Salt; 2] = [[0x11; 32], [0x22; 32]];
 
@@ -290,10 +289,10 @@ mod hardware {
             &commitments[1],
             &metadata_digest(&metadata).unwrap(),
         );
-        // The public deterministic key of the diagnostic boot that produced the hardware sample.
-        let key = SigningKey::from_secrets(&[42; 32], &[42; 48]).unwrap();
+        // The guest that produced the hardware sample had public secrets.
+        let key = signer(42);
         assert_eq!(
-            URL_SAFE_NO_PAD.encode(key.public_key()),
+            *key.public_key(),
             boot.record().report_data.signing_public_key
         );
         json!({
@@ -303,7 +302,7 @@ mod hardware {
                 "boot_sha256": hex::encode(boot.document_sha256()),
                 "request_commitment": hex::encode(commitments[0]),
                 "response_commitment": hex::encode(commitments[1]),
-                "signature": URL_SAFE_NO_PAD.encode(key.sign(&message).unwrap()),
+                "signature": key.sign(&message).unwrap(),
             },
             "salts": {"request": hex::encode(SALTS[0]), "response": hex::encode(SALTS[1])},
         })

@@ -92,6 +92,7 @@ fn check(previous: &Learned, keys: &KeyManifest, digest: &str) -> Result<(), Err
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::signing::tests::signer;
 
     fn sample_keys() -> VerifiedKeys {
         let session: serde_json::Value = serde_json::from_str(include_str!(
@@ -139,7 +140,7 @@ mod tests {
         let mut original = sample_keys();
         let mut retired = original.document.active_key.clone();
         retired.key_id = "retired".into();
-        retired.public_key = "retired key".into();
+        retired.public_key = signer(5).public_key().clone();
         original.document.retired_keys = vec![retired];
         let state = KeyState::default();
         state.learn(original.clone()).unwrap();
@@ -152,7 +153,8 @@ mod tests {
 
         let mut replaced = kept.clone();
         replaced.document.generation += 1;
-        replaced.document.retired_keys[0].public_key = "another key under the same name".into();
+        // Another key under the same name.
+        replaced.document.retired_keys[0].public_key = signer(6).public_key().clone();
         replaced.digest = "renewal that replaces the retired key".into();
         let replaced_state = KeyState::default();
         replaced_state.learn(original.clone()).unwrap();

@@ -4,7 +4,6 @@ use crate::attestation::{
     certificate::{self, ParsedNativeCertificate},
     evidence::{self, SessionEvidence},
 };
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use std::sync::Arc;
 
 /// The live channel and its immutable boot belong to the same approved hardware guest.
@@ -118,18 +117,19 @@ impl Snapshot {
             }),
             now_unix_ms,
         )?;
-        // AMD signs reports with ECDSA alone. The logged boot's composite key signs the same
-        // report data, so a forged hardware signature cannot bind a session to this boot. The
-        // report never changes, so reappraisal does not repeat this check.
-        let key = URL_SAFE_NO_PAD
-            .decode(&session.boot.record().report_data.signing_public_key)
-            .map_err(invalid)?;
-        crate::signing::verify(
-            &key,
-            &batch_signature_message(&report_data),
-            evidence.boot_signature,
-        )
-        .map_err(|_| invalid("boot key did not sign this report data"))?;
+        // AMD signs reports with ECDSA alone. The logged boot's key signs the same report data, so
+        // a forged hardware signature cannot bind a session to this boot. The report never
+        // changes, so reappraisal does not repeat this check.
+        session
+            .boot
+            .record()
+            .report_data
+            .signing_public_key
+            .verify(
+                &batch_signature_message(&report_data),
+                &evidence.boot_signature,
+            )
+            .map_err(|_| invalid("boot key did not sign this report data"))?;
         Ok(session)
     }
 
@@ -166,7 +166,7 @@ impl Snapshot {
 }
 
 fn invalid(error: impl std::fmt::Display) -> Error {
-    Error::Attestation(error.to_string())
+    Error::Attestation(crate::format::brief(error))
 }
 
 #[cfg(all(test, feature = "staging"))]

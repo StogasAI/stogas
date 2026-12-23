@@ -7,7 +7,7 @@ mod operator;
 mod proof;
 #[cfg(feature = "operator")]
 mod signing;
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 use stogas_core::inspect_snp_report as inspect_report;
 use wasm_bindgen::prelude::*;
 
@@ -28,6 +28,16 @@ fn to_js_value<T: Serialize>(value: &T) -> Result<JsValue, JsError> {
     value
         .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
         .map_err(|error| JsError::new(&error.to_string()))
+}
+
+/// Read a JavaScript value as JSON text, so an unknown field fails as in every other binding.
+fn from_js_value<T: DeserializeOwned>(value: &JsValue, name: &str) -> Result<T, js_sys::Error> {
+    let text = js_sys::JSON::stringify(value)
+        .ok()
+        .and_then(|text| text.as_string())
+        .ok_or_else(|| js_sys::Error::new(&format!("invalid {name}")))?;
+    serde_json::from_str(&text)
+        .map_err(|error| js_sys::Error::new(&format!("invalid {name}: {error}")))
 }
 
 /// Sigstore's keys from its TUF files, which Sigstore's signatures authenticate from the root

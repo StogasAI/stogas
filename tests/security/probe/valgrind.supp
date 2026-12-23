@@ -11,3 +11,12 @@
    Memcheck:Cond
    fun:*13stogas_sntrup8generate*
 }
+# Ed448 halves a scalar by adding the curve's order to an odd one. The addition checks that it did
+# not pass 448 bits, which it cannot: both numbers are below 2^446. So the check always goes one way.
+{
+   ed448-adds-without-overflow
+   Memcheck:Cond
+   fun:expect<crypto_bigint::uint::Uint<*
+   ...
+   fun:*ed448_goldilocks*div_by_2*
+}

@@ -27,10 +27,21 @@ pub fn transport_configuration(environment: &str) -> Result<JsValue, JsError> {
 
 #[wasm_bindgen(typescript_custom_section)]
 const ROOT_KEY: &str = r#"
+/**
+ * A signer's public key of each algorithm: the standard base64 of its DER `SubjectPublicKeyInfo`,
+ * which is the text inside a PEM file.
+ */
+export interface PublicKey {
+    mldsa87: string;
+    ecdsa_p384: string;
+    ed448: string;
+    slhdsa_sha2_256s: string;
+}
+
 /** A root document, as an environment's root file gives it. */
 export interface RootKey {
     key_id: string;
-    public_key: string;
+    public_key: PublicKey;
     rekor_public_key: string;
     /** Where the root's documents count in Rekor v2. */
     rekor_v2: { first_indexes: Record<string, number>; opened_from: string };
@@ -159,12 +170,7 @@ impl EvidenceVerifier {
     ) -> Result<Self, JsValue> {
         let environment = serde_json::from_value(json!(environment))
             .map_err(|_| js_sys::Error::new("unsupported verification environment"))?;
-        // Parsed as JSON text, so an unknown field fails as in every other binding.
-        let root: RootKey = js_sys::JSON::stringify(root)
-            .ok()
-            .and_then(|text| text.as_string())
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .ok_or_else(|| js_sys::Error::new("invalid root key"))?;
+        let root: RootKey = super::from_js_value(root, "root key")?;
         let core = evidence::Verifier::new(environment, root)
             .map_err(|error| verification_error(&error))?;
         Ok(Self { core })
@@ -179,15 +185,7 @@ impl EvidenceVerifier {
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "Requirements")] requirements: &JsValue,
     ) -> Result<(), JsValue> {
-        // Parsed as JSON text, so an unknown field fails as in every other binding.
-        let requirements = js_sys::JSON::stringify(requirements)
-            .ok()
-            .and_then(|text| text.as_string())
-            .ok_or_else(|| js_sys::Error::new("invalid requirements"))
-            .and_then(|text| {
-                serde_json::from_str(&text)
-                    .map_err(|error| js_sys::Error::new(&format!("invalid requirements: {error}")))
-            })?;
+        let requirements = super::from_js_value(requirements, "requirements")?;
         self.core
             .require(requirements)
             .map_err(|error| verification_error(&error))
@@ -454,15 +452,16 @@ impl EvidenceSnapshot {
 pub fn verify_boot_request(
     request: &[u8],
     node_id: &str,
-    public_key: &[u8],
+    #[wasm_bindgen(unchecked_param_type = "PublicKey")] public_key: &JsValue,
     purpose: &str,
 ) -> Result<(), JsValue> {
+    let public_key = super::from_js_value(public_key, "public key")?;
     let purpose = serde_json::from_value(json!(purpose))
         .map_err(|_| js_sys::Error::new("invalid boot request purpose"))?;
     evidence::boot::verify_boot_request(
         request,
         node_id,
-        public_key,
+        &public_key,
         super::wall_clock_ms()?,
         purpose,
     )

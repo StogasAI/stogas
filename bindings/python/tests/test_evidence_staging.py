@@ -22,23 +22,9 @@ class StagingEvidenceTests(unittest.TestCase):
             environment="staging",
             root=fixture["root"],
         )
-        registration = json.loads(
-            (
-                Path(__file__).resolve().parents[3] / "tests/fixtures/hardware-registration-v1.json"
-            ).read_bytes()
-        )
-        boot_bytes = (
-            json.dumps(registration["boot"], sort_keys=True, separators=(",", ":")) + "\n"
-        ).encode()
-        archive = {
-            "document": {
-                "schema": "stogas.node-registration.v1",
-                "boot": registration["boot"],
-                "evidence_sha256": registration["inclusion"]["evidence_sha256"],
-            },
-            "signature": registration["inclusion"]["signature"],
-            "inclusion": registration["inclusion"]["inclusion"],
-        }
+        archive = fixture["boot_archive"]
+        boot = archive["document"]["boot"]
+        boot_bytes = (json.dumps(boot, sort_keys=True, separators=(",", ":")) + "\n").encode()
         evidence = json.dumps(fixture["evidence"]).encode()
         summary = json.loads(verifier.verify_evidence_archive(evidence))
         self.assertEqual(summary["evidence_sha256"], archive["document"]["evidence_sha256"])

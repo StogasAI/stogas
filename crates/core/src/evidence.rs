@@ -608,7 +608,7 @@ fn parse_json(bytes: &[u8]) -> Result<Value, Error> {
 }
 
 fn invalid(error: impl std::fmt::Display) -> Error {
-    Error::Invalid(error.to_string())
+    Error::Invalid(crate::format::brief(error))
 }
 
 #[cfg(test)]

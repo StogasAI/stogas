@@ -4,10 +4,11 @@
 //! an RFC 9162 Merkle tree over SHA-512, with one leaf per row, and the boot's key signs its
 //! root together with the batch's number, when it opened, when it was signed and its size. A
 //! gateway signs a batch each time it stores rows, so a signed batch covers the rows up to its
-//! leaf count, and a later signature of the same batch covers more. Each row names its
-//! batch and leaf in `log_batch`, so the row hashes with its own place in the tree. A proof
-//! carries the row as analytics returns it, the signed batch, and the hashes on the row's path to
-//! the root; it shows that the attested gateway wrote exactly this row, unchanged since.
+//! leaf count, and a later signature of the same batch covers more. The last signature covers the
+//! finished batch and adds an SLH-DSA part, so that its rows stay provable for decades. Each row
+//! names its batch and leaf in `log_batch`, so the row hashes with its own place in the tree. A
+//! proof carries the row as analytics returns it, the signed batch, and the hashes on the row's
+//! path to the root; it shows that the attested gateway wrote exactly this row, unchanged since.
 //!
 //! A row's leaf is SHA-512 of a zero byte, `stogas.log-row.v1`, a zero byte and the row's RFC
 //! 8785 form, so whitespace and key order never matter. An inner node is SHA-512 of a one byte
@@ -16,7 +17,6 @@
 //! milliseconds when the batch opened and when it was signed, the big-endian 32-bit leaf count
 //! and the 64-byte root.
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha512};
@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use crate::evidence::boot::VerifiedBoot;
 use crate::receipt::canonical;
+use crate::signing::{PublicKey, Signature};
 
 pub const SCHEMA: &str = "stogas.log-batch.v1";
 pub const PROOF_SCHEMA: &str = "stogas.log-proof.v1";
@@ -34,7 +35,7 @@ pub const MAX_LEAVES: u32 = 8_192;
 /// most six.
 pub const MAX_ROW_BYTES: usize = 6 * 144 * 1024;
 /// A proof holds one row, its batch and its path.
-pub const MAX_PROOF_BYTES: usize = MAX_ROW_BYTES + 16 * 1024;
+pub const MAX_PROOF_BYTES: usize = MAX_ROW_BYTES + 64 * 1024;
 const MAX_PATH: usize = 13;
 const LEAF_DOMAIN: &[u8] = b"stogas.log-row.v1\0";
 const BATCH_DOMAIN: &[u8] = b"stogas.log-batch.v1\0";
@@ -97,8 +98,7 @@ pub struct Batch {
     pub leaf_count: u32,
     /// Lowercase hex of the 64-byte root.
     pub root: String,
-    /// Base64url without padding of the composite ML-DSA-87 and ECDSA P-384 signature.
-    pub signature: String,
+    pub signature: Signature,
 }
 
 /// A row, the batch that holds it, and the hashes from its leaf to the root, deepest first.
@@ -124,6 +124,9 @@ pub struct VerifiedRow {
     pub leaf_count: u32,
     pub opened_at: String,
     pub sealed_at: String,
+    /// The algorithms of the batch's signature, which all verified. A finished batch adds SLH-DSA
+    /// to those that every batch has.
+    pub signature_algorithms: &'static [&'static str],
     /// The commitments of the receipt that answered this request, which match the
     /// `request_commitment` and `response_commitment` in the response's Stogas metadata.
     pub receipt_commitments: Option<ReceiptCommitments>,
@@ -368,19 +371,14 @@ impl Batch {
         ))
     }
 
-    /// Check the signature under a raw composite public key.
+    /// Check the signature under a boot's public key.
     ///
     /// # Errors
     /// Rejects malformed batches and signatures that do not verify.
-    pub fn verify_key(&self, public_key: &[u8]) -> Result<(), Error> {
-        let message = self.message()?;
-        let signature = URL_SAFE_NO_PAD
-            .decode(&self.signature)
-            .map_err(|_| Error::Invalid)?;
-        if URL_SAFE_NO_PAD.encode(&signature) != self.signature {
-            return Err(Error::Invalid);
-        }
-        crate::signing::verify(public_key, &message, &signature).map_err(|_| Error::Signature)
+    pub fn verify_key(&self, public_key: &PublicKey) -> Result<(), Error> {
+        public_key
+            .verify(&self.message()?, &self.signature)
+            .map_err(|_| Error::Signature)
     }
 }
 
@@ -461,10 +459,8 @@ impl Proof {
         {
             return Err(Error::Identity);
         }
-        let key = URL_SAFE_NO_PAD
-            .decode(&boot.record().report_data.signing_public_key)
-            .map_err(|_| Error::Identity)?;
-        self.batch.verify_key(&key)?;
+        self.batch
+            .verify_key(&boot.record().report_data.signing_public_key)?;
         Ok(VerifiedRow {
             request_id: self
                 .row
@@ -478,6 +474,7 @@ impl Proof {
             leaf_count: self.batch.leaf_count,
             opened_at: self.batch.opened_at.clone(),
             sealed_at: self.batch.sealed_at.clone(),
+            signature_algorithms: self.batch.signature.algorithms(),
             receipt_commitments: self.receipt_commitments(),
         })
     }

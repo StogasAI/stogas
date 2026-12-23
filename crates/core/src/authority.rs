@@ -7,8 +7,6 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-#[cfg(test)]
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,6 +20,7 @@ use crate::{
     VerifiedCatalogRelease, VerifiedRelease, canonical_json,
     format::{self, FormatError},
     platform::EvidencePlatforms,
+    signing::PublicKey,
     strict_json,
 };
 
@@ -108,7 +107,7 @@ impl Environment {
 #[serde(deny_unknown_fields)]
 pub struct RootKey {
     pub key_id: String,
-    pub public_key: String,
+    pub public_key: PublicKey,
     /// Canonical standard-base64 P-256 `SubjectPublicKeyInfo` DER of the only key that may log
     /// this root's key manifests in Rekor, so a search by it finds every one.
     pub rekor_public_key: String,
@@ -162,8 +161,7 @@ impl RekorV2Scope {
 #[serde(deny_unknown_fields)]
 pub struct OnlineKey {
     pub key_id: String,
-    /// Canonical standard-base64 composite ML-DSA-87 and ECDSA P-384 `SubjectPublicKeyInfo` DER.
-    pub public_key: String,
+    pub public_key: PublicKey,
     /// Canonical standard-base64 P-256 `SubjectPublicKeyInfo` DER of the only key that may log
     /// this key's signatures in Rekor, so a search by it finds every one. It approves nothing.
     pub rekor_public_key: String,
@@ -611,7 +609,7 @@ impl Authority {
     /// # Errors
     /// Rejects malformed or weak root keys and ambiguous key identifiers.
     pub fn new(environment: Environment, root: RootKey) -> Result<Self, Error> {
-        decode_key(&root.key_id, &root.public_key)?;
+        check_key_id(&root.key_id)?;
         decode_rekor_key(&root.rekor_public_key)?;
         root.rekor_v2.validate()?;
         Ok(Self {
@@ -631,7 +629,7 @@ impl Authority {
         let keys: SignedKeyManifest = serde_json::from_value(keys).map_err(invalid)?;
         validate_keys(&keys.document, self.environment, &self.root)?;
         let document = serde_json::to_value(&keys.document).map_err(invalid)?;
-        verify_signature(
+        verify_lasting_signature(
             &document,
             &keys.signature,
             &self.root.key_id,
@@ -741,7 +739,7 @@ pub(crate) fn verify_proof(
 ) -> Result<(), Error> {
     let document = serde_json::to_value(&candidate.document).map_err(invalid)?;
     let key = &candidate.document.keys.document.active_key;
-    verify_signature(&document, &signature, &key.key_id, &key.public_key)?;
+    verify_lasting_signature(&document, &signature, &key.key_id, &key.public_key)?;
     let logged_unix_ms = verify_document_inclusion(
         &document,
         &signature,
@@ -861,41 +859,67 @@ fn validate_keys(
         ));
     }
     let mut ids = BTreeSet::from([root.key_id.as_str()]);
-    let mut public_keys = BTreeSet::from([root.public_key.as_str()]);
+    let mut public_keys = vec![&root.public_key];
     // One Rekor key per signer attributes each logged entry to exactly one key.
     let mut rekor_keys = BTreeSet::from([root.rekor_public_key.as_str()]);
     for key in std::iter::once(&keys.active_key).chain(&keys.retired_keys) {
-        decode_key(&key.key_id, &key.public_key)?;
+        check_key_id(&key.key_id)?;
         decode_rekor_key(&key.rekor_public_key)?;
         if !ids.insert(&key.key_id)
-            || !public_keys.insert(&key.public_key)
+            || public_keys
+                .iter()
+                .any(|other| other.overlaps(&key.public_key))
             || !rekor_keys.insert(&key.rekor_public_key)
         {
             return Err(Error::Invalid("duplicate or root operational key".into()));
         }
+        public_keys.push(&key.public_key);
     }
     Ok(())
 }
 
+/// Verify a document's signature, whose SLH-DSA part may be absent.
 pub(crate) fn verify_signature(
     document: &Value,
     signature: &StogasSignature,
     key_id: &str,
-    public_key: &str,
+    public_key: &PublicKey,
 ) -> Result<(), Error> {
+    let message = signed_message(document, signature, key_id)?;
+    public_key
+        .verify(&message, &signature.signature)
+        .map_err(|_| Error::Signature)
+}
+
+/// Verify the signature of a document that has to stay valid for decades, which holds all four
+/// parts.
+pub(crate) fn verify_lasting_signature(
+    document: &Value,
+    signature: &StogasSignature,
+    key_id: &str,
+    public_key: &PublicKey,
+) -> Result<(), Error> {
+    let message = signed_message(document, signature, key_id)?;
+    public_key
+        .verify_lasting(&message, &signature.signature)
+        .map_err(|_| Error::Signature)
+}
+
+fn signed_message(
+    document: &Value,
+    signature: &StogasSignature,
+    key_id: &str,
+) -> Result<Vec<u8>, Error> {
     if signature.key_id != key_id {
         return Err(Error::InactiveKey);
     }
-    decode_key(key_id, public_key)?;
-    let mut payload = STOGAS_SIGNATURE_DOMAIN.to_vec();
-    payload.extend_from_slice(&canonical_payload(document)?);
-    crate::verify_stogas_signature(public_key, &payload, &signature.signature)
-        .map_err(|_| Error::Signature)
+    Ok([STOGAS_SIGNATURE_DOMAIN, &canonical_payload(document)?].concat())
 }
 
 /// Verify that `submitter`, a Rekor key from validated authorization, logged this signed
 /// document where the root's Rekor scope lets it count, and return the log time in Unix
-/// milliseconds.
+/// milliseconds. The entry covers the signature without its SLH-DSA part, which sessions do not
+/// carry.
 pub(crate) fn verify_document_inclusion(
     document: &Value,
     signature: &StogasSignature,
@@ -904,6 +928,10 @@ pub(crate) fn verify_document_inclusion(
     submitter: &str,
     rekor_v2: &RekorV2Scope,
 ) -> Result<i64, Error> {
+    let signature = StogasSignature {
+        key_id: signature.key_id.clone(),
+        signature: signature.signature.without_slhdsa(),
+    };
     let artifact = canonical_json(&serde_json::json!({"document":document, "signature":signature}))
         .map_err(invalid)?;
     let entry = stogas_sigstore::verify_rekor_document_inclusion(
@@ -934,16 +962,12 @@ pub(crate) fn valid_key_id(key_id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-fn decode_key(key_id: &str, public_key: &str) -> Result<Vec<u8>, Error> {
-    if !valid_key_id(key_id) {
-        return Err(Error::Invalid("key identifier".into()));
+fn check_key_id(key_id: &str) -> Result<(), Error> {
+    if valid_key_id(key_id) {
+        Ok(())
+    } else {
+        Err(Error::Invalid("key identifier".into()))
     }
-    let bytes = STANDARD.decode(public_key).map_err(invalid)?;
-    if STANDARD.encode(&bytes) != public_key {
-        return Err(Error::Invalid("public key encoding".into()));
-    }
-    crate::signing::public_key_from_spki(&bytes).map_err(invalid)?;
-    Ok(bytes)
 }
 
 fn decode_rekor_key(key: &str) -> Result<Vec<u8>, Error> {
@@ -989,7 +1013,7 @@ pub(crate) const fn valid_revision(revision: u64) -> bool {
     revision > 0 && revision <= MAX_REVISION
 }
 fn invalid(error: impl std::fmt::Display) -> Error {
-    Error::Invalid(error.to_string())
+    Error::Invalid(crate::format::brief(error))
 }
 
 #[cfg(test)]

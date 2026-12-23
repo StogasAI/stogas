@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(any(feature = "gateway", feature = "staging"))]
+use crate::signing::tests::signer;
 use serde_json::json;
 
 fn hashes(count: usize) -> Vec<Hash> {
@@ -192,7 +194,7 @@ struct Vectors {
     leaves: Vec<String>,
     root: String,
     paths: Vec<Vec<String>>,
-    public_key: String,
+    public_key: PublicKey,
     batch: Batch,
     message: String,
 }
@@ -231,11 +233,15 @@ fn shared_vectors_hold() {
         vectors.message,
         hex::encode(vectors.batch.message().unwrap())
     );
-    let key = URL_SAFE_NO_PAD.decode(&vectors.public_key).unwrap();
-    vectors.batch.verify_key(&key).unwrap();
+    // The sample is a finished batch, whose signature holds all four parts.
+    assert!(vectors.batch.signature.is_lasting());
+    vectors.batch.verify_key(&vectors.public_key).unwrap();
     let mut other = vectors.batch;
     other.sequence += 1;
-    assert!(matches!(other.verify_key(&key), Err(Error::Signature)));
+    assert!(matches!(
+        other.verify_key(&vectors.public_key),
+        Err(Error::Signature)
+    ));
 }
 
 /// Writes the vectors' derived fields from their rows. Run it after changing the rows:
@@ -251,7 +257,8 @@ fn write_vectors() {
     vectors.paths = (0..leaves.len())
         .map(|index| path(&leaves, index).iter().map(hex::encode).collect())
         .collect();
-    let keys = crate::gateway::NodeKeys::from_secrets(&[7; 32], &[8; 48], &[9; 32]).unwrap();
+    let secrets = [7; crate::signing::SECRET_BYTES];
+    let keys = crate::gateway::NodeKeys::from_secrets(&secrets, &[9; 32]).unwrap();
     let boot: [u8; 32] = hex::decode(&vectors.batch.boot_sha256)
         .unwrap()
         .try_into()
@@ -265,13 +272,10 @@ fn write_vectors() {
             vectors.batch.sequence,
             [opened, sealed],
             &leaves,
+            true,
         )
         .unwrap();
-    vectors.public_key = URL_SAFE_NO_PAD.encode(
-        crate::signing::SigningKey::from_secrets(&[7; 32], &[8; 48])
-            .unwrap()
-            .public_key(),
-    );
+    vectors.public_key = signer(7).public_key().clone();
     vectors.message = hex::encode(vectors.batch.message().unwrap());
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -367,6 +371,7 @@ fn a_proof_reads_strictly_and_names_itself() {
 /// The boot of the hardware session sample, appraised as the sample's session saw it.
 #[cfg(feature = "staging")]
 fn with_sample_boot<T>(check: impl FnOnce(&VerifiedBoot) -> T) -> T {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/hardware-session-v1.json"
     ))
@@ -395,15 +400,10 @@ fn with_sample_boot<T>(check: impl FnOnce(&VerifiedBoot) -> T) -> T {
     check(session.boot())
 }
 
-/// The public deterministic key of the diagnostic boot that produced the hardware samples.
+/// The signature of the guest that produced the hardware samples, whose secrets are public.
 #[cfg(feature = "staging")]
-fn sign_sample(batch: &Batch) -> String {
-    URL_SAFE_NO_PAD.encode(
-        crate::signing::SigningKey::from_secrets(&[42; 32], &[42; 48])
-            .unwrap()
-            .sign(&batch.message().unwrap())
-            .unwrap(),
-    )
+fn sign_sample(batch: &Batch) -> Signature {
+    signer(42).sign(&batch.message().unwrap()).unwrap()
 }
 
 /// Three rows of the sample boot's node, their leaves and the batch that signs them. The last
@@ -435,7 +435,7 @@ fn sample_batch(boot: &VerifiedBoot) -> (Vec<Value>, Vec<Hash>, Batch) {
         sealed_at: "2026-11-03T08:36:00.004Z".into(),
         leaf_count: 3,
         root: hex::encode(root(&leaves)),
-        signature: String::new(),
+        signature: signer(42).sign(b"").unwrap(),
     };
     batch.signature = sign_sample(&batch);
     (rows, leaves, batch)
@@ -454,6 +454,10 @@ fn a_proof_verifies_under_the_boot_that_signed_its_batch() {
         };
         let row = proof(&batch).verify(boot).unwrap();
         assert_eq!((row.sequence, row.index, row.leaf_count), (4, 2, 3));
+        assert_eq!(
+            row.signature_algorithms,
+            ["ML-DSA-87", "ECDSA P-384", "Ed448"]
+        );
         assert_eq!(row.node_id, boot.hardware().node_id());
         assert_eq!(
             row.request_id.as_deref(),
@@ -476,10 +480,18 @@ fn a_proof_verifies_under_the_boot_that_signed_its_batch() {
         let mut later = batch.clone();
         later.sealed_at = "2026-11-03T08:36:00.005Z".into();
         assert!(matches!(proof(&later).verify(boot), Err(Error::Signature)));
-        let mut unsigned = batch;
-        unsigned.signature = URL_SAFE_NO_PAD.encode([0; crate::signing::MAX_SIGNATURE_BYTES]);
+        // The signature of a finished batch also holds SLH-DSA, which the result states.
+        let mut finished = batch;
+        let message = finished.message().unwrap();
+        finished.signature = signer(42).sign_lasting(&message).unwrap();
+        assert_eq!(
+            proof(&finished).verify(boot).unwrap().signature_algorithms,
+            ["ML-DSA-87", "ECDSA P-384", "Ed448", "SLH-DSA-SHA2-256s"]
+        );
+        let mut other_key = finished;
+        other_key.signature = signer(43).sign(&message).unwrap();
         assert!(matches!(
-            proof(&unsigned).verify(boot),
+            proof(&other_key).verify(boot),
             Err(Error::Signature)
         ));
     });
@@ -539,6 +551,7 @@ fn a_record_proves_content_under_the_salts_of_its_commitments() {
         leaf_count: 1,
         opened_at: "2026-11-03T08:35:00.000Z".into(),
         sealed_at: "2026-11-03T08:36:00.000Z".into(),
+        signature_algorithms: &[],
         receipt_commitments,
     };
     let held = row(Some(ReceiptCommitments {

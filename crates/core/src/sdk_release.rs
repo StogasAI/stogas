@@ -131,7 +131,7 @@ pub fn verify(
         trust,
         published,
     )?;
-    authority::verify_signature(
+    authority::verify_lasting_signature(
         &document,
         &signed.signature,
         &keys.active_key.key_id,
@@ -329,7 +329,7 @@ fn safe_name(value: &str) -> bool {
 }
 
 fn invalid(error: impl std::fmt::Display) -> authority::Error {
-    authority::Error::Invalid(error.to_string())
+    authority::Error::Invalid(crate::format::brief(error))
 }
 
 #[cfg(test)]

@@ -1,19 +1,26 @@
-//! Pure ML-DSA-87 (FIPS 204): per-connection TLS keys, whose TLS stacks support
-//! no composite scheme, and the post-quantum component of the composite profile.
+//! ML-DSA-87 (FIPS 204) over whole messages, without a context.
+//!
+//! It is one part of every signature, and alone it signs each attested TLS connection, because TLS
+//! has no combination with P-384 and Ed448.
 
-use super::{Error, SEED_BYTES, spki_key};
+use super::Error;
 // libcrux builds add AVX2 on x86-64 and NEON on ARM64, and pick a backend at run time.
 use libcrux_ml_dsa::ml_dsa_87::{
     self as ml_dsa, MLDSA87Signature, MLDSA87SigningKey, MLDSA87VerificationKey,
 };
-use spki::ObjectIdentifier;
 use zeroize::{Zeroize as _, Zeroizing};
 
 /// FIPS 204 ML-DSA-87 public key length.
 pub const PUBLIC_KEY_BYTES: usize = 2592;
 /// FIPS 204 ML-DSA-87 signature length.
 pub const SIGNATURE_BYTES: usize = 4627;
-const OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.19");
+/// The key-generation seed.
+pub const SEED_BYTES: usize = 32;
+/// DER `SubjectPublicKeyInfo` (RFC 9881) up to the key itself.
+pub(super) const SPKI_PREFIX: [u8; 22] = [
+    0x30, 0x82, 0x0a, 0x32, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03,
+    0x13, 0x03, 0x82, 0x0a, 0x21, 0x00,
+];
 
 /// An expanded signing key, erased on drop and never implicitly cloned or formatted.
 pub struct SigningKey {
@@ -54,66 +61,36 @@ impl SigningKey {
         &self.public
     }
 
-    /// Sign using fresh per-signature randomness and the supplied protocol context.
+    /// Sign using fresh randomness for each signature.
     ///
     /// # Errors
-    /// Rejects overlong contexts, unavailable randomness and signing failures.
-    pub fn sign(&self, message: &[u8], context: &[u8]) -> Result<[u8; SIGNATURE_BYTES], Error> {
+    /// Fails when randomness is unavailable or signing fails.
+    pub fn sign(&self, message: &[u8]) -> Result<[u8; SIGNATURE_BYTES], Error> {
         let mut randomness = Zeroizing::new([0; 32]);
         getrandom::fill(&mut *randomness).map_err(|_| Error::Randomness)?;
-        self.sign_with_randomness(message, context, &randomness)
+        self.sign_with_randomness(message, &randomness)
     }
 
     pub(super) fn sign_with_randomness(
         &self,
         message: &[u8],
-        context: &[u8],
         randomness: &[u8; 32],
     ) -> Result<[u8; SIGNATURE_BYTES], Error> {
-        check_context(context)?;
-        ml_dsa::sign(&self.secret, message, context, *randomness)
+        ml_dsa::sign(&self.secret, message, &[], *randomness)
             .map(|signature| *signature.as_ref())
             .map_err(|_| Error::Signing)
     }
 }
 
-/// Verify pure ML-DSA-87 using a raw public key and the exact signed message/context.
+/// Verify a signature of the whole message using a raw public key.
 ///
 /// # Errors
-/// Rejects wrong lengths, overlong contexts and invalid signatures.
-pub fn verify(
-    public_key: &[u8],
-    message: &[u8],
-    context: &[u8],
-    signature: &[u8],
-) -> Result<(), Error> {
-    check_context(context)?;
-    let public_key = MLDSA87VerificationKey::new(public_key.try_into().map_err(|_| Error::Length)?);
-    let signature = MLDSA87Signature::new(signature.try_into().map_err(|_| Error::Length)?);
-    ml_dsa::verify(&public_key, message, context, &signature).map_err(|_| Error::Verification)
-}
-
-/// FIPS 204's external message representative for a remote pure ML-DSA signer.
-/// This is not HashML-DSA: it preserves the exact message and protocol context.
-pub(super) fn message_representative(
-    public_key: &[u8],
-    message: &[u8],
-    context: &[u8],
-) -> Result<[u8; 64], Error> {
-    use libcrux_sha3::portable::incremental::{Shake256Xof, Xof as _};
-    check_context(context)?;
-    if public_key.len() != PUBLIC_KEY_BYTES {
-        return Err(Error::Length);
-    }
-    let tr = libcrux_sha3::shake256::<64>(public_key);
-    let mut hash = Shake256Xof::new();
-    hash.absorb(&tr);
-    hash.absorb(&[0, u8::try_from(context.len()).map_err(|_| Error::Context)?]);
-    hash.absorb(context);
-    hash.absorb_final(message);
-    let mut mu = [0; 64];
-    hash.squeeze(&mut mu);
-    Ok(mu)
+/// Rejects wrong lengths and invalid signatures.
+pub fn verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), Error> {
+    let public_key =
+        MLDSA87VerificationKey::new(public_key.try_into().map_err(|_| Error::PublicKey)?);
+    let signature = MLDSA87Signature::new(signature.try_into().map_err(|_| Error::Encoding)?);
+    ml_dsa::verify(&public_key, message, &[], &signature).map_err(|_| Error::Verification)
 }
 
 /// Extract an ML-DSA-87 public key from its strict RFC 9881 `SubjectPublicKeyInfo`.
@@ -121,12 +98,7 @@ pub(super) fn message_representative(
 /// # Errors
 /// Rejects trailing bytes, algorithm parameters, other algorithms and wrong key lengths.
 pub fn public_key_from_spki(der: &[u8]) -> Result<&[u8; PUBLIC_KEY_BYTES], Error> {
-    spki_key(der, OID)
-}
-
-const fn check_context(context: &[u8]) -> Result<(), Error> {
-    if context.len() > 255 {
-        return Err(Error::Context);
-    }
-    Ok(())
+    der.strip_prefix(&SPKI_PREFIX)
+        .and_then(|key| key.try_into().ok())
+        .ok_or(Error::PublicKey)
 }
