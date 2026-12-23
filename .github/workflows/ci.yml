@@ -130,7 +130,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, windows-2025, windows-11-arm]
+        include:
+          # Runners with Apple silicon are short for hours at times, and both kinds have one shell.
+          - os: macos-26-intel
+          - os: windows-2025
+          # Windows PowerShell takes 25 seconds to start there, so only the real install uses it.
+          - { os: windows-11-arm, tests: PowerShellInstallTests }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -141,7 +146,7 @@ jobs:
         with:
           python-version: '3.14'
       - name: Test the scripts against stand-in releases
-        run: python -B release/test_install.py -v
+        run: python -B release/test_install.py -v ${{ matrix.tests }}
       - if: runner.os == 'macOS'
         name: Install the release that install.sh names
         run: sh install.sh
