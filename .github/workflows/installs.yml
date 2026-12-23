@@ -133,7 +133,9 @@ jobs:
             exit 1
           fi
 
-  # The scripts on main install the newest release, or the one that --version names.
+  # The scripts on main name the newest release, and --version installs any other. The owner sets
+  # that name right after the publication, and GitHub can serve the earlier scripts for five more
+  # minutes.
   script:
     name: Install script (${{ matrix.os }})
     needs: offered
@@ -142,7 +144,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       OFFERED: ${{ needs.offered.outputs.version }}
     steps:
@@ -156,24 +158,38 @@ jobs:
               exit 1
             fi
           }
-          curl -fsSL https://raw.githubusercontent.com/StogasAI/stogas/main/install.sh | sh -s -- --dir "$RUNNER_TEMP/newest"
+          installer() {
+            curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/StogasAI/stogas/main/install.sh
+          }
+          for _ in {1..20}; do
+            if installer | grep -xF "VERSION=\"$OFFERED\""; then break; fi
+            sleep 30
+          done
+          installer | sh -s -- --dir "$RUNNER_TEMP/newest"
           check newest "$OFFERED"
-          curl -fsSL https://raw.githubusercontent.com/StogasAI/stogas/main/install.sh | sh -s -- --dir "$RUNNER_TEMP/tagged" --version "$TAG"
+          installer | sh -s -- --dir "$RUNNER_TEMP/tagged" --version "$TAG"
           check tagged "${TAG#v}"
       - if: runner.os == 'Windows'
-        name: Install with install.ps1
+        name: Install with install.ps1 in both PowerShells
         shell: pwsh
         run: |
-          $script = Invoke-RestMethod https://raw.githubusercontent.com/StogasAI/stogas/main/install.ps1
-          $env:STOGAS_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'newest'
-          Invoke-Expression $script
-          $env:STOGAS_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'tagged'
-          $env:STOGAS_VERSION = $env:TAG
-          Invoke-Expression $script
-          foreach ($check in @(@('newest', $env:OFFERED), @('tagged', $env:TAG.TrimStart('v')))) {
-            $installed = & (Join-Path $env:RUNNER_TEMP "$($check[0])\stogas.exe") --version
-            if ($installed -ne "stogas $($check[1])") { throw "install.ps1 installed $installed, not stogas $($check[1])" }
+          $script = 'https://raw.githubusercontent.com/StogasAI/stogas/main/install.ps1'
+          foreach ($attempt in 1..20) {
+            if ((Invoke-RestMethod $script -MaximumRetryCount 5 -RetryIntervalSec 5).Contains("'$env:OFFERED'")) { break }
+            Start-Sleep 30
           }
+          foreach ($shell in 'powershell', 'pwsh') {
+            foreach ($version in '', $env:TAG) {
+              $env:STOGAS_VERSION = $version
+              $env:STOGAS_INSTALL_DIR = Join-Path $env:RUNNER_TEMP "$shell-$version"
+              & $shell -NoProfile -Command "irm $script | iex"
+              if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed in $shell" }
+              $installed = & (Join-Path $env:STOGAS_INSTALL_DIR 'stogas.exe') --version
+              $expected = if ($version) { $version.TrimStart('v') } else { $env:OFFERED }
+              if ($installed -ne "stogas $expected") { throw "install.ps1 installed $installed, not stogas $expected" }
+            }
+          }
+
   # Since every wheel installs the CLI as a script, pipx and uv run it from PyPI.
   pypi:
     name: PyPI (${{ matrix.os }})

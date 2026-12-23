@@ -1,8 +1,9 @@
 """What package managers that install a release's own files receive: a Homebrew formula and a
 Scoop manifest for the StogasAI/homebrew-tap repository, an Arch User Repository package and a
 container image. Each takes the CLI from the release's CLI archives and names them by SHA-256, so
-they install exactly the files that the release's build proof covers. The container image and its
-dependency list are release files themselves, written here when the release is packaged."""
+they install exactly the files that the release's build proof covers, and so do install.sh and
+install.ps1. The container image and its dependency list are release files themselves, written here
+when the release is packaged."""
 
 import argparse
 import base64
@@ -99,6 +100,26 @@ def archive(manifest, platform, extension):
     if len(matches) != 1:
         raise ValueError(f"The release has no {name}")
     return f"{REPOSITORY}/releases/download/v{version}/{name}", matches[0]["sha256"]
+
+
+def install_script(text, manifest, extension):
+    """`text`, which is install.sh or install.ps1, naming this release and the SHA-256 of its
+    archives for the platforms that the script lists."""
+    text, versions = re.subn(
+        r"""^(VERSION=|\t\$pinned = )(["'])[^"'\n]*\2$""",
+        lambda match: f"{match[1]}{match[2]}{manifest['version']}{match[2]}",
+        text,
+        flags=re.MULTILINE,
+    )
+    text, archives = re.subn(
+        r"""^((?:\t\t')?([a-z0-9-]+)(?:' = '| ))[0-9a-f]{64}('?)$""",
+        lambda match: f"{match[1]}{archive(manifest, match[2], extension)[1]}{match[3]}",
+        text,
+        flags=re.MULTILINE,
+    )
+    if versions != 1 or not archives:
+        raise ValueError("The install script names no release that this can replace")
+    return text
 
 
 def formula(manifest):

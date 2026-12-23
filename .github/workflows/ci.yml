@@ -87,6 +87,13 @@ jobs:
       - name: Test the release scripts
         if: ${{ !cancelled() }}
         run: python3 -B -m unittest discover -s release -p 'test_*.py' -v
+      # The install-scripts job covers macOS and Windows.
+      - name: Test install.sh on Alpine, and install the CLI there
+        if: ${{ !cancelled() }}
+        run: >-
+          docker run --rm -v "$PWD:/repo:ro" -w /repo
+          python:3.14-alpine3.23@sha256:f6a7dec95e6205059dccfcb07faca3ca38729ea35df01231caf1d127bacedec8
+          sh -c 'python3 -B release/test_install.py && sh install.sh && ~/.local/bin/stogas --version'
       # A release proposal writes its version to every package. Checking the current one on
       # each push finds a new package or example that the script does not reach.
       - name: Check that every package states the workspace version
@@ -116,6 +123,35 @@ jobs:
           # shellcheck disable=SC2016 # PowerShell expands its own variables.
           pwsh -NoProfile -Command '$found = Invoke-ScriptAnalyzer -Path install.ps1; $found | Format-List; if ($found) { exit 1 }' || status=1
           exit "$status"
+
+  # Windows has two PowerShells, and its file system and registry behave as no stand-in does.
+  install-scripts:
+    name: Install scripts (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Test the scripts against stand-in releases
+        run: python -B release/test_install.py -v
+      - if: runner.os == 'macOS'
+        name: Install the release that install.sh names
+        run: sh install.sh
+      - if: runner.os == 'Windows'
+        name: Install the release that install.ps1 names
+        shell: powershell
+        run: Get-Content -Raw install.ps1 | Invoke-Expression
+      # The scripts add their directory to the PATH of a job's later steps.
+      - name: Run the installed CLI
+        run: stogas --version
 
   fuzz-regressions:
     name: Fuzz regressions

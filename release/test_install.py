@@ -1,419 +1,659 @@
-"""Run install.sh and install.ps1 against release pages that stand-ins for curl and
-Invoke-WebRequest serve from a directory."""
+"""Run install.sh and install.ps1 as users do, against releases that stand-ins for curl, wget and
+Invoke-WebRequest serve from a directory. Everything else is the system's own: the shell and its
+tools, and on Windows both PowerShells, the file system and the registry."""
 
+import base64
+import contextlib
 import hashlib
 import io
+import json
 import os
+import platform
 import shutil
+import signal
 import subprocess
 import tarfile
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
 
+import channels
 from artifacts import canonical
 
 ROOT = Path(__file__).resolve().parent.parent
-PLATFORMS = (
-    "darwin-amd64",
-    "darwin-arm64",
-    "linux-amd64",
-    "linux-arm64",
-    "linux-musl-amd64",
-    "linux-musl-arm64",
-)
-# The last argument is the address, and `-o` names the file to write. A page that the directory
-# lacks fails as curl does for a 404.
-CURL = """#!/bin/sh
-output=
-while [ $# -gt 1 ]; do
-	[ "$1" != -o ] || output=$2
-	shift
-done
-page="$PAGES/${1#https://github.com/StogasAI/stogas/}"
-[ -f "$page" ] || exit 22
-if [ -n "$output" ]; then cp "$page" "$output"; else cat "$page"; fi
+WINDOWS = os.name == "nt"
+# Stands in for curl and wget: the page on standard output, or curl's exit code for a 404. A curl
+# that a snap installed can write to a pipe, but to no file of ours.
+DOWNLOADER = """#!/bin/sh
+for address; do :; done
+page=${address#https://github.com/StogasAI/stogas/releases/download/}
+echo "$page" >>"$REQUESTS"
+[ -p /dev/stdout ] || exit 23
+[ "$page" != "${BLOCKED:-}" ] || sleep 60
+[ -f "$PAGES/$page" ] || exit 22
+cat "$PAGES/$page"
 """
-# Stands in for GitHub's CLI. A build proof here is a list of lines, each the SHA-256 of an archive
-# and the tag that it was built from. `GH=old` is a gh from before `attestation verify`.
-GH = """#!/bin/sh
-[ "${GH:-}" != old ] || exit 1
-[ "$1 $2" = "attestation verify" ] || exit 1
-[ "$3" != --help ] || exit 0
-archive=$3
-shift 3
-hosted=
-while [ $# -gt 0 ]; do
-	case "$1" in
-		--deny-self-hosted-runners) hosted=1; shift; continue ;;
-		--bundle) bundle=$2 ;;
-		--source-ref) ref=$2 ;;
-		--repo) [ "$2" = StogasAI/stogas ] || exit 1 ;;
-		--signer-workflow) [ "$2" = StogasAI/stogas/.github/workflows/release.yml ] || exit 1 ;;
-	esac
-	shift 2
-done
-[ -n "$hosted" ] || exit 1
-digest=$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$archive")
-grep -qx "$digest $ref" "$bundle"
-"""
-# Stands in for cosign. GitLab's proof here is a list of lines, each the SHA-256 of an archive and
-# the identity of the GitLab job that built it. COSIGN sets the version that it reports.
-COSIGN = """#!/bin/sh
+PROGRAM = """#!/bin/sh
 case "$1" in
-	version) echo "GitVersion:    v${COSIGN:-3.1.6}"; exit 0 ;;
-	verify-blob-attestation) ;;
-	*) exit 1 ;;
+	--version) echo "stogas VERSION" ;;
+	serve) echo ready; read -r _ ;;
 esac
-archive=$2
-shift 2
-while [ $# -gt 0 ]; do
-	case "$1" in
-		--bundle) bundle=$2 ;;
-		--type) [ "$2" = https://slsa.dev/provenance/v1 ] || exit 1 ;;
-		--certificate-oidc-issuer) [ "$2" = https://gitlab.com ] || exit 1 ;;
-		--certificate-identity) identity=$2 ;;
-	esac
-	shift 2
-done
-digest=$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$archive")
-grep -qx "$digest $identity" "$bundle"
 """
-# Stands in for an installed stogas that checks releases. It saves the names of the files that it
-# was given in CHECKED, and refuses the release when REFUSE names a reason.
-CHECKER = """#!/bin/sh
-[ "$1" = verify-release ] || exit 2
-[ "$2" != --help ] || exit 0
-ls "$2" > "$CHECKED"
-[ -z "${REFUSE:-}" ] || { echo "$REFUSE" >&2; exit 1; }
-echo "Verified"
+# The same program for Windows, which reads its version from the end of its own file.
+WINDOWS_PROGRAM = r"""
+using System;
+using System.IO;
+using System.Reflection;
+using System.Text;
+public static class Program {
+	public static int Main(string[] arguments) {
+		string file = File.ReadAllText(Assembly.GetExecutingAssembly().Location, Encoding.GetEncoding(28591));
+		string version = file.Substring(file.LastIndexOf('\n') + 1);
+		if (version == "broken") return 3;
+		if (arguments[0] == "serve") {
+			Console.WriteLine("ready");
+			Console.ReadLine();
+		} else {
+			Console.WriteLine("stogas " + version);
+		}
+		return 0;
+	}
+}
 """
-# Runs install.ps1 with stand-ins for the cmdlets that reach the network and the Windows registry,
-# and writes a refusal's message alone, as install.sh does.
-POWERSHELL = """
+# Runs install.ps1 as `irm <address> | iex` does. It writes a refusal's message alone, as
+# install.sh does. Outside Windows, functions stand in for the registry.
+POWERSHELL = r"""
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 function Invoke-WebRequest([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing) {
-	$page = Join-Path $env:PAGES ($Uri -replace '^https://github\\.com/StogasAI/stogas/', '')
-	if (-not (Test-Path -LiteralPath $page -PathType Leaf)) { throw "404 Not Found: $Uri" }
-	Copy-Item -LiteralPath $page $OutFile
+	$page = $Uri -replace '^https://github\.com/StogasAI/stogas/releases/download/', ''
+	Add-Content -LiteralPath $env:REQUESTS -Value $page
+	$file = Join-Path $env:PAGES $page
+	if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw '404 (Not Found)' }
+	Copy-Item -LiteralPath $file $OutFile
 }
-# The user PATH already holds the install directory.
-function Get-Item {
-	[pscustomobject]@{} | Add-Member -PassThru -MemberType ScriptMethod -Name GetValue -Value { $env:STOGAS_INSTALL_DIR }
+if ($env:USER_PATH) {
+	function Get-ItemProperty { [pscustomobject]@{ PROCESSOR_ARCHITECTURE = $env:PROCESSOR } }
+	function Get-Item {
+		[pscustomobject]@{} | Add-Member -PassThru -MemberType ScriptMethod -Name GetValue -Value {
+			[IO.File]::ReadAllText($env:USER_PATH)
+		}
+	}
+	function Set-ItemProperty($LiteralPath, $Name, $Type, $Value) {
+		[IO.File]::WriteAllText($env:USER_PATH, $Value)
+	}
 }
-try { & $env:INSTALLER } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+try {
+	Get-Content -Raw -LiteralPath $env:INSTALLER | Invoke-Expression
+} catch {
+	[Console]::Error.WriteLine($_.Exception.Message)
+	exit 1
+}
 """
 
 
-class InstallTests(unittest.TestCase):
-    """Cases for install.sh."""
+def inherited():
+    """The variables that programs on Windows need, without those that a test sets itself. One
+    PowerShell's PSModulePath would lead the other to modules that it can't load."""
+    return {
+        name: value
+        for name, value in (os.environ if WINDOWS else {}).items()
+        if name.upper() not in ("GITHUB_PATH", "PSMODULEPATH")
+        and not name.upper().startswith("STOGAS_")
+    }
 
-    platforms = PLATFORMS
-    suffix = ".tar.gz"
-    program = "stogas"
+
+class Installs:
+    """The cases of both scripts. The subclasses say how each one runs."""
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
+        # A path that the system may shorten or link, as on Windows and macOS.
+        self.root = Path(directory.name).resolve()
         self.pages = self.root / "pages"
-        tools = self.root / "tools"
-        tools.mkdir()
-        # A stogas that checks no release shadows any that the machine has installed.
-        for name, script in (
-            ("curl", CURL),
-            ("gh", GH),
-            ("cosign", COSIGN),
-            ("stogas", "#!/bin/sh\nexit 2\n"),
-        ):
-            (tools / name).write_text(script)
-            (tools / name).chmod(0o755)
+        self.temporary = self.root / "temporary"
+        self.tools = self.root / "tools"
+        for path in (self.pages, self.temporary, self.tools):
+            path.mkdir()
+        self.requests = self.root / "requests"
+        self.requests.touch()
+        self.directory = self.root / "bin"
         self.environment = {
-            "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
             "PAGES": str(self.pages),
-            "HOME": str(self.root),
+            "REQUESTS": str(self.requests),
+            "PATH": os.pathsep.join((str(self.tools), os.environ["PATH"])),
         }
 
-    def page(self, path, content):
-        target = self.pages / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(content)
-
-    def release(self, version, latest=False, built_from=None, gitlab_built_from=None, gitlab=None):
-        """Serve a release whose manifest has the shape and encoding that a real one has, with
-        build proofs that say GitHub built its archives from the tag `built_from` and GitLab from
-        `gitlab_built_from`. A full release, or a preview with `gitlab`, has GitLab's proof, and a
-        full release has our signature and the test report."""
-        script = f"#!/bin/sh\n[ $# -eq 0 ] || exit 2\necho stogas {version}\n".encode()
+    def serve(self, version, program=None, platforms=None):
+        """Serves a release, whose manifest has the shape and encoding of a real one."""
+        program = self.program(version) if program is None else program
         artifacts = []
-        for platform in self.platforms:
-            name = f"stogas-cli-v{version}-{platform}"
-            archive = self.archive(name, script)
-            self.page(f"releases/download/v{version}/{name}{self.suffix}", archive)
+        for name in platforms or self.platforms:
+            archive = f"stogas-cli-v{version}-{name}"
+            content = self.archive(f"{archive}/{self.executable}", program)
+            self.page(f"v{version}/{archive}.{self.extension}", content)
             artifacts.append(
                 {
-                    "name": f"{name}{self.suffix}",
-                    "sha256": hashlib.sha256(archive).hexdigest(),
-                    "sha512": hashlib.sha512(archive).hexdigest(),
-                    "size": len(archive),
+                    "name": f"{archive}.{self.extension}",
+                    "sha256": hashlib.sha256(content).hexdigest(),
+                    "sha512": hashlib.sha512(content).hexdigest(),
+                    "size": len(content),
                 }
             )
-        manifest = canonical(
-            {
-                "artifacts": artifacts,
-                "environment": {},
-                "schema": 1,
-                "source": {"commit": "0" * 40},
-                "targets": list(self.platforms),
-                "version": version,
-            }
-        )
-        self.page(f"releases/download/v{version}/release-manifest.json", manifest)
-        proof = "".join(
-            f"{artifact['sha256']} refs/tags/v{built_from or version}\n" for artifact in artifacts
-        )
-        self.page(f"releases/download/v{version}/github-attestation.jsonl", proof.encode())
-        full = "-" not in version
-        if gitlab if gitlab is not None else full:
-            identity = "https://gitlab.com/stogasai/stogas//.gitlab-ci.yml@refs/tags/v"
-            tag = gitlab_built_from or version
-            self.page(
-                f"releases/download/v{version}/gitlab-attestation.jsonl",
-                "".join(
-                    f"{artifact['sha256']} {identity}{tag}\n" for artifact in artifacts
-                ).encode(),
-            )
-        if full:
-            self.page(f"releases/download/v{version}/stogas-signature.json", b"{}")
-            self.page(f"releases/download/v{version}/qualification.json", b"{}")
-        if latest:
-            self.page("releases/latest/download/release-manifest.json", manifest)
+        manifest = {"artifacts": artifacts, "environment": "prod", "version": version}
+        self.page(f"v{version}/release-manifest.json", canonical(manifest))
+        return manifest
 
-    def archive(self, name, script):
-        archive = io.BytesIO()
-        with tarfile.open(fileobj=archive, mode="w:gz") as tar:
-            member = tarfile.TarInfo(f"{name}/stogas")
-            member.size = len(script)
-            tar.addfile(member, io.BytesIO(script))
-        return archive.getvalue()
+    def page(self, path, content):
+        page = self.pages / path
+        page.parent.mkdir(exist_ok=True)
+        page.write_bytes(content)
 
-    def feed(self, *versions):
-        entries = "".join(
-            f"<entry>\n    <id>tag:github.com,2008:Repository/1304295727/v{version}</id>\n</entry>\n"
-            for version in versions
-        )
-        self.page("releases.atom", f"<feed>\n{entries}</feed>\n".encode())
-
-    def install(self, *options, **environment):
-        return subprocess.run(
-            ["sh", str(ROOT / "install.sh"), "--dir", str(self.root / "bin"), *options],
-            env={**self.environment, **environment},
-            check=False,
-            capture_output=True,
-            text=True,
-        )
+    def pin(self, manifest):
+        """Makes the script under test the one that names this release."""
+        text = channels.install_script((ROOT / self.script).read_text(), manifest, self.extension)
+        (self.root / self.script).write_text(text)
 
     def installed(self):
-        result = self.install()
-        self.assertEqual(result.returncode, 0, result.stderr)
         return subprocess.run(
-            [str(self.root / "bin" / self.program)], capture_output=True, text=True, check=True
+            [str(self.directory / self.executable), "--version"],
+            capture_output=True,
+            text=True,
+            check=True,
         ).stdout.strip()
 
-    def assertRefused(self, result, message):
-        """The install failed with the message, which install.ps1 starts with a capital letter."""
-        self.assertEqual(result.returncode, 1)
+    def requested(self):
+        return self.requests.read_text().split()
+
+    def assertInstalled(self, result, version):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Installed stogas {version} in {self.directory}", result.stdout)
+        self.assertEqual(self.installed(), f"stogas {version}")
+        self.assertNothingLeft([self.executable])
+
+    def assertRefused(self, result, message, kept=None):
+        """The install failed with the message, which install.ps1 starts with a capital letter, and
+        left the installed version as it was."""
+        self.assertNotEqual(result.returncode, 0)
         self.assertIn(message.casefold(), result.stderr.casefold())
+        if kept:
+            self.assertEqual(self.installed(), f"stogas {kept}")
+        self.assertNothingLeft([self.executable] if kept else [])
 
-    def test_the_newest_full_release_is_installed_although_a_preview_is_newer(self):
-        self.release("1.2.3", latest=True)
-        self.release("1.3.0-alpha.1")
-        self.feed("1.3.0-alpha.1", "1.2.3")
-        self.assertEqual(self.installed(), "stogas 1.2.3")
+    def assertNothingLeft(self, program):
+        installed = sorted(os.listdir(self.directory)) if self.directory.exists() else []
+        self.assertEqual(installed, program)
+        self.assertEqual(list(self.temporary.rglob("*stogas*")), [])
 
-    def test_before_a_full_release_the_newest_public_preview_is_installed(self):
-        # The feed lists 0.1.0-alpha.3 from the moment its tag exists, while its release is a draft.
-        self.release("0.1.0-alpha.2")
-        self.release("0.1.0-alpha.1")
-        self.feed("0.1.0-alpha.3", "0.1.0-alpha.2", "0.1.0-alpha.1")
-        self.assertEqual(self.installed(), "stogas 0.1.0-alpha.2")
+    def test_the_release_that_the_script_names_is_installed(self):
+        self.pin(self.serve("1.2.3"))
+        self.serve("1.3.0")
+        self.assertInstalled(self.install(), "1.2.3")
+        # Its manifest could only repeat what the script knows.
+        archive = f"v1.2.3/stogas-cli-v1.2.3-{self.platform()}.{self.extension}"
+        self.assertEqual(self.requested(), [archive])
+        self.assertInstalled(self.install(STOGAS_VERSION="v1.2.3"), "1.2.3")
+        self.assertEqual(self.requested(), [archive] * 2)
 
-    def test_no_public_release_installs_nothing(self):
-        self.feed("0.1.0-alpha.1")
-        self.assertRefused(self.install(), "cannot find a release of StogasAI/stogas")
-        self.assertFalse((self.root / "bin").exists())
+    def test_a_release_that_someone_replaced_installs_nothing(self):
+        self.pin(self.serve("1.2.3"))
+        # Its new manifest matches its archives, as whoever can replace one can replace the other.
+        self.serve("1.2.3", self.program("6.6.6"))
+        message = "does not match its SHA-256, so it was not installed"
+        self.assertRefused(self.install(), message)
+        self.pin(self.serve("1.2.4"))
+        self.assertInstalled(self.install(), "1.2.4")
+        self.serve("1.2.4", self.program("6.6.6"))
+        self.assertRefused(self.install(), message, kept="1.2.4")
 
-    def test_an_archive_that_both_build_proofs_cover_is_installed(self):
-        self.release("1.2.3", latest=True)
-        result = self.install("--proof", "require")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("GitHub and GitLab each built it from tag v1.2.3.", result.stdout)
-
-    def test_a_preview_has_the_proofs_of_the_builders_that_built_it(self):
-        self.release("0.1.0-alpha.1", latest=True)
-        result = self.install("--proof", "require")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines()[1], "GitHub built it from tag v0.1.0-alpha.1.")
-        self.release("0.1.0-alpha.2", latest=True, gitlab=True)
-        result = self.install()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("GitHub and GitLab each built it from tag v0.1.0-alpha.2.", result.stdout)
-
-    def test_a_release_with_another_version_s_archives_installs_nothing(self):
-        # Whoever can replace a release can serve an older, weaker build under the newer version,
-        # with a manifest that matches it. The proof still names the tag that the archive came from.
-        self.release("1.2.3", latest=True, built_from="1.0.0")
-        self.assertRefused(self.install(), "does not match GitHub's build proof of release v1.2.3")
-        self.assertFalse((self.root / "bin").exists())
-
-    def test_an_archive_that_gitlab_built_from_another_tag_installs_nothing(self):
-        # A second builder catches a first one that built something else under the tag.
-        self.release("1.2.3", latest=True, gitlab_built_from="1.0.0")
-        self.assertRefused(self.install(), "does not match GitLab's build proof of release v1.2.3")
-        self.assertFalse((self.root / "bin").exists())
-
-    def test_a_full_release_without_a_build_proof_installs_nothing(self):
-        for proof, builder in (
-            ("github-attestation.jsonl", "GitHub"),
-            ("gitlab-attestation.jsonl", "GitLab"),
-        ):
-            with self.subTest(proof=proof):
-                self.release("1.2.3", latest=True)
-                (self.pages / f"releases/download/v1.2.3/{proof}").unlink()
-                self.assertRefused(
-                    self.install(), f"cannot download {builder}'s build proof of release v1.2.3"
-                )
-                self.assertFalse((self.root / "bin").exists())
-
-    def test_without_the_tools_that_check_proofs_the_install_says_what_was_left_out(self):
-        self.release("1.2.3", latest=True, built_from="1.0.0", gitlab_built_from="1.0.0")
-        result = self.install(GH="old", COSIGN="2.4.1")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            result.stdout.splitlines()[1:3],
-            [
-                "GitHub's build proof was not checked, which needs GitHub's CLI (gh) 2.49 or later.",
-                "GitLab's build proof was not checked, which needs cosign 3 or later.",
-            ],
-        )
-        self.release("1.2.4", latest=True)
-        result = self.install(COSIGN="2.4.1")
-        self.assertEqual(
-            result.stdout.splitlines()[1:3],
-            [
-                "GitHub built it from tag v1.2.4.",
-                "GitLab's build proof was not checked, which needs cosign 3 or later.",
-            ],
-        )
-        for environment, message in (
-            ({"GH": "old"}, "checking GitHub's build proof needs GitHub's CLI (gh) 2.49 or later"),
-            ({"COSIGN": "2.4.1"}, "checking GitLab's build proof needs cosign 3 or later"),
-        ):
-            self.assertRefused(self.install("--proof", "require", **environment), message)
-
-    def test_the_proof_checks_can_be_left_out_or_required(self):
-        self.release("1.2.3", latest=True, built_from="1.0.0")
-        skipped = self.install("--proof", "skip")
-        self.assertEqual(skipped.returncode, 0, skipped.stderr)
-        self.assertIn("Its build proofs were not checked.", skipped.stdout)
-        self.assertEqual(self.install(STOGAS_PROOF="require").returncode, 1)
-        self.assertEqual(self.install("--proof", "sometimes").returncode, 1)
-
-    def test_an_installed_stogas_checks_a_full_release_before_it_is_replaced(self):
-        self.release("1.2.3", latest=True, built_from="1.0.0", gitlab_built_from="1.0.0")
-        bin = self.root / "bin"
-        bin.mkdir()
-        (bin / self.program).write_text(CHECKER)
-        (bin / self.program).chmod(0o755)
-        checked = self.root / "checked"
-        # It checks both proofs and our signature, so gh and cosign are not asked.
-        result = self.install(GH="old", COSIGN="2.4.1", CHECKED=str(checked))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(
-            "The installed stogas checked the build proofs of GitHub and GitLab and our signature.",
-            result.stdout,
-        )
-        self.assertEqual(
-            checked.read_text().split(),
-            [
-                "github-attestation.jsonl",
-                "gitlab-attestation.jsonl",
-                "qualification.json",
-                "release-manifest.json",
-                f"stogas-cli-v1.2.3-{self.platform()}{self.suffix}",
-                "stogas-signature.json",
-            ],
-        )
-
-    def test_a_release_that_the_installed_stogas_refuses_installs_nothing(self):
-        self.release("1.2.3", latest=True)
-        bin = self.root / "bin"
-        bin.mkdir()
-        (bin / self.program).write_text(CHECKER)
-        (bin / self.program).chmod(0o755)
-        result = self.install(
-            CHECKED=str(self.root / "checked"), REFUSE="the Stogas signature is invalid"
-        )
-        self.assertRefused(result, "refused release v1.2.3: the Stogas signature is invalid")
-        self.assertEqual((bin / self.program).read_text(), CHECKER)
-        # A full release that lacks our signature is refused too, rather than checked with less.
-        (self.pages / "releases/download/v1.2.3/stogas-signature.json").unlink()
+    def test_another_version_is_checked_against_its_own_manifest(self):
+        self.pin(self.serve("1.2.3"))
+        self.serve("1.3.0-alpha.1")
+        for version in ("1.3.0-alpha.1", "v1.3.0-alpha.1"):
+            self.assertInstalled(self.install(STOGAS_VERSION=version), "1.3.0-alpha.1")
+        archive = f"v1.3.0-alpha.1/stogas-cli-v1.3.0-alpha.1-{self.platform()}.{self.extension}"
+        self.page(archive, b"damaged")
         self.assertRefused(
-            self.install(CHECKED=str(self.root / "checked")),
-            "cannot download stogas-signature.json of release v1.2.3",
+            self.install(STOGAS_VERSION="1.3.0-alpha.1"),
+            "does not match its SHA-256, so it was not installed",
+            kept="1.3.0-alpha.1",
         )
 
-    def platform(self):
-        machine = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}[
-            os.uname().machine
-        ]
-        system = os.uname().sysname
-        if system == "Darwin":
-            return f"darwin-{machine}"
-        musl = any(Path("/lib").glob("ld-musl-*"))
-        return f"linux-musl-{machine}" if musl else f"linux-{machine}"
+    def test_a_missing_release_or_archive_installs_nothing(self):
+        self.pin(self.serve("1.2.3"))
+        archive = f"stogas-cli-v1.2.3-{self.platform()}.{self.extension}"
+        (self.pages / "v1.2.3" / archive).unlink()
+        self.assertRefused(self.install(), f"cannot download {archive}")
+        self.assertRefused(self.install(STOGAS_VERSION="1.2.4"), "release v1.2.4")
+        others = [name for name in self.platforms if name != self.platform()]
+        self.serve("1.2.5", platforms=others)
+        self.assertRefused(
+            self.install(STOGAS_VERSION="1.2.5"),
+            f"found no {self.platform()} archive of release v1.2.5",
+        )
+
+    def test_a_value_that_is_no_version_reaches_no_address(self):
+        self.pin(self.serve("1.2.3"))
+        for version in ("latest", "../1.2.3", "1.2.3/..", "1.2.3;x"):
+            with self.subTest(version=version):
+                self.assertRefused(
+                    self.install(STOGAS_VERSION=version),
+                    f"{version} is not a version, such as 1.2.3",
+                )
+        self.assertEqual(self.requested(), [])
+
+    def test_a_program_that_the_system_cannot_run_replaces_none(self):
+        self.pin(self.serve("1.2.3"))
+        self.assertInstalled(self.install(), "1.2.3")
+        self.pin(self.serve("1.2.4", self.program("broken")))
+        self.assertRefused(self.install(), "stogas 1.2.4 does not run on this system", kept="1.2.3")
+
+    def test_an_update_leaves_a_running_program_alone(self):
+        self.pin(self.serve("1.2.3"))
+        self.assertInstalled(self.install(), "1.2.3")
+        with subprocess.Popen(
+            [str(self.directory / self.executable), "serve"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        ) as running:
+            self.assertEqual(running.stdout.readline().strip(), "ready")
+            # The second update finds the file that the first one moved still in use.
+            for version in ("1.2.4", "1.2.5"):
+                self.pin(self.serve(version))
+                result = self.install()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.installed(), f"stogas {version}")
+            self.assertIsNone(running.poll())
+            running.communicate("\n", timeout=30)
+            self.assertEqual(running.returncode, 0)
+        self.assertInstalled(self.install(), "1.2.5")
+
+    def test_the_directory_may_be_relative_and_hold_any_character(self):
+        self.pin(self.serve("1.2.3"))
+        self.directory = self.root / "Program Files [x86] é"
+        for directory in (str(self.directory), os.path.join(".", self.directory.name)):
+            self.assertInstalled(self.install(STOGAS_INSTALL_DIR=directory), "1.2.3")
+
+    def test_later_steps_of_a_github_actions_job_find_it(self):
+        self.pin(self.serve("1.2.3"))
+        path = self.root / "github-path"
+        path.write_text("/earlier\n")
+        self.assertInstalled(self.install(GITHUB_PATH=str(path)), "1.2.3")
+        self.assertEqual(
+            path.read_text(encoding="utf-8-sig").splitlines(), ["/earlier", str(self.directory)]
+        )
+
+    def test_the_script_names_every_platform_that_a_release_builds_the_cli_for(self):
+        targets = json.loads((ROOT / "release/targets.json").read_text())["targets"]
+        names = {
+            name
+            for name, target in targets.items()
+            if "cli" in target["packages"]
+            and name.startswith("windows-") == (self.extension == "zip")
+        }
+        self.assertEqual(set(self.platforms), names)
+        # The writer refuses a manifest that lacks one of the script's platforms.
+        for name in self.platforms:
+            others = [other for other in self.platforms if other != name]
+            with self.assertRaisesRegex(ValueError, f"-{name}\\."):
+                self.pin(self.serve("1.2.3", platforms=others))
 
 
-# CI's Linux runners have PowerShell 7, which runs install.ps1 outside Windows too.
-@unittest.skipUnless(shutil.which("pwsh"), "install.ps1 needs PowerShell 7 (pwsh)")
-class WindowsInstallTests(InstallTests):
-    """The same cases for install.ps1."""
+@unittest.skipIf(WINDOWS, "install.sh is for Linux and macOS")
+class ShellInstallTests(Installs, unittest.TestCase):
+    script = "install.sh"
+    extension = "tar.gz"
+    executable = "stogas"
+    platforms = (
+        "darwin-amd64",
+        "darwin-arm64",
+        "linux-amd64",
+        "linux-arm64",
+        "linux-musl-amd64",
+        "linux-musl-arm64",
+    )
 
-    platforms = ("windows-amd64", "windows-arm64")
-    suffix = ".zip"
-    program = "stogas.exe"
+    def setUp(self):
+        super().setUp()
+        self.tool("curl", DOWNLOADER)
+        self.environment |= {"HOME": str(self.root), "TMPDIR": str(self.temporary)}
 
-    def archive(self, name, script):
+    def tool(self, name, text):
+        tool = self.tools / name
+        tool.write_text(text)
+        tool.chmod(0o755)
+
+    def program(self, version):
+        return (
+            "#!/bin/sh\nexit 3\n" if version == "broken" else PROGRAM.replace("VERSION", version)
+        ).encode()
+
+    def archive(self, name, program):
         archive = io.BytesIO()
-        with zipfile.ZipFile(archive, "w") as files:
-            # Executable, so that the system that runs the tests can run the installed program.
-            member = zipfile.ZipInfo(f"{name}/stogas.exe")
-            member.external_attr = 0o100755 << 16
-            files.writestr(member, script)
+        with tarfile.open(fileobj=archive, mode="w:gz") as files:
+            member = tarfile.TarInfo(name)
+            member.size = len(program)
+            files.addfile(member, io.BytesIO(program))
         return archive.getvalue()
 
-    def install(self, *options, **environment):
-        # install.ps1 takes its options from the environment only.
-        for flag, value in zip(options[::2], options[1::2], strict=True):
-            environment[{"--proof": "STOGAS_PROOF"}[flag]] = value
-        return subprocess.run(
-            ["pwsh", "-NoProfile", "-NonInteractive", "-Command", POWERSHELL],
-            env={
+    def platform(self):
+        machine = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}[platform.machine()]
+        if platform.system() == "Darwin":
+            return f"darwin-{machine}"
+        return (
+            f"linux-musl-{machine}" if list(Path("/lib").glob("ld-musl-*")) else f"linux-{machine}"
+        )
+
+    def command(self, *options, **environment):
+        """What `curl <address> | sh -s -- <options>` runs, and how."""
+        return ["sh", "-s", "--", *options], {
+            "env": {
                 **self.environment,
-                "INSTALLER": str(ROOT / "install.ps1"),
-                "STOGAS_INSTALL_DIR": str(self.root / "bin"),
-                "POWERSHELL_TELEMETRY_OPTOUT": "1",
-                "POWERSHELL_UPDATECHECK": "Off",
+                "STOGAS_INSTALL_DIR": str(self.directory),
                 **environment,
             },
+            "cwd": self.root,
+            "text": True,
+        }
+
+    def install(self, *options, **environment):
+        command, settings = self.command(*options, **environment)
+        return subprocess.run(
+            command,
+            input=(self.root / self.script).read_text(),
+            capture_output=True,
+            check=False,
+            **settings,
+        )
+
+    def test_options_set_the_version_and_the_directory(self):
+        self.pin(self.serve("1.2.3"))
+        self.serve("1.3.0")
+        chosen = self.root / "chosen"
+        result = self.install("--version", "1.3.0", "--dir", str(chosen), STOGAS_VERSION="1.2.3")
+        self.directory, given = chosen, self.directory
+        self.assertInstalled(result, "1.3.0")
+        self.assertFalse(given.exists())
+        for options, message in (
+            (("--version",), "--version needs a value"),
+            (("--dir", ""), "--dir needs a value"),
+            (("--proof", "require"), "unknown option --proof"),
+            (("1.3.0",), "unknown option 1.3.0"),
+        ):
+            with self.subTest(options=options):
+                self.assertRefused(self.install(*options), message, kept="1.3.0")
+
+    def test_it_goes_into_the_home_directory_unless_another_is_named(self):
+        self.pin(self.serve("1.2.3"))
+        self.directory = self.root / ".local/bin"
+        self.assertInstalled(self.install(STOGAS_INSTALL_DIR=""), "1.2.3")
+        self.assertRefused(self.install(STOGAS_INSTALL_DIR="", HOME=""), "HOME", kept="1.2.3")
+
+    def test_it_says_how_a_shell_finds_the_program(self):
+        self.pin(self.serve("1.2.3"))
+        self.assertEqual(
+            self.install().stdout.splitlines()[1:],
+            [
+                "To run stogas, add this line to your shell's profile:",
+                f'  export PATH="{self.directory}:$PATH"',
+            ],
+        )
+        path = self.environment["PATH"]
+        result = self.install(PATH=f"{self.directory}:{path}")
+        self.assertInstalled(result, "1.2.3")
+        self.assertEqual(len(result.stdout.splitlines()), 1)
+        # As when another package manager installed one before.
+        self.tool("stogas", "#!/bin/sh\n")
+        self.assertEqual(
+            self.install(PATH=f"{path}:{self.directory}").stdout.splitlines()[1:],
+            [f"Your PATH finds another stogas first: {self.tools / 'stogas'}"],
+        )
+
+    def test_a_directory_named_stogas_is_no_program_to_replace(self):
+        self.pin(self.serve("1.2.3"))
+        (self.directory / "stogas").mkdir(parents=True)
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"{self.directory / 'stogas'} is a directory", result.stderr)
+        self.assertNothingLeft(["stogas"])
+
+    def test_each_system_gets_its_own_archive(self):
+        self.pin(self.serve("1.2.3"))
+        self.tool("uname", '#!/bin/sh\n[ "$1" = -m ] && echo "$MACHINE" || echo "$SYSTEM"\n')
+        self.tool("sysctl", '#!/bin/sh\necho "${APPLE_SILICON:?}"\n')
+        self.tool("ls", '#!/bin/sh\n[ -n "${MUSL:-}" ]\n')
+        for name, settings in (
+            ("linux-amd64", {"SYSTEM": "Linux", "MACHINE": "x86_64"}),
+            ("linux-arm64", {"SYSTEM": "Linux", "MACHINE": "aarch64"}),
+            ("linux-musl-amd64", {"SYSTEM": "Linux", "MACHINE": "x86_64", "MUSL": "1"}),
+            ("linux-musl-arm64", {"SYSTEM": "Linux", "MACHINE": "aarch64", "MUSL": "1"}),
+            ("darwin-arm64", {"SYSTEM": "Darwin", "MACHINE": "arm64"}),
+            # An Intel Mac knows no such setting, or says 0.
+            ("darwin-amd64", {"SYSTEM": "Darwin", "MACHINE": "x86_64"}),
+            ("darwin-amd64", {"SYSTEM": "Darwin", "MACHINE": "x86_64", "APPLE_SILICON": "0"}),
+            # A shell under Rosetta.
+            ("darwin-arm64", {"SYSTEM": "Darwin", "MACHINE": "x86_64", "APPLE_SILICON": "1"}),
+        ):
+            with self.subTest(name=name, settings=settings):
+                self.requests.write_text("")
+                self.assertInstalled(self.install(**settings), "1.2.3")
+                self.assertEqual(self.requested(), [f"v1.2.3/stogas-cli-v1.2.3-{name}.tar.gz"])
+        for settings, message in (
+            ({"SYSTEM": "Linux", "MACHINE": "riscv64"}, "no release for riscv64 processors"),
+            ({"SYSTEM": "MINGW64_NT", "MACHINE": "x86_64"}, "use install.ps1 on Windows"),
+        ):
+            self.assertRefused(self.install(**settings), message, kept="1.2.3")
+
+    def test_it_needs_only_common_tools(self):
+        self.pin(self.serve("1.2.3"))
+        (self.tools / "curl").unlink()
+        self.tool("wget", DOWNLOADER)
+        common = "cat chmod cp cut gzip ls mkdir mktemp mv rm sed sh sleep sysctl tar uname".split()
+        digests = [name for name in ("sha256sum", "shasum") if shutil.which(name)]
+        for name in (*common, *digests):
+            if found := shutil.which(name):
+                (self.tools / name).symlink_to(found)
+        only = {"PATH": str(self.tools)}
+        for digest in digests:
+            for other in digests:
+                (self.tools / other).unlink(missing_ok=True)
+            (self.tools / digest).symlink_to(shutil.which(digest))
+            with self.subTest(digest=digest):
+                self.assertInstalled(self.install(**only), "1.2.3")
+        for name, message in (
+            ("tar", "tar is required"),
+            (digest, "sha256sum or shasum is required"),
+            ("wget", "curl or wget is required"),
+        ):
+            (self.tools / name).unlink()
+            self.assertRefused(self.install(**only), message, kept="1.2.3")
+
+    def test_a_stopped_install_leaves_nothing_behind(self):
+        self.pin(self.serve("1.2.3"))
+        archive = f"v1.2.3/stogas-cli-v1.2.3-{self.platform()}.tar.gz"
+        command, settings = self.command(BLOCKED=archive)
+        # A session of its own receives the signal as one, as a terminal's Ctrl-C does.
+        with subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+            **settings,
+        ) as running:
+            running.stdin.write((self.root / self.script).read_text())
+            running.stdin.close()
+            deadline = time.monotonic() + 30
+            while not self.requested():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.05)
+            self.assertTrue(list(self.temporary.iterdir()))
+            os.killpg(running.pid, signal.SIGINT)
+            self.assertNotEqual(running.wait(timeout=30), 0)
+        self.assertEqual(list(self.temporary.iterdir()), [])
+        self.assertNothingLeft([])
+
+
+class PowerShellInstalls(Installs):
+    script = "install.ps1"
+    extension = "zip"
+    executable = "stogas.exe"
+    platforms = ("windows-amd64", "windows-arm64")
+
+    @classmethod
+    def setUpClass(cls):
+        if WINDOWS:
+            directory = tempfile.TemporaryDirectory()
+            cls.addClassCleanup(directory.cleanup)
+            compiled = Path(directory.name) / "stogas.exe"
+            subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "Add-Type -OutputType ConsoleApplication -OutputAssembly $env:OUTPUT -TypeDefinition $env:SOURCE",
+                ],
+                env=inherited() | {"OUTPUT": str(compiled), "SOURCE": WINDOWS_PROGRAM},
+                check=True,
+            )
+            cls.compiled = compiled.read_bytes()
+
+    def setUp(self):
+        super().setUp()
+        self.environment |= {
+            "INSTALLER": str(self.root / self.script),
+            "LOCALAPPDATA": str(self.root / "local"),
+            "POWERSHELL_TELEMETRY_OPTOUT": "1",
+            "POWERSHELL_UPDATECHECK": "Off",
+        }
+        # The user PATH holds an entry with a variable, which must keep following it.
+        self.entries = [r"%USERPROFILE%\bin", r"C:\tools"]
+        if WINDOWS:
+            self.environment |= {"TEMP": str(self.temporary), "TMP": str(self.temporary)}
+            self.addCleanup(self.write_user_path, *self.read_user_path())
+            self.write_user_path(";".join(self.entries), 2)
+        else:
+            registry = self.root / "user-path"
+            registry.write_text(";".join(self.entries))
+            self.environment |= {
+                "HOME": str(self.root),
+                "TMPDIR": str(self.temporary),
+                "USER_PATH": str(registry),
+                "PROCESSOR": "AMD64",
+            }
+
+    def read_user_path(self):
+        """The value and its type, which is 2 for one whose variables Windows expands."""
+        if not WINDOWS:
+            return (self.root / "user-path").read_text(), 2
+        import winreg
+
+        with (
+            winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key,
+            contextlib.suppress(FileNotFoundError),
+        ):
+            return winreg.QueryValueEx(key, "Path")
+        return None, None
+
+    def write_user_path(self, value, kind):
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE
+        ) as key:
+            if value is None:
+                winreg.DeleteValue(key, "Path")
+            else:
+                winreg.SetValueEx(key, "Path", 0, kind, value)
+
+    def program(self, version):
+        if WINDOWS:
+            return self.compiled + f"\n{version}".encode()
+        return ShellInstallTests.program(self, version)
+
+    def archive(self, name, program):
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as files:
+            # Executable, so that the system that runs the tests can run the program.
+            member = zipfile.ZipInfo(name)
+            member.external_attr = 0o100755 << 16
+            files.writestr(member, program)
+        return archive.getvalue()
+
+    def platform(self):
+        return f"windows-{platform.machine().lower()}" if WINDOWS else "windows-amd64"
+
+    def install(self, **environment):
+        encoded = base64.b64encode(POWERSHELL.encode("utf-16-le")).decode()
+        return subprocess.run(
+            [self.shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+            env={
+                **inherited(),
+                **self.environment,
+                "STOGAS_INSTALL_DIR": str(self.directory),
+                **environment,
+            },
+            cwd=self.root,
             check=False,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
 
-    def platform(self):
-        machine = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
-        return f"windows-{machine[os.uname().machine]}"
+    def test_the_user_path_gains_the_directory_once(self):
+        self.pin(self.serve("1.2.3"))
+        result = self.install()
+        self.assertInstalled(result, "1.2.3")
+        self.assertIn(
+            f"Added {self.directory} to your user PATH. Open a new terminal to run stogas.",
+            result.stdout,
+        )
+        value, kind = self.read_user_path()
+        self.assertEqual(value.split(";"), [*self.entries, str(self.directory)])
+        self.assertEqual(kind, 2)
+        result = self.install()
+        self.assertInstalled(result, "1.2.3")
+        self.assertNotIn("user PATH", result.stdout)
+        self.assertEqual(self.read_user_path(), (value, kind))
+
+    def test_it_goes_into_the_programs_of_the_user_unless_another_directory_is_named(self):
+        self.pin(self.serve("1.2.3"))
+        self.directory = self.root / "local" / "Programs" / "stogas"
+        self.assertInstalled(self.install(STOGAS_INSTALL_DIR=""), "1.2.3")
+
+    def test_it_names_another_stogas_that_the_path_finds_first(self):
+        self.pin(self.serve("1.2.3"))
+        # Windows finds a program by its extension.
+        other = self.tools / (self.executable if WINDOWS else "stogas")
+        other.write_bytes(self.program("1.0.0"))
+        other.chmod(0o755)
+        self.assertIn(f"Your PATH finds another stogas first: {other}", self.install().stdout)
+
+    @unittest.skipIf(WINDOWS, "The registry names this machine's processor")
+    def test_each_processor_gets_its_own_archive(self):
+        self.pin(self.serve("1.2.3"))
+        self.assertInstalled(self.install(PROCESSOR="ARM64"), "1.2.3")
+        self.assertEqual(self.requested(), ["v1.2.3/stogas-cli-v1.2.3-windows-arm64.zip"])
+        self.assertRefused(
+            self.install(PROCESSOR="x86"), "no release for x86 processors", kept="1.2.3"
+        )
+
+
+# PowerShell 7 runs install.ps1 outside Windows too.
+@unittest.skipUnless(shutil.which("pwsh"), "needs PowerShell 7 (pwsh)")
+class PowerShellInstallTests(PowerShellInstalls, unittest.TestCase):
+    shell = "pwsh"
+
+
+@unittest.skipUnless(WINDOWS, "Windows PowerShell is part of Windows")
+class WindowsPowerShellInstallTests(PowerShellInstalls, unittest.TestCase):
+    shell = "powershell"
 
 
 if __name__ == "__main__":

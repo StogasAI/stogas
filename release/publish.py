@@ -780,6 +780,19 @@ def commit_files(repo, environment, branch, files, message):
     return True
 
 
+def scripts(packages, version, root=SOURCE):
+    """Name the release in this checkout's install.sh and install.ps1. No workflow does it, because
+    whoever runs a script trusts the commit that holds it, and every commit on main carries the
+    owner's own signature."""
+    if not offered_now(version, "The install scripts"):
+        return
+    manifest = json.loads((packages / "release-manifest.json").read_text())
+    for name, extension in (("install.sh", "tar.gz"), ("install.ps1", "zip")):
+        script = root / name
+        script.write_text(channels.install_script(script.read_text(), manifest, extension))
+    print(f"The install scripts name {version}")
+
+
 def tap(packages, version, remote=TAP):
     """The Homebrew formula and the Scoop manifest, in StogasAI/homebrew-tap, which this workflow
     reaches with that repository's deploy key."""
@@ -1234,6 +1247,7 @@ if __name__ == "__main__":
             "maven",
             "go",
             "preview",
+            "scripts",
             "tap",
             "aur",
             "container",
@@ -1273,8 +1287,8 @@ if __name__ == "__main__":
             packages, manifest["version"], *([args.remote] if args.remote else [])
         )
         raise SystemExit
-    elif args.ecosystem == "container":
-        container(packages, manifest["version"])
+    elif args.ecosystem in ("container", "scripts"):
+        globals()[args.ecosystem](packages, manifest["version"])
         raise SystemExit
     else:
         globals()[args.ecosystem](packages, manifest["version"])

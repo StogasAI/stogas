@@ -9,6 +9,8 @@ import hashlib
 import io
 import json
 import os
+import re
+import shutil
 import struct
 import subprocess
 import tarfile
@@ -902,6 +904,35 @@ class PublisherTests(unittest.TestCase):
                 self.show(remote, "master", ".SRCINFO"), channels.srcinfo(manifest(), 2)
             )
         self.assertIn("pkgrel=2\n", self.show(remote, "master", "PKGBUILD"))
+
+    def test_the_install_scripts_name_the_newest_release(self):
+        checkout = self.work / "checkout"
+        checkout.mkdir()
+        scripts = {"install.sh": PLATFORMS[:6], "install.ps1": PLATFORMS[6:]}
+        for name in scripts:
+            shutil.copy(Path(publish.SOURCE, name), checkout)
+        with self.quiet():
+            publish.scripts(self.packages, VERSION, checkout)
+        named = {name: (checkout / name).read_text() for name in scripts}
+        for name, platforms in scripts.items():
+            self.assertEqual(named[name].count(VERSION), 1)
+            self.assertEqual(
+                re.findall(r"\b[0-9a-f]{64}\b", named[name]),
+                [hashlib.sha256(platform.encode()).hexdigest() for platform in platforms],
+            )
+        # The same release again changes nothing, and neither does an older one.
+        write_json(self.packages / "release-manifest.json", manifest("0.1.0-alpha.0"))
+        with self.quiet() as output:
+            publish.scripts(self.packages, "0.1.0-alpha.0", checkout)
+        self.assertIn(f"keeps offering {VERSION} rather than 0.1.0-alpha.0", output.getvalue())
+        write_json(self.packages / "release-manifest.json", manifest())
+        with self.quiet():
+            publish.scripts(self.packages, VERSION, checkout)
+        self.assertEqual({name: (checkout / name).read_text() for name in scripts}, named)
+        # A script that says it in another way would keep its old release unnoticed.
+        for text in ("#!/bin/sh\n", named["install.sh"].replace("VERSION=", "RELEASE=")):
+            with self.assertRaisesRegex(ValueError, "names no release"):
+                channels.install_script(text, manifest(), "tar.gz")
 
     def test_channels_wait_for_their_keys(self):
         with (
