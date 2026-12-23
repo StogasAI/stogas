@@ -2,12 +2,12 @@ plugins { id("com.android.application") version "9.5.3" }
 
 android {
     namespace = "ai.stogas.consumer"
-    compileSdk = 36
-    buildToolsVersion = "36.0.0"
+    compileSdk = 37
+    buildToolsVersion = "37.0.0"
     defaultConfig {
         applicationId = providers.gradleProperty("testApplicationId").get()
         minSdk = 26
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 1
         versionName = "1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

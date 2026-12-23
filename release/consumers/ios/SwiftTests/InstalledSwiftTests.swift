@@ -32,10 +32,10 @@ final class InstalledSwiftTests: XCTestCase {
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 401, security)
             let error = try JSONSerialization.jsonObject(with: data) as? [String: Any]
             XCTAssertEqual((error?["error"] as? [String: Any])?["type"] as? String, "authentication_error", security)
-            _ = try transport.refresh()
+            _ = try transport.refreshEvidence()
             transport.close()
             transport.close()
-            XCTAssertThrowsError(try transport.refresh()) { error in
+            XCTAssertThrowsError(try transport.refreshEvidence()) { error in
                 XCTAssertEqual(error as? VerificationError, .closed)
             }
         }

@@ -46,10 +46,10 @@ public final class LiveGatewayTest {
                     var type = new JSONObject(error.lines().collect(Collectors.joining("\n"))).getJSONObject("error").getString("type");
                     assertEquals(security, "authentication_error", type);
                 }
-                CompletableFuture.allOf(CompletableFuture.runAsync(opened::refresh), CompletableFuture.runAsync(opened::refresh)).join();
+                CompletableFuture.allOf(CompletableFuture.runAsync(opened::refreshEvidence), CompletableFuture.runAsync(opened::refreshEvidence)).join();
             }
             transport.close();
-            assertThrows(IllegalStateException.class, transport::refresh);
+            assertThrows(IllegalStateException.class, transport::refreshEvidence);
         }
     }
 }

@@ -202,7 +202,7 @@ def qualify(
             run(
                 builder,
                 [
-                    "/opt/android-sdk/build-tools/36.0.0/zipalign",
+                    "/opt/android-sdk/build-tools/37.0.0/zipalign",
                     "-c",
                     "-P",
                     "16",

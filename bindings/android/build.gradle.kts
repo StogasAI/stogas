@@ -10,9 +10,14 @@ version = (JsonSlurper().parse(file("../../package.json")) as Map<*, *>)["versio
 
 android {
     namespace = "ai.stogas"
-    compileSdk = 36
-    buildToolsVersion = "36.0.0"
-    defaultConfig { minSdk = 26 }
+    compileSdk = 37
+    buildToolsVersion = "37.0.0"
+    defaultConfig {
+        minSdk = 26
+        // Without this, only an app that compiles against our compileSdk or later could use the
+        // package, which needs nothing newer than its minSdk.
+        aarMetadata { minCompileSdk = 26 }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -49,7 +54,7 @@ androidComponents {
 
 dependencies {
     api("net.java.dev.jna:jna:5.19.1@aar")
-    implementation("com.fasterxml.jackson.core:jackson-databind:2.21.8")
+    implementation("com.fasterxml.jackson.core:jackson-databind:2.21.10")
 }
 
 // gradle.lockfile pins what consumers install with the SDK, transitive dependencies included, so
@@ -61,8 +66,10 @@ configurations.matching { it.name == "releaseRuntimeClasspath" }.configureEach {
 
 // gradle/verification-metadata.xml lists the SHA-256 of every file that the build downloads, plugins
 // included, and Gradle refuses any other. After a dependency or a plugin changes, delete it and
-// write it again on Linux x86-64, where releases are built, because the Android build tools differ
-// by platform: `gradle --write-verification-metadata sha256 publishReleasePublicationToSdkRepository`.
+// write it again with `gradle --write-verification-metadata sha256
+// publishReleasePublicationToSdkRepository`: on Linux x86-64, where releases are built, because the
+// Android build tools differ by platform, and with an empty Gradle cache, because Gradle lists only
+// the files that it reads anew.
 
 tasks.withType<AbstractArchiveTask>().configureEach {
     isPreserveFileTimestamps = false
