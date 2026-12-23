@@ -248,20 +248,15 @@ test('a check for newer evidence that fails or takes over a second leaves the co
 	assert.equal(calls, 3);
 
 	now += 60 * 60_000;
-	let answer;
-	const answered = new Promise((resolve) => {
-		answer = resolve;
-	});
-	origin = () => answered;
+	origin = (_url, { signal }) => serve('slow', null, signal);
 	const started = performance.now();
 	await client.keepRecent();
 	const waited = performance.now() - started;
-	assert.ok(waited >= 900 && waited < 3_000, `waited ${waited} ms`);
+	assert.ok(waited >= 900 && waited < SLOW_MS, `waited ${waited} ms`);
 	assert.equal(client.check(requireRevision(1)), 1);
-	// The download goes on for later requests.
-	answer(response(2, 'two'));
-	await new Promise((resolve) => setTimeout(resolve));
-	assert.equal(client.check(requireRevision(2)), 2);
+	// The download goes on, and a request that needs its answer joins it.
+	assert.equal(await client.acquire(undefined, requireRevision(2)), 2);
+	assert.equal(calls, 5, 'the slow origin and its replica');
 
 	// A canceled request stops waiting, and closing ends the download.
 	now += 60 * 60_000;
