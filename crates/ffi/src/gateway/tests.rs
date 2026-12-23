@@ -312,19 +312,12 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
     }
     let framed = take(proofs);
     let report_data: [u8; 64] = report[0x50..0x90].try_into().unwrap();
-    let boot = boot();
-    let mut signature = [0; SIGNATURE_BYTES];
-    // SAFETY: the keys are live, report data addresses 64 bytes and the output 4,837.
-    unsafe {
-        assert_eq!(
-            stogas_node_sign_quote_batch(boot.keys, report_data.as_ptr(), signature.as_mut_ptr()),
-            0
-        );
-        assert_eq!(
-            stogas_node_sign_quote_batch(boot.keys, report_data.as_ptr(), ptr::null_mut()),
-            1
-        );
-    }
+    // Framing reads a signature without checking it, so that of another message does.
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../tests/fixtures/log-batch-v1.json")).unwrap();
+    let signature: Signature =
+        serde_json::from_value(vectors["batch"]["signature"].clone()).unwrap();
+    let signature = signature.to_bytes();
     let evidence = |proof: &[u8], document_len| {
         let mut output = StogasBuffer::EMPTY;
         // SAFETY: inputs address their declared lengths or fail before any read.
@@ -371,6 +364,28 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
     let (status, output) = evidence(&framed[2..], MAX_EVIDENCE_BYTES + 1);
     assert_eq!(status, 1);
     assert!(output.data.is_null());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "too slow under Miri; CI runs it under Valgrind")]
+fn quote_batches_sign_under_the_boot_key() {
+    let boot = boot();
+    let report_data = [6; 64];
+    let mut signature = [0; SIGNATURE_BYTES];
+    // SAFETY: the keys are live, report data addresses 64 bytes and the output 4,837.
+    unsafe {
+        assert_eq!(
+            stogas_node_sign_quote_batch(boot.keys, report_data.as_ptr(), signature.as_mut_ptr()),
+            0
+        );
+        assert_eq!(
+            stogas_node_sign_quote_batch(boot.keys, report_data.as_ptr(), ptr::null_mut()),
+            1
+        );
+    }
+    let message = [&b"stogas.quote-batch-signature.v1\0"[..], &report_data].concat();
+    let signature = Signature::from_bytes(&signature).unwrap();
+    assert!(boot.signing_key().verify(&message, &signature).is_ok());
 }
 
 #[test]
