@@ -66,6 +66,17 @@ impl Error {
             _ => "evidence_unavailable",
         }
     }
+
+    /// Which of two origins' failures to report: the later one, unless only the earlier says why
+    /// evidence that arrived was refused. That matters more than an origin without an answer.
+    fn or_later(self, later: Self) -> Self {
+        match (self, later) {
+            (refused @ Self::Verification(_), later) if !matches!(later, Self::Verification(_)) => {
+                refused
+            }
+            (_, later) => later,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -195,7 +206,8 @@ impl EvidenceClient {
         .map_err(|_| Error::Deadline)?
     }
 
-    /// Initialize or explicitly refresh. Every operation shares the caller's remaining deadline.
+    /// Initialize or explicitly refresh, also right after an attempt that failed. Every operation
+    /// shares the caller's remaining deadline.
     ///
     /// # Errors
     /// Tries the configured replica on delivery or verification failure; preserves accepted state.
@@ -280,9 +292,12 @@ impl EvidenceClient {
                 return Ok(current);
             }
         }
-        if acquisition
-            .retry_after
-            .is_some_and(|until| Instant::now() < until)
+        // The pause keeps every request that lacks evidence from asking again. Whoever refreshes
+        // explicitly wants an answer about the evidence now.
+        if check.is_some()
+            && acquisition
+                .retry_after
+                .is_some_and(|until| Instant::now() < until)
         {
             return Err(Error::Cooldown);
         }
@@ -335,11 +350,17 @@ impl EvidenceClient {
             tokio::select! {
                 result = &mut primary, if !primary_failed => match result {
                     Ok(accepted) => return Ok(Self::accept(acquisition, 0, accepted)),
-                    Err(failed) => (primary_failed, failure) = (true, Self::keep(acquisition, 0, failed)),
+                    Err(failed) => {
+                        primary_failed = true;
+                        failure = failure.or_later(Self::keep(acquisition, 0, failed));
+                    }
                 },
                 result = &mut replica, if !replica_failed => match result {
                     Ok(accepted) => return Ok(Self::accept(acquisition, 1, accepted)),
-                    Err(failed) => (replica_failed, failure) = (true, Self::keep(acquisition, 1, failed)),
+                    Err(failed) => {
+                        replica_failed = true;
+                        failure = failure.or_later(Self::keep(acquisition, 1, failed));
+                    }
                 },
             }
         }

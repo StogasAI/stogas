@@ -297,8 +297,8 @@ export function createTransportClass({
 							...this.#snapshot,
 							status: 'error',
 							error: String(error.message ?? error),
-							// The verifier's own code, or evidence_unavailable when the last origin
-							// delivered nothing to check.
+							// The verifier's own code, or evidence_unavailable when no origin delivered
+							// anything to check.
 							errorCode:
 								error?.name === 'EvidenceVerificationError' ? error.code : 'evidence_unavailable'
 						});

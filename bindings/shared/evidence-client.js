@@ -40,6 +40,8 @@ export function waitWithSignal(promise, signal) {
 	});
 }
 
+const refusal = (error) => error?.name === 'EvidenceVerificationError';
+
 // Every observer receives the same summary, so none of them can change it.
 function deepFreeze(value) {
 	if (value && typeof value === 'object' && !Object.isFrozen(value)) {
@@ -138,8 +140,10 @@ export class EvidenceClient {
 					}
 				}
 			}
+			// The pause keeps every request that lacks evidence from asking again. Whoever refreshes
+			// explicitly wants an answer about the evidence now.
 			const now = Date.now();
-			if (now >= this.#failedAt && now < this.#retryAt)
+			if (check && now >= this.#failedAt && now < this.#retryAt)
 				throw new Error('evidence recovery is cooling down');
 			const pending = this.#load(combined, check);
 			this.#pending = pending;
@@ -244,7 +248,9 @@ export class EvidenceClient {
 					this.#retryAt = 0;
 					return result;
 				} catch (error) {
-					failure = error;
+					// Why evidence that arrived was refused says more than an origin without an answer,
+					// whichever came last.
+					if (!refusal(failure) || refusal(error)) failure = error;
 					hedging = undefined;
 					startNext();
 				} finally {

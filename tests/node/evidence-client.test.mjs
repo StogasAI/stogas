@@ -6,6 +6,9 @@ const origins = [
 	'https://evidence.example/evidence/latest.json',
 	'https://replica.example/evidence/latest.json'
 ];
+// As the WebAssembly names each of its refusals.
+const refused = (message) =>
+	Object.assign(new Error(message), { name: 'EvidenceVerificationError' });
 // Only delivery/ownership is doubled here. Signed decision and CRL behavior is
 // exercised by Rust and packaged Wasm tests against genuine evidence.
 function verifier() {
@@ -18,7 +21,7 @@ function verifier() {
 			const text = new TextDecoder().decode(bytes);
 			const { revision, invalid, retire } = JSON.parse(text);
 			if (retire) retired = true;
-			if (invalid) throw new Error('invalid evidence');
+			if (invalid) throw refused('invalid evidence');
 			// As in Rust, repeated bytes return another handle to the current snapshot.
 			if (current?.text !== text) current = { text };
 			const core = current;
@@ -52,7 +55,7 @@ function response(revision, etag, extra = {}) {
 	return Response.json({ revision, ...extra }, { headers: etag ? { etag } : {} });
 }
 const requireRevision = (revision) => (snapshot) => {
-	if (snapshot.revision < revision) throw new Error('unknown release');
+	if (snapshot.revision < revision) throw refused('unknown release');
 	return snapshot.revision;
 };
 // Deno's node:test leaves a test's mocks in place after it ends, so each test restores its own.
@@ -152,18 +155,25 @@ test('304 without origin representation fails and failed lookups share a cooldow
 		calls++;
 		return new Response(null, { status: 304 });
 	});
-	await assert.rejects(client.acquire(), /HTTP 304/);
+	const lookup = () => client.acquire(undefined, requireRevision(1));
+	await assert.rejects(lookup(), /HTTP 304/);
 	wall += 4_499;
-	await assert.rejects(client.acquire(), /cooling down/);
+	await assert.rejects(lookup(), /cooling down/);
 	assert.equal(calls, 2);
 	// A clock that moved back ends the cooldown instead of extending it.
 	wall -= 3_600_000;
-	await assert.rejects(client.acquire(), /HTTP 304/);
-	await assert.rejects(client.acquire(), /cooling down/);
+	await assert.rejects(lookup(), /HTTP 304/);
+	await assert.rejects(lookup(), /cooling down/);
 	assert.equal(calls, 4);
 	wall += 5_501;
-	await assert.rejects(client.acquire(), /HTTP 304/);
+	await assert.rejects(lookup(), /HTTP 304/);
 	assert.equal(calls, 6);
+	// Whoever refreshes explicitly gets an answer at once.
+	await assert.rejects(client.acquire(), /HTTP 304/);
+	await assert.rejects(client.acquire(), /HTTP 304/);
+	assert.equal(calls, 10);
+	await assert.rejects(lookup(), /cooling down/);
+	assert.equal(calls, 10);
 	client.close();
 });
 
@@ -576,7 +586,11 @@ function expected({ behaviors, check, warm }) {
 			current = Math.max(current ?? 0, next.delivered.revision);
 			cached[next.index] = ETAGS[next.delivered.revision];
 		}
-		outcome = next;
+		// Refused evidence says more than an origin without an answer, whichever came last.
+		outcome =
+			outcome?.satisfied.failure === 'verification' && next.satisfied.failure
+				? { ...next, satisfied: outcome.satisfied }
+				: next;
 		if (!next.satisfied.failure) break;
 	}
 	const requests = [[0, ETAGS[held[0]] ?? null]];
@@ -641,8 +655,8 @@ test(
 			const slack = elapsed === 0 ? 800 : 1_500;
 			assert.ok(took >= elapsed - 2 && took < elapsed + slack, `${label} took ${took} ms`);
 			if (result.failure) {
-				// A failed acquisition pauses every caller without contacting either origin.
-				await assert.rejects(client.acquire(undefined, check), /cooling down/, label);
+				// A failed acquisition pauses every lookup without contacting either origin.
+				await assert.rejects(client.acquire(undefined, requireRevision(2)), /cooling down/, label);
 				assert.equal(log.length, 0, label);
 			}
 			// After every pause, a request to each origin shows the copy the client kept for it.

@@ -97,9 +97,17 @@ impl Server {
         }
     }
 
+    /// A client of these origins, for the tests that are not about its delays. `NO_PROXY` names the
+    /// origins, so it connects to them directly, but with a proxied route's patience: a busy
+    /// machine that verifies slowly does not start the replica.
     fn client(&self, root: RootKey) -> Arc<EvidenceClient> {
-        let mut client =
-            EvidenceClient::new(Environment::Staging, root, Network::direct(), None).unwrap();
+        let proxy = Some("http://proxy.example.test:3128");
+        let network = Network::bypassing(Environment::Staging, proxy, false, "127.0.0.1");
+        self.client_over(network.unwrap(), root)
+    }
+
+    fn client_over(&self, network: Network, root: RootKey) -> Arc<EvidenceClient> {
+        let mut client = EvidenceClient::new(Environment::Staging, root, network, None).unwrap();
         client.origins.clone_from(&self.origins);
         Arc::new(client)
     }
@@ -262,7 +270,7 @@ async fn a_slow_primary_starts_the_replica_after_the_hedge_delay() {
         reply(signed(&document), "\"aws\""),
     ])
     .await;
-    let client = server.client(root);
+    let client = server.client_over(Network::direct(), root);
     let started = Instant::now();
     client.refresh(deadline()).await.unwrap();
     let elapsed = started.elapsed();
@@ -304,14 +312,25 @@ async fn concurrent_recovery_shares_success_and_failed_recovery_has_one_cooldown
         client.recover(deadline(), missing).await,
         Err(Error::Cooldown)
     ));
-    assert!(matches!(
-        client.refresh(deadline()).await,
-        Err(Error::Cooldown)
-    ));
-    assert_eq!(server.state.requests.lock().unwrap().len(), 3);
     // A different request whose check succeeds keeps using accepted state during cooldown.
     assert!(client.recover(deadline(), |_| Ok(())).await.is_ok());
     assert_eq!(server.state.requests.lock().unwrap().len(), 3);
+    // Whoever refreshes explicitly gets an answer at once, whether that fails or not.
+    let replies = [StatusCode::SERVICE_UNAVAILABLE; 2].map(|status| Reply {
+        status,
+        ..reply(Bytes::new(), "")
+    });
+    let working = std::mem::replace(&mut *server.state.replies.write().unwrap(), replies);
+    for sent in [5, 7] {
+        assert!(matches!(
+            client.refresh(deadline()).await,
+            Err(Error::Http(StatusCode::SERVICE_UNAVAILABLE))
+        ));
+        assert_eq!(server.state.requests.lock().unwrap().len(), sent);
+    }
+    *server.state.replies.write().unwrap() = working;
+    client.refresh(deadline()).await.unwrap();
+    assert_eq!(server.state.requests.lock().unwrap().len(), 8);
 }
 
 #[tokio::test]
@@ -809,22 +828,23 @@ async fn a_request_asks_for_newer_evidence_after_four_minutes_and_waits_for_it_a
 #[tokio::test]
 async fn a_check_that_fails_or_takes_over_a_second_leaves_the_copy_in_use() {
     let (root, document) = fixture();
-    let server = Server::new([0, 1].map(|_| reply(signed(&document), "\"old\""))).await;
-    let client = server.client(root);
-    let old = client.refresh(deadline()).await.unwrap();
-    let hour = Duration::from_secs(3600);
     let failing = || Reply {
         status: StatusCode::SERVICE_UNAVAILABLE,
         ..reply(vec![], "")
     };
+    let server = Server::new([reply(signed(&document), "\"old\""), failing()]).await;
+    let client = server.client_over(Network::direct(), root);
+    let old = client.refresh(deadline()).await.unwrap();
+    server.state.requests.lock().unwrap().clear();
+    let hour = Duration::from_secs(3600);
     *server.state.replies.write().unwrap() = [failing(), failing()];
     set_age(&client, hour);
     client.keep_recent(deadline()).await;
-    assert_eq!(server.state.requests.lock().unwrap().len(), 3);
+    assert_eq!(server.state.requests.lock().unwrap().len(), 2);
     assert!(Arc::ptr_eq(&client.current().unwrap().unwrap(), &old));
     // The failure counts as the last check, so an outage costs one attempt in four minutes.
     client.keep_recent(deadline()).await;
-    assert_eq!(server.state.requests.lock().unwrap().len(), 3);
+    assert_eq!(server.state.requests.lock().unwrap().len(), 2);
 
     let slow = || Reply {
         delay: Duration::from_millis(1500),
@@ -1121,7 +1141,12 @@ impl Case {
                 current = current.max(Some(edition));
                 cached[index] = Some(edition.etag().to_owned());
             }
-            outcome = Some((at, satisfied.map(|edition| (index, edition))));
+            // Refused evidence says more than an origin without an answer, whichever came last.
+            let result = match (outcome, satisfied) {
+                (Some((_, refused @ Err(Failure::Verification))), Err(_)) => refused,
+                _ => satisfied.map(|edition| (index, edition)),
+            };
+            outcome = Some((at, result));
             if satisfied.is_ok() {
                 break;
             }
@@ -1238,8 +1263,24 @@ impl Editions {
     /// Builds the case's origins and client, then returns a future that runs and checks it.
     async fn prepare(&self, case: Case) -> impl Future<Output = ()> + Send + use<> {
         let editions = self.clone();
-        let server = Server::new([self.reply(Behavior::Stale), self.reply(Behavior::Stale)]).await;
-        let mut client = server.client(self.root.clone());
+        let mut parties = self.parties(case).await;
+        async move {
+            // A busy machine only ever adds time, so a case is late only when each run is.
+            let mut late = vec![];
+            while let Err(elapsed) = editions.check(case, parties).await {
+                late.push(elapsed);
+                assert!(late.len() < 5, "{case:?} was late each time: {late:?}");
+                parties = editions.parties(case).await;
+            }
+        }
+    }
+
+    /// The case's origins, a client of them, and the snapshot that a warm client holds.
+    async fn parties(&self, case: Case) -> (Server, Arc<EvidenceClient>, Option<Arc<Snapshot>>) {
+        // Only the primary can warm the client, however long the machine takes to verify its copy.
+        let warming = [Behavior::Stale, Behavior::Unavailable];
+        let server = Server::new(warming.map(|behavior| self.reply(behavior))).await;
+        let mut client = server.client_over(Network::direct(), self.root.clone());
         let warm = if case.warm {
             let warm = client.refresh(deadline()).await.unwrap();
             server.state.requests.lock().unwrap().clear();
@@ -1254,22 +1295,31 @@ impl Editions {
                 client.origins[index].clone_from(&self.dropping);
             }
         }
-        async move {
-            editions.check(case, &server, &client, warm).await;
-        }
+        (server, client, warm)
     }
 
+    /// Runs the case once and checks what it leaves behind, or returns the time of a run that took
+    /// too long to say anything.
     async fn check(
         &self,
         case: Case,
-        server: &Server,
-        client: &EvidenceClient,
-        warm: Option<Arc<Snapshot>>,
-    ) {
+        (server, client, warm): (Server, Arc<EvidenceClient>, Option<Arc<Snapshot>>),
+    ) -> Result<(), Duration> {
         let (expected, wait) = case.expected();
         let started = Instant::now();
-        let result = self.acquire(client, case.check).await;
+        let result = self.acquire(&client, case.check).await;
         let elapsed = started.elapsed();
+        assert!(elapsed >= wait, "{case:?} took {elapsed:?}, not {wait:?}");
+        // A case that returns at once never waits for the hedge delay. Overlapping cases that
+        // wait share the runner, so their bound leaves room for each other's verification.
+        let slack = if wait.is_zero() {
+            Duration::from_millis(800)
+        } else {
+            Duration::from_millis(1500)
+        };
+        if elapsed >= wait + slack {
+            return Err(elapsed);
+        }
         let acquisition = client.acquisition.lock().await;
         let actual = Outcome {
             result: result
@@ -1294,17 +1344,6 @@ impl Editions {
             "{case:?}"
         );
         drop(acquisition);
-        // A case that returns at once never waits for the hedge delay. Overlapping cases that
-        // wait share the runner, so their bound leaves room for each other's verification.
-        let slack = if wait.is_zero() {
-            Duration::from_millis(800)
-        } else {
-            Duration::from_millis(1500)
-        };
-        assert!(
-            elapsed >= wait && elapsed < wait + slack,
-            "{case:?} took {elapsed:?}, expected {wait:?}"
-        );
         if let Ok(snapshot) = &result {
             assert!(Arc::ptr_eq(snapshot, &client.current().unwrap().unwrap()));
             // A repeated delivery returns the very snapshot the client held.
@@ -1314,9 +1353,9 @@ impl Editions {
                 assert!(Arc::ptr_eq(snapshot, warm), "{case:?}");
             }
         } else {
-            // A failed acquisition pauses every caller without contacting either origin.
+            // A failed acquisition pauses every recovery without contacting either origin.
             let sent = server.state.requests.lock().unwrap().len();
-            let again = self.acquire(client, case.check).await;
+            let again = self.acquire(&client, true).await;
             assert_eq!(
                 again.map(|_| ()).map_err(|error| Failure::of(&error)),
                 Err(Failure::Cooldown),
@@ -1328,6 +1367,7 @@ impl Editions {
                 "{case:?}"
             );
         }
+        Ok(())
     }
 }
 
