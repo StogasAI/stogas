@@ -945,7 +945,8 @@ async fn run_serve(
             usage!("--encryption-key-file sets a key for {label} twice");
         }
     }
-    if !input.encryption_key.is_empty() && input.workload.api_key_id.is_some() {
+    let workload_identity = input.workload.identity()?;
+    if !input.encryption_key.is_empty() && workload_identity.is_some() {
         usage!(
             "--encryption-key sends the keys of the organization whose API key a request sends, and --api-key-id replaces that key; give the keys with --encryption-key-file"
         );
@@ -958,10 +959,9 @@ async fn run_serve(
         })
     });
     // Each renewal reads the platform's token again, and standard input holds it once.
-    if input
-        .workload
-        .identity_token_file
-        .as_deref()
+    if workload_identity
+        .as_ref()
+        .and_then(|identity| identity.identity_token_file.as_deref())
         .is_some_and(|file| file.as_os_str() == "-")
     {
         usage!(
@@ -990,7 +990,7 @@ async fn run_serve(
                     .map(|(label, key)| (label, key.encoded.as_str().to_owned()))
                     .collect(),
                 requirements,
-                workload_identity: input.workload.identity(),
+                workload_identity,
             },
             listen: input.listen,
             browser_origin: input.browser_origin,
