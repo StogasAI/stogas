@@ -18,6 +18,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+To check a saved response, pass the boot record and the evidence that were saved with it:
+
+```rust,no_run
+use stogas_core::{
+    authority::Environment,
+    evidence::Verifier,
+    receipt::{VerifiedMetadata, request_digest, verify_buffered},
+};
+
+fn check(
+    boot: &[u8],
+    evidence: &[u8],
+    request: &[u8],
+    response: &[u8],
+) -> Result<VerifiedMetadata, Box<dyn std::error::Error>> {
+    let now_unix_ms = i64::try_from(std::time::UNIX_EPOCH.elapsed()?.as_millis())?;
+    let verifier = Verifier::stogas(Environment::Production)?; // Trusts the built-in root key.
+    // Checks the boot against the evidence that was valid when it was logged.
+    let boot = verifier.verify_boot_archive(boot, evidence, now_unix_ms)?;
+    // Checks a buffered response that ends with its `stogas` object.
+    Ok(verify_buffered(&boot, &request_digest(request)?, response)?)
+}
+```
+
 ## Features
 
 - `snp` (default): AMD SEV-SNP appraisal, receipts and log batches.

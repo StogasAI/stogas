@@ -4,6 +4,7 @@ import {
 	verify_dsse_attestation,
 	verify_build_attestation
 } from '../../packages/sigstore/bindings/node/node.js';
+import { runReadme } from './readme.mjs';
 
 const attestation = readFileSync(
 	new URL('../fixtures/gateway-v0.0.1-attestation.jsonl', import.meta.url)
@@ -55,6 +56,18 @@ assert.throws(
 			trustedRoot
 		),
 	/Sigstore cryptographic verification failed/
+);
+
+// The README's program refuses this attestation only because it names another file.
+assert.throws(
+	() =>
+		runReadme('sigstore', {
+			attestationBytes: attestation,
+			fileSha256: subjects[0].sha256,
+			trustedRootJson: trustedRoot,
+			verify_build_attestation
+		}),
+	/Sigstore policy mismatch: attestation contains missing or unexpected subjects/
 );
 
 const mutation = JSON.parse(attestation);

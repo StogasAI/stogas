@@ -10,6 +10,7 @@ import {
 	verify,
 	verify_crl
 } from '../../packages/sev-snp/bindings/node/node.js';
+import { runReadme } from './readme.mjs';
 
 const read = (path) => readFileSync(new URL(`../fixtures/sev-snp/${path}`, import.meta.url));
 // 2026-11-14T00:00:00Z, when the fixtures' certificates and AMD's CRLs are valid.
@@ -57,6 +58,21 @@ test('a Google Cloud report verifies with its certificate table and AMD CRL', ()
 	assert.ok(validity.not_after > verified.validity.not_after);
 	for (const time of [validity.not_before - 1, validity.not_after + 1])
 		assert.throws(() => verify(report, endorsements, {}, time), rejects('expired'));
+});
+
+test("the README's program verifies a Google Cloud report", () => {
+	const files = {
+		outblob: read('gcp-milan/report-vmpl0.bin'),
+		auxblob: read('gcp-milan/certificates.bin')
+	};
+	const verified = runReadme('sev-snp', {
+		certificate_table_endorsements,
+		expectedMeasurement: parse_report(files.outblob).measurement,
+		expectedReportData: REPORT_DATA,
+		readFileSync: (path) => files[path],
+		verify
+	});
+	assert.equal(verified.product, 'Milan');
 });
 
 test('an AWS report verifies with its VLEK and the built-in ASVK', () => {

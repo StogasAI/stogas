@@ -467,7 +467,10 @@ jobs:
         run: scripts/docker-mirror.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: 'Rust: workspace tests'
-        run: cargo test --locked --workspace --all-targets
+        run: |
+          cargo test --locked --workspace --all-targets
+          # --all-targets leaves out the examples in the documentation.
+          cargo test --locked --workspace --doc
       - name: 'Rust: staging trust policy and transport'
         run: cargo test --locked --package stogas-core --package stogas --package stogas-cli --all-targets --features staging
       - name: 'Rust: OpenAI client example'
