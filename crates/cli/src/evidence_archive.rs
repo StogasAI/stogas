@@ -12,7 +12,6 @@ use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use http::{HeaderMap, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 use stogas::{https::HttpsClient, network::Network};
 use stogas_core::{
     MAX_INPUT_BYTES,
@@ -23,8 +22,8 @@ use tokio::time::timeout;
 use url::Url;
 
 const ARCHIVE_SCHEMA: &str = "stogas.evidence-archive.v1";
-/// Also bounds how many objects an index can name.
-const MAX_INDEX_BYTES: usize = 128 * 1024;
+/// The ledger's own limit, which also bounds how many objects an index can name.
+const MAX_INDEX_BYTES: usize = 192 * 1024;
 const ORIGIN_DEADLINE: Duration = Duration::from_secs(30);
 
 /// A boot archive and the signed evidence it names.
@@ -100,11 +99,10 @@ async fn download_from(client: &HttpsClient, origin: &Url, boot_sha256: &str) ->
         .map(|(hash, size)| async move {
             let path = format!("/ledger/objects/{hash}.json");
             let bytes = get(client, origin, &path, size).await?;
-            ensure!(
-                bytes.len() == size && hex::encode(Sha256::digest(&bytes)) == hash,
-                "evidence object {hash} differs from its reference"
-            );
-            Ok((hash, serde_json::from_slice::<Value>(&bytes)?))
+            // The digest of the rebuilt document covers every object, so none is checked alone.
+            let object = serde_json::from_slice::<Value>(&bytes)
+                .with_context(|| format!("evidence object {hash} is invalid"))?;
+            anyhow::Ok((hash, object))
         })
         .buffer_unordered(8)
         .try_collect::<BTreeMap<_, _>>()

@@ -53,6 +53,17 @@ fn rebuilds_the_published_evidence() {
     assert_eq!(serde_json::from_slice::<Value>(&rebuilt).unwrap(), evidence);
 }
 
+/// The ledger accepts certificates for 1,024 chips, each of which its index names.
+#[test]
+fn reads_an_index_that_names_every_chip_that_evidence_can_list() {
+    let mut index: Value = serde_json::from_slice(INDEX).unwrap();
+    let collateral = &mut index["document"]["platforms"]["sev_snp"]["vendor_collateral"];
+    *collateral = vec![collateral[0].clone(); 1024].into();
+    let bytes = serde_json::to_vec(&index).unwrap();
+    assert!(bytes.len() <= MAX_INDEX_BYTES, "{} bytes", bytes.len());
+    Index::parse(&bytes).unwrap().references().unwrap();
+}
+
 #[test]
 fn rebuilds_a_document_of_another_format() {
     let document = json!({
