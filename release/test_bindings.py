@@ -74,6 +74,40 @@ class BindingTests(unittest.TestCase):
                     f'<component group="{group}" name="{name}" version="{version}">', metadata
                 )
 
+    def test_each_readme_names_the_oldest_runtime_that_its_manifest_takes(self):
+        swift = "bindings/swift/Package.swift"
+        for path, statement, *sources in (
+            ("README.md", "Rust {} or later", ("Cargo.toml", r'rust-version = "([\d.]+)"')),
+            (
+                "bindings/dotnet/Stogas/README.md",
+                ".NET {} or later",
+                ("bindings/dotnet/Stogas/Stogas.csproj", r"<TargetFramework>net(\d+)\.0<"),
+            ),
+            (
+                "bindings/java/README.md",
+                "Java {} or later",
+                ("bindings/java/pom.xml", r"<maven\.compiler\.release>(\d+)<"),
+            ),
+            (
+                "bindings/ruby/README.md",
+                "Ruby {} or later",
+                ("bindings/ruby/stogas.gemspec", r"required_ruby_version = '>= ([\d.]+)'"),
+            ),
+            (
+                "bindings/swift/README.md",
+                "Swift {} on macOS {}, iOS {}",
+                (swift, r"swift-tools-version: ([\d.]+)"),
+                (swift, r"\.macOS\(\.v(\d+)\)"),
+                (swift, r"\.iOS\(\.v(\d+)\)"),
+            ),
+        ):
+            with self.subTest(path=path):
+                versions = [
+                    re.search(pattern, (ROOT / source).read_text())[1]
+                    for source, pattern in sources
+                ]
+                self.assertIn(statement.format(*versions), (ROOT / path).read_text())
+
 
 class AssembleTests(unittest.TestCase):
     def test_no_artifact_replaces_another_with_its_name(self):
