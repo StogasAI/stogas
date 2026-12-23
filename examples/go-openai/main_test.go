@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v4"
 )
 
 func TestRequestObjectsDoNotRetryOrFollowRedirects(t *testing.T) {
@@ -43,8 +43,7 @@ func TestRequestObjectsDoNotRetryOrFollowRedirects(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			api, network := client(server.URL+"/v1/", "example-key")
-			defer network.CloseIdleConnections()
+			api := client(server.URL+"/v1/", "example-key")
 			result, err := api.Chat.Completions.New(context.Background(), openai.ChatCompletionNewParams{
 				Model: "example/model", Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("hello")},
 			})
@@ -83,8 +82,7 @@ func TestCancellationPropagatesThroughOpenAIStream(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	api, network := client(server.URL+"/v1/", "example-key")
-	defer network.CloseIdleConnections()
+	api := client(server.URL+"/v1/", "example-key")
 	stream := api.Chat.Completions.NewStreaming(ctx, openai.ChatCompletionNewParams{
 		Model: "example/model", Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("hello")},
 	})

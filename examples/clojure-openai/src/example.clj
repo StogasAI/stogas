@@ -47,7 +47,7 @@
                           (.build))]
           (with-open [response (-> client (.chat) (.completions) (.createStreaming request))]
             (doseq [chunk (iterator-seq (.iterator (.stream response)))
-                    choice (.choices chunk)]
-              (print (.orElse (.content (.delta choice)) ""))
+                    choice (.choicesOrThrow chunk)]
+              (print (.orElse (.content (.deltaOrThrow choice)) ""))
               (flush)))))
       (finally (when transport (.close transport))))))

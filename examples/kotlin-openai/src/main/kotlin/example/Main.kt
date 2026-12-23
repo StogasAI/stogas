@@ -48,8 +48,8 @@ fun main() {
                 .build()
             client.chat().completions().createStreaming(request).use { response ->
                 response.stream().forEach { chunk ->
-                    chunk.choices().forEach { choice ->
-                        choice.delta().content().ifPresent { print(it) }
+                    chunk.choicesOrThrow().forEach { choice ->
+                        choice.deltaOrThrow().content().ifPresent { print(it) }
                     }
                 }
             }

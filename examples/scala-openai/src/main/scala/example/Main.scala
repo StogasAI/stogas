@@ -51,6 +51,6 @@ object Main:
         .build()
       val response = use(client.chat().completions().createStreaming(request))
       response.stream().forEach(chunk =>
-        chunk.choices().forEach(choice =>
-          choice.delta().content().ifPresent(text => print(text))))
+        chunk.choicesOrThrow().forEach(choice =>
+          choice.deltaOrThrow().content().ifPresent(text => print(text))))
     }.get

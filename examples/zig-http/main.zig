@@ -111,9 +111,9 @@ fn request(base: []const u8, key: []const u8, model: []const u8, streaming: bool
         return error.ExpectedPrivateURL;
     if (key.len == 0 or model.len == 0 or std.mem.indexOfAny(u8, key, "\r\n") != null)
         return error.MissingConfiguration;
-    const url = try std.fmt.allocPrintSentinel(allocator, "{s}/chat/completions", .{base}, 0);
+    const url = try allocator.printSentinel("{s}/chat/completions", .{base}, 0);
     defer allocator.free(url);
-    const token = try allocator.dupeZ(u8, key);
+    const token = try allocator.dupeSentinel(u8, key, 0);
     defer allocator.free(token);
     const body = try std.json.Stringify.valueAlloc(allocator, .{
         .model = model,

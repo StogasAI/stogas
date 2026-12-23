@@ -1,10 +1,5 @@
 const std = @import("std");
-pub const c = @cImport({
-    @cInclude("stogas.h");
-    @cInclude("curl/curl.h");
-    @cInclude("stdio.h");
-    @cInclude("signal.h");
-});
+pub const c = @import("c.zig");
 
 pub const Transport = struct {
     allocator: std.mem.Allocator,

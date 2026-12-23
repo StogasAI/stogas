@@ -31,6 +31,7 @@ __pycache__/
 /examples/*/_build
 /examples/*/deps
 /examples/*/dist-newstyle
+/examples/zig-http/c.zig
 
 /bindings/dotnet/**/bin
 /bindings/dotnet/**/obj

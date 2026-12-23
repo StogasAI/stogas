@@ -31,8 +31,8 @@ public final class Main {
                     .addUserMessage("Say hello in one sentence.")
                     .build();
                 try (var response = client.chat().completions().createStreaming(request)) {
-                    response.stream().forEach(chunk -> chunk.choices().forEach(choice ->
-                            choice.delta().content().ifPresent(System.out::print)));
+                    response.stream().forEach(chunk -> chunk.choicesOrThrow().forEach(choice ->
+                            choice.deltaOrThrow().content().ifPresent(System.out::print)));
                 }
             } finally { client.close(); }
         }

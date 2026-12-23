@@ -61,9 +61,9 @@
 	},
 	"devDependencies": {
 		"@playwright/test": "1.66.1",
-		"@types/node": "26.6.6",
-		"miniflare": "5.20261216.0",
-		"openai": "7.79.0",
+		"@types/node": "26.6.12",
+		"miniflare": "5.20261217.1",
+		"openai": "7.80.0",
 		"prettier": "3.10.3",
 		"typescript": "7.1.2"
 	}

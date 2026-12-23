@@ -10,22 +10,20 @@ import (
 	"time"
 
 	"github.com/StogasAI/stogas/go"
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 )
 
-func client(baseURL, apiKey string) (openai.Client, *http.Client) {
-	network := http.DefaultTransport.(*http.Transport).Clone()
-	network.Proxy = nil // The managed transport URL is local and must bypass proxies.
-	httpClient := &http.Client{
-		Transport:     network,
-		Timeout:       45 * time.Minute,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirects are disabled") },
-	}
+func client(baseURL, apiKey string) openai.Client {
 	return openai.NewClient(
 		option.WithAPIKey(apiKey), option.WithBaseURL(baseURL),
-		option.WithMaxRetries(0), option.WithHTTPClient(httpClient),
-	), httpClient
+		option.WithUnsafeAllowHTTP(), // Allows the local URL only, and never through a proxy.
+		option.WithMaxRetries(0),
+		option.WithHTTPClient(&http.Client{
+			Timeout:       45 * time.Minute,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirects are disabled") },
+		}),
+	)
 }
 
 func run(ctx context.Context) error {
@@ -45,8 +43,7 @@ func run(ctx context.Context) error {
 			return err
 		}
 	}
-	api, network := client(baseURL, key)
-	defer network.CloseIdleConnections()
+	api := client(baseURL, key)
 	stream := api.Chat.Completions.NewStreaming(ctx, openai.ChatCompletionNewParams{
 		Model:    model,
 		Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Say hello in one sentence.")},

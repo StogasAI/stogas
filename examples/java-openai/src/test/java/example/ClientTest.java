@@ -31,7 +31,7 @@ class ClientTest {
                     .withOptions(options -> options.maxRetries(1));
             try {
                 var request = ChatCompletionCreateParams.builder().model("example").addUserMessage("hello").build();
-                assertEquals("retried", client.chat().completions().create(request).id());
+                assertEquals("retried", client.chat().completions().create(request).idOrThrow());
                 assertEquals(2, calls.get());
             } finally { client.close(); server.stop(0); }
         }
@@ -65,7 +65,7 @@ class ClientTest {
                     var request = ChatCompletionCreateParams.builder().model("example").addUserMessage("hello").build();
                     if (status == 200) assertEquals("example", (async
                         ? client.async().chat().completions().create(request).join()
-                        : client.chat().completions().create(request)).id());
+                        : client.chat().completions().create(request)).idOrThrow());
                     else {
                         var error = assertThrows(Exception.class, () -> {
                             if (async) client.async().chat().completions().create(request).join();
