@@ -90,6 +90,8 @@ main() {
 		[ -n "${2:-}" ] || fail "$1 needs a value"
 		shift 2
 	done
+	directory="${directory:-${HOME:+$HOME/.local/bin}}"
+	[ -n "$directory" ] || fail "HOME is not set, so name a directory with --dir"
 	version="${version#v}"
 	version="${version:-$VERSION}"
 	# The version goes into file names and addresses.
@@ -107,7 +109,8 @@ main() {
 	fi
 	[ -n "$expected" ] || fail "found no $platform archive of release v$version"
 
-	work=$(mktemp -d)
+	# The mktemp of macOS only follows TMPDIR when the name holds it.
+	work=$(mktemp -d "${TMPDIR:-/tmp}/stogas.XXXXXX")
 	new=
 	trap 'rm -rf "$work" ${new:+"$new"}' EXIT
 	# Some shells run the EXIT trap only on a normal exit, so a signal exits through it.
@@ -123,7 +126,6 @@ main() {
 	done
 	tar -xzf "$archive" -C "$work"
 
-	directory="${directory:-${HOME:?}/.local/bin}"
 	mkdir -p "$directory"
 	directory=$(CDPATH='' cd -- "$directory" && pwd)
 	[ ! -d "$directory/stogas" ] || fail "$directory/stogas is a directory"
