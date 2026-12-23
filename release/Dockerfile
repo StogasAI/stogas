@@ -1,6 +1,6 @@
 # The same compiler image is used by local rebuilds and GitHub builds.
-FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS node
-FROM rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS common
+FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS node
+FROM rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS common
 RUN rustup set auto-self-update disable && rustup component add llvm-tools-preview
 # Each Cargo tool is its crate archive by digest, built with the dependencies of the archive's
 # own lock file, which names their digests.
@@ -8,9 +8,9 @@ ADD --checksum=sha256:fb53604bb3adb21bf08e2ba8277a9b6aa33e3d67345adf53f9889a71b3
 RUN mkdir /tmp/cargo-auditable && tar -xzf /tmp/cargo-auditable.crate --strip-components=1 -C /tmp/cargo-auditable && \
     cargo install --locked --path /tmp/cargo-auditable && rm -rf /tmp/cargo-auditable /tmp/cargo-auditable.crate
 RUN curl --fail --location --silent --show-error --retry 5 --retry-all-errors \
-    https://files.pythonhosted.org/packages/0a/dc/e77f490557cb5e045a75c3d18a7965425ac576235c970dfff4d903eb2c74/maturin-1.16.0-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.musllinux_1_1_x86_64.whl \
+    https://files.pythonhosted.org/packages/ae/83/053f3eece3143fa1cea89f237570664875fc57f6d5627f5810bce95856f3/maturin-1.17.0-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.musllinux_1_1_x86_64.whl \
     --output /tmp/maturin.whl && \
-    echo '837db2f4d93d4899c3ac393fb3cc9eebf35b6002336e5d574f4a4fb6c49fe283  /tmp/maturin.whl' | sha256sum --check && \
+    echo 'cb2693312e57dd97d291f8c6bad9527959ae887aeb121432367be487d45c0f07  /tmp/maturin.whl' | sha256sum --check && \
     python3 -c 'import zipfile; z=zipfile.ZipFile("/tmp/maturin.whl"); p=next(p for p in z.namelist() if p.endswith(".data/scripts/maturin")); open("/usr/local/bin/maturin", "wb").write(z.read(p))' && \
     chmod 755 /usr/local/bin/maturin && rm /tmp/maturin.whl
 ENV TZ=UTC LC_ALL=C.UTF-8 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=4

@@ -33,7 +33,7 @@ env:
 jobs:
   metadata:
     name: Check the tag and list targets
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -73,11 +73,11 @@ jobs:
           targets = json.loads(Path('release/targets.json').read_text())['targets']
           apple = ','.join(target['triple'] for target in targets.values() if target['os'] in ('macos', 'ios'))
           matrix = {'include': [
-              {'platform': name, 'runner': 'ubuntu-24.04', 'triple': target['triple']}
+              {'platform': name, 'runner': 'ubuntu-26.04', 'triple': target['triple']}
               for name, target in targets.items() if target['os'] not in ('macos', 'ios')
           ] + [
-              {'platform': 'apple', 'runner': 'macos-15', 'triple': apple},
-              {'platform': 'portable', 'runner': 'ubuntu-24.04', 'triple': 'wasm32-unknown-unknown'}
+              {'platform': 'apple', 'runner': 'macos-26', 'triple': apple},
+              {'platform': 'portable', 'runner': 'ubuntu-26.04', 'triple': 'wasm32-unknown-unknown'}
           ]}
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write('matrix=' + json.dumps(matrix, separators=(',', ':')) + '\n')
@@ -103,7 +103,7 @@ jobs:
       - if: runner.os == 'macOS'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14.7'
+          python-version: '3.15.3'
       - if: runner.os == 'macOS'
         name: Add the Apple targets and cargo-auditable to the repository's Rust toolchain
         env:
@@ -124,7 +124,7 @@ jobs:
       - if: runner.os == 'macOS'
         name: Select the reviewed Apple toolchain
         run: |
-          echo 'DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer' >> "$GITHUB_ENV"
+          echo 'DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer' >> "$GITHUB_ENV"
           python3 -m pip install --require-hashes --only-binary=:all: -r release/apple-requirements.txt
       - name: Build production packages from an immutable source snapshot
         run: python3 -B release/release.py build --platform "$PLATFORM" --out "$RUNNER_TEMP/sdk-build" --archive "$RUNNER_TEMP/$PLATFORM.tar.gz"
@@ -139,7 +139,7 @@ jobs:
   package:
     name: Assemble the packages
     needs: [build]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -174,10 +174,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux-amd64, platform: linux-amd64, runner: ubuntu-24.04 }
-          - { name: linux-arm64, platform: linux-arm64, runner: ubuntu-24.04-arm }
-          - { name: linux-musl-amd64, platform: linux-musl-amd64, runner: ubuntu-24.04 }
-          - { name: linux-musl-arm64, platform: linux-musl-arm64, runner: ubuntu-24.04-arm }
+          - { name: linux-amd64, platform: linux-amd64, runner: ubuntu-26.04 }
+          - { name: linux-arm64, platform: linux-arm64, runner: ubuntu-26.04-arm }
+          - { name: linux-musl-amd64, platform: linux-musl-amd64, runner: ubuntu-26.04 }
+          - { name: linux-musl-arm64, platform: linux-musl-arm64, runner: ubuntu-26.04-arm }
           - {
               name: windows-amd64,
               platform: windows-amd64,
@@ -194,16 +194,16 @@ jobs:
               mingw: llvm-mingw-20261215-ucrt-aarch64,
               mingw-sha256: 229e7ee3a76c1a8a1814691508bbd1671976262f7b63b9c260aeac3bad047bc6
             }
-          - { name: darwin-amd64, platform: darwin-amd64, desktop: true, runner: macos-15-intel }
-          - { name: darwin-arm64, platform: darwin-arm64, desktop: true, runner: macos-15 }
-          - { name: ios-simulator-arm64, platform: ios-simulator-arm64, runner: macos-15 }
+          - { name: darwin-amd64, platform: darwin-amd64, desktop: true, runner: macos-26-intel }
+          - { name: darwin-arm64, platform: darwin-arm64, desktop: true, runner: macos-26 }
+          - { name: ios-simulator-arm64, platform: ios-simulator-arm64, runner: macos-26 }
           # x86_64 system images under KVM. Google's native bridge in the API 35
           # images runs ARM64 code; the API 26 image has none. A real ARM64
           # phone runs the Android package with 4 KB pages.
           - {
               name: android-amd64-4k,
               platform: android-amd64,
-              runner: ubuntu-24.04,
+              runner: ubuntu-26.04,
               api: 26,
               tag: google_apis,
               image: x86_64-26_r16.zip,
@@ -212,7 +212,7 @@ jobs:
           - {
               name: android-amd64-16k,
               platform: android-amd64,
-              runner: ubuntu-24.04,
+              runner: ubuntu-26.04,
               api: 35,
               tag: google_apis_ps16k,
               image: x86_64-ps16k-35_r05.zip,
@@ -222,7 +222,7 @@ jobs:
               name: android-arm64-4k,
               platform: android-arm64,
               package: native,
-              runner: ubuntu-24.04,
+              runner: ubuntu-26.04,
               api: 35,
               tag: google_apis,
               image: x86_64-35_r09.zip,
@@ -231,13 +231,13 @@ jobs:
           - {
               name: android-arm64-16k,
               platform: android-arm64,
-              runner: ubuntu-24.04,
+              runner: ubuntu-26.04,
               api: 35,
               tag: google_apis_ps16k,
               image: x86_64-ps16k-35_r05.zip,
               image-sha256: 61ae26a86ec209e200337fcd04329c2f568b1d920d4e555712dec95fd89c22ec
             }
-          - { name: portable, platform: portable, runner: ubuntu-24.04 }
+          - { name: portable, platform: portable, runner: ubuntu-26.04 }
     uses: $/.github/workflows/qualify.yml
     with:
       target: ${{ toJSON(matrix) }}
@@ -255,12 +255,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: ios-arm64, platform: ios-arm64, runner: macos-15, device-farm: true }
+          - { name: ios-arm64, platform: ios-arm64, runner: macos-26, device-farm: true }
           - {
               name: android-arm64-phone,
               platform: android-arm64,
               package: android,
-              runner: ubuntu-24.04,
+              runner: ubuntu-26.04,
               device-farm: true
             }
     uses: $/.github/workflows/qualify.yml
@@ -271,7 +271,7 @@ jobs:
   release:
     name: Attest and draft the release
     needs: [qualify, qualify-phones]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: write

@@ -17,9 +17,9 @@ def build(directory):
     if (
         sys.platform != "darwin"
         or subprocess.check_output(["xcodebuild", "-version"], text=True).strip()
-        != "Xcode 26.3\nBuild version 17C529"
+        != "Xcode 26.6\nBuild version 17F113"
     ):
-        raise ValueError("Apple bundles require macOS with Xcode 26.3 (17C529)")
+        raise ValueError("Apple bundles require macOS with Xcode 26.6 (17F113)")
     metadata = json.loads((directory / "build.json").read_text())
     source = directory / "source"
     if source_digest(source) != metadata["source"]["sha512"]:

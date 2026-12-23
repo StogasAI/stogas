@@ -23,28 +23,28 @@ ROOT = Path(__file__).resolve().parents[1]
 GO = (
     "golang:1.26.5-bookworm@sha256:53eeac89074db483fdf0ab3be1df32bf6e47562263d2d0d6baa7f26acb4957dd"
 )
-PYTHON = "quay.io/pypa/manylinux2014_x86_64@sha256:ffd6d1f11237599748657996b750db6b3a5b724fea5a81cd9ea65add4f45b6c9"
-SWIFT = "swift@sha256:9bea530093ffff8cf6c259991715ee843fe4d0f932e612f7f4b79cca6e00db87"
+PYTHON = "quay.io/pypa/manylinux2014_x86_64@sha256:f3ba30ce0e39cd5ace96fe94e47cb9c4218e99eb1bb51610ae7a13554759d6cd"
+SWIFT = "swift@sha256:59c13ac6d7906b5e6ce9a8c2173c561ff8e21b9a0da3273a4953d880b3c89b1e"
 GO_MUSL = "golang:1.26.5-alpine3.23@sha256:622e56dbc11a8cfe87cafa2331e9a201877271cbff918af53d3be315f3da88cc"
-MAVEN_MUSL = "maven:3.10.2-amazoncorretto-17-alpine@sha256:69dee5fa25c6d21967fd2d813523a57d43bd3eda2ad4b58b8b3271296c7a7636"
+MAVEN_MUSL = "maven:3.10.3-amazoncorretto-17-alpine@sha256:25582dd4e8bc3f2383d24507106c030ec6b746215180db1e3de1ce6db14bcab2"
 DOTNET_MUSL = "mcr.microsoft.com/dotnet/sdk:10.0-alpine3.23@sha256:3f9c03432d664163a90d20e3ed0a3784d0aa82c1b9cbd1a7dd4609fede95669e"
 RUBY_MUSL = (
-    "ruby:3.4.9-alpine3.23@sha256:5262d250d0f79ce3494377cef4218d983588ef61f857d7387308462a3ec57708"
+    "ruby:4.0.10-alpine3.23@sha256:98c61bdf3fb06b4a50271f080052578650ad164b51ca1323aa1dd3ccf5686297"
 )
 PYTHON_IMAGES = {
     ("glibc", "amd64"): PYTHON,
     (
         "glibc",
         "arm64",
-    ): "quay.io/pypa/manylinux2014_aarch64@sha256:9026a55e05e76ad74d9a4e6be814a5abda26cde08b1baa659ea4f7ee16b246e3",
+    ): "quay.io/pypa/manylinux2014_aarch64@sha256:9ca301a3e225feaec0fb59af402586a512dbf89d1c0db74984a7c9b60d20d1a0",
     (
         "musl",
         "amd64",
-    ): "quay.io/pypa/musllinux_1_2_x86_64@sha256:ff786af69d772d7ac3e318c00a2b682428a352cc822d6175f6a0d4b431c0d44d",
+    ): "quay.io/pypa/musllinux_1_2_x86_64@sha256:a62adf52e11a6fe6ae5e89dab77a417eab03c015f2cc78367b88ae5757f26ec9",
     (
         "musl",
         "arm64",
-    ): "quay.io/pypa/musllinux_1_2_aarch64@sha256:09c35642d008faa6d43a45809ff068e22f37bba801f7d75faf19431aefed579d",
+    ): "quay.io/pypa/musllinux_1_2_aarch64@sha256:8f1ab723cbb01b40f4be5573a9d27fb342a8f320b8321125d4f55c6c16e33673",
 }
 
 
@@ -377,7 +377,7 @@ def qualify_linux(source, packages, version, platform, target, requested, select
         if "ruby" in selected:
             gem = f"stogas-{version.replace('-', '.')}-{target['ruby']}.gem"
             run(ruby_image, ["gem", "install", "--no-document", "/work/packages/" + gem])
-            run(ruby_image, ["gem", "install", "--no-document", "minitest", "--version", "6.0.6"])
+            run(ruby_image, ["gem", "install", "--no-document", "minitest", "--version", "6.1.0"])
             for case in selected_cases:
                 qualify_case("ruby", ruby_image, ["ruby", "ruby/transport_test.rb"], case)
         if "swift" in selected:

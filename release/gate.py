@@ -53,7 +53,7 @@ NPM_MODULES = (
 )
 # crates.io reads a crate's keywords and categories from its archive's Cargo.toml, and its
 # publish.rs refuses more than 5 of either, a keyword over 20 bytes or of another form, and a
-# category missing from https://crates.io/api/v1/category_slugs, as listed on November 5, 2026.
+# category missing from https://crates.io/api/v1/category_slugs, which the file below copies.
 CRATE_KEYWORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_+-]*\Z")
 CRATE_CATEGORIES = frozenset(
     Path(__file__).with_name("crates-io-category-slugs.txt").read_text().split()

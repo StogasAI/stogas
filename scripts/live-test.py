@@ -139,7 +139,7 @@ def main(environment):
         run(
             "gem", "-C", "bindings/ruby", "build", "stogas.gemspec", "--output", work / "stogas.gem"
         )
-        run("gem", "install", "--no-document", work / "stogas.gem", "minitest:6.0.6", **gems)
+        run("gem", "install", "--no-document", work / "stogas.gem", "minitest:6.1.0", **gems)
         run("ruby", "bindings/ruby/test/transport_test.rb", **gems)
 
         python = work / "python/bin/python"

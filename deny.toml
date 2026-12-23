@@ -7,7 +7,13 @@ exclude-dev = true
 
 [advisories]
 yanked = "deny"
-# Each waits for a dependency to release a version without the crate.
+# cargo-deny itself would leave out the crates that only our dependencies need.
+unmaintained = "all"
+unsound = "all"
+# Each waits for a dependency to release a version without the crate, and fails the check once
+# nothing needs it or a compatible version is free of the advisory.
+unused-ignored-advisory = "deny"
+patched = "deny"
 ignore = [
   { id = "RUSTSEC-2026-0173", reason = "proc-macro-error2 runs only at build time, in the hax-lib macros of libcrux's ML-DSA, and no libcrux release drops it." },
   { id = "RUSTSEC-2026-0370", reason = "zbus 6 merged zvariant, but the CLI's Secret Service keyring store still uses zbus 5." },

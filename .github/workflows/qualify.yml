@@ -37,32 +37,32 @@ jobs:
         name: Pull Docker Hub images through mirror.gcr.io
         run: scripts/docker-mirror.sh
       - if: fromJSON(inputs.target)['device-farm']
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ vars.DEVICE_FARM_ROLE }}
           role-duration-seconds: 7200
           aws-region: us-west-2
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14.7'
+          python-version: '3.15.3'
       - if: runner.os == 'macOS'
-        run: echo 'DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer' >> "$GITHUB_ENV"
+        run: echo 'DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer' >> "$GITHUB_ENV"
       - if: fromJSON(inputs.target).desktop
-        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           # The JAR's Java 17 floor, on every desktop target including Windows ARM64.
           distribution: microsoft
           java-version: '17'
       - if: fromJSON(inputs.target).desktop
-        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
       - if: fromJSON(inputs.target).desktop
-        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
-          ruby-version: '3.4.9'
+          ruby-version: '4.0.10'
       - if: fromJSON(inputs.target).desktop
-        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go/go.mod
           cache: false
@@ -81,15 +81,15 @@ jobs:
         name: Install the pinned XcodeGen
         run: |
           set -euo pipefail
-          curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
-          echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
       - if: fromJSON(inputs.target).platform == 'ios-simulator-arm64'
         name: Boot a new iOS simulator
         run: |
           set -euo pipefail
-          device=$(xcrun simctl create stogas-qualification com.apple.CoreSimulator.SimDeviceType.iPhone-16 com.apple.CoreSimulator.SimRuntime.iOS-26-2)
+          device=$(xcrun simctl create stogas-qualification com.apple.CoreSimulator.SimDeviceType.iPhone-17)
           xcrun simctl bootstatus "$device" -b
           echo "DEVICE=$device" >> "$GITHUB_ENV"
       - if: fromJSON(inputs.target).image
@@ -109,10 +109,10 @@ jobs:
           mkdir -p "$sdk/$system" "$RUNNER_TEMP/avd/stogas.avd"
           ln -s "$ANDROID_HOME/platform-tools" "$sdk/platform-tools"
           repository=https://dl.google.com/android/repository
-          curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/emulator.zip" "$repository/emulator-linux_x64-16428233.zip"
+          curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/emulator.zip" "$repository/emulator-linux_x64-16970787.zip"
           curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/image.zip" "$repository/sys-img/google_apis/$IMAGE"
           sha256sum -c - <<SUMS
-          b08fc43d8608d2955f607f1b287beb525041e730086bdca3af152accac3af9c1  $RUNNER_TEMP/emulator.zip
+          a4405349d8a9c52136ab7861e5331dc40e85574bd91cb8889a298a2ff4c52e26  $RUNNER_TEMP/emulator.zip
           $IMAGE_SHA256  $RUNNER_TEMP/image.zip
           SUMS
           unzip -q "$RUNNER_TEMP/emulator.zip" -d "$sdk"

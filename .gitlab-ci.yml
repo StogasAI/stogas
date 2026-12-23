@@ -15,7 +15,7 @@ stages: [build, attest]
 # the daemon gets only these variables too.
 default:
   image:
-    name: docker:29.9.2-dind@sha256:9e79b879b177fbd72c34376a3dd3d91747da5db49e1f560f76aea59561471977
+    name: docker:29.10.2-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c
     entrypoint: ['']
   # 4 CPUs and 16 GB on every GitLab tier.
   tags: [saas-linux-medium-amd64]

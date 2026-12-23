@@ -1,6 +1,6 @@
 name: StogasConsumer
 options:
-  minimumXcodeGenVersion: 2.46.0
+  minimumXcodeGenVersion: 2.49.1
   bundleIdPrefix: ${STOGAS_CONSUMER_ID}
   deploymentTarget:
     iOS: '15.0'

@@ -244,7 +244,7 @@ def qualify(source, packages, version, platform, target, requested, cases):
                     packages / f"stogas-{version.replace('-', '.')}-{target['ruby']}.gem",
                 ]
             )
-            run([gem, "install", "--no-document", "minitest", "--version", "6.0.6"])
+            run([gem, "install", "--no-document", "minitest", "--version", "6.1.0"])
             qualify_cases(
                 "ruby", runtime_of("ruby", "--version"), ["ruby", "ruby/transport_test.rb"]
             )

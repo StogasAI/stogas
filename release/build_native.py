@@ -39,12 +39,12 @@ def build(platform, output, epoch, tools):
     apple = target["os"] in {"macos", "ios"}
     if apple:
         if sys.platform != "darwin":
-            raise ValueError("Apple release builds require macOS with Xcode 26.3 (17C529)")
+            raise ValueError("Apple release builds require macOS with Xcode 26.6 (17F113)")
         if (
             subprocess.check_output(["xcodebuild", "-version"], text=True).strip()
-            != "Xcode 26.3\nBuild version 17C529"
+            != "Xcode 26.6\nBuild version 17F113"
         ):
-            raise ValueError("Apple release builds require Xcode 26.3 (17C529)")
+            raise ValueError("Apple release builds require Xcode 26.6 (17F113)")
     version = json.loads((ROOT / "package.json").read_text())["version"]
     triple = target["triple"]
     zig_triple = triple + (".2.17" if target.get("libc") == "glibc" else "")

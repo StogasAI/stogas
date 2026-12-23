@@ -32,7 +32,7 @@ jobs:
   # credential that a registry trusts.
   verify:
     name: Check the published release
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -44,7 +44,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14.7'
+          python-version: '3.15.3'
       - name: Download the published release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -100,7 +100,7 @@ jobs:
   pypi:
     name: Publish to PyPI
     needs: verify
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     environment:
       name: pypi
@@ -129,7 +129,7 @@ jobs:
   maven:
     name: Publish to Maven Central
     needs: verify
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     environment:
       name: maven-central
@@ -148,10 +148,10 @@ jobs:
           digest: ${{ needs.verify.outputs.digest }}
       - name: Install the pinned Maven Central publisher and Sigstore signer
         run: |
-          curl --fail --location --silent --show-error --retry 5 --retry-all-errors https://github.com/jreleaser/jreleaser/releases/download/v1.26.0/jreleaser-1.26.0.zip --output "$RUNNER_TEMP/jreleaser.zip"
-          printf '%s  %s\n' c821df22b1715a841024ba17c4b5233375c868e6c9dcc81612c38329c8dec628 "$RUNNER_TEMP/jreleaser.zip" | sha256sum --check
+          curl --fail --location --silent --show-error --retry 5 --retry-all-errors https://github.com/jreleaser/jreleaser/releases/download/v1.27.0/jreleaser-1.27.0.zip --output "$RUNNER_TEMP/jreleaser.zip"
+          printf '%s  %s\n' 3e9b9131ad4e8445b007c234d219ea09482f59aaeb891b12bfec4e16c7cdfa44 "$RUNNER_TEMP/jreleaser.zip" | sha256sum --check
           unzip -q "$RUNNER_TEMP/jreleaser.zip" -d "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/jreleaser-1.26.0/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/jreleaser-1.27.0/bin" >> "$GITHUB_PATH"
           mkdir "$RUNNER_TEMP/cosign"
           release/install-cosign.sh "$RUNNER_TEMP/cosign"
           echo "$RUNNER_TEMP/cosign" >> "$GITHUB_PATH"
@@ -167,7 +167,7 @@ jobs:
   nuget:
     name: Publish to NuGet
     needs: verify
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # Longer than the hour that the step waits for nuget.org to serve the version.
     timeout-minutes: 75
     environment:
@@ -195,7 +195,7 @@ jobs:
   go:
     name: Publish the Go module
     needs: verify
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: write
@@ -217,7 +217,7 @@ jobs:
   crates:
     name: Publish to crates.io
     needs: verify
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     environment:
       name: crates-io
@@ -250,7 +250,7 @@ jobs:
   npm:
     name: Publish to npm
     needs: verify
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     environment:
       name: npm
@@ -265,9 +265,9 @@ jobs:
       - uses: $/.github/actions/approved-release
         with:
           digest: ${{ needs.verify.outputs.digest }}
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24.24.0
+          node-version: 26.15.1
           registry-url: https://registry.npmjs.org
       - name: Find whether npm still waits for a first version
         id: first
@@ -284,7 +284,7 @@ jobs:
   rubygems:
     name: Publish to RubyGems
     needs: verify
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     environment:
       name: rubygems
@@ -332,7 +332,7 @@ jobs:
   tap:
     name: Offer the CLI through Homebrew and Scoop
     needs: verify
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     environment:
       name: homebrew-tap
@@ -355,7 +355,7 @@ jobs:
   aur:
     name: Offer the CLI through the Arch User Repository
     needs: verify
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     environment:
       name: aur
@@ -378,7 +378,7 @@ jobs:
   container:
     name: Publish the CLI container image
     needs: verify
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read

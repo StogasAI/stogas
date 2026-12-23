@@ -22,7 +22,7 @@ env:
 jobs:
   targets:
     name: List fuzz targets
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       targets: ${{ steps.list.outputs.targets }}
@@ -39,12 +39,12 @@ jobs:
   fuzz:
     name: ${{ matrix.target }}
     needs: targets
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # 30 minutes of fuzzing, its merge and a build that a cold cache can make take
     # 15 minutes.
     timeout-minutes: 60
     env:
-      RUSTUP_TOOLCHAIN: nightly-2026-07-01
+      RUSTUP_TOOLCHAIN: nightly-2026-10-01
     concurrency:
       group: verifier-fuzz-${{ github.ref }}-${{ matrix.target }}
       cancel-in-progress: false

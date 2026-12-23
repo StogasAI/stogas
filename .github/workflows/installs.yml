@@ -28,7 +28,7 @@ jobs:
   # registry keep every version.
   offered:
     name: Find the release that Homebrew, Scoop and the AUR offer
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -56,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel, ubuntu-24.04]
+        os: [macos-26, macos-26-intel, ubuntu-26.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -93,8 +93,8 @@ jobs:
       - name: Install Scoop
         run: |
           $installer = Join-Path $env:RUNNER_TEMP 'install-scoop.ps1'
-          Invoke-WebRequest https://raw.githubusercontent.com/ScoopInstaller/Install/1e2f334083d609986d8c8bc9e31ae8e87c39fab4/install.ps1 -OutFile $installer
-          if ((Get-FileHash -Algorithm SHA256 $installer).Hash -ne '94f983b190438311e006b957db7c8422709e0ba62a6c2ac04e278164108f2512') {
+          Invoke-WebRequest https://raw.githubusercontent.com/ScoopInstaller/Install/e983215f03f87e63e341337fe106fb5fc9c35bd1/install.ps1 -OutFile $installer
+          if ((Get-FileHash -Algorithm SHA256 $installer).Hash -ne '4d2e09ddc6deba5268dc8125f5234c16327cc3f39b104172e91fe3838ac9c639') {
             throw 'The Scoop installer differs from the reviewed one'
           }
           # Hosted runners run as an administrator, which the installer otherwise refuses.
@@ -110,9 +110,9 @@ jobs:
   aur:
     name: Arch User Repository
     needs: offered
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
-    container: archlinux:base-devel@sha256:767de6eaa40dcfeda5263a48737ea03a782caabdf3a403b6e6a203c7fd333681
+    container: archlinux:base-devel@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36
     env:
       VERSION: ${{ needs.offered.outputs.version }}
     steps:
@@ -142,7 +142,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025, windows-11-arm]
+        os: [ubuntu-26.04, ubuntu-26.04-arm, macos-26, macos-26-intel, windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -197,7 +197,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025, windows-11-arm]
+        os: [ubuntu-26.04, ubuntu-26.04-arm, macos-26, macos-26-intel, windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     permissions:
@@ -227,7 +227,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025, windows-11-arm]
+        os: [ubuntu-26.04, ubuntu-26.04-arm, macos-26, macos-26-intel, windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
@@ -257,7 +257,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025, windows-11-arm]
+        os: [ubuntu-26.04, ubuntu-26.04-arm, macos-26, macos-26-intel, windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -279,7 +279,7 @@ jobs:
             echo "::warning::crates.io has no stogas-cli $version, so cargo-binstall cannot install it"
             exit 0
           fi
-          cargo install cargo-binstall --version 1.26.2 --locked
+          cargo install cargo-binstall --version 1.31.0 --locked
           cargo binstall --no-confirm --disable-telemetry --disable-strategies compile "stogas-cli@$version"
           installed=$(stogas --version)
           if [ "$installed" != "stogas $version" ]; then
@@ -293,7 +293,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: [ubuntu-26.04, ubuntu-26.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     permissions:

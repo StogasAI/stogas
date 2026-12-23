@@ -24,10 +24,10 @@ def qualify(source, packages, version, platform, target, requested, device, devi
     if not selected or not selected <= {"native", "swift"}:
         raise ValueError("Requested iOS package is unsupported")
     xcode = subprocess.check_output(["xcodebuild", "-version"], text=True).strip()
-    if xcode != "Xcode 26.3\nBuild version 17C529":
-        raise ValueError("iOS qualification requires Xcode 26.3 (17C529)")
-    if subprocess.check_output(["xcodegen", "--version"], text=True).strip() != "Version: 2.46.0":
-        raise ValueError("iOS qualification requires XcodeGen 2.46.0")
+    if xcode != "Xcode 26.6\nBuild version 17F113":
+        raise ValueError("iOS qualification requires Xcode 26.6 (17F113)")
+    if subprocess.check_output(["xcodegen", "--version"], text=True).strip() != "Version: 2.49.1":
+        raise ValueError("iOS qualification requires XcodeGen 2.49.1")
     architecture = {"amd64": "x86_64", "arm64": "arm64"}[target["arch"]]
     destination = f"platform=iOS Simulator,id={device}" if simulator else "generic/platform=iOS"
     with tempfile.TemporaryDirectory(prefix="stogas-ios-consumer-") as temporary:

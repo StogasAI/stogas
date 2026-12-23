@@ -31,7 +31,7 @@ env:
 jobs:
   lint:
     name: Lint, audit and release script tests
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,7 +55,7 @@ jobs:
             printf 'Run gofmt on these files:\n%s\n' "$unformatted"
             exit 1
           fi
-          pipx run ruff==0.17.6 format --check .
+          pipx run ruff==0.17.8 format --check .
       # The later checks also run after a failure, so one run reports every problem.
       - name: Lint each feature set
         if: ${{ !cancelled() }}
@@ -77,13 +77,14 @@ jobs:
           cargo build --locked --package stogas-sev-snp --features serde --target thumbv7em-none-eabihf
           cargo build --locked --package stogas-sev-snp --target x86_64-unknown-none
           cargo build --locked --package stogas-sntrup --target thumbv7em-none-eabihf
-      # deny.toml sets the advisories, licenses and sources that shipped crates may have.
+      # deny.toml sets the advisories, licenses and sources that shipped crates may have. The
+      # example lacks the CLI's crates, so it needs fewer of its exceptions.
       - name: Check the SDK and Rust example dependencies
         if: ${{ !cancelled() }}
         run: |
-          cargo install cargo-deny --version 0.20.2 --locked
+          cargo install cargo-deny --version 0.22.3 --locked
           cargo deny --locked check
-          cargo deny --locked --manifest-path examples/rust-openai/Cargo.toml check advisories
+          cargo deny --locked --manifest-path examples/rust-openai/Cargo.toml check --allow advisory-not-detected advisories
       - name: Test the release scripts
         if: ${{ !cancelled() }}
         run: python3 -B -m unittest discover -s release -p 'test_*.py' -v
@@ -92,7 +93,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: >-
           docker run --rm -v "$PWD:/repo:ro" -w /repo
-          python:3.14-alpine3.23@sha256:f6a7dec95e6205059dccfcb07faca3ca38729ea35df01231caf1d127bacedec8
+          python:3.15-alpine3.24@sha256:8dd93c7c85ffa0a934cdbc771f47a0ed90866abb0a0a06ecc3a158764db1d9f1
           sh -c 'python3 -B release/test_install.py && sh install.sh && ~/.local/bin/stogas --version'
       # A release proposal writes its version to every package. Checking the current one on
       # each push finds a new package or example that the script does not reach.
@@ -104,11 +105,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 -B scripts/third-party-notices.py --check
       # actionlint checks the workflows' syntax and expressions and runs ShellCheck on their
-      # scripts. Version 1.7.12 does not know workflow cache modes, concurrency queues or `$/`
-      # references to this repository's own workflows and actions yet. zizmor audits the
-      # workflows for security problems, and checks each pinned action commit against its
-      # repository and version comment. ShellCheck and PSScriptAnalyzer check the repository's
-      # own shell and PowerShell scripts.
+      # scripts. Version 1.7.12 does not know Ubuntu 26.04's runners, workflow cache modes,
+      # concurrency queues or `$/` references to this repository's own workflows and actions
+      # yet. zizmor audits the workflows for security problems, and checks each pinned action
+      # commit against its repository and version comment. ShellCheck and PSScriptAnalyzer check
+      # the repository's own shell and PowerShell scripts.
       - name: Check the workflows and scripts
         if: ${{ !cancelled() }}
         env:
@@ -116,8 +117,8 @@ jobs:
         run: |
           actionlint=rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
           status=0
-          docker run --rm -v "$PWD:/repo:ro" -w /repo "$actionlint" -ignore 'unexpected key "cache-mode"' -ignore 'unexpected key "queue"' -ignore 'reusable workflow call "\$/' -ignore 'specifying action "\$/' || status=1
-          docker run --rm -e GH_TOKEN -v "$PWD:/repo:ro" -w /repo ghcr.io/zizmorcore/zizmor@sha256:3014cc8f68f663935f69b3c3e0e41f5ce102b268d97db13db0f62208747f860d --format github . || status=1
+          docker run --rm -v "$PWD:/repo:ro" -w /repo "$actionlint" -ignore 'label "ubuntu-26\.04(-arm)?" is unknown' -ignore 'unexpected key "cache-mode"' -ignore 'unexpected key "queue"' -ignore 'reusable workflow call "\$/' -ignore 'specifying action "\$/' || status=1
+          docker run --rm -e GH_TOKEN -v "$PWD:/repo:ro" -w /repo ghcr.io/zizmorcore/zizmor@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516 --format github . || status=1
           mapfile -t scripts < <(git ls-files '*.sh')
           docker run --rm -v "$PWD:/repo:ro" -w /repo --entrypoint shellcheck "$actionlint" "${scripts[@]}" || status=1
           # shellcheck disable=SC2016 # PowerShell expands its own variables.
@@ -144,7 +145,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14'
+          python-version: '3.15'
       - name: Test the scripts against stand-in releases
         run: python -B release/test_install.py -v ${{ matrix.tests }}
       - if: runner.os == 'macOS'
@@ -160,14 +161,14 @@ jobs:
 
   fuzz-regressions:
     name: Fuzz regressions
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       # The corpora that the nightly fuzz campaigns kept.
       actions: read
       contents: read
     env:
-      RUSTUP_TOOLCHAIN: nightly-2026-07-01
+      RUSTUP_TOOLCHAIN: nightly-2026-10-01
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -195,10 +196,10 @@ jobs:
 
   miri:
     name: Undefined behavior in the C interface
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
-      RUSTUP_TOOLCHAIN: nightly-2026-07-01
+      RUSTUP_TOOLCHAIN: nightly-2026-10-01
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -215,7 +216,7 @@ jobs:
 
   minimum-rust:
     name: Minimum supported Rust
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     env:
       # The workspace's rust-version.
@@ -236,7 +237,7 @@ jobs:
   # measures the two Rust runs of the platform jobs.
   coverage:
     name: Rust coverage
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
       CARGO_PROFILE_TEST_OPT_LEVEL: '1'
@@ -260,7 +261,7 @@ jobs:
 
   nix:
     name: Nix flake
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -272,14 +273,14 @@ jobs:
       # which must be at least the workspace's rust-version.
       - name: Build and run the CLI with Nix
         run: |
-          docker run --rm --volume "$PWD:/src:ro" nixos/nix@sha256:f159a58f390677f41e8e900a74b6e2f9c7f27b364122ae6acf7a652ce6c551c0 sh -euc '
+          docker run --rm --volume "$PWD:/src:ro" nixos/nix@sha256:c6d705b3a31501522d4492c4c136d785618a593ea0f30a6be1cbf3e5d8e0fc90 sh -euc '
             nix --extra-experimental-features "nix-command flakes" build --print-build-logs --out-link /tmp/stogas path:/src
             /tmp/stogas/bin/stogas --version
           '
 
   protocol:
     name: Protocol model and constant-time checks
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     env:
       PROVERIF: '2.05'
@@ -296,7 +297,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.local/bin/proverif
-          key: proverif-${{ env.PROVERIF }}-ubuntu-24.04
+          key: proverif-${{ env.PROVERIF }}-ubuntu-26.04
       - name: Build ProVerif
         if: steps.proverif.outputs.cache-hit != 'true'
         run: |
@@ -331,7 +332,7 @@ jobs:
 
   sigstore:
     name: Sigstore conformance
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -340,17 +341,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: sigstore/sigstore-conformance
-          # sigstore-conformance main on 2026-12-16, after v0.0.30, with its P-384 cases
-          ref: c1624868f2fc2ad15a67159304d70e8d74703294
+          # The next release holds its P-384 cases.
+          ref: c1624868f2fc2ad15a67159304d70e8d74703294 # after v0.0.30
           path: sigstore-conformance
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: sigstore/sigstore-go
-          ref: 55aa6240784677449a564e66a0fca7a6a3605ecd
+          ref: f1f5c2e63eec509dfe6360b822e382352f2eb59b # v1.4.2
           path: sigstore-go
           persist-credentials: false
-      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: sigstore-go/go.mod
           cache-dependency-path: sigstore-go/go.sum
@@ -433,13 +434,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
+          - os: ubuntu-26.04
             platform: linux-amd64
-          - os: ubuntu-24.04-arm
+          - os: ubuntu-26.04-arm
             platform: linux-arm64
-          - os: macos-15-intel
+          - os: macos-26-intel
             platform: darwin-amd64
-          - os: macos-15
+          - os: macos-26
             platform: darwin-arm64
           - os: windows-2025
             platform: windows-amd64
@@ -482,7 +483,7 @@ jobs:
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           # The maturin that releases build with.
-          maturin-version: v1.16.0
+          maturin-version: v1.17.0
           manylinux: 'off'
           args: --locked --out dist --manifest-path bindings/python/Cargo.toml
       - name: 'Python: package tests'
@@ -500,7 +501,7 @@ jobs:
       - name: 'Python: build the staging wheel'
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
-          maturin-version: v1.16.0
+          maturin-version: v1.17.0
           manylinux: 'off'
           args: --locked --features staging --out dist-staging --manifest-path bindings/python/Cargo.toml
       - name: 'Python: staging snapshot ownership'
@@ -538,14 +539,14 @@ jobs:
       - if: matrix.platform == 'linux-amd64'
         name: Release consumer tests, offline
         run: VALGRIND=1 scripts/release-consumers.sh
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
-      - uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: '3.3'
       # The Java, Kotlin, Clojure and Scala examples job saves every Maven artifact this job needs.
@@ -575,21 +576,24 @@ jobs:
         # zizmor: ignore[adhoc-packages]
         run: |
           gem -C bindings/ruby build stogas.gemspec --output "$RUNNER_TEMP/stogas.gem"
-          gem install "$RUNNER_TEMP/stogas.gem" minitest:6.0.6 --no-document
+          gem install "$RUNNER_TEMP/stogas.gem" minitest:6.1.0 --no-document
           ruby bindings/ruby/test/transport_test.rb
+      # A release runs its iPhone test against the live gateways, so here that test only compiles.
       - name: 'Swift: static package'
         if: runner.os == 'macOS'
         env:
-          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-        run: swift test --package-path bindings/swift
+          DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+        run: |
+          cp release/consumers/ios/SwiftTests/InstalledSwiftTests.swift bindings/swift/Tests/StogasTests/
+          swift test --package-path bindings/swift --skip InstalledSwiftTests
       - name: 'Swift: static package'
         if: runner.os == 'Linux'
         run: >-
           docker run --rm -v "$PWD:/work" -w /work/bindings/swift
-          swift@sha256:9bea530093ffff8cf6c259991715ee843fe4d0f932e612f7f4b79cca6e00db87
+          swift@sha256:59c13ac6d7906b5e6ce9a8c2173c561ff8e21b9a0da3273a4953d880b3c89b1e
           swift test -j 4
 
-      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go/go.mod
           cache-dependency-path: |
@@ -635,11 +639,36 @@ jobs:
           CGO_LDFLAGS: -L${{ runner.temp }}/stogas-ffi
         run: go -C go test -count=1 -tags staging,stogas_gateway,netgo,osusergo -ldflags='-linkmode=external -extldflags "-static -Wl,--gc-sections,--build-id=none"' ./...
 
+  # A release builds the Android package in this image and runs its tests on phones and emulators.
+  # This builds the package and the test app, so a change that breaks them fails here first.
+  android:
+    name: Android package and test app
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pull Docker Hub images through mirror.gcr.io
+        run: scripts/docker-mirror.sh
+      - name: Build the package and the app that tests it
+        run: |
+          set -euo pipefail
+          image=$(docker build --quiet --file release/android.Dockerfile release)
+          build() {
+            docker run --rm --user "$(id -u):$(id -g)" --env HOME=/build --volume "$PWD:/build" --workdir /build \
+              "$image" gradle --no-daemon --project-dir "$@"
+          }
+          build bindings/android publishReleasePublicationToSdkRepository
+          cp -r bindings/android/build/repository release/consumers/android/
+          build release/consumers/android "-PsdkVersion=$(jq -r .version package.json)" \
+            -PtestAbi=x86_64 -PtestApplicationId=ai.stogas.consumer assembleDebug assembleDebugAndroidTest
+
   # The platform jobs test the oldest Python, Java, Ruby and Go that the packages declare. This
   # tests the same bindings on the newest release of each, and on Java's newest long-term release.
   newest-runtimes:
     name: Newest Python, Java, Ruby and Go
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -660,7 +689,7 @@ jobs:
       - name: 'Python 3.15: build the wheel'
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
-          maturin-version: v1.16.0
+          maturin-version: v1.17.0
           manylinux: 'off'
           args: --locked --profile dev --out dist --manifest-path bindings/python/Cargo.toml
       - name: 'Python 3.15: package tests'
@@ -669,7 +698,7 @@ jobs:
           python -m pip install --no-deps dist/*.whl
           python -m unittest discover -s bindings/python/tests -v
           python -m mypy.stubtest stogas
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '25'
@@ -683,13 +712,13 @@ jobs:
           restore-keys: maven-${{ runner.os }}-
       - name: 'Java 25: package'
         run: mvn -q -f bindings/java/pom.xml install
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '27'
       - name: 'Java 27: package'
         run: mvn -q -f bindings/java/pom.xml install
-      - uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: '4.0'
       - name: 'Ruby 4.0: platform gem'
@@ -697,9 +726,9 @@ jobs:
         # zizmor: ignore[adhoc-packages]
         run: |
           gem -C bindings/ruby build stogas.gemspec --output "$RUNNER_TEMP/stogas.gem"
-          gem install "$RUNNER_TEMP/stogas.gem" minitest:6.0.6 --no-document
+          gem install "$RUNNER_TEMP/stogas.gem" minitest:6.1.0 --no-document
           ruby bindings/ruby/test/transport_test.rb
-      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27'
           cache: false
@@ -718,16 +747,16 @@ jobs:
 
   javascript:
     name: JavaScript and WebAssembly
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.13.0
+          node-version: 26.15.1
           cache: npm
       # stogas-sev-snp and stogas-sigstore build alone, with no setup; stogas-core needs the
       # application to select getrandom's WebAssembly backend, as stogas-wasm does.
@@ -814,8 +843,8 @@ jobs:
         run: |
           npx --yes --package bun@1.5.0 bun test tests/node
           npx --yes --package bun@1.5.0 bun tests/clients/fetch-load.mjs
-          npx --yes --package deno@2.9.9 deno test --allow-all --no-check tests/node/*.test.mjs
-          npx --yes --package deno@2.9.9 deno run --allow-all tests/clients/fetch-load.mjs
+          npx --yes --package deno@2.9.10 deno test --allow-all --no-check tests/node/*.test.mjs
+          npx --yes --package deno@2.9.10 deno run --allow-all tests/clients/fetch-load.mjs
       - name: 'npm: every package installed by name'
         # It installs the tarballs that this job packs, which have no dependencies and which a
         # lockfile cannot hold; the job holds no secrets and can write nothing.
@@ -831,10 +860,10 @@ jobs:
           npm install --no-save --ignore-scripts --no-audit --no-fund ./*.tgz
           node --test exports.test.mjs
           npx --yes --package bun@1.5.0 bun test ./exports.test.mjs
-          npx --yes --package deno@2.9.9 deno test --allow-all --no-check exports.test.mjs
+          npx --yes --package deno@2.9.10 deno test --allow-all --no-check exports.test.mjs
       - name: 'Cloudflare Workers: package in workerd'
         run: npm run test:worker
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 20.20.2
       - name: 'Node 20: minimum supported version'
@@ -846,12 +875,12 @@ jobs:
   # both directly and through the E2EE record transport.
   examples:
     name: Examples (${{ matrix.name }})
-    runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
+    runs-on: ${{ matrix.runner || 'ubuntu-26.04' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      # GitHub runs at most 20 jobs at once. This leaves room for the ten
-      # other jobs, which take longer.
+      # GitHub runs at most 20 jobs at once. This leaves room for the other
+      # jobs, which take longer.
       max-parallel: 8
       matrix:
         include:
@@ -862,7 +891,7 @@ jobs:
           - { language: jvm, name: 'Java, Kotlin, Clojure and Scala' }
           - { language: dotnet, name: 'C# and F#' }
           - { language: ruby, name: Ruby }
-          - { language: swift, name: Swift and Objective-C, runner: macos-15 }
+          - { language: swift, name: Swift and Objective-C, runner: macos-26 }
           - { language: dart, name: Dart }
           - { language: beam, name: Elixir and Erlang }
           - { language: haskell, name: Haskell }
@@ -879,23 +908,23 @@ jobs:
       - if: matrix.language == 'python'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.12'
+          python-version: '3.15'
       - if: matrix.language == 'python'
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
-          maturin-version: v1.16.0
+          maturin-version: v1.17.0
           manylinux: 'off'
           args: --locked --out dist --manifest-path bindings/python/Cargo.toml
       - if: matrix.language == 'go'
-        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go/go.mod
           cache-dependency-path: examples/go-openai/go.sum
       - if: matrix.language == 'jvm'
-        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
       # Maven Central limits downloads from shared networks such as GitHub's runners and asks CI
       # to keep what it downloaded. A changed pom.xml restores the last copy, so Maven fetches only
       # what is new, and the other Linux jobs that run Maven restore what this one keeps.
@@ -908,40 +937,44 @@ jobs:
           key: maven-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: maven-${{ runner.os }}-
       - if: matrix.language == 'dotnet'
-        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
       - if: matrix.language == 'ruby'
-        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: '3.3'
       - if: matrix.language == 'dart'
-        uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         with:
-          sdk: '3.13.4'
+          sdk: '3.14.5'
       - if: matrix.language == 'beam'
         uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
-          otp-version: '27.3.4.6'
-          elixir-version: '1.18.3'
-          rebar3-version: '3.26.0'
+          otp-version: '29.2.1'
+          elixir-version: '1.20.5'
+          rebar3-version: '3.28.1'
       - if: matrix.language == 'haskell'
-        uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
+        uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2.13.1
         with:
-          ghc-version: '9.10.3'
-          cabal-version: '3.12.1.0'
+          ghc-version: '9.14.2'
+          cabal-version: '3.18.2.0'
       - if: matrix.language == 'julia'
-        uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9 # v2.7.0
+        uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
         with:
-          version: '1.13.0'
+          version: '1.13.5'
+      # setup-ocaml installs about 60 Ubuntu packages itself.
+      - if: matrix.language == 'ocaml'
+        name: Try Ubuntu's own archive first
+        run: scripts/apt-install.sh
       - if: matrix.language == 'ocaml'
         uses: ocaml/setup-ocaml@ff66428f72b64472e749b22e0ad4dded4b2ddca6 # v3.9.1
         with:
-          ocaml-compiler: '5.4.0'
+          ocaml-compiler: '5.5.2'
       - if: matrix.language == 'zig'
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: '0.16.0'
+          version: '0.17.1'
       - name: Test the ${{ matrix.name }} examples
         env:
           LANGUAGE: ${{ matrix.language }}
@@ -1009,12 +1042,12 @@ jobs:
               cargo build --locked --package stogas-ffi
               python3 scripts/stage-native-bindings.py --platform linux-amd64 --native-dir target/debug
               gem -C bindings/ruby build stogas.gemspec --output "$RUNNER_TEMP/stogas.gem"
-              gem install "$RUNNER_TEMP/stogas.gem" openai:0.94.0 webrick:1.9.2 minitest:6.0.6 --no-document
+              gem install "$RUNNER_TEMP/stogas.gem" openai:1.18.0 webrick:1.9.2 minitest:6.1.0 --no-document
               ruby examples/ruby-openai/test_client.rb
               check ruby examples/ruby-openai/main.rb
               ;;
             swift)
-              export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+              export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
               cargo build --locked --package stogas-ffi
               python3 scripts/stage-native-bindings.py --platform darwin-arm64 --native-dir target/debug
               swift build --package-path examples/swift-http
@@ -1112,8 +1145,9 @@ jobs:
               scripts/apt-install.sh libcurl4-openssl-dev
               cargo build --locked --package stogas-ffi --features staging
               export LD_LIBRARY_PATH="${library%/*}"
-              zig test examples/zig-http/test_native.zig -Iinclude -L"$LD_LIBRARY_PATH" -lstogas_ffi -lcurl -lc
-              zig build-exe examples/zig-http/main.zig -Iinclude -L"$LD_LIBRARY_PATH" -lstogas_ffi -lcurl -lc \
+              zig translate-c examples/zig-http/c.h -Iinclude -lc > examples/zig-http/c.zig
+              zig test examples/zig-http/test_native.zig -L"$LD_LIBRARY_PATH" -lstogas_ffi -lcurl -lc
+              zig build-exe examples/zig-http/main.zig -L"$LD_LIBRARY_PATH" -lstogas_ffi -lcurl -lc \
                 -femit-bin="$RUNNER_TEMP/stogas-zig-example"
               check --sse-framing "$RUNNER_TEMP/stogas-zig-example"
               check --unary "$RUNNER_TEMP/stogas-zig-example" --no-stream
