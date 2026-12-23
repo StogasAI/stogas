@@ -182,7 +182,7 @@ def qualify(source, packages, version, platform, target, requested, cases):
             run(
                 [
                     *base,
-                    "org.apache.maven.plugins:maven-install-plugin:3.1.4:install-file",
+                    "org.apache.maven.plugins:maven-install-plugin:3.2.0:install-file",
                     f"-Dfile={packages / f'stogas-{version}.jar'}",
                     f"-DpomFile={packages / f'stogas-{version}.pom'}",
                 ]

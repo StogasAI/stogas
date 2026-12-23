@@ -335,7 +335,7 @@ def qualify_linux(source, packages, version, platform, target, requested, select
                     "mvn",
                     "-B",
                     "-ntp",
-                    "org.apache.maven.plugins:maven-install-plugin:3.1.4:install-file",
+                    "org.apache.maven.plugins:maven-install-plugin:3.2.0:install-file",
                     f"-Dfile=/work/packages/stogas-{version}.jar",
                     f"-DpomFile=/work/packages/stogas-{version}.pom",
                 ],

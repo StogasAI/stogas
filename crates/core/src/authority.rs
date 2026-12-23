@@ -287,7 +287,7 @@ fn valid_onion_address(address: &str) -> bool {
     libcrux_sha3::sha256(&input)[..2] == rest[..2]
 }
 
-/// The published `evidence/latest.json`.
+/// The published evidence, at `/evidence/latest.json`.
 pub type SignedEvidence = crate::LoggedDocument<EvidenceDocument>;
 
 /// Sigstore's exact TUF files as standard base64: every root after the verifier's compiled
