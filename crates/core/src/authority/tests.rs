@@ -901,15 +901,14 @@ fn staging_capable_verifier_rejects_placeholders_in_a_production_context() {
     let [github, gitlab] = crate::tests::placeholders(&catalog.document, "catalog-release.json");
     catalog.provenance = github;
     catalog.gitlab_provenance = gitlab;
+    let trust = sigstore_fixture().1.trusted_root();
     for (environment, allowed) in [
         (Environment::Staging, true),
         (Environment::Production, false),
     ] {
-        let mut keys = keys(1, 2, &[]);
-        keys.environment = environment;
-        let evidence = check(document(&keys, 1)).unwrap();
-        let gateway = evidence.verify_gateway(&gateway);
-        let catalog = evidence.verify_catalog(&catalog);
+        let authority = Authority::new(environment, root(1)).unwrap();
+        let gateway = authority.verify_gateway(&gateway, trust);
+        let catalog = authority.verify_catalog(&catalog, trust);
         if allowed {
             gateway.unwrap();
             catalog.unwrap();

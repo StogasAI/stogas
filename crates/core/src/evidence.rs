@@ -17,11 +17,13 @@ use crate::{
 
 pub mod boot;
 mod collateral;
+mod examination;
 mod history;
 mod session;
 mod snp;
 
 pub use collateral::Validity;
+pub use examination::{Examination, ExaminedRelease, FailedPart, Finding};
 pub use history::MAX_ARCHIVE_BYTES;
 pub use session::VerifiedSession;
 pub use snp::VerifiedSnpReport;
@@ -505,6 +507,7 @@ impl Verifier {
         // what is listed.
         let releases =
             prior.filter(|snapshot| Arc::ptr_eq(snapshot.evidence.sigstore(), evidence.sigstore()));
+        let trust = evidence.sigstore().trusted_root();
         let mut gateways = BTreeMap::new();
         for gateway in &evidence.document().gateways {
             let id = payload_sha256(&gateway.document)?;
@@ -512,7 +515,7 @@ impl Verifier {
                 releases.and_then(|snapshot| snapshot.gateways.get(&id)),
                 payload_sha256(gateway)?,
                 now_unix_ms,
-                || evidence.verify_gateway(gateway),
+                || self.authority.verify_gateway(gateway, trust),
             )?;
             checked(VerificationStep::GatewayRelease, Some(id.as_str()), reused);
             gateways.insert(id, entry);
@@ -524,7 +527,7 @@ impl Verifier {
                 releases.and_then(|snapshot| snapshot.catalogs.get(&id)),
                 payload_sha256(catalog)?,
                 now_unix_ms,
-                || evidence.verify_catalog(catalog),
+                || self.authority.verify_catalog(catalog, trust),
             )?;
             checked(VerificationStep::CatalogRelease, Some(id.as_str()), reused);
             catalogs.insert(id, entry);

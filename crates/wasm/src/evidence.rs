@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde_json::json;
 use stogas_core::{
     authority::RootKey,
-    evidence::{self, Snapshot},
+    evidence::{self, Snapshot, VerificationCheck},
 };
 use wasm_bindgen::prelude::*;
 
@@ -200,16 +200,39 @@ impl EvidenceVerifier {
     ) -> Result<EvidenceSnapshot, JsValue> {
         let now = super::wall_clock_ms()?;
         self.core
-            .refresh_observed(evidence, now, move |check| {
-                if let Some(observer) = &observer
-                    && let Ok(value) = super::to_js_value(&check)
-                {
-                    // Display/measurement callbacks cannot alter authenticated state.
-                    let _ = observer.call1(&JsValue::NULL, &value);
-                }
-            })
+            .refresh_observed(evidence, now, observing(observer))
             .map(|core| EvidenceSnapshot { core })
             .map_err(|error| verification_error(&error))
+    }
+
+    /// What each part of delivered evidence is worth by itself, also after one that fails, for a
+    /// page that shows evidence which a refresh refused. Its `failures` name each part that did
+    /// not pass, and why. The report grants nothing and changes no trust.
+    ///
+    /// # Errors
+    /// Rejects bytes that hold no evidence of this verifier's environment and format.
+    pub fn examine(
+        &self,
+        evidence: &[u8],
+        observer: Option<js_sys::Function>,
+    ) -> Result<JsValue, JsValue> {
+        let examination = self
+            .core
+            .examine(evidence, super::wall_clock_ms()?, observing(observer))
+            .map_err(|error| verification_error(&error))?;
+        Ok(super::to_js_value(&examination)?)
+    }
+}
+
+/// Reports each check to a caller's function, for display and measurement.
+fn observing(observer: Option<js_sys::Function>) -> impl FnMut(VerificationCheck<'_>) {
+    move |check| {
+        if let Some(observer) = &observer
+            && let Ok(value) = super::to_js_value(&check)
+        {
+            // Display/measurement callbacks cannot alter authenticated state.
+            let _ = observer.call1(&JsValue::NULL, &value);
+        }
     }
 }
 

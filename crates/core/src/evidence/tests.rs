@@ -34,16 +34,16 @@ fn strict_delivery_boundary_rejects_unknown_duplicate_and_oversized_inputs() {
 }
 
 #[cfg(feature = "staging")]
-mod staging {
+pub(super) mod staging {
     use super::*;
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use serde_json::json;
 
-    fn encode(evidence: &Value) -> Vec<u8> {
+    pub(in crate::evidence) fn encode(evidence: &Value) -> Vec<u8> {
         serde_json::to_vec(evidence).unwrap()
     }
 
-    fn fixture() -> (Verifier, Value, i64) {
+    pub(in crate::evidence) fn fixture() -> (Verifier, Value, i64) {
         let session: Value = serde_json::from_str(include_str!(
             "../../../../tests/fixtures/hardware-session-v1.json"
         ))
@@ -60,7 +60,12 @@ mod staging {
         )
     }
 
-    fn revised(evidence: &Value, revision: u64, edit: impl FnOnce(&mut Value)) -> Value {
+    /// A revision of the fixture's evidence that the fixture authority signed and logged.
+    pub(in crate::evidence) fn revised(
+        evidence: &Value,
+        revision: u64,
+        edit: impl FnOnce(&mut Value),
+    ) -> Value {
         let mut document = evidence["document"].clone();
         document["revision"] = json!(revision);
         edit(&mut document);

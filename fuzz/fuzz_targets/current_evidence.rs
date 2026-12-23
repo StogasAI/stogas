@@ -20,7 +20,8 @@ fuzz_target!(|data: &[u8]| {
             fixture["verified_at_ms"].as_i64().unwrap(),
         )
     });
-    let mut verifier = Verifier::new(Environment::Staging, root.clone()).unwrap();
+    let new_verifier = || Verifier::new(Environment::Staging, root.clone()).unwrap();
+    let mut verifier = new_verifier();
     verifier.refresh(evidence, *now).unwrap();
     let candidate = if data.first() == Some(&b'S') {
         let mut candidate = evidence.clone();
@@ -33,6 +34,11 @@ fuzz_target!(|data: &[u8]| {
         data.to_vec()
     };
     let _ = verifier.refresh(&candidate, *now);
+    // An examination finds a failure in exactly what a verifier without a past rejects.
+    let examined = verifier
+        .examine(&candidate, *now, |_| {})
+        .is_ok_and(|examination| examination.failures.is_empty());
+    assert_eq!(examined, new_verifier().refresh(&candidate, *now).is_ok());
     // A rejected candidate must not make later valid input panic or corrupt retained state.
     let _ = verifier.refresh(evidence, *now);
 });

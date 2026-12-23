@@ -9,6 +9,22 @@ pub struct VerifiedKeys {
     pub(super) published_unix_ms: i64,
 }
 
+impl VerifiedKeys {
+    /// The root's deadline for live use, in Unix milliseconds.
+    pub(crate) fn valid_until(&self, now_unix_ms: i64) -> Result<i64, Error> {
+        let expires_unix_ms = self.document.expiry_unix_ms()?;
+        if now_unix_ms >= expires_unix_ms {
+            return Err(Error::Expired);
+        }
+        Ok(expires_unix_ms)
+    }
+
+    /// When Rekor logged the manifest, in Unix milliseconds.
+    pub(crate) const fn logged_unix_ms(&self) -> i64 {
+        self.published_unix_ms
+    }
+}
+
 #[derive(Debug)]
 struct Learned {
     keys: VerifiedKeys,

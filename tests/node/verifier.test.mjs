@@ -17,12 +17,17 @@ for (const retired of [
 ])
 	assert.equal(retired in publicAPI, false);
 
-const { root } = JSON.parse(
+const { root, evidence } = JSON.parse(
 	readFileSync(new URL('../fixtures/hardware-session-v1.json', import.meta.url), 'utf8')
 );
 const verifier = new EvidenceVerifier('prod', root);
 try {
 	assert.throws(() => verifier.refresh(new TextEncoder().encode('{"document":')));
+	// Neither cut-off evidence nor another environment's has parts to examine.
+	for (const text of ['{"document":', JSON.stringify(evidence)])
+		assert.throws(() => verifier.examine(new TextEncoder().encode(text)), {
+			code: 'invalid_evidence'
+		});
 } finally {
 	verifier.free();
 }

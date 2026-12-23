@@ -495,35 +495,6 @@ impl VerifiedEvidence {
         &self.rekor_v2
     }
 
-    /// Verify one listed release's launch manifest and its independent build proof.
-    ///
-    /// # Errors
-    /// Rejects an invalid launch manifest, build proof or placeholder proof in production.
-    pub(crate) fn verify_gateway(&self, release: &AllowedIgvm) -> Result<VerifiedRelease, Error> {
-        let verified = crate::verify_gateway_release(release, self.sigstore.trusted_root())
-            .map_err(|error| Error::Evidence(error.to_string()))?;
-        if !self.accepts_provenance(&verified.provenance) {
-            return Err(Error::Authority);
-        }
-        Ok(verified)
-    }
-
-    /// Verify one listed catalog's release manifest and its independent build proof.
-    ///
-    /// # Errors
-    /// Rejects an invalid release manifest, build proof or placeholder proof in production.
-    pub(crate) fn verify_catalog(
-        &self,
-        catalog: &AllowedCatalog,
-    ) -> Result<VerifiedCatalogRelease, Error> {
-        let verified = crate::verify_catalog_release(catalog, self.sigstore.trusted_root())
-            .map_err(|error| Error::Evidence(error.to_string()))?;
-        if !self.accepts_provenance(&verified.provenance) {
-            return Err(Error::Authority);
-        }
-        Ok(verified)
-    }
-
     /// The hardware policy's groups as platform rules. Evidence without AMD SEV-SNP has none, and
     /// a report that no rule names fails.
     ///
@@ -537,17 +508,6 @@ impl VerifiedEvidence {
             .hardware_policies()
             .map_or_else(|| Ok(Vec::new()), crate::validate_hardware_policies)
             .map_err(|error| Error::Evidence(error.to_string()))
-    }
-
-    // A staging-capable binary must still reject placeholders when its selected context is production.
-    const fn accepts_provenance(&self, provenance: &crate::ReleaseProvenance) -> bool {
-        match (self.document.environment, provenance) {
-            (Environment::Production, crate::ReleaseProvenance::Builders) => true,
-            #[cfg(feature = "staging")]
-            (Environment::Staging, _) => true,
-            #[cfg(feature = "staging")]
-            (Environment::Production, crate::ReleaseProvenance::Staging) => false,
-        }
     }
 }
 
@@ -577,11 +537,9 @@ impl Authority {
         trust: &TrustedRoot,
         now_unix_ms: i64,
     ) -> Result<KeyManifest, Error> {
-        let keys = self.observe_keys(bytes, trust)?.document;
-        if now_unix_ms >= keys.expiry_unix_ms()? {
-            return Err(Error::Expired);
-        }
-        Ok(keys)
+        let keys = self.observe_keys(bytes, trust)?;
+        keys.valid_until(now_unix_ms)?;
+        Ok(keys.document)
     }
 
     /// Verify the manifest that authorized a signature Rekor logged at `signed_unix_ms`. Rekor
@@ -684,9 +642,58 @@ impl Authority {
         Ok(candidate)
     }
 
+    pub(crate) const fn environment(&self) -> Environment {
+        self.environment
+    }
+
     /// The root's Rekor v2 scope.
     pub(crate) const fn rekor_v2(&self) -> &RekorV2Scope {
         &self.root.rekor_v2
+    }
+
+    /// Verify one listed release's launch manifest and its independent build proof.
+    ///
+    /// # Errors
+    /// Rejects an invalid launch manifest, build proof or placeholder proof in production.
+    pub(crate) fn verify_gateway(
+        &self,
+        release: &AllowedIgvm,
+        trust: &TrustedRoot,
+    ) -> Result<VerifiedRelease, Error> {
+        let verified = crate::verify_gateway_release(release, trust)
+            .map_err(|error| Error::Evidence(error.to_string()))?;
+        if !self.accepts_provenance(&verified.provenance) {
+            return Err(Error::Authority);
+        }
+        Ok(verified)
+    }
+
+    /// Verify one listed catalog's release manifest and its independent build proof.
+    ///
+    /// # Errors
+    /// Rejects an invalid release manifest, build proof or placeholder proof in production.
+    pub(crate) fn verify_catalog(
+        &self,
+        catalog: &AllowedCatalog,
+        trust: &TrustedRoot,
+    ) -> Result<VerifiedCatalogRelease, Error> {
+        let verified = crate::verify_catalog_release(catalog, trust)
+            .map_err(|error| Error::Evidence(error.to_string()))?;
+        if !self.accepts_provenance(&verified.provenance) {
+            return Err(Error::Authority);
+        }
+        Ok(verified)
+    }
+
+    // A staging-capable binary must still reject placeholders when its selected context is production.
+    const fn accepts_provenance(&self, provenance: &crate::ReleaseProvenance) -> bool {
+        match (self.environment, provenance) {
+            (Environment::Production, crate::ReleaseProvenance::Builders) => true,
+            #[cfg(feature = "staging")]
+            (Environment::Staging, _) => true,
+            #[cfg(feature = "staging")]
+            (Environment::Production, crate::ReleaseProvenance::Staging) => false,
+        }
     }
 
     /// Installs a candidate that [`Self::check`] returned in the same refresh, once its signature
@@ -787,9 +794,7 @@ fn check_document(
     sigstore: Arc<VerifiedSigstore>,
     rekor_v2: RekorV2Scope,
 ) -> Result<VerifiedEvidence, Error> {
-    if document.schema != EVIDENCE_SCHEMA || !valid_revision(document.revision) {
-        return Err(Error::Invalid("evidence schema or revision".into()));
-    }
+    check_shape(&document)?;
     // The caller verified these parts of the same delivery; the document must carry them.
     if payload_sha256(&document.keys.document)? != keys.digest
         || payload_sha256(&document.sigstore)? != sigstore.digest()
@@ -800,6 +805,23 @@ fn check_document(
     }
     if document.environment != keys.document.environment {
         return Err(Error::Authority);
+    }
+    Ok(VerifiedEvidence {
+        digest: payload_sha256(&document)?,
+        expires_unix_ms: keys.document.expiry_unix_ms()?,
+        document,
+        proof: None,
+        sigstore,
+        keys_digest: keys.digest,
+        keys_logged_unix_ms: keys.published_unix_ms,
+        rekor_v2,
+    })
+}
+
+/// What makes a document evidence at all, whoever signed it.
+pub(crate) fn check_shape(document: &EvidenceDocument) -> Result<(), Error> {
+    if document.schema != EVIDENCE_SCHEMA || !valid_revision(document.revision) {
+        return Err(Error::Invalid("evidence schema or revision".into()));
     }
     // One release per sequence keeps release selection and history unambiguous.
     if !increasing(
@@ -817,19 +839,10 @@ fn check_document(
             "approved releases must be ordered by unique sequence".into(),
         ));
     }
-    if let Some(onion) = &document.onion_services {
-        onion.validate()?;
-    }
-    Ok(VerifiedEvidence {
-        digest: payload_sha256(&document)?,
-        expires_unix_ms: keys.document.expiry_unix_ms()?,
-        document,
-        proof: None,
-        sigstore,
-        keys_digest: keys.digest,
-        keys_logged_unix_ms: keys.published_unix_ms,
-        rekor_v2,
-    })
+    document
+        .onion_services
+        .as_ref()
+        .map_or(Ok(()), OnionServices::validate)
 }
 
 fn increasing(mut sequences: impl Iterator<Item = u64>) -> bool {
