@@ -24,16 +24,21 @@ from artifacts import canonical
 
 ROOT = Path(__file__).resolve().parent.parent
 WINDOWS = os.name == "nt"
-# Stands in for curl and wget: the page on standard output, or curl's exit code for a 404. A curl
-# that a snap installed can write to a pipe, but to no file of ours.
+# Stands in for curl and wget: the page on standard output, or curl's exit code for a 404 or for a
+# connection that broke off half-way. A curl that a snap installed can write to a pipe, but to no
+# file of ours.
 DOWNLOADER = """#!/bin/sh
 for address; do :; done
 page=${address#https://github.com/StogasAI/stogas/releases/download/}
+file=$PAGES/${page%%\\?*}
 echo "$page" >>"$REQUESTS"
 [ -p /dev/stdout ] || exit 23
-[ "$page" != "${BLOCKED:-}" ] || sleep 60
-[ -f "$PAGES/$page" ] || exit 22
-cat "$PAGES/$page"
+[ "$page" != "${BLOCKED:-}" ] || exec /bin/sleep 60
+[ -f "$file" ] || exit 22
+case " ${BROKEN:-} " in
+	*" $page "*) head -c 100 "$file"; exit 56 ;;
+esac
+cat "$file"
 """
 PROGRAM = """#!/bin/sh
 case "$1" in
@@ -62,18 +67,29 @@ public static class Program {
 	}
 }
 """
-# Runs install.ps1 as `irm <address> | iex` does. It writes a refusal's message alone, as
-# install.sh does. Outside Windows, functions stand in for the registry.
+# Runs install.ps1 as `irm <address> | iex` does, in the session of a user who likes it strict. It
+# writes a refusal's message alone, as install.sh does. Outside Windows, functions stand in for the
+# registry.
 POWERSHELL = r"""
+Set-StrictMode -Version Latest
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-function Invoke-WebRequest([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing) {
+function Invoke-WebRequest([string]$Uri, [string]$OutFile, [int]$TimeoutSec, [int]$OperationTimeoutSeconds, [switch]$UseBasicParsing) {
 	$page = $Uri -replace '^https://github\.com/StogasAI/stogas/releases/download/', ''
 	Add-Content -LiteralPath $env:REQUESTS -Value $page
-	$file = Join-Path $env:PAGES $page
+	$file = Join-Path $env:PAGES ($page -replace '\?.*')
 	if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw '404 (Not Found)' }
 	Copy-Item -LiteralPath $file $OutFile
+	if (" $env:BROKEN ".Contains(" $page ")) {
+		$stream = [IO.File]::OpenWrite($OutFile)
+		$stream.SetLength(100)
+		$stream.Dispose()
+		throw 'The connection was closed'
+	}
+	# As a virus scanner does, which lets others only read a file until it has scanned it.
+	if ($env:SCANNED) { $global:scan = [IO.File]::Open($OutFile, 'Open', 'Read', 'Read') }
 }
+function Start-Sleep([int]$Seconds) { Add-Content -LiteralPath $env:WAITS -Value $Seconds }
 if ($env:USER_PATH) {
 	function Get-ItemProperty { [pscustomobject]@{ PROCESSOR_ARCHITECTURE = $env:PROCESSOR } }
 	function Get-Item {
@@ -119,11 +135,14 @@ class Installs:
         for path in (self.pages, self.temporary, self.tools):
             path.mkdir()
         self.requests = self.root / "requests"
-        self.requests.touch()
+        self.waits = self.root / "waits"
+        for path in (self.requests, self.waits):
+            path.touch()
         self.directory = self.root / "bin"
         self.environment = {
             "PAGES": str(self.pages),
             "REQUESTS": str(self.requests),
+            "WAITS": str(self.waits),
             "PATH": os.pathsep.join((str(self.tools), os.environ["PATH"])),
         }
 
@@ -235,6 +254,32 @@ class Installs:
             f"found no {self.platform()} archive of release v1.2.5",
         )
 
+    def test_a_download_that_fails_starts_again(self):
+        self.pin(self.serve("1.2.3"))
+        self.serve("1.3.0")
+        for version, names in (("1.2.3", ()), ("1.3.0", ("release-manifest.json",))):
+            archive = f"stogas-cli-v{version}-{self.platform()}.{self.extension}"
+            # GitHub keeps the link that it answers an address with, so each request has its own.
+            requests = [
+                f"v{version}/{name}{query}"
+                for name in (*names, archive)
+                for query in ("", "?retry=1", "?retry=2", "?retry=4")
+            ]
+            broken = [request for request in requests if not request.endswith("=4")]
+            with self.subTest(version=version):
+                self.requests.write_text("")
+                self.waits.write_text("")
+                result = self.install(STOGAS_VERSION=version, BROKEN=" ".join(broken))
+                self.assertInstalled(result, version)
+                self.assertEqual(self.requested(), requests)
+                self.assertEqual(self.waits.read_text().split(), ["1", "2", "4"] * len((*names, 0)))
+                # Half an archive is no one's attempt to replace it.
+                self.assertRefused(
+                    self.install(STOGAS_VERSION=version, BROKEN=" ".join(requests[-4:])),
+                    f"cannot download {archive} of release v{version}",
+                    kept=version,
+                )
+
     def test_a_value_that_is_no_version_reaches_no_address(self):
         self.pin(self.serve("1.2.3"))
         for version in ("latest", "../1.2.3", "1.2.3/..", "1.2.3;x"):
@@ -320,6 +365,7 @@ class ShellInstallTests(Installs, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.tool("curl", DOWNLOADER)
+        self.tool("sleep", '#!/bin/sh\necho "$1" >>"$WAITS"\n')
         self.environment |= {"HOME": str(self.root), "TMPDIR": str(self.temporary)}
 
     def tool(self, name, text):
@@ -452,7 +498,7 @@ class ShellInstallTests(Installs, unittest.TestCase):
         self.pin(self.serve("1.2.3"))
         (self.tools / "curl").unlink()
         self.tool("wget", DOWNLOADER)
-        common = "cat chmod cp cut gzip ls mkdir mktemp mv rm sed sh sleep sysctl tar uname".split()
+        common = "cat chmod cp cut gzip ls mkdir mktemp mv rm sed sh sysctl tar uname".split()
         digests = [name for name in ("sha256sum", "shasum") if shutil.which(name)]
         for name in (*common, *digests):
             if found := shutil.which(name):
@@ -465,8 +511,8 @@ class ShellInstallTests(Installs, unittest.TestCase):
             with self.subTest(digest=digest):
                 self.assertInstalled(self.install(**only), "1.2.3")
         for name, message in (
-            ("tar", "tar is required"),
             (digest, "sha256sum or shasum is required"),
+            ("tar", "tar is required"),
             ("wget", "curl or wget is required"),
         ):
             (self.tools / name).unlink()
@@ -627,6 +673,14 @@ class PowerShellInstalls(Installs):
         self.directory = self.root / "local" / "Programs" / "stogas"
         self.assertInstalled(self.install(STOGAS_INSTALL_DIR=""), "1.2.3")
 
+    @unittest.skipUnless(WINDOWS, "Only Windows keeps a file that a program has open")
+    def test_a_virus_scanner_that_still_reads_the_download_stops_no_install(self):
+        self.pin(self.serve("1.2.3"))
+        result = self.install(SCANNED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.installed(), "stogas 1.2.3")
+        self.assertIn(f"Added {self.directory} to your user PATH", result.stdout)
+
     def test_it_names_another_stogas_that_the_path_finds_first(self):
         self.pin(self.serve("1.2.3"))
         # Windows finds a program by its extension.
@@ -654,6 +708,14 @@ class PowerShellInstallTests(PowerShellInstalls, unittest.TestCase):
 @unittest.skipUnless(WINDOWS, "Windows PowerShell is part of Windows")
 class WindowsPowerShellInstallTests(PowerShellInstalls, unittest.TestCase):
     shell = "powershell"
+
+    def setUp(self):
+        super().setUp()
+        # Windows PowerShell gets this from a program that PowerShell 7 started, and finds modules
+        # there that it can't load.
+        if pwsh := shutil.which("pwsh"):
+            modules = Path(os.environ["SystemRoot"], "System32/WindowsPowerShell/v1.0/Modules")
+            self.environment["PSModulePath"] = f"{Path(pwsh).parent / 'Modules'};{modules}"
 
 
 if __name__ == "__main__":

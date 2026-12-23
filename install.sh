@@ -35,12 +35,27 @@ fail() {
 
 fetch() {
 	if command -v curl >/dev/null 2>&1; then
-		curl --proto '=https' --tlsv1.2 -fsSL --retry 3 "$1"
-	elif command -v wget >/dev/null 2>&1; then
-		wget -qO- "$1"
+		curl --proto '=https' --tlsv1.2 --connect-timeout 30 --speed-limit 1 --speed-time 30 -fsSL "$1"
 	else
-		fail "curl or wget is required"
+		wget --tries=1 -T 30 -qO- "$1"
 	fi
+}
+
+# Writes a file of the release into the working directory. GitHub sends a download on to a signed
+# link, which it caches and can still hand out once the link has expired (status 618). A new query
+# gets a new link.
+download() {
+	query=
+	for pause in 1 2 4 ''; do
+		# A curl that a snap installed can write to a pipe, but not to this file. Since a pipe hides
+		# whether its first command failed, a complete download leaves a mark.
+		{ fetch "$release/$1$query" && : >"$work/$1.complete"; } | cat >"$work/$1"
+		[ ! -e "$work/$1.complete" ] || return 0
+		[ -n "$pause" ] || fail "cannot download $1 of release v$version"
+		echo "stogas install: the download failed, trying again in ${pause}s" >&2
+		sleep "$pause"
+		query="?retry=$pause"
+	done
 }
 
 sha256() {
@@ -100,14 +115,12 @@ main() {
 	esac
 	platform=$(platform)
 	name="stogas-cli-v$version-$platform"
+	archive="$name.tar.gz"
 	release="$REPOSITORY/releases/download/v$version"
-	if [ "$version" = "$VERSION" ]; then
-		expected=$(echo "$SHA256" | sed -n "s/^$platform //p")
-	else
-		expected=$(fetch "$release/release-manifest.json" |
-			sed -n "s/.*\"name\":\"$name\.tar\.gz\",\"sha256\":\"\([0-9a-f]*\)\".*/\1/p")
-	fi
-	[ -n "$expected" ] || fail "found no $platform archive of release v$version"
+	command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || fail "curl or wget is required"
+	for tool in tar gzip; do
+		command -v "$tool" >/dev/null 2>&1 || fail "$tool is required"
+	done
 
 	# The mktemp of macOS only follows TMPDIR when the name holds it.
 	work=$(mktemp -d "${TMPDIR:-/tmp}/stogas.XXXXXX")
@@ -115,16 +128,18 @@ main() {
 	trap 'rm -rf "$work" ${new:+"$new"}' EXIT
 	# Some shells run the EXIT trap only on a normal exit, so a signal exits through it.
 	trap 'exit 1' HUP INT TERM
-	archive="$work/$name.tar.gz"
-	# A curl that a snap installed can write to a pipe, but not to this file.
-	fetch "$release/$name.tar.gz" | cat >"$archive"
-	[ -s "$archive" ] || fail "cannot download $name.tar.gz"
-	actual=$(sha256 "$archive")
-	[ "$actual" = "$expected" ] || fail "$name.tar.gz does not match its SHA-256, so it was not installed"
-	for tool in tar gzip; do
-		command -v "$tool" >/dev/null 2>&1 || fail "$tool is required"
-	done
-	tar -xzf "$archive" -C "$work"
+	if [ "$version" = "$VERSION" ]; then
+		expected=$(echo "$SHA256" | sed -n "s/^$platform //p")
+	else
+		download release-manifest.json
+		expected=$(sed -n "s/.*\"name\":\"$archive\",\"sha256\":\"\([0-9a-f]*\)\".*/\1/p" \
+			"$work/release-manifest.json")
+	fi
+	[ -n "$expected" ] || fail "found no $platform archive of release v$version"
+	download "$archive"
+	actual=$(sha256 "$work/$archive")
+	[ "$actual" = "$expected" ] || fail "$archive does not match its SHA-256, so it was not installed"
+	tar -xzf "$work/$archive" -C "$work"
 
 	mkdir -p "$directory"
 	directory=$(CDPATH='' cd -- "$directory" && pwd)

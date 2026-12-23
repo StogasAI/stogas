@@ -14,6 +14,8 @@
 # A script can't prove itself. https://stogas.ai/docs/cli#install shows how to check an archive
 # with a tool that you already trust.
 & {
+	# A strict mode that the user's profile sets would apply here too.
+	Set-StrictMode -Off
 	$ErrorActionPreference = 'Stop'
 	$ProgressPreference = 'SilentlyContinue'
 	[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -40,15 +42,28 @@
 	$work = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
 	New-Item -ItemType Directory -Path $work | Out-Null
 	try {
+		$limits = @{ TimeoutSec = 30 }
+		# Only PowerShell 7.4 and later can also end a download that stalls.
+		if ((Get-Command Invoke-WebRequest).Parameters.ContainsKey('OperationTimeoutSeconds')) {
+			$limits.OperationTimeoutSeconds = 30
+		}
+		# GitHub sends a download on to a signed link, which it caches and can still hand out once the
+		# link has expired (status 618). A new query gets a new link.
 		$download = {
 			param($file)
 			$path = Join-Path $work $file
-			try {
-				Invoke-WebRequest "$repository/releases/download/v$version/$file" -OutFile $path -UseBasicParsing
-			} catch {
-				throw "Cannot download $file of release v${version}: $($_.Exception.Message)"
+			$query = ''
+			foreach ($pause in 1, 2, 4, 0) {
+				try {
+					Invoke-WebRequest "$repository/releases/download/v$version/$file$query" -OutFile $path -UseBasicParsing @limits
+					return $path
+				} catch {
+					if (-not $pause) { throw "Cannot download $file of release v${version}: $($_.Exception.Message)" }
+					Write-Warning "The download failed, trying again in ${pause}s: $($_.Exception.Message)"
+				}
+				Start-Sleep -Seconds $pause
+				$query = "?retry=$pause"
 			}
-			$path
 		}
 		$expected = if ($version -eq $pinned) {
 			$sha256[$platform]
@@ -58,10 +73,14 @@
 		}
 		if (-not $expected) { throw "Found no $platform archive of release v$version" }
 		$archive = & $download "$name.zip"
-		if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $expected) {
+		# Get-FileHash and Expand-Archive are in modules that Windows PowerShell can't load when it
+		# inherits the module path of PowerShell 7, as through a program that PowerShell 7 started.
+		$hash = [Security.Cryptography.SHA256CryptoServiceProvider]::new().ComputeHash([IO.File]::ReadAllBytes($archive))
+		if (([BitConverter]::ToString($hash) -replace '-') -ne $expected) {
 			throw "$name.zip does not match its SHA-256, so it was not installed"
 		}
-		Expand-Archive -LiteralPath $archive -DestinationPath $work
+		Add-Type -AssemblyName System.IO.Compression.FileSystem
+		[IO.Compression.ZipFile]::ExtractToDirectory($archive, $work)
 
 		$directory = if ($env:STOGAS_INSTALL_DIR) { $env:STOGAS_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\stogas' }
 		$directory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($directory)
@@ -84,11 +103,12 @@
 				throw
 			}
 		} finally {
-			[IO.File]::Delete($new)
+			Remove-Item -LiteralPath $new -ErrorAction SilentlyContinue
 		}
 		Get-ChildItem -LiteralPath $directory -Filter 'stogas-*.exe.old' | Remove-Item -Force -ErrorAction SilentlyContinue
 	} finally {
-		Remove-Item -Recurse -Force -LiteralPath $work
+		# A virus scanner may still hold the download open, which is no reason to stop here.
+		Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue
 	}
 	Write-Output "Installed $installed in $directory"
 
