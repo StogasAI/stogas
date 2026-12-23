@@ -178,9 +178,12 @@ test('a request asks for newer evidence in the background after four minutes and
 	});
 	const revision = () => client.check((snapshot) => snapshot.revision);
 	const answers = () => {
-		const { promise, resolve } = Promise.withResolvers();
-		origin = () => promise;
-		return resolve;
+		let answer;
+		const answered = new Promise((resolve) => {
+			answer = resolve;
+		});
+		origin = () => answered;
+		return answer;
 	};
 	// Without a copy there is none to renew, and the caller loads the first one itself.
 	await client.keepRecent();
@@ -245,15 +248,18 @@ test('a check for newer evidence that fails or takes over a second leaves the co
 	assert.equal(calls, 3);
 
 	now += 60 * 60_000;
-	const { promise, resolve } = Promise.withResolvers();
-	origin = () => promise;
+	let answer;
+	const answered = new Promise((resolve) => {
+		answer = resolve;
+	});
+	origin = () => answered;
 	const started = performance.now();
 	await client.keepRecent();
 	const waited = performance.now() - started;
 	assert.ok(waited >= 900 && waited < 3_000, `waited ${waited} ms`);
 	assert.equal(client.check(requireRevision(1)), 1);
 	// The download goes on for later requests.
-	resolve(response(2, 'two'));
+	answer(response(2, 'two'));
 	await new Promise((resolve) => setTimeout(resolve));
 	assert.equal(client.check(requireRevision(2)), 2);
 
