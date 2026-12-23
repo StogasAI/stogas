@@ -480,8 +480,7 @@ pub async fn with_location<T>(
     }
 }
 
-/// The billing details that a member saves. The dashboard also says when it saved them and whether
-/// email arrives, and takes back only these.
+/// The billing details as the dashboard takes them back. It also says whether email arrives.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BillingProfile {
@@ -490,6 +489,8 @@ struct BillingProfile {
     address: Value,
     customer_type: String,
     legal_name: Option<String>,
+    /// When they were saved last, so that a save never replaces what another member saved since.
+    updated_at: Option<String>,
 }
 
 /// Asks for each address field the dashboard refuses until it accepts the billing profile.
@@ -1102,7 +1103,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn saves_a_location_without_what_the_dashboard_says_about_it() {
+    async fn saves_a_location_over_the_details_that_it_read() {
         let record = json!({
             "accountingEmail": "billing@example.com",
             "accountingEmailProblem": "undeliverable",
@@ -1136,6 +1137,7 @@ mod tests {
                         },
                         "customerType": "business",
                         "legalName": "Example Inc.",
+                        "updatedAt": "2026-12-01T00:00:00.000Z",
                     })
                 ),
             ]

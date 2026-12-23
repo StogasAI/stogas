@@ -111,6 +111,8 @@ struct Reload {
     threshold_usd: String,
     amount_usd: String,
     cards: Vec<String>,
+    /// When it changed last, so that a change never replaces what another member saved since.
+    updated_at: String,
 }
 
 pub async fn run(command: Command, network: &Network) -> Result<()> {
@@ -149,43 +151,7 @@ pub async fn run(command: Command, network: &Network) -> Result<()> {
                 },
         } => {
             let base = base(&dashboard, scope).await?;
-            let state = state(&dashboard, &base).await?;
-            let chosen = cards
-                .iter()
-                .map(|card| choose(&state.cards, card))
-                .collect::<Result<Vec<_>>>()?;
-            let agreement: Agreement = dashboard
-                .get(&format!(
-                    "{base}/reload/agreement?amountUsd={amount}&thresholdUsd={below}"
-                ))
-                .await?;
-            out!("{}", printable(&agreement.agreement))?;
-            out!(
-                "Cards: {}",
-                chosen
-                    .iter()
-                    .map(|card| printable(&card.label))
-                    .collect::<Vec<_>>()
-                    .join(", then ")
-            )?;
-            if !agree {
-                if !io::stdin().is_terminal() {
-                    usage!("add --agree to accept this agreement");
-                }
-                if read_line("Type yes to agree: ")? != "yes" {
-                    bail!("automatic reload did not change");
-                }
-            }
-            let body = json!({
-                "consent": true,
-                "settings": {
-                    "amountUsd": amount,
-                    "thresholdUsd": below,
-                    "cards": chosen.iter().map(|card| &card.id).collect::<Vec<_>>(),
-                },
-            });
-            let saved: State = dashboard.put(&format!("{base}/reload"), &body).await?;
-            out!("{}", reload_line(saved.reload.as_ref()))?;
+            turn_on(&dashboard, &base, &amount, &below, &cards, agree).await?;
         }
         Command::Reload {
             command: ReloadCommand::Off(scope),
@@ -195,6 +161,56 @@ pub async fn run(command: Command, network: &Network) -> Result<()> {
             out!("Automatic reload is off.")?;
         }
     }
+    Ok(())
+}
+
+/// Turns automatic reload on with these amounts and cards, once the member agreed to it.
+async fn turn_on(
+    dashboard: &Dashboard,
+    base: &str,
+    amount: &str,
+    below: &str,
+    cards: &[String],
+    agree: bool,
+) -> Result<()> {
+    let state = state(dashboard, base).await?;
+    let chosen = cards
+        .iter()
+        .map(|card| choose(&state.cards, card))
+        .collect::<Result<Vec<_>>>()?;
+    let agreement: Agreement = dashboard
+        .get(&format!(
+            "{base}/reload/agreement?amountUsd={amount}&thresholdUsd={below}"
+        ))
+        .await?;
+    out!("{}", printable(&agreement.agreement))?;
+    out!(
+        "Cards: {}",
+        chosen
+            .iter()
+            .map(|card| printable(&card.label))
+            .collect::<Vec<_>>()
+            .join(", then ")
+    )?;
+    if !agree {
+        if !io::stdin().is_terminal() {
+            usage!("add --agree to accept this agreement");
+        }
+        if read_line("Type yes to agree: ")? != "yes" {
+            bail!("automatic reload did not change");
+        }
+    }
+    let body = json!({
+        "consent": true,
+        "settings": {
+            "amountUsd": amount,
+            "thresholdUsd": below,
+            "cards": chosen.iter().map(|card| &card.id).collect::<Vec<_>>(),
+        },
+        "updatedAt": state.reload.as_ref().map(|reload| &reload.updated_at),
+    });
+    let saved: State = dashboard.put(&format!("{base}/reload"), &body).await?;
+    out!("{}", reload_line(saved.reload.as_ref()))?;
     Ok(())
 }
 
@@ -629,6 +645,7 @@ mod tests {
             threshold_usd: "5".to_owned(),
             amount_usd: "1000".to_owned(),
             cards: cards.iter().map(|&card| card.to_owned()).collect(),
+            updated_at: "2026-12-01T00:00:00.000Z".to_owned(),
         }
     }
 
@@ -810,6 +827,60 @@ mod tests {
 
     const BASE: &str = "/api/o/funding";
     const PAY: &str = "/api/o/funding/cards/a/pay";
+
+    #[tokio::test]
+    async fn turns_the_reload_on_in_place_of_the_one_that_it_read() {
+        let state = |reload: Value| {
+            json!({
+                "cards": [
+                    { "id": "a", "label": "Visa ending in 4242", "last4": "4242" },
+                    { "id": "b", "label": "Mastercard ending in 4444", "last4": "4444" },
+                ],
+                "reload": reload,
+            })
+        };
+        let saved = json!({
+            "state": "on", "detail": null, "thresholdUsd": "5", "amountUsd": "25",
+            "cards": ["b", "a"], "updatedAt": "2026-12-02T00:00:00.000Z",
+        });
+        for (before, read) in [
+            (Value::Null, Value::Null),
+            (saved.clone(), json!("2026-12-02T00:00:00.000Z")),
+        ] {
+            let (dashboard, asked) = answering(vec![
+                Some((200, state(before))),
+                Some((
+                    200,
+                    json!({ "agreement": "We charge a selected card $26.81." }),
+                )),
+                Some((200, state(saved.clone()))),
+            ])
+            .await;
+            let cards = ["4444".to_owned(), "a".to_owned()];
+            turn_on(&dashboard, BASE, "25", "5", &cards, true)
+                .await
+                .unwrap();
+            assert_eq!(
+                asked.lock().unwrap()[1..],
+                [
+                    (
+                        format!("GET {BASE}/reload/agreement?amountUsd=25&thresholdUsd=5"),
+                        Value::Null
+                    ),
+                    (
+                        format!("PUT {BASE}/reload"),
+                        json!({
+                            "consent": true,
+                            "settings": {
+                                "amountUsd": "25", "thresholdUsd": "5", "cards": ["b", "a"],
+                            },
+                            "updatedAt": read,
+                        })
+                    ),
+                ]
+            );
+        }
+    }
 
     /// The command must neither charge a total that the payer did not read nor charge a card
     /// twice because an answer was lost.
