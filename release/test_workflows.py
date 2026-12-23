@@ -121,7 +121,17 @@ class PublishWorkflowTests(unittest.TestCase):
         installs = (WORKFLOWS / "installs.yml").read_text()
         self.assertEqual(
             set(jobs("installs.yml")),
-            {"offered", "homebrew", "scoop", "aur", "script", "pypi", "binstall", "container"},
+            {
+                "offered",
+                "homebrew",
+                "scoop",
+                "aur",
+                "script",
+                "mise",
+                "pypi",
+                "binstall",
+                "container",
+            },
         )
         for forbidden in (": write", "secrets.", "id-token"):
             self.assertNotIn(forbidden, installs)
