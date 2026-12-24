@@ -51,7 +51,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           # The JAR's Java 17 floor, on every desktop target including Windows ARM64.
-          distribution: microsoft
+          distribution: zulu
           java-version: '17'
       - if: fromJSON(inputs.target).desktop
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0

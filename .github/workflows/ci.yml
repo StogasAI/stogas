@@ -542,9 +542,10 @@ jobs:
       - if: matrix.platform == 'linux-amd64'
         name: Release consumer tests, offline
         run: VALGRIND=1 scripts/release-consumers.sh
+      # Zulu has every Java version that we test, for each of our platforms, Windows ARM64 included.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
+          distribution: zulu
           java-version: '17'
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -703,7 +704,7 @@ jobs:
           python -m mypy.stubtest stogas
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
+          distribution: zulu
           java-version: '25'
       # The Java, Kotlin, Clojure and Scala examples job saves every Maven artifact this job needs.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -717,7 +718,7 @@ jobs:
         run: mvn -q -f bindings/java/pom.xml install
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
+          distribution: zulu
           java-version: '27'
       - name: 'Java 27: package'
         run: mvn -q -f bindings/java/pom.xml install
@@ -926,7 +927,7 @@ jobs:
       - if: matrix.language == 'jvm'
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
+          distribution: zulu
           java-version: '25'
       # Maven Central limits downloads from shared networks such as GitHub's runners and asks CI
       # to keep what it downloaded. A changed pom.xml restores the last copy, so Maven fetches only
