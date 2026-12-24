@@ -559,3 +559,60 @@ async fn cancelled_requests_leave_the_session_and_its_open_response_usable() {
     drop((lease, active, later, request));
     assert_eq!(owner.state.lock().unwrap().active, 0);
 }
+
+#[tokio::test]
+async fn a_setup_whose_connection_was_lost_goes_once_more_over_a_new_one() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    // The gateway loses the connection after the hello, before or within its answer.
+    for lost in [
+        "",
+        "HTTP/1.1 200 OK\r\ncontent-type: application/vnd.stogas.session\r\ncontent-length: 9\r\n\r\nhalf",
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (mut client, owner, _, _) = fixture(1).await;
+        owner.retire();
+        Arc::get_mut(&mut client.inner).unwrap().endpoint = Url::parse(&format!(
+            "http://{}/v1/session",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let mut hellos = Vec::new();
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let hello = loop {
+                    socket.read_buf(&mut request).await.unwrap();
+                    let Some(end) = request.windows(4).position(|end| end == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let head = std::str::from_utf8(&request[..end]).unwrap().to_lowercase();
+                    let (_, length) = head.split_once("content-length: ").unwrap();
+                    let length: usize = length.lines().next().unwrap().parse().unwrap();
+                    if request.len() == end + 4 + length {
+                        break request[end + 4..].to_vec();
+                    }
+                };
+                hellos.push(hello);
+                let answer = if hellos.len() == 1 {
+                    lost
+                } else {
+                    "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n"
+                };
+                socket.write_all(answer.as_bytes()).await.unwrap();
+                socket.shutdown().await.unwrap();
+                if hellos.len() == 2 {
+                    return hellos;
+                }
+            }
+        });
+        let error = client.send(request(), deadline()).await.err().unwrap();
+        assert!(
+            matches!(error, Error::Setup(encrypted_setup::Error::Response)),
+            "{error}"
+        );
+        let hellos = server.await.unwrap();
+        assert_eq!(hellos[0], hellos[1]);
+        assert_eq!(hellos.len(), 2);
+    }
+}

@@ -1,4 +1,5 @@
 use super::*;
+use crate::network::MAX_IDLE;
 use http_body_util::BodyExt as _;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -22,6 +23,8 @@ impl Started {
 enum Command {
     Goaway,
     Disconnect,
+    /// Neither read nor write for this long, as when a router has forgotten the connection.
+    Silence(Duration),
 }
 struct Harness {
     started: mpsc::UnboundedReceiver<Started>,
@@ -30,6 +33,7 @@ struct Harness {
     live: Arc<AtomicUsize>,
 }
 const SETUP: Duration = Duration::from_secs(15);
+const HOUR: Duration = Duration::from_hours(1);
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
@@ -61,6 +65,7 @@ fn harness(connections: usize, streams: u32) -> (Pool<usize>, Harness) {
                     tokio::select! {
                         command = command_rx.recv() => match command {
                             Some(Command::Goaway) => server.graceful_shutdown(),
+                            Some(Command::Silence(time)) => tokio::time::sleep(time).await,
                             Some(Command::Disconnect) | None => break,
                         },
                         request = server.accept() => match request {
@@ -87,6 +92,11 @@ fn harness(connections: usize, streams: u32) -> (Pool<usize>, Harness) {
         },
     )
 }
+impl Harness {
+    fn send(&self, channel: usize, command: Command) {
+        assert!(self.commands.lock().unwrap()[channel].send(command).is_ok());
+    }
+}
 async fn start(
     pool: &Pool<usize>,
     path: &str,
@@ -97,6 +107,29 @@ async fn start(
         .body(Bytes::new())
         .unwrap();
     tokio::spawn(permit.send(request, deadline()))
+}
+/// A request that may take an hour, and the server's side of it.
+async fn long_request(
+    pool: &Pool<usize>,
+    server: &mut Harness,
+) -> (
+    tokio::task::JoinHandle<Result<Response<OwnedBody<Incoming>>, Error>>,
+    Started,
+) {
+    let permit = pool.acquire(deadline()).await.unwrap();
+    let request = Request::get("https://gateway.test/long")
+        .body(Bytes::new())
+        .unwrap();
+    let call = tokio::spawn(permit.send(request, Instant::now() + HOUR));
+    (call, next(server).await)
+}
+/// Pretend that the first connection's last stream ended at `used`.
+fn set_used(pool: &Pool<usize>, used: SystemTime) {
+    *pool.inner.state.lock().unwrap().channels[0]
+        .activity
+        .used
+        .lock()
+        .unwrap() = used;
 }
 async fn next(harness: &mut Harness) -> Started {
     timeout_at(deadline(), harness.started.recv())
@@ -788,4 +821,89 @@ async fn long_request_deadline_does_not_extend_setup_or_restart_it_for_http2_set
     }
     // The peer never sent SETTINGS. Its actual socket must still be closed on expiry.
     server.read_to_end(&mut Vec::new()).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_fell_silent_fails_its_request_and_is_replaced() {
+    let (pool, mut server) = harness(1, 2);
+    let (call, _started) = long_request(&pool, &mut server).await;
+    server.send(0, Command::Silence(HOUR));
+    let since = Instant::now();
+    let error = call.await.unwrap().err().unwrap();
+    // Its request may have run, so nothing sends it again.
+    assert!(
+        matches!(
+            error,
+            Error::Request {
+                not_sent: false,
+                ..
+            }
+        ),
+        "{error}"
+    );
+    assert_eq!(since.elapsed(), PING_AFTER + network::ping_limit(SETUP));
+    let (_call, started) = long_request(&pool, &mut server).await;
+    assert_eq!(started.channel, 1);
+    assert_eq!(channels(&pool), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_answer_keeps_a_connection_that_answers_pings() {
+    let (pool, mut server) = harness(1, 2);
+    let (call, started) = long_request(&pool, &mut server).await;
+    // A connection that stalls for less than the limit, such as behind an upload, lives on.
+    server.send(0, Command::Silence(PING_AFTER + SETUP));
+    tokio::time::sleep(HOUR / 2).await;
+    started.respond(b"at last", true);
+    assert_eq!(text(call.await.unwrap().unwrap()).await, "at last");
+    let (_call, started) = long_request(&pool, &mut server).await;
+    assert_eq!(started.channel, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_without_requests_sends_no_pings() {
+    let (pool, mut server) = harness(1, 2);
+    let (call, started) = long_request(&pool, &mut server).await;
+    started.respond(b"", true);
+    text(call.await.unwrap().unwrap()).await;
+    // Pings without an answer would close it.
+    server.send(0, Command::Silence(HOUR));
+    tokio::time::sleep(HOUR + Duration::from_secs(1)).await;
+    let (_call, started) = long_request(&pool, &mut server).await;
+    assert_eq!(started.channel, 0);
+}
+
+#[tokio::test]
+async fn a_connection_left_idle_for_minutes_of_wall_time_is_replaced() {
+    let (pool, mut server) = harness(1, 2);
+    let (call, started) = long_request(&pool, &mut server).await;
+    // A stream under way shows that the connection works, however long ago one ended.
+    set_used(&pool, SystemTime::now() - MAX_IDLE);
+    let (beside, second) = long_request(&pool, &mut server).await;
+    assert_eq!(second.channel, 0);
+    for (call, started) in [(call, started), (beside, second)] {
+        started.respond(b"", true);
+        text(call.await.unwrap().unwrap()).await;
+    }
+    set_used(&pool, SystemTime::now() - MAX_IDLE + HOUR / 60);
+    let (call, started) = long_request(&pool, &mut server).await;
+    assert_eq!(
+        started.channel, 0,
+        "two minutes are no reason to connect again"
+    );
+    started.respond(b"", true);
+    text(call.await.unwrap().unwrap()).await;
+    // A sleeping device counts no time itself, and a clock that moved back proves nothing.
+    for (used, channel) in [
+        (SystemTime::now() - MAX_IDLE, 1),
+        (SystemTime::now() + HOUR, 2),
+    ] {
+        set_used(&pool, used);
+        let (call, started) = long_request(&pool, &mut server).await;
+        assert_eq!(started.channel, channel);
+        assert_eq!(channels(&pool), 1);
+        started.respond(b"", true);
+        text(call.await.unwrap().unwrap()).await;
+        until(|| server.live.load(Ordering::SeqCst) == 1).await;
+    }
 }

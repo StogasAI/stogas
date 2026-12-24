@@ -4,6 +4,7 @@ use crate::{
     https::{self, HttpsClient},
     network::SETUP_BUDGET,
 };
+use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use std::sync::{Arc, Mutex};
 use stogas_core::{
@@ -109,37 +110,24 @@ async fn connect_inner(
     let pending = evidence
         .compute(deadline, move || PendingSetup::new(environment, exchange))
         .await??;
-    let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(CONTENT_TYPE));
-    headers.insert(header::ACCEPT, HeaderValue::from_static(CONTENT_TYPE));
-    let hello = https::full(pending.hello().to_vec());
+    let hello = Bytes::copy_from_slice(pending.hello());
     // Evidence that a pause left old is renewed while the gateway answers.
-    let (mut response, ()) = tokio::try_join!(
-        async { Ok::<_, Error>(http.fetch(Method::POST, &endpoint, headers, hello).await?) },
+    let (bytes, ()) = tokio::try_join!(
+        async {
+            match deliver(http, &endpoint, hello.clone(), maximum).await {
+                // A change of network loses the connection that carried earlier requests. A setup
+                // runs nothing, so a new connection may carry it again.
+                Err(Error::Http(error)) if error.lost_connection() => {
+                    deliver(http, &endpoint, hello, maximum).await
+                }
+                result => result,
+            }
+        },
         async {
             evidence.keep_recent(deadline).await;
             Ok(())
         },
     )?;
-    if response.status() != StatusCode::OK
-        || response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            != Some(CONTENT_TYPE)
-        || response
-            .content_length()
-            .is_some_and(|length| length > maximum as u64)
-    {
-        return Err(Error::Response);
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        if chunk.len() > maximum.saturating_sub(bytes.len()) {
-            return Err(Error::Response);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
     let attempt = Arc::new(Attempt {
         pending: Mutex::new(pending),
         bytes,
@@ -159,6 +147,41 @@ async fn connect_inner(
         }
         result => result,
     }
+}
+
+/// Send the hello and read the gateway's answer, of up to `maximum` bytes.
+async fn deliver(
+    http: &HttpsClient,
+    endpoint: &Url,
+    hello: Bytes,
+    maximum: usize,
+) -> Result<Vec<u8>, Error> {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(CONTENT_TYPE));
+    headers.insert(header::ACCEPT, HeaderValue::from_static(CONTENT_TYPE));
+    let mut response = http
+        .fetch(Method::POST, endpoint, headers, https::full(hello))
+        .await?;
+    if response.status() != StatusCode::OK
+        || response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            != Some(CONTENT_TYPE)
+        || response
+            .content_length()
+            .is_some_and(|length| length > maximum as u64)
+    {
+        return Err(Error::Response);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > maximum.saturating_sub(bytes.len()) {
+            return Err(Error::Response);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 struct Attempt {

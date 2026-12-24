@@ -1,5 +1,6 @@
 //! HTTP/2 connections, as many as the requests need under the peer's stream limit. The connector
 //! owns authentication. Submitted requests are never replayed.
+use crate::network::{self, PING_AFTER};
 use axum::http::{Request, Response};
 use futures_util::{future::BoxFuture, task::AtomicWaker};
 use http_body_util::Full;
@@ -7,17 +8,17 @@ use hyper::{
     body::{Body, Bytes, Frame, Incoming, SizeHint},
     client::conn::http2,
 };
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use std::{
     future::{Future, poll_fn},
     num::NonZeroUsize,
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
@@ -85,6 +86,8 @@ impl<M> Clone for Pool<M> {
 }
 struct Activity {
     active: AtomicUsize,
+    /// When its last stream ended, or when it opened.
+    used: Mutex<SystemTime>,
     maximum: AtomicUsize,
     retired: AtomicBool,
     finished: AtomicBool,
@@ -145,7 +148,7 @@ impl<M: Send + Sync + 'static> Pool<M> {
                         let deadline = deadline.min(Instant::now() + setup);
                         timeout_at(deadline, async {
                             let (io, metadata) = connect(deadline).await?;
-                            Channel::open(io, metadata, changed, deadline).await
+                            Channel::open(io, metadata, changed, setup, deadline).await
                         })
                         .await
                         .map_err(|_| Error::Deadline)?
@@ -189,9 +192,9 @@ impl<M: Send + Sync + 'static> Pool<M> {
         if state.closed {
             return Err(Error::Closed);
         }
-        state
-            .channels
-            .retain(|channel| !channel.activity.finished.load(Ordering::Acquire));
+        state.channels.retain(|channel| {
+            !channel.activity.finished.load(Ordering::Acquire) && channel.activity.may_live()
+        });
         let mut open = Vec::with_capacity(state.channels.len());
         for channel in &state.channels {
             if let Some(sender) = channel.sender()? {
@@ -303,10 +306,12 @@ impl<M: Send + Sync + 'static> Channel<M> {
         io: T,
         metadata: M,
         changed: Arc<Notify>,
+        setup: Duration,
         deadline: Instant,
     ) -> Result<Arc<Self>, Error> {
         let activity = Arc::new(Activity {
             active: AtomicUsize::new(0),
+            used: Mutex::new(SystemTime::now()),
             maximum: AtomicUsize::new(0),
             retired: AtomicBool::new(false),
             finished: AtomicBool::new(false),
@@ -322,6 +327,9 @@ impl<M: Send + Sync + 'static> Channel<M> {
         };
         let (sender, mut connection) = http2::Builder::new(TokioExecutor::new())
             .initial_max_send_streams(0)
+            .timer(TokioTimer::new())
+            .keep_alive_interval(PING_AFTER)
+            .keep_alive_timeout(network::ping_limit(setup))
             .handshake(TokioIo::new(io))
             .await?;
         let channel = Arc::new(Self {
@@ -379,6 +387,10 @@ struct OwnedIo<T> {
 impl Activity {
     fn has_room(&self) -> bool {
         self.active.load(Ordering::Acquire) < self.maximum.load(Ordering::Acquire)
+    }
+    fn may_live(&self) -> bool {
+        self.active.load(Ordering::Acquire) > 0
+            || network::is_recent(*self.used.lock().unwrap_or_else(PoisonError::into_inner))
     }
     fn force_close(&self) {
         self.force_close.store(true, Ordering::Release);
@@ -491,6 +503,8 @@ struct Lease {
 }
 impl Drop for Lease {
     fn drop(&mut self) {
+        // First, so that nobody sees an idle connection with an older time.
+        *(self.activity.used.lock()).unwrap_or_else(PoisonError::into_inner) = SystemTime::now();
         self.activity.active.fetch_sub(1, Ordering::AcqRel);
         self.activity.changed.notify_waiters();
     }

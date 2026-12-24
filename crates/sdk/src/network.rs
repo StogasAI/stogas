@@ -15,7 +15,7 @@ use std::{
     io,
     net::SocketAddr,
     sync::{Arc, PoisonError, RwLock},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use stogas_core::authority::{Environment, OnionServices};
 use tokio::{
@@ -28,6 +28,14 @@ use url::Url;
 /// The time to open a verified connection or E2EE session, with any evidence it needs, directly.
 pub(crate) const SETUP_BUDGET: Duration = Duration::from_secs(15);
 const DIRECT_CONNECT: Duration = Duration::from_secs(10);
+/// How long an HTTP/2 connection with a request under way may stay silent before it has to answer a
+/// ping. When a router forgets the connection or the network changes, nothing else tells this end
+/// for up to 15 minutes. The gateway itself sends something after 15 seconds of silence wherever a
+/// response can carry it, so a ping goes out only where that is missing.
+pub(crate) const PING_AFTER: Duration = Duration::from_secs(20);
+/// How long a connection stays in use without a request. Azure's gateways forget one after four
+/// minutes, the soonest of the large clouds, and tell neither end.
+pub(crate) const MAX_IDLE: Duration = Duration::from_mins(3);
 /// RFC 8305's connection attempt delay.
 const NEXT_ATTEMPT: Duration = Duration::from_millis(250);
 /// Tor may build a new circuit, and reaching an onion service adds a rendezvous.
@@ -270,6 +278,20 @@ impl Network {
             Route::Proxied { .. } => budget * PROXIED_PATIENCE,
         }
     }
+}
+
+/// How long a server may take to answer a ping on a route whose setups may take `setup`. A ping
+/// waits behind what an upload has queued, up to the 1 MiB of the gateway's window, which leaves in
+/// this time at 280 kbit/s. A request that runs for minutes also outlives a short loss of the
+/// network.
+pub(crate) const fn ping_limit(setup: Duration) -> Duration {
+    setup.saturating_mul(2)
+}
+
+/// Whether a connection that carried its last request at `used` is still worth another. Wall time
+/// also counts while this device sleeps, and a clock that moved back shows no age.
+pub(crate) fn is_recent(used: SystemTime) -> bool {
+    used.elapsed().is_ok_and(|idle| idle < MAX_IDLE)
 }
 
 /// Never shows a login, which may hold a password.

@@ -1,7 +1,7 @@
 //! HTTPS for evidence, E2EE and the dashboard. Connections open through the SDK's [`Network`],
 //! which is how a proxy and the onion addresses apply to these requests too.
 
-use crate::network::Network;
+use crate::network::{self, Network, PING_AFTER, SETUP_BUDGET};
 use bytes::Bytes;
 use futures_util::{Stream, TryStreamExt as _};
 use http::{
@@ -25,10 +25,11 @@ use std::{
     net::IpAddr,
     pin::Pin,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
+    time::SystemTime,
 };
 use tokio::net::TcpStream;
 use tokio_rustls::{TlsConnector, client::TlsStream};
@@ -78,6 +79,17 @@ pub enum Error {
     Decode(io::Error),
 }
 
+impl Error {
+    /// Whether an open connection failed, so that a new one may still reach the server.
+    pub(crate) fn lost_connection(&self) -> bool {
+        match self {
+            Self::Request(error) => !error.is_connect(),
+            Self::Body(_) => true,
+            _ => false,
+        }
+    }
+}
+
 /// [`HttpsClient::public`]'s TLS, checking servers against `roots`. rustls offers X25519MLKEM768
 /// first and also sends an X25519 share, so a classical server that takes X25519 needs no extra
 /// round trip.
@@ -107,10 +119,18 @@ fn chain(error: &dyn StdError) -> String {
 /// A pooled HTTP/1.1 and HTTP/2 client that follows no redirects and sends no cookies.
 #[derive(Clone)]
 pub struct HttpsClient {
-    client: Client<Connector, Body>,
+    pool: Arc<Mutex<Pool>>,
     connector: Connector,
+    /// Whether it speaks HTTP/2 without asking the server first.
+    http2_only: bool,
     /// Whether a server has answered over HTTP/2.
     http2: Arc<AtomicBool>,
+}
+
+struct Pool {
+    client: Client<Connector, Body>,
+    /// When its last request started.
+    used: SystemTime,
 }
 
 impl HttpsClient {
@@ -121,16 +141,27 @@ impl HttpsClient {
         Self::build(Connector { network, tls }, false)
     }
 
-    fn build(connector: Connector, http2: bool) -> Self {
+    fn build(connector: Connector, http2_only: bool) -> Self {
         Self {
-            client: Client::builder(TokioExecutor::new())
-                .timer(TokioTimer::new())
-                .pool_timer(TokioTimer::new())
-                .http2_only(http2)
-                .build(connector.clone()),
+            pool: Arc::new(Mutex::new(Pool {
+                client: connector.client(http2_only),
+                used: SystemTime::now(),
+            })),
             connector,
-            http2: Arc::new(AtomicBool::new(http2)),
+            http2_only,
+            http2: Arc::new(AtomicBool::new(http2_only)),
         }
+    }
+
+    /// The client with its open connections, or without any after a pause that they may not have
+    /// survived. Requests under way keep theirs.
+    fn client(&self) -> Client<Connector, Body> {
+        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
+        if !network::is_recent(pool.used) {
+            pool.client = self.connector.client(self.http2_only);
+        }
+        pool.used = SystemTime::now();
+        pool.client.clone()
     }
 
     /// A client of the same route and TLS that shares no connection with this one.
@@ -169,7 +200,7 @@ impl HttpsClient {
     /// # Errors
     /// Fails when the connection or the exchange fails.
     pub async fn send(&self, request: Request<Body>) -> Result<Response, Error> {
-        let response = self.client.request(request).await?;
+        let response = self.client().request(request).await?;
         if response.version() == Version::HTTP_2 {
             self.http2.store(true, Ordering::Relaxed);
         }
@@ -349,6 +380,19 @@ impl Decoder {
 struct Connector {
     network: Network,
     tls: TlsConnector,
+}
+
+impl Connector {
+    fn client(&self, http2_only: bool) -> Client<Self, Body> {
+        Client::builder(TokioExecutor::new())
+            .timer(TokioTimer::new())
+            .pool_timer(TokioTimer::new())
+            .pool_idle_timeout(network::MAX_IDLE)
+            .http2_only(http2_only)
+            .http2_keep_alive_interval(PING_AFTER)
+            .http2_keep_alive_timeout(network::ping_limit(self.network.patient(SETUP_BUDGET)))
+            .build(self.clone())
+    }
 }
 
 impl tower_service::Service<Uri> for Connector {

@@ -11,9 +11,13 @@ use rustls::{
     RootCertStore, ServerConfig,
     pki_types::{CertificateDer, PrivatePkcs8KeyDer},
 };
-use std::net::SocketAddr;
+use std::{net::SocketAddr, time::Duration};
 use stogas_core::authority::Environment;
-use tokio::{net::TcpListener, sync::mpsc, task::JoinHandle};
+use tokio::{
+    net::TcpListener,
+    sync::{Notify, mpsc},
+    task::JoinHandle,
+};
 use tokio_rustls::TlsAcceptor;
 
 const TEXT: &[u8] = b"The quick brown fox jumps over the lazy dog. ";
@@ -569,4 +573,104 @@ async fn tls_prefers_the_hybrid_key_exchange_and_accepts_classical_servers() {
         assert_eq!(version(&client, &url).await.unwrap(), "HTTP/2.0");
         assert_eq!(server.groups.try_recv().unwrap(), Some(expected));
     }
+}
+
+/// Passes connections on to `target`. Once cut, it holds those that are open and passes nothing
+/// more, as when a router has forgotten them. Later ones pass.
+struct Relay {
+    port: u16,
+    open: Arc<Mutex<Vec<Arc<Notify>>>>,
+    task: JoinHandle<()>,
+}
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+impl Relay {
+    async fn new(target: SocketAddr) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let open = Arc::new(Mutex::new(Vec::new()));
+        let connections = Arc::clone(&open);
+        let task = tokio::spawn(async move {
+            loop {
+                let (mut client, _) = listener.accept().await.unwrap();
+                let cut = Arc::new(Notify::new());
+                connections.lock().unwrap().push(Arc::clone(&cut));
+                tokio::spawn(async move {
+                    let mut server = TcpStream::connect(target).await.unwrap();
+                    tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut client, &mut server) => {}
+                        () = cut.notified() => std::future::pending().await,
+                    }
+                });
+            }
+        });
+        Self { port, open, task }
+    }
+    fn connections(&self) -> usize {
+        self.open.lock().unwrap().len()
+    }
+    fn cut(&self) {
+        for connection in self.open.lock().unwrap().iter() {
+            connection.notify_one();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_connection_that_fell_silent_is_closed_and_replaced() {
+    let server = tls_server("localhost", &[b"h2"]).await;
+    let relay = Relay::new(server.address).await;
+    let client = trusting(Network::direct(), &server.certificate);
+    let url = format!("https://localhost:{}/", relay.port);
+    assert_eq!(version(&client, &url).await.unwrap(), "HTTP/2.0");
+    relay.cut();
+    tokio::time::pause();
+    let since = tokio::time::Instant::now();
+    let error = tokio::time::timeout(Duration::from_hours(1), version(&client, &url))
+        .await
+        .expect("nothing noticed the silence")
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("keep-alive timed out"),
+        "{error}"
+    );
+    assert!(error.lost_connection());
+    assert!(since.elapsed() <= Duration::from_secs(51));
+    tokio::time::resume();
+    assert_eq!(version(&client, &url).await.unwrap(), "HTTP/2.0");
+    assert_eq!(relay.connections(), 2);
+}
+
+#[tokio::test]
+async fn a_pause_in_wall_time_opens_a_new_connection() {
+    let server = tls_server("localhost", &[b"h2"]).await;
+    let relay = Relay::new(server.address).await;
+    let client = trusting(Network::direct(), &server.certificate);
+    let url = format!("https://localhost:{}/", relay.port);
+    let now = SystemTime::now();
+    let minute = Duration::from_mins(1);
+    for (used, connections) in [
+        (now, 1),
+        (now - network::MAX_IDLE + minute, 1),
+        (now - network::MAX_IDLE, 2),
+        // A clock that moved back shows no age.
+        (now + minute, 3),
+    ] {
+        client.pool.lock().unwrap().used = used;
+        // A clone shares the connections and their time.
+        assert_eq!(version(&client.clone(), &url).await.unwrap(), "HTTP/2.0");
+        assert_eq!(relay.connections(), connections);
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_nobody_reaches_is_no_lost_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    drop(listener);
+    let error = direct().get(&url, HeaderMap::new()).await.err().unwrap();
+    assert!(!error.lost_connection(), "{error}");
 }
