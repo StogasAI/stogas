@@ -24,24 +24,31 @@ ORIGINS = {
 }
 
 
-def run(cli, *arguments, accepted=True):
+def run(cli, *arguments, code=0):
+    """The output of a command, which must exit with this code: 1 is a refusal, and 2 is an
+    argument that the CLI does not know."""
     result = subprocess.run([cli, *arguments], capture_output=True, text=True, timeout=60)
-    # A command that the CLI does not know exits with 2, which is no refusal of what it was given.
-    if result.returncode != (0 if accepted else 1):
+    if result.returncode != code:
         raise SystemExit(
             f"stogas {' '.join(arguments[:2])} exited {result.returncode}: {(result.stderr or result.stdout).strip()}"
         )
     return result.stdout
 
 
+def trusting(environment):
+    """The option that names the environment, which only a build for staging has."""
+    return ["--environment", environment] if environment == "staging" else []
+
+
 def offline(cli, version, fixtures, work):
     if run(cli, "--version").split() != ["stogas", version]:
         raise SystemExit("The CLI reported a different version")
-    # Staging evidence fails only on its authority at its own verification time.
+    # A production binary cannot be told to trust staging, and staging's evidence fails only on its
+    # authority at its own verification time.
     fixture = json.loads((fixtures / "hardware-session-v1.json").read_text())
     evidence = work / "staging-evidence.json"
     evidence.write_text(json.dumps(fixture["evidence"]))
-    run(cli, "verify", "evidence", "--environment", "staging", str(evidence), accepted=False)
+    run(cli, "verify", "evidence", *trusting("staging"), str(evidence), code=2)
     run(
         cli,
         "verify",
@@ -49,7 +56,7 @@ def offline(cli, version, fixtures, work):
         "--now-unix-ms",
         str(fixture["verified_at_ms"]),
         str(evidence),
-        accepted=False,
+        code=1,
     )
     key = work / "organization.key"
     key_id = run(cli, "encryption-key", "create", "--output", str(key)).strip()
@@ -74,11 +81,11 @@ def offline(cli, version, fixtures, work):
     if json.loads(envelope.read_text())["encryptedSecret"]["keyId"] != key_id:
         raise SystemExit("The encrypted envelope names a different key")
     (work / "empty").mkdir()
-    run(cli, "verify", "release", str(work / "empty"), accepted=False)
+    run(cli, "verify", "release", str(work / "empty"), code=1)
     # Without evidence, serve exits without advertising an endpoint. The closed proxy port makes
     # this hold on runners that have a network.
     if "OpenAI base URL" in run(
-        cli, "--proxy", "http://127.0.0.1:9", "serve", "--listen", "127.0.0.1:0", accepted=False
+        cli, "--proxy", "http://127.0.0.1:9", "serve", "--listen", "127.0.0.1:0", code=1
     ):
         raise SystemExit("serve advertised an endpoint without verified evidence")
 
@@ -90,8 +97,7 @@ def serve(cli, environment, security):
         [
             cli,
             "serve",
-            "--environment",
-            environment,
+            *trusting(environment),
             "--security",
             security,
             "--listen",
@@ -164,14 +170,14 @@ def serve(cli, environment, security):
 
 def live(cli, environment, work):
     for security in ("tls", "e2ee"):
-        run(cli, "probe", "--environment", environment, "--security", security)
+        run(cli, "probe", *trusting(environment), "--security", security)
         serve(cli, environment, security)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for index, origin in enumerate(ORIGINS[environment]):
         evidence = work / f"current-{index}.json"
         with opener.open(f"{origin}/evidence/latest.json", timeout=30) as response:
             evidence.write_bytes(response.read())
-        run(cli, "verify", "evidence", "--environment", environment, "--json", str(evidence))
+        run(cli, "verify", "evidence", *trusting(environment), "--json", str(evidence))
 
 
 if __name__ == "__main__":
