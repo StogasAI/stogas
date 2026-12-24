@@ -317,6 +317,10 @@ pub async fn pay(
     charge(dashboard, base, &path, amount, every, &read_line).await
 }
 
+/// Why the command ends before it knows whether the card was charged.
+const UNCHECKED: &str =
+    "could not check the payment; look at the Balance page before you pay again";
+
 /// Sends the payment that the payer agrees to, and asks for its outcome `every` so long, or
 /// without it only until the first answer.
 async fn charge(
@@ -330,6 +334,8 @@ async fn charge(
     let mut request = agreed_payment(dashboard, base, amount, ask).await?;
     let mut said = String::new();
     let mut missed = Missed::default();
+    // Whether a request can have charged the card, which no later refusal undoes.
+    let mut open = false;
     loop {
         let answer: Result<Paid> = topup::with_location(dashboard, base, async || {
             dashboard.post(path, &request).await
@@ -353,7 +359,7 @@ async fn charge(
                     Next::Done => return Ok(()),
                     Next::Stop => bail!(topup::NO_CREDIT),
                     Next::Wait if every.is_none() => return Ok(()),
-                    Next::Wait => {}
+                    Next::Wait => open = true,
                 }
             }
             // The sales tax or the fee changed after the payer read the total.
@@ -362,11 +368,16 @@ async fn charge(
                 request = agreed_payment(dashboard, base, amount, ask).await?;
                 continue;
             }
-            Err(error) if topup::unanswered(&error) => missed
-                .note(error, "No answer yet. Still checking, so don't pay again.")
-                .context(
-                    "could not check the payment; look at the Balance page before you pay again",
-                )?,
+            // Too many requests say nothing of a payment that an earlier request started.
+            Err(error) if topup::unanswered(&error) || (open && topup::transient(&error)) => {
+                open = true;
+                missed
+                    .note(error, "No answer yet. Still checking, so don't pay again.")
+                    .context(UNCHECKED)?;
+            }
+            Err(error) if open && !topup::has_code(&error, "CARD_PAYMENT_ENDED") => {
+                return Err(error).context(UNCHECKED);
+            }
             Err(error) => return Err(error),
         }
         tokio::time::sleep(every.unwrap_or(topup::CHECK_EVERY)).await;
@@ -900,6 +911,10 @@ mod tests {
             // The answer to a request that can have charged the card is lost, twice.
             None,
             Some((500, json!({ "message": "Internal error" }))),
+            Some((
+                429,
+                json!({ "code": "RATE_LIMITED", "message": "Too many requests." }),
+            )),
             Some(answer(Some("https://hooks.stripe.com/3ds"), None)),
             Some(answer(None, None)),
             Some(answer(None, Some(("confirming", Value::Null)))),
@@ -931,8 +946,8 @@ mod tests {
             .filter(|(request, _)| request == &format!("POST {PAY}"))
             .map(|(_, body)| body)
             .collect();
-        assert_eq!(asked.len(), 9);
-        assert_eq!(paid.len(), 7);
+        assert_eq!(asked.len(), 10);
+        assert_eq!(paid.len(), 8);
         assert_eq!(paid[0]["totalUsd"], "26.56");
         // The new total is another payment, and every later request names that same one.
         assert_ne!(paid[0]["idempotencyKey"], paid[1]["idempotencyKey"]);
@@ -950,6 +965,10 @@ mod tests {
             }),
         );
         let soon = Some(Duration::from_millis(1));
+        let refused = (
+            403,
+            json!({ "code": "INSUFFICIENT_CAPABILITY", "message": "You can't manage billing." }),
+        );
         for (typed, every, answers, outcome) in [
             // Without the payer's agreement nothing is sent.
             ("no", soon, vec![], Err("nothing was paid")),
@@ -968,6 +987,20 @@ mod tests {
                 soon,
                 vec![answer(Some("https://hooks.stripe.com/3ds"), None), ended],
                 Err("That payment ended before it charged your card. Pay again."),
+            ),
+            // A refusal of the first request charged nothing. One that comes later says nothing of the
+            // payment, which can still charge the card.
+            (
+                "yes",
+                soon,
+                vec![refused.clone()],
+                Err("You can't manage billing."),
+            ),
+            (
+                "yes",
+                soon,
+                vec![answer(None, None), refused],
+                Err(UNCHECKED),
             ),
             // No page but Stripe's own is shown.
             (
