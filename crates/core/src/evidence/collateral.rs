@@ -9,7 +9,9 @@ pub struct Validity {
 
 impl Validity {
     pub(super) const fn at(self, now_unix_ms: i64) -> Result<Self, Error> {
-        if now_unix_ms < self.not_before_unix_ms || now_unix_ms >= self.not_after_unix_ms {
+        if now_unix_ms.saturating_add(crate::MAX_CLOCK_LAG_MS) < self.not_before_unix_ms
+            || now_unix_ms >= self.not_after_unix_ms
+        {
             return Err(Error::CollateralExpired);
         }
         Ok(self)

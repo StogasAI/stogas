@@ -135,7 +135,7 @@ impl Revocations {
 fn authenticate(der: &[u8], now: i64) -> Result<(Product, Revocation), Error> {
     let crl = Crl::verify(der).map_err(collateral_error)?;
     let validity = validity(crl.validity())?;
-    if validity.not_before_unix_ms > now.saturating_add(crate::MAX_CLOCK_SKEW_MS) {
+    if validity.not_before_unix_ms > now.saturating_add(crate::MAX_CLOCK_LAG_MS) {
         return Err(collateral_error("the AMD CRL is not valid yet"));
     }
     Ok((

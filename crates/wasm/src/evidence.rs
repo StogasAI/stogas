@@ -352,6 +352,21 @@ impl EvidenceSnapshot {
         }))?)
     }
 
+    /// Check that AMD's certificates and revocation list let a gateway on this platform serve now.
+    ///
+    /// # Errors
+    /// Rejects a platform whose collateral is missing, revoked, expired or not valid yet.
+    pub fn require_current_collateral(
+        &self,
+        chip_id: &str,
+        reported_tcb: &str,
+    ) -> Result<(), JsValue> {
+        self.core
+            .collateral_validity(chip_id, reported_tcb, super::wall_clock_ms()?)
+            .map(drop)
+            .map_err(|error| verification_error(&error))
+    }
+
     /// Whether a listed hardware policy accepts this platform, for deciding when evidence no
     /// longer needs its chip certificate.
     ///

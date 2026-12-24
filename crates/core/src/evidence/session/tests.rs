@@ -294,11 +294,13 @@ fn genuine_hardware_boot_and_fresh_native_evidence_verify_as_one_guest() {
         .verify_native_certificate(&certificate, challenge, now)
         .unwrap();
     assert_eq!(snapshot.check_session(&peer, now).unwrap(), peer.validity());
-    assert!(
-        snapshot
-            .check_session(&peer, peer.validity().not_before_unix_ms - 1)
-            .is_err()
-    );
+    // AMD dates a chip's certificate at its signature, so a clock may run behind that.
+    let slowest = peer.validity().not_before_unix_ms - crate::MAX_CLOCK_LAG_MS;
+    snapshot.check_session(&peer, slowest).unwrap();
+    assert!(matches!(
+        snapshot.check_session(&peer, slowest - 1),
+        Err(Error::CollateralExpired)
+    ));
     assert!(matches!(
         snapshot.check_session(&peer, peer.validity().not_after_unix_ms),
         Err(Error::CollateralExpired)

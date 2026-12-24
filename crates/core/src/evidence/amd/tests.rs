@@ -75,7 +75,7 @@ fn a_crl_that_is_not_valid_yet_or_was_changed_teaches_nothing() {
     let state = Revocations::default();
     let milan = crl("amd-kds/milan.crl");
     // KDS issued it at 1_793_082_435 seconds.
-    let earliest = 1_793_082_435_000 - crate::MAX_CLOCK_SKEW_MS;
+    let earliest = 1_793_082_435_000 - crate::MAX_CLOCK_LAG_MS;
     assert!(state.observe(&document(&[&milan]), earliest - 1).is_err());
     let mut changed = milan.clone();
     *changed.last_mut().unwrap() ^= 1;
@@ -83,6 +83,10 @@ fn a_crl_that_is_not_valid_yet_or_was_changed_teaches_nothing() {
     assert_eq!(state.changes(), 0);
     state.observe(&document(&[&milan]), earliest).unwrap();
     assert_eq!(state.changes(), 1);
+    // A clock that may learn the list may use it too.
+    state
+        .validity(Product::Milan, &[1, 0, 1], ALWAYS, earliest)
+        .unwrap();
 }
 
 #[test]

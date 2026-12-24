@@ -40,7 +40,10 @@ const MAX_NODES: usize = 1_024;
 /// Release sequences stay exact in every JSON consumer.
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const MAX_VENDOR_COLLATERAL: usize = 4_096;
-const MAX_CLOCK_SKEW_MS: i64 = 60_000;
+/// How far this machine's clock may run behind. A chip's certificate starts at the moment AMD signs
+/// it, so a slower clock refuses a gateway on new hardware. Web certificate authorities backdate
+/// theirs by the same hour.
+const MAX_CLOCK_LAG_MS: i64 = 60 * 60_000;
 #[cfg(feature = "staging")]
 const STAGING_PROVENANCE_TYPE: &str = "https://stogas.ai/attestations/staging-development/v1";
 const STOGAS_SIGNATURE_DOMAIN: &[u8] = b"stogas signed document v1\n";
