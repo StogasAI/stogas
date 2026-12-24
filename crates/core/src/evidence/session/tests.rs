@@ -122,7 +122,7 @@ fn registered_facts_recheck_current_policy_collateral_and_release_membership() {
         Err(Error::CollateralExpired)
     ));
     let mut unknown = facts.clone();
-    unknown.gateway_release_id = "ff".repeat(32);
+    unknown.gateway_release_id = "ff".repeat(64);
     assert!(matches!(
         snapshot.appraise_registered_boot(&unknown, now),
         Err(Error::Authority(crate::authority::Error::NotApproved(
@@ -167,7 +167,7 @@ fn hardware_alternatives_apply_to_quotes_registered_facts_and_fresh_sessions() {
     let facts: super::super::boot::RegisteredBootFacts =
         serde_json::from_value(registration["policy_facts"].clone()).unwrap();
     let document = crate::canonical_json(&registration["boot"]).unwrap();
-    let digest = sha2::Sha256::digest(document.as_bytes()).into();
+    let digest = sha2::Sha512::digest(document.as_bytes()).into();
     let snapshot = verifier
         .refresh(&serde_json::to_vec(&evidence).unwrap(), now)
         .unwrap();
@@ -217,7 +217,7 @@ fn hardware_alternatives_apply_to_quotes_registered_facts_and_fresh_sessions() {
 
 #[test]
 fn registered_boot_reappraisal_requires_its_digest_and_an_approved_release() {
-    use sha2::{Digest as _, Sha256};
+    use sha2::{Digest as _, Sha512};
     let (mut verifier, evidence, _, _, _) = fixture();
     let registration: Value = serde_json::from_str(include_str!(
         "../../../../../tests/fixtures/hardware-registration-v1.json"
@@ -231,7 +231,7 @@ fn registered_boot_reappraisal_requires_its_digest_and_an_approved_release() {
     // document cannot change.
     let mut boot = registration["boot"].clone();
     let document = crate::canonical_json(&boot).unwrap();
-    let registered_digest = Sha256::digest(document.as_bytes()).into();
+    let registered_digest = Sha512::digest(document.as_bytes()).into();
     let challenge = hex::decode(
         boot["report_data"]["registration_challenge"]
             .as_str()
@@ -255,7 +255,7 @@ fn registered_boot_reappraisal_requires_its_digest_and_an_approved_release() {
         .unwrap();
     assert!(
         snapshot
-            .verify_registered_boot(document.as_bytes(), &[0; 32], now)
+            .verify_registered_boot(document.as_bytes(), &[0; 64], now)
             .is_err()
     );
     assert!(matches!(
@@ -266,7 +266,7 @@ fn registered_boot_reappraisal_requires_its_digest_and_an_approved_release() {
         ),
         Err(Error::CollateralExpired)
     ));
-    boot["gateway_release_id"] = serde_json::json!("cd".repeat(32));
+    boot["gateway_release_id"] = serde_json::json!("cd".repeat(64));
     let unapproved = crate::canonical_json(&boot).unwrap();
     assert!(
         snapshot
@@ -277,7 +277,7 @@ fn registered_boot_reappraisal_requires_its_digest_and_an_approved_release() {
         snapshot
             .verify_registered_boot(
                 unapproved.as_bytes(),
-                &Sha256::digest(unapproved.as_bytes()).into(),
+                &Sha512::digest(unapproved.as_bytes()).into(),
                 now
             )
             .is_err()
@@ -294,7 +294,7 @@ fn genuine_hardware_boot_and_fresh_native_evidence_verify_as_one_guest() {
         .verify_native_certificate(&certificate, challenge, now)
         .unwrap();
     assert_eq!(snapshot.check_session(&peer, now).unwrap(), peer.validity());
-    // AMD dates a chip's certificate at its signature, so a clock may run behind that.
+    // AMD dates its revocation lists at their signature, so a clock may run behind that.
     let slowest = peer.validity().not_before_unix_ms - crate::MAX_CLOCK_LAG_MS;
     snapshot.check_session(&peer, slowest).unwrap();
     assert!(matches!(
@@ -316,7 +316,7 @@ fn genuine_hardware_boot_and_fresh_native_evidence_verify_as_one_guest() {
         .verify_registration(parsed.evidence.boot_document, &expected_challenge, now)
         .unwrap();
     assert_eq!(registration.hardware().node_id(), boot.hardware().node_id());
-    assert_eq!(registration.document_sha256(), boot.document_sha256());
+    assert_eq!(registration.document_sha512(), boot.document_sha512());
     assert!(boot.logged_at_unix_ms() <= now);
     assert_eq!(peer.validity(), boot.hardware().validity());
     assert!(
@@ -329,16 +329,18 @@ fn genuine_hardware_boot_and_fresh_native_evidence_verify_as_one_guest() {
             .verify_native_certificate(&certificate, [0; 32], now)
             .is_err()
     );
+    // The certificate ends an hour after its issue.
+    let expired = now + 2 * 60 * 60_000;
     assert!(
         snapshot
-            .verify_native_certificate(&certificate, challenge, now + 360_000)
+            .verify_native_certificate(&certificate, challenge, expired)
             .is_err()
     );
     // A fresh connection needs a valid certificate; an already-established channel does not
     // repeat that handshake just because its short-lived certificate subsequently expires.
-    let retained = snapshot.reappraise_session(&peer, now + 360_000).unwrap();
+    let retained = snapshot.reappraise_session(&peer, expired).unwrap();
     assert!(Arc::ptr_eq(&retained.artifacts, &peer.artifacts));
-    snapshot.check_session(&retained, now + 360_000).unwrap();
+    snapshot.check_session(&retained, expired).unwrap();
     let mut damaged = parsed.evidence.boot_inclusion.to_vec();
     damaged[0] ^= 1;
     assert!(
@@ -428,8 +430,8 @@ fn online_key_rotation_keeps_the_same_hardware_boot_and_release_verifiable() {
     after.check_session(&updated, now).unwrap();
     assert!(Arc::ptr_eq(&original.artifacts, &updated.artifacts));
     assert_eq!(
-        original.boot().document_sha256(),
-        updated.boot().document_sha256()
+        original.boot().document_sha512(),
+        updated.boot().document_sha512()
     );
     assert_eq!(
         original.boot().hardware().node_id(),
@@ -483,8 +485,8 @@ fn online_key_rotation_keeps_the_same_hardware_boot_and_release_verifiable() {
         )
         .unwrap();
     assert_eq!(
-        archived.document_sha256(),
-        original.boot().document_sha256()
+        archived.document_sha512(),
+        original.boot().document_sha512()
     );
     cold.require_current_keys().unwrap();
     assert!(fresh.refresh(&historical_bytes, now).is_err());
@@ -535,7 +537,7 @@ fn learned_release_withdrawal_blocks_warm_reappraisal_but_keeps_owned_request_ev
     let message = crate::receipt::message(&commitments[0], &commitments[1], &digest);
     let receipt = crate::receipt::Receipt {
         schema: crate::receipt::SCHEMA.into(),
-        boot_sha256: hex::encode(session.boot().document_sha256()),
+        boot_sha512: hex::encode(session.boot().document_sha512()),
         request_commitment: hex::encode(commitments[0]),
         response_commitment: hex::encode(commitments[1]),
         signature: crate::signing::tests::signer(42).sign(&message).unwrap(),

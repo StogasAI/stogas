@@ -123,13 +123,13 @@ pub fn verify_catalog_gitlab_build(
 #[wasm_bindgen]
 pub fn seal_boot_provisioning(
     public_key: &[u8],
-    boot_sha256: &[u8],
+    boot_sha512: &[u8],
     plaintext: &[u8],
 ) -> Result<JsValue, JsError> {
-    let boot_sha256 = boot_sha256
+    let boot_sha512 = boot_sha512
         .try_into()
-        .map_err(|_| JsError::new("boot digest must contain 32 bytes"))?;
-    let sealed = secret_release::seal_provisioning(public_key, boot_sha256, plaintext)
+        .map_err(|_| JsError::new("boot digest must contain 64 bytes"))?;
+    let sealed = secret_release::seal_provisioning(public_key, boot_sha512, plaintext)
         .map_err(|error| JsError::new(&error.to_string()))?;
     to_js_value(&sealed)
 }

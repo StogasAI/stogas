@@ -34,33 +34,26 @@ pub const CARD_SWEEP: Duration = Duration::from_mins(2);
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// Credit to add in US dollars, such as 25 or 12.50.
+    /// The credit to add, in US dollars.
     #[arg(value_parser = parse_usd)]
     amount: String,
-    /// BTC, XMR, a token such as USDT, or card.
+    /// card, or a cryptocurrency such as BTC or USDT.
     currency: String,
-    /// The token's network, such as ETH or TRX, when it has several.
-    #[arg(long)]
+    /// The network of a token that has several, such as ETH.
+    #[arg(long, value_name = "NAME")]
     network: Option<String>,
-    /// With `card`, pay with a saved card, by its last four digits or its ID, instead of
-    /// entering a card on Stripe's page.
+    /// Pay with a saved card, by its last four digits or ID.
     #[arg(long, value_name = "CARD")]
     saved: Option<String>,
-    /// The organization's ID; without it, the one that `STOGAS_ORG` names, or else the first
-    /// organization you joined.
-    #[arg(long, value_parser = parse_organization)]
+    /// The organization that gets the credit.
+    #[arg(long, value_name = "ID", value_parser = parse_organization)]
     organization: Option<String>,
-    /// Print JSON lines for a program in place of text and the code.
-    ///
-    /// First comes `instructions`, the dashboard API's answer with the address or the payment
-    /// page, then a `payment` from the payments list each time its state changes. The command
-    /// asks no questions, so a request that needs the billing country and ZIP code fails
-    /// until the billing details hold them. A saved card needs a person to read its price and
-    /// agreement, so a program adds credit with automatic reload instead.
+    /// Print JSON lines.
+    // A saved card needs a person to read its price and agreement, so a program adds credit with
+    // automatic reload instead.
     #[arg(long, conflicts_with = "saved")]
     json: bool,
-    /// Exit after the address, the payment page or a saved card's first answer instead of waiting
-    /// for the credit.
+    /// Exit without waiting for the credit.
     #[arg(long)]
     no_wait: bool,
 }

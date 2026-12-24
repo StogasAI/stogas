@@ -40,9 +40,9 @@ const MAX_NODES: usize = 1_024;
 /// Release sequences stay exact in every JSON consumer.
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const MAX_VENDOR_COLLATERAL: usize = 4_096;
-/// How far this machine's clock may run behind. A chip's certificate starts at the moment AMD signs
-/// it, so a slower clock refuses a gateway on new hardware. Web certificate authorities backdate
-/// theirs by the same hour.
+/// How far this machine's clock may run behind. AMD's revocation list starts at the moment AMD signs
+/// it, so a slower clock would refuse every gateway after each new list. Web certificate
+/// authorities backdate their certificates by the same hour.
 const MAX_CLOCK_LAG_MS: i64 = 60 * 60_000;
 #[cfg(feature = "staging")]
 const STAGING_PROVENANCE_TYPE: &str = "https://stogas.ai/attestations/staging-development/v1";
@@ -568,7 +568,6 @@ fn verify_gateway_release(
         minimum_catalog_sequence: manifest.minimum_catalog_sequence,
         platforms: manifest.platforms.clone(),
         provenance: proofs.provenance,
-        release_manifest_sha256: manifest_digest,
         release_tag: manifest.source.tag.clone(),
         sequence: manifest.sequence,
         source_commit: manifest.source.commit.clone(),

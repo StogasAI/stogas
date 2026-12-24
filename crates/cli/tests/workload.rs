@@ -160,9 +160,9 @@ fn options_that_need_an_api_key_or_exclude_one_say_so() {
     for (arguments, message) in [
         (
             &["--identity-token-file", missing.to_str().unwrap()][..],
-            "--api-key-id <KEY_ID>",
+            "--api-key-id <ID>",
         ),
-        (&["--audience", "example"], "--api-key-id <KEY_ID>"),
+        (&["--audience", "example"], "--api-key-id <ID>"),
         (
             &["--api-key-id", KEY, "--audience", ""],
             "a value is required for '--audience <AUDIENCE>'",

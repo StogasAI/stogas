@@ -1,9 +1,8 @@
 use super::{
     Direction, Error, Kind,
-    ratchet::{KeyPair, MAX_SESSION_REQUESTS, Server},
+    ratchet::{KeyPair, MAX_SESSION_REQUESTS, Server, Step},
     record::{Records, start_header},
 };
-use zeroize::Zeroizing;
 
 /// Server-side request admission. The caller serializes access to this owner;
 /// accepted requests have independent upload and response cipher owners.
@@ -16,10 +15,10 @@ pub struct ServerSession {
 }
 
 impl ServerSession {
-    /// Construct from the root exported by the authenticated server setup.
-    pub(super) fn new(root: &Zeroizing<[u8; 32]>, id: [u8; 32], keys: KeyPair) -> Self {
+    /// The session after the step of its setup.
+    pub(super) fn new(setup: Step, id: [u8; 32], keys: KeyPair) -> Self {
         Self {
-            ratchet: Some(Server::new(root, keys)),
+            ratchet: Some(Server::new(setup, keys)),
             id,
             remaining_starts: MAX_SESSION_REQUESTS,
         }
@@ -118,16 +117,18 @@ mod tests {
     use super::*;
     use crate::channel::{
         ClientRequest, ClientSession, KeyExchange,
-        ratchet::{Client, DELAY_MS, header_bytes},
+        ratchet::{Client, DELAY_MS, header_bytes, test_support::random_setup},
         record::Phase,
     };
     use std::sync::{Arc, Mutex};
 
     fn sessions(exchange: KeyExchange) -> (ClientSession, ServerSession) {
-        let (root, id) = (Zeroizing::new([1; 32]), [2; 32]);
-        let keys = KeyPair::generate(exchange).unwrap();
-        let client = ClientSession::new(&root, id, 600, exchange, keys.public_key()).unwrap();
-        (client, ServerSession::new(&root, id, keys))
+        let ([client, server], keys) = random_setup(exchange);
+        let public = keys.public.clone();
+        (
+            ClientSession::new(client, [2; 32], 600, public),
+            ServerSession::new(server, [2; 32], keys),
+        )
     }
 
     fn start(client: &ClientSession, metadata: &[u8]) -> (ClientRequest, Vec<u8>) {
@@ -232,11 +233,11 @@ mod tests {
 
     #[test]
     fn an_authentic_start_without_metadata_takes_no_step() {
-        let (root, id) = (Zeroizing::new([1; 32]), [2; 32]);
-        let keys = KeyPair::generate(KeyExchange::MlKem1024).unwrap();
-        let client = Client::new(KeyExchange::MlKem1024, &root, keys.public_key()).unwrap();
+        let ([client, server], keys) = random_setup(KeyExchange::MlKem1024);
+        let client = Client::new(client, keys.public.clone());
         let (_, sent, _) = Client::request(&Arc::new(Mutex::new(client))).unwrap();
-        let mut server = ServerSession::new(&root, id, keys);
+        let id = [2; 32];
+        let mut server = ServerSession::new(server, id, keys);
         for (phase, kind, content, expected) in [
             (
                 Phase::Body,

@@ -22,15 +22,15 @@ use stogas_sigstore::rfc3339;
 pub enum Command {
     /// List the saved cards and automatic reload.
     List {
-        /// Print the dashboard API's answer as JSON, for a program.
+        /// Print JSON.
         #[arg(long)]
         json: bool,
         #[command(flatten)]
         scope: Scope,
     },
-    /// Save a card on Stripe's page.
+    /// Save a card.
     Add {
-        /// Exit after the page's link instead of waiting for the card.
+        /// Exit without waiting for the card.
         #[arg(long)]
         no_wait: bool,
         #[command(flatten)]
@@ -38,12 +38,12 @@ pub enum Command {
     },
     /// Remove a saved card.
     Remove {
-        /// The card's last four digits or its ID.
+        /// The card's last four digits or ID.
         card: String,
         #[command(flatten)]
         scope: Scope,
     },
-    /// Turn automatic reload on, change it, or turn it off.
+    /// Turn automatic reload on or off.
     Reload {
         #[command(subcommand)]
         command: ReloadCommand,
@@ -52,19 +52,18 @@ pub enum Command {
 
 #[derive(clap::Subcommand)]
 pub enum ReloadCommand {
-    /// Turn automatic reload on, or change what it adds and the cards it charges.
+    /// Turn automatic reload on or change it.
     On {
-        /// Credit that each reload adds in US dollars, such as 25.
+        /// The credit that each reload adds, in US dollars.
         #[arg(value_parser = parse_cents)]
         amount: String,
-        /// The balance in US dollars below which a reload starts.
-        #[arg(long, value_parser = parse_cents)]
+        /// The balance that starts a reload, in US dollars.
+        #[arg(long, value_name = "AMOUNT", value_parser = parse_cents)]
         below: String,
-        /// A saved card to charge, by its last four digits or its ID. Repeat it for the cards to
-        /// try next when a card is declined.
-        #[arg(long = "card", required = true)]
+        /// A saved card to charge, by its last four digits or ID (repeatable).
+        #[arg(long = "card", value_name = "CARD", required = true)]
         cards: Vec<String>,
-        /// Accept the agreement that the command prints, without the question.
+        /// Accept the agreement without being asked.
         #[arg(long)]
         agree: bool,
         #[command(flatten)]
@@ -76,9 +75,8 @@ pub enum ReloadCommand {
 
 #[derive(clap::Args)]
 pub struct Scope {
-    /// The organization's ID; without it, the one that `STOGAS_ORG` names, or else the first
-    /// organization you joined.
-    #[arg(long, value_parser = topup::parse_organization)]
+    /// The organization of the cards.
+    #[arg(long, value_name = "ID", value_parser = topup::parse_organization)]
     organization: Option<String>,
 }
 

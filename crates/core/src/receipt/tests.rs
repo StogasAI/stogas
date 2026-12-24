@@ -62,7 +62,7 @@ fn released_events_do_not_keep_the_whole_read_allocated() {
 struct Sample {
     receipt: Receipt,
     key: PublicKey,
-    boot: [u8; 32],
+    boot: [u8; 64],
     request: ContentDigest,
     response: ContentDigest,
     salts: Salts,
@@ -83,7 +83,7 @@ fn sample() -> Sample {
     assert_eq!(hex::encode(response), vector["response_digest"]);
     Sample {
         key: serde_json::from_value(vector["public_key"].clone()).unwrap(),
-        boot: decode_hex(&receipt.boot_sha256).unwrap(),
+        boot: decode_hex(&receipt.boot_sha512).unwrap(),
         salts: serde_json::from_value(vector["salts"].clone()).unwrap(),
         metadata: metadata_digest(&vector["metadata"]).unwrap(),
         receipt,
@@ -175,7 +175,7 @@ fn a_receipt_in_a_later_version_of_its_format_is_newer() {
 fn the_receipt_sample_binds_its_metadata_boot_and_key() {
     let sample = sample();
     let (request, response) = (Some(&sample.request), Some(&sample.response));
-    let check = |receipt: &Receipt, key: &PublicKey, boot: &[u8; 32], metadata: &[u8; 64]| {
+    let check = |receipt: &Receipt, key: &PublicKey, boot: &[u8; 64], metadata: &[u8; 64]| {
         receipt.verify_key(
             key,
             boot,
@@ -202,7 +202,7 @@ fn the_receipt_sample_binds_its_metadata_boot_and_key() {
         Err(Error::Signature)
     ));
     assert!(matches!(
-        check(&sample.receipt, &sample.key, &[0; 32], &sample.metadata),
+        check(&sample.receipt, &sample.key, &[0; 64], &sample.metadata),
         Err(Error::Identity)
     ));
     let other = crate::signing::tests::signer(4).public_key();
@@ -212,7 +212,7 @@ fn the_receipt_sample_binds_its_metadata_boot_and_key() {
     ));
     for field in [
         "schema",
-        "boot_sha256",
+        "boot_sha512",
         "request_commitment",
         "response_commitment",
     ] {
@@ -231,10 +231,6 @@ fn the_receipt_sample_binds_its_metadata_boot_and_key() {
     assert!(Receipt::parse(raw.replacen('{', "{\"schema\":\"other\",", 1).as_bytes()).is_err());
     assert!(Receipt::parse(raw.replacen('{', "{\"salts\":{},", 1).as_bytes()).is_err());
     assert!(Receipt::parse(&[b' '; MAX_BYTES + 1]).is_err());
-    let v1 = raw
-        .replace("request_commitment", "request_sha256")
-        .replace("response_commitment", "response_sha256");
-    assert!(Receipt::parse(v1.as_bytes()).is_err());
 }
 
 #[cfg(feature = "staging")]
@@ -299,7 +295,7 @@ mod hardware {
             "billed_cost_usd": "0.01",
             "receipt": {
                 "schema": SCHEMA,
-                "boot_sha256": hex::encode(boot.document_sha256()),
+                "boot_sha512": hex::encode(boot.document_sha512()),
                 "request_commitment": hex::encode(commitments[0]),
                 "response_commitment": hex::encode(commitments[1]),
                 "signature": key.sign(&message).unwrap(),
@@ -345,7 +341,7 @@ mod hardware {
             Err(Error::Signature)
         ));
         bag["billed_cost_usd"] = json!("0.01");
-        bag["receipt"]["boot_sha256"] = json!("00".repeat(32));
+        bag["receipt"]["boot_sha512"] = json!("00".repeat(64));
         assert!(matches!(
             verify_buffered(peer.boot(), &request, &encode(compact, &bag)),
             Err(Error::Identity)

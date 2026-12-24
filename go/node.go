@@ -119,19 +119,19 @@ func (k *NodeKeys) call(operation func(*C.StogasNodeKeys) C.uint32_t) error {
 
 // ReportData commits these keys, the TLS key and Control's registration challenge.
 // Environment is 1 (production) or 2 (staging).
-func (k *NodeKeys) ReportData(environment byte, tlsSPKISHA256, challenge [32]byte) ([64]byte, error) {
+func (k *NodeKeys) ReportData(environment byte, tlsSPKISHA512 [64]byte, challenge [32]byte) ([64]byte, error) {
 	var data [64]byte
 	err := k.call(func(handle *C.StogasNodeKeys) C.uint32_t {
-		return C.stogas_node_report_data(handle, C.uint8_t(environment), bytePointer(tlsSPKISHA256[:]), bytePointer(challenge[:]), bytePointer(data[:]))
+		return C.stogas_node_report_data(handle, C.uint8_t(environment), bytePointer(tlsSPKISHA512[:]), bytePointer(challenge[:]), bytePointer(data[:]))
 	})
 	return data, err
 }
 
 // BootDocument returns the exact logged boot document for a quote over ReportData.
-func (k *NodeKeys) BootDocument(environment byte, tlsSPKISHA256, challenge [32]byte, report []byte, gatewayReleaseID [32]byte) ([]byte, error) {
+func (k *NodeKeys) BootDocument(environment byte, tlsSPKISHA512 [64]byte, challenge [32]byte, report []byte, gatewayReleaseID [64]byte) ([]byte, error) {
 	var buffer C.StogasBuffer
 	err := k.call(func(handle *C.StogasNodeKeys) C.uint32_t {
-		return C.stogas_node_boot_document(handle, C.uint8_t(environment), bytePointer(tlsSPKISHA256[:]), bytePointer(challenge[:]),
+		return C.stogas_node_boot_document(handle, C.uint8_t(environment), bytePointer(tlsSPKISHA512[:]), bytePointer(challenge[:]),
 			bytePointer(report), C.size_t(len(report)), bytePointer(gatewayReleaseID[:]), &buffer)
 	})
 	if err != nil {
@@ -172,14 +172,14 @@ func (k *NodeKeys) SignQuoteBatch(reportData [64]byte) (*[QuoteSignatureBytes]by
 // when salts is nil, and the metadata object without its receipt and salts members. It
 // returns {"receipt": ..., "salts": ...}. The salts belong in the caller's response only,
 // never in a log or an export.
-func (k *NodeKeys) SignReceipt(bootSHA256 [32]byte, request, response ContentDigest, salts *[2][32]byte, metadata []byte) ([]byte, error) {
+func (k *NodeKeys) SignReceipt(bootSHA512 [64]byte, request, response ContentDigest, salts *[2][32]byte, metadata []byte) ([]byte, error) {
 	var buffer C.StogasBuffer
 	var saltsPointer *C.uint8_t
 	if salts != nil {
 		saltsPointer = bytePointer(salts[0][:])
 	}
 	err := k.call(func(handle *C.StogasNodeKeys) C.uint32_t {
-		return C.stogas_node_sign_receipt(handle, bytePointer(bootSHA256[:]), bytePointer(request[:]), bytePointer(response[:]),
+		return C.stogas_node_sign_receipt(handle, bytePointer(bootSHA512[:]), bytePointer(request[:]), bytePointer(response[:]),
 			saltsPointer, bytePointer(metadata), C.size_t(len(metadata)), &buffer)
 	})
 	runtime.KeepAlive(salts)
@@ -191,10 +191,10 @@ func (k *NodeKeys) SignReceipt(bootSHA256 [32]byte, request, response ContentDig
 
 // OpenProvisioning authenticates and decrypts Control's envelope for this boot.
 // The caller owns erasure of the returned plaintext.
-func (k *NodeKeys) OpenProvisioning(bootSHA256 [32]byte, envelope []byte) ([]byte, error) {
+func (k *NodeKeys) OpenProvisioning(bootSHA512 [64]byte, envelope []byte) ([]byte, error) {
 	var buffer C.StogasBuffer
 	err := k.call(func(handle *C.StogasNodeKeys) C.uint32_t {
-		return C.stogas_node_open_provisioning(handle, bytePointer(bootSHA256[:]), bytePointer(envelope), C.size_t(len(envelope)), &buffer)
+		return C.stogas_node_open_provisioning(handle, bytePointer(bootSHA512[:]), bytePointer(envelope), C.size_t(len(envelope)), &buffer)
 	})
 	if err != nil {
 		return nil, err

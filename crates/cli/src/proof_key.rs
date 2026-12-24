@@ -12,16 +12,10 @@ use stogas::ProofKey;
 
 #[derive(clap::Subcommand)]
 pub enum Command {
-    /// Generate a proof key on this machine.
-    ///
-    /// Send it with requests as `Stogas-Proof-Key`, or give its file to `stogas serve
-    /// --proof-key-file`. Keep it for as long as you may need to prove a request.
+    /// Create a proof key.
     Create {
-        /// A new file for the key, readable only by you, or `-` for a pipe.
-        ///
-        /// The CLI never overwrites a file. With `-`, the key goes to the program that standard
-        /// output is piped to, such as your secret manager, and never to a terminal.
-        #[arg(long)]
+        /// A new file for the key, or - for a pipe.
+        #[arg(long, value_name = "FILE")]
         output: PathBuf,
     },
 }

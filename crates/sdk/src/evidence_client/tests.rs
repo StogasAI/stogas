@@ -141,7 +141,7 @@ fn signed(document: &Value) -> Vec<u8> {
         "../../../../tests/fixtures/evidence-proofs-v1.json"
     ))
     .unwrap();
-    let digest = stogas_core::authority::payload_sha256(document).unwrap();
+    let digest = stogas_core::authority::payload_sha512(document).unwrap();
     let proof = &proofs["proofs"][&digest];
     assert!(
         proof.is_object(),
@@ -219,7 +219,7 @@ async fn compression_cannot_bypass_the_decoded_evidence_limit() {
 #[tokio::test]
 async fn stale_success_falls_through_to_replica_and_etags_never_cross_origins() {
     let (root, mut latest) = fixture();
-    let target = stogas_core::authority::payload_sha256(
+    let target = stogas_core::authority::payload_sha512(
         &latest["catalogs"].as_array().unwrap().last().unwrap()["document"],
     )
     .unwrap();
@@ -679,8 +679,8 @@ async fn warm_appraisal_reuses_context_and_rotation_preserves_inflight_snapshot(
     assert!(Arc::ptr_eq(&first.snapshot, &updated));
     assert!(!Arc::ptr_eq(&first, &original));
     assert_eq!(
-        first.session.boot().document_sha256(),
-        original.session.boot().document_sha256()
+        first.session.boot().document_sha512(),
+        original.session.boot().document_sha512()
     );
     assert!(
         original
@@ -1183,7 +1183,7 @@ struct Editions {
 impl Editions {
     fn new() -> Self {
         let (root, mut latest) = fixture();
-        let target = stogas_core::authority::payload_sha256(
+        let target = stogas_core::authority::payload_sha512(
             &latest["catalogs"].as_array().unwrap().last().unwrap()["document"],
         )
         .unwrap();

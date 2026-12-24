@@ -1,5 +1,5 @@
 use super::{super::test_support::*, *};
-use crate::channel::ratchet::{Server, TURN_REQUESTS, header_bytes, secret};
+use crate::channel::ratchet::TURN_REQUESTS;
 
 fn waits(client: &Arc<Mutex<Client>>) -> bool {
     matches!(client.lock().unwrap().state, State::Open(_))
@@ -44,7 +44,7 @@ fn only_an_authentic_reply_ends_the_turn_and_any_of_them_can() {
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn replies_outlive_the_session_and_its_keys_do_not() {
-    let mut pair = Pair::new(KeyExchange::Full);
+    let mut pair = Pair::new(KeyExchange::MlKem1024X448Sntrup1277);
     pair.exchange(0);
     let answers: Vec<_> = pair
         .requests(3)
@@ -64,7 +64,11 @@ fn replies_outlive_the_session_and_its_keys_do_not() {
         let Turn::Known(replies) = &mut *turn.lock().unwrap() else {
             panic!("the turn waits for its first reply");
         };
-        assert!(replies.take(KeyExchange::Full, place).is_none());
+        assert!(
+            replies
+                .take(KeyExchange::MlKem1024X448Sntrup1277, place)
+                .is_none()
+        );
     }
     // The last reply leaves nothing of the turn.
     assert!(turn.upgrade().is_none());
@@ -143,34 +147,6 @@ fn a_turn_and_a_session_have_a_last_number() {
 
     pair.client.lock().unwrap().next = MAX_SESSION_REQUESTS;
     assert!(matches!(Client::request(&pair.client), Err(Error::Limit)));
-}
-
-#[cfg_attr(not(target_arch = "wasm32"), test)]
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-fn server_keys_are_checked_before_a_session_begins() {
-    let root = secret(&[5; 32]);
-    let keys = KeyPair::generate(KeyExchange::MlKem1024P384).unwrap();
-    for place in [0, keys.public_key().len() - 1] {
-        let mut changed = keys.public_key().to_vec();
-        changed[place..]
-            .iter_mut()
-            .take(2)
-            .for_each(|byte| *byte = 0xff);
-        assert!(Client::new(KeyExchange::MlKem1024P384, &root, &changed).is_err());
-    }
-    let short = &keys.public_key()[1..];
-    assert!(Client::new(KeyExchange::MlKem1024P384, &root, short).is_err());
-    assert_eq!(
-        Server::new(&root, keys)
-            .accept::<()>(
-                0,
-                &vec![0; header_bytes(KeyExchange::MlKem1024P384)],
-                0,
-                |_| { panic!("a key") }
-            )
-            .err(),
-        Some(Error::Authentication)
-    );
 }
 
 // Threads share a session as an SDK's callers do. A deadlock or a turn that two replies end would

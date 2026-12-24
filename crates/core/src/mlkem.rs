@@ -1,4 +1,4 @@
-//! ML-KEM-1024 (FIPS 203) from libcrux, for HPKE and for the ratchet.
+//! ML-KEM-1024 (FIPS 203) from libcrux, for sessions and for sealed boot secrets.
 
 use libcrux_ml_kem::mlkem1024 as mlkem;
 use zeroize::{Zeroize as _, Zeroizing};

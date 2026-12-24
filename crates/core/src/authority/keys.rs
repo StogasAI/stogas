@@ -120,7 +120,7 @@ mod tests {
         let mut document = session["evidence"]["document"]["keys"]["document"].clone();
         document["environment"] = "prod".into();
         VerifiedKeys {
-            digest: crate::authority::payload_sha256(&document).unwrap(),
+            digest: crate::authority::payload_sha512(&document).unwrap(),
             document: serde_json::from_value(document).unwrap(),
             published_unix_ms: 0,
         }

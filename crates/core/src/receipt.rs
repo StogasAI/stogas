@@ -26,7 +26,7 @@ pub const SCHEMA: &str = "stogas.receipt.v1";
 pub const MAX_BYTES: usize = 7 * 1024;
 // The largest `stogas` object that a gateway can write: the caller's part of the largest request
 // record, with its receipt and salts.
-pub const MAX_METADATA_BYTES: usize = 64 * 1024;
+pub const MAX_METADATA_BYTES: usize = 80 * 1024;
 pub const MAX_BUFFERED_BYTES: usize = 64 * 1024 * 1024 + MAX_METADATA_BYTES + 16;
 
 #[derive(Debug, thiserror::Error)]
@@ -68,7 +68,7 @@ impl Error {
 #[serde(deny_unknown_fields)]
 pub struct Receipt {
     pub schema: String,
-    pub boot_sha256: String,
+    pub boot_sha512: String,
     pub request_commitment: String,
     pub response_commitment: String,
     pub signature: Signature,
@@ -100,7 +100,7 @@ pub struct SignedReceipt {
 #[derive(Debug, Serialize)]
 pub struct VerifiedReceipt {
     pub node_id: String,
-    pub boot_sha256: String,
+    pub boot_sha512: String,
     pub request_commitment: String,
     pub response_commitment: String,
     /// Whether the request was checked against its commitment, rather than left hidden.
@@ -137,13 +137,13 @@ impl Receipt {
     ) -> Result<VerifiedReceipt, Error> {
         self.verify_key(
             &boot.record().report_data.signing_public_key,
-            boot.document_sha256(),
+            boot.document_sha512(),
             [(request, &salts.request), (response, &salts.response)],
             &metadata_digest(metadata)?,
         )?;
         Ok(VerifiedReceipt {
             node_id: boot.hardware().node_id().to_owned(),
-            boot_sha256: self.boot_sha256.clone(),
+            boot_sha512: self.boot_sha512.clone(),
             request_commitment: self.request_commitment.clone(),
             response_commitment: self.response_commitment.clone(),
             request_verified: request.is_some(),
@@ -154,14 +154,14 @@ impl Receipt {
     fn verify_key(
         &self,
         public_key: &PublicKey,
-        boot: &[u8; 32],
+        boot: &[u8; 64],
         sides: [(Option<&ContentDigest>, &Option<String>); 2],
         metadata: &[u8; 64],
     ) -> Result<(), Error> {
         if self.schema != SCHEMA {
             return Err(Error::Invalid);
         }
-        if self.boot_sha256 != hex::encode(boot) {
+        if self.boot_sha512 != hex::encode(boot) {
             return Err(Error::Identity);
         }
         let commitments = [
@@ -265,8 +265,8 @@ impl Signed {
     /// The boot the receipt names, for locating its archived evidence. `verify`
     /// rejects the receipt unless the appraised boot is this exact document.
     #[must_use]
-    pub fn boot_sha256(&self) -> Option<&str> {
-        self.metadata.pointer("/receipt/boot_sha256")?.as_str()
+    pub fn boot_sha512(&self) -> Option<&str> {
+        self.metadata.pointer("/receipt/boot_sha512")?.as_str()
     }
 
     /// The bag as received, salts included, for writing a proof that reveals chosen sides.

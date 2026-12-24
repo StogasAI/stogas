@@ -166,12 +166,13 @@ pub unsafe extern "C" fn stogas_node_keys_new(
 }
 
 /// # Safety
-/// Keys are live; digest and challenge address 32 bytes; report data is 64 writable bytes.
+/// Keys are live; the digest addresses 64 bytes and the challenge 32; report data is 64 writable
+/// bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_node_report_data(
     keys: *const StogasNodeKeys,
     environment_id: u8,
-    tls_spki_sha256: *const u8,
+    tls_spki_sha512: *const u8,
     challenge: *const u8,
     report_data: *mut u8,
 ) -> u32 {
@@ -180,7 +181,7 @@ pub unsafe extern "C" fn stogas_node_report_data(
         let (keys, spki, challenge) = unsafe {
             (
                 keys.as_ref().ok_or(Status::Input)?,
-                array(tls_spki_sha256)?,
+                array(tls_spki_sha512)?,
                 array(challenge)?,
             )
         };
@@ -203,7 +204,7 @@ pub unsafe extern "C" fn stogas_node_report_data(
 pub unsafe extern "C" fn stogas_node_boot_document(
     keys: *const StogasNodeKeys,
     environment_id: u8,
-    tls_spki_sha256: *const u8,
+    tls_spki_sha512: *const u8,
     challenge: *const u8,
     report: *const u8,
     report_len: usize,
@@ -220,7 +221,7 @@ pub unsafe extern "C" fn stogas_node_boot_document(
         let bytes = unsafe {
             keys.as_ref().ok_or(Status::Input)?.0.boot_document(
                 environment(environment_id)?,
-                array(tls_spki_sha256)?,
+                array(tls_spki_sha512)?,
                 array(challenge)?,
                 input(report, report_len)?,
                 array(gateway_release_id)?,
@@ -280,13 +281,12 @@ pub unsafe extern "C" fn stogas_node_sign_boot_request(
 /// response only, never in a log or an export.
 ///
 /// # Safety
-/// Keys are live; the boot digest addresses 32 bytes and each content digest 64; the salts are
-/// null or address 64 bytes; metadata addresses its readable length; the receipt output is
-/// writable.
+/// Keys are live; the boot digest and each content digest address 64 bytes; the salts are null or
+/// address 64 bytes; metadata addresses its readable length; the receipt output is writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_node_sign_receipt(
     keys: *const StogasNodeKeys,
-    boot_sha256: *const u8,
+    boot_sha512: *const u8,
     request_digest: *const u8,
     response_digest: *const u8,
     salts: *const u8,
@@ -307,7 +307,7 @@ pub unsafe extern "C" fn stogas_node_sign_receipt(
         // salts.
         let signed = unsafe {
             keys.as_ref().ok_or(Status::Input)?.0.sign_receipt(
-                array(boot_sha256)?,
+                array(boot_sha512)?,
                 array(request_digest)?,
                 array(response_digest)?,
                 input(metadata, metadata_len)?,
@@ -327,12 +327,12 @@ pub unsafe extern "C" fn stogas_node_sign_receipt(
 /// SLH-DSA part, which takes about half a second; 0 leaves it out.
 ///
 /// # Safety
-/// Keys are live; the boot digest addresses 32 bytes; the node ID addresses its readable length;
+/// Keys are live; the boot digest addresses 64 bytes; the node ID addresses its readable length;
 /// leaves address `count` contiguous 64-byte hashes; the batch output is writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_node_sign_log_batch(
     keys: *const StogasNodeKeys,
-    boot_sha256: *const u8,
+    boot_sha512: *const u8,
     node_id: *const u8,
     node_id_len: usize,
     sequence: u32,
@@ -365,7 +365,7 @@ pub unsafe extern "C" fn stogas_node_sign_log_batch(
         // SAFETY: the caller supplies live keys and a readable digest.
         let signed = unsafe {
             keys.as_ref().ok_or(Status::Input)?.0.sign_log_batch(
-                array(boot_sha256)?,
+                array(boot_sha512)?,
                 node_id,
                 sequence,
                 [opened_at_ms, sealed_at_ms],
@@ -402,12 +402,12 @@ pub unsafe extern "C" fn stogas_log_row_leaf(row: *const u8, row_len: usize, lea
 /// Free the plaintext with `stogas_secret_buffer_free`.
 ///
 /// # Safety
-/// Keys are live; the digest addresses 32 bytes; the envelope addresses its
+/// Keys are live; the digest addresses 64 bytes; the envelope addresses its
 /// readable length; the plaintext output is writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_node_open_provisioning(
     keys: *const StogasNodeKeys,
-    boot_sha256: *const u8,
+    boot_sha512: *const u8,
     envelope: *const u8,
     envelope_len: usize,
     plaintext: *mut StogasBuffer,
@@ -426,7 +426,7 @@ pub unsafe extern "C" fn stogas_node_open_provisioning(
             keys.as_ref()
                 .ok_or(Status::Input)?
                 .0
-                .open_provisioning(array(boot_sha256)?, input(envelope, envelope_len)?)?
+                .open_provisioning(array(boot_sha512)?, input(envelope, envelope_len)?)?
         };
         let owned = StogasBuffer::owned(std::mem::take(&mut *opened));
         // SAFETY: the output is writable.

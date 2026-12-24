@@ -3,10 +3,11 @@
 //! The public ledger stores each evidence revision as an index: the signed document with a
 //! reference in place of each large part, which is an object named by its digest. Revisions so
 //! share unchanged releases, keys and certificates. A reference can stand anywhere in the
-//! document, so this rebuilds every evidence format alike; `stogas proof` performs the appraisal.
+//! document, so this rebuilds every evidence format alike; `stogas verify` performs the appraisal.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
+use crate::files::read_bounded_file;
 use anyhow::{Context as _, Result, bail, ensure};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use http::{HeaderMap, StatusCode};
@@ -15,7 +16,7 @@ use serde_json::{Value, json};
 use stogas::{https::HttpsClient, network::Network};
 use stogas_core::{
     MAX_INPUT_BYTES,
-    authority::{Environment, payload_sha256},
+    authority::{Environment, payload_sha512},
     evidence::MAX_ARCHIVE_BYTES,
 };
 use tokio::time::timeout;
@@ -23,8 +24,12 @@ use url::Url;
 
 const ARCHIVE_SCHEMA: &str = "stogas.evidence-archive.v1";
 /// The ledger's own limit, which also bounds how many objects an index can name.
-const MAX_INDEX_BYTES: usize = 192 * 1024;
+const MAX_INDEX_BYTES: usize = 288 * 1024;
 const ORIGIN_DEADLINE: Duration = Duration::from_secs(30);
+
+/// The files of a saved archive.
+const BOOT: &str = "boot.json";
+const EVIDENCE: &str = "evidence.json";
 
 /// A boot archive and the signed evidence it names.
 pub struct Archive {
@@ -32,7 +37,33 @@ pub struct Archive {
     pub evidence: Vec<u8>,
 }
 
-/// Download the archive for a receipt's `boot_sha256`, trying each fixed evidence
+impl Archive {
+    /// Writes both files into `directory`.
+    pub async fn save(self, directory: &Path) -> Result<()> {
+        tokio::fs::create_dir_all(directory)
+            .await
+            .with_context(|| format!("could not create {}", directory.display()))?;
+        for (name, bytes) in [(BOOT, self.boot), (EVIDENCE, self.evidence)] {
+            let path = directory.join(name);
+            tokio::fs::write(&path, bytes)
+                .await
+                .with_context(|| format!("could not write {}", path.display()))?;
+        }
+        Ok(())
+    }
+
+    /// Reads both files from `directory`.
+    pub async fn read(directory: &Path) -> Result<Self> {
+        Ok(Self {
+            boot: read_bounded_file(&directory.join(BOOT), MAX_ARCHIVE_BYTES, "boot archive")
+                .await?,
+            evidence: read_bounded_file(&directory.join(EVIDENCE), MAX_INPUT_BYTES, "evidence")
+                .await?,
+        })
+    }
+}
+
+/// Download the archive for a receipt's `boot_sha512`, trying each fixed evidence
 /// origin in order.
 ///
 /// # Errors
@@ -40,11 +71,11 @@ pub struct Archive {
 pub async fn download(
     environment: Environment,
     network: Network,
-    boot_sha256: &str,
+    boot_sha512: &str,
 ) -> Result<Archive> {
     ensure!(
-        is_sha256(boot_sha256),
-        "boot_sha256 must be 64 lowercase hexadecimal characters"
+        is_sha512(boot_sha512),
+        "boot_sha512 must be 128 lowercase hexadecimal characters"
     );
     let deadline = network.patient(ORIGIN_DEADLINE);
     // With --onion, current evidence names the onion address before the archive's requests,
@@ -59,7 +90,7 @@ pub async fn download(
     for origin in environment.evidence_origins() {
         let origin = Url::parse(origin)?;
         let host = origin.host_str().unwrap_or_default().to_owned();
-        match timeout(deadline, download_from(&client, &origin, boot_sha256)).await {
+        match timeout(deadline, download_from(&client, &origin, boot_sha512)).await {
             Ok(Ok(archive)) => return Ok(archive),
             Ok(Err(error)) => failures.push(format!("{host}: {}", crate::explain(&error))),
             Err(_) => failures.push(format!("{host}: timed out")),
@@ -68,21 +99,21 @@ pub async fn download(
     bail!("archived evidence is unavailable ({})", failures.join("; "))
 }
 
-async fn download_from(client: &HttpsClient, origin: &Url, boot_sha256: &str) -> Result<Archive> {
+async fn download_from(client: &HttpsClient, origin: &Url, boot_sha512: &str) -> Result<Archive> {
     let boot = get(
         client,
         origin,
-        &format!("/ledger/boots/{boot_sha256}.json"),
+        &format!("/ledger/boots/{boot_sha512}.json"),
         MAX_ARCHIVE_BYTES,
     )
     .await?;
-    let evidence_sha256 = serde_json::from_slice::<Value>(&boot)
+    let evidence_sha512 = serde_json::from_slice::<Value>(&boot)
         .ok()
         .and_then(|archive| {
             archive
-                .pointer("/document/evidence_sha256")?
+                .pointer("/document/evidence_sha512")?
                 .as_str()
-                .filter(|hash| is_sha256(hash))
+                .filter(|hash| is_sha512(hash))
                 .map(str::to_owned)
         })
         .context("boot archive names no evidence")?;
@@ -90,7 +121,7 @@ async fn download_from(client: &HttpsClient, origin: &Url, boot_sha256: &str) ->
         &get(
             client,
             origin,
-            &format!("/ledger/snapshots/{evidence_sha256}.json"),
+            &format!("/ledger/snapshots/{evidence_sha512}.json"),
             MAX_INDEX_BYTES,
         )
         .await?,
@@ -109,7 +140,7 @@ async fn download_from(client: &HttpsClient, origin: &Url, boot_sha256: &str) ->
         .await?;
     Ok(Archive {
         boot,
-        evidence: index.assemble(&objects, &evidence_sha256)?,
+        evidence: index.assemble(&objects, &evidence_sha512)?,
     })
 }
 
@@ -141,19 +172,19 @@ struct Index {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reference {
-    object_sha256: String,
+    object_sha512: String,
     size_bytes: usize,
 }
 
 impl Reference {
     /// The reference that a part is, or none for a part that the index holds itself.
     fn read(part: &Value) -> Result<Option<Self>> {
-        if part.get("object_sha256").is_none() {
+        if part.get("object_sha512").is_none() {
             return Ok(None);
         }
         let reference = Self::deserialize(part).context("invalid evidence archive reference")?;
         ensure!(
-            is_sha256(&reference.object_sha256),
+            is_sha512(&reference.object_sha512),
             "invalid evidence archive reference"
         );
         Ok(Some(reference))
@@ -180,7 +211,7 @@ impl Index {
         while let Some(part) = parts.pop() {
             if let Some(reference) = Reference::read(part)? {
                 total = total.saturating_add(reference.size_bytes);
-                objects.insert(reference.object_sha256, reference.size_bytes);
+                objects.insert(reference.object_sha512, reference.size_bytes);
                 continue;
             }
             match part {
@@ -194,10 +225,10 @@ impl Index {
     }
 
     /// Rebuilds the signed evidence and requires its document to match the archived digest.
-    fn assemble(self, objects: &BTreeMap<String, Value>, evidence_sha256: &str) -> Result<Vec<u8>> {
+    fn assemble(self, objects: &BTreeMap<String, Value>, evidence_sha512: &str) -> Result<Vec<u8>> {
         let document = rebuild(self.document, objects)?;
         ensure!(
-            payload_sha256(&document)? == evidence_sha256,
+            payload_sha512(&document)? == evidence_sha512,
             "rebuilt evidence differs from its archived digest"
         );
         Ok(serde_json::to_vec(&json!({
@@ -213,7 +244,7 @@ impl Index {
 fn rebuild(part: Value, objects: &BTreeMap<String, Value>) -> Result<Value> {
     if let Some(reference) = Reference::read(&part)? {
         return objects
-            .get(&reference.object_sha256)
+            .get(&reference.object_sha512)
             .cloned()
             .context("evidence archive object is missing");
     }
@@ -230,8 +261,8 @@ fn rebuild(part: Value, objects: &BTreeMap<String, Value>) -> Result<Value> {
     })
 }
 
-fn is_sha256(value: &str) -> bool {
-    value.len() == 64
+fn is_sha512(value: &str) -> bool {
+    value.len() == 128
         && value
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))

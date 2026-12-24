@@ -30,7 +30,7 @@ class Transport:
             "secp384r1mlkem1024",
             "mlkem1024",
             "mlkem1024-p384",
-            "mlkem1024-p384-x448-frodokem1344-sntrup1277",
+            "mlkem1024-x448-sntrup1277",
         ]
         | None = None,
         connections: int = 1,

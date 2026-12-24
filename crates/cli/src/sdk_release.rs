@@ -1,5 +1,6 @@
 use std::{fmt::Write as _, path::Path, sync::Arc, time::Duration};
 
+use crate::{files::read_bounded_file, verify::wall_clock_ms};
 use anyhow::{Context as _, Result, bail};
 use sha2::{Digest as _, Sha256, Sha512};
 use stogas::network::Network;
@@ -26,9 +27,9 @@ async fn sigstore(evidence: Option<&Path>, network: Network) -> Result<Arc<Verif
             .context("current evidence is unavailable")?;
         return Ok(Arc::clone(current.evidence().sigstore()));
     };
-    let bytes = super::read_bounded_file(path, MAX_INPUT_BYTES, "evidence").await?;
+    let bytes = read_bounded_file(path, MAX_INPUT_BYTES, "evidence").await?;
     Verifier::stogas(Environment::Production)?
-        .archived_sigstore(&bytes, super::wall_clock_ms()?)
+        .archived_sigstore(&bytes, wall_clock_ms()?)
         .with_context(|| format!("{} is not evidence that Stogas published", path.display()))
 }
 
@@ -176,7 +177,7 @@ async fn digests(path: &Path) -> Result<[String; 2]> {
 }
 
 async fn read(directory: &Path, name: &str) -> Result<Vec<u8>> {
-    super::read_bounded_file(&directory.join(name), MAX_INPUT_BYTES, name).await
+    read_bounded_file(&directory.join(name), MAX_INPUT_BYTES, name).await
 }
 
 #[cfg(test)]

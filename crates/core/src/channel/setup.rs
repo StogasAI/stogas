@@ -1,148 +1,41 @@
 //! The two messages that open a session, before any application data.
+//!
+//! The client sends fresh public keys. The server answers with fresh keys of its own, ciphertexts
+//! for the client's, and hardware evidence of both messages. This is the first step of the
+//! session's ratchet, and the server's keys also serve its first turn.
 
 use super::{
     ClientSession, Error, KeyExchange, ServerSession,
-    exchange::{
-        CLIENT_MESSAGE, FRODO_CIPHERTEXT_BYTES, FRODO_PUBLIC_KEY_BYTES, HEADER_BYTES,
-        SERVER_MESSAGE,
-    },
-    ratchet::KeyPair,
+    exchange::{CLIENT_MESSAGE, HEADER_BYTES, SERVER_MESSAGE},
+    ratchet::{Fresh, KeyPair, PublicKeys, Random, system},
 };
 use crate::{
     attestation::{Binding, evidence::SessionEvidence},
     authority::Environment,
-    curves::{X448_BYTES, x448, x448_public},
-    kem::{MlKem1024, MlKem1024P384},
-};
-use frodo_kem::dynamic::{Algorithm, DecryptionKey};
-use getrandom::SysRng;
-use hkdf::Hkdf;
-use hpke::{
-    Deserializable as _, HpkeError, Kem, OpModeR, OpModeS, PskBundle, Serializable as _,
-    aead::ExportOnlyAead, kdf::HkdfSha512, rand_core::UnwrapErr, setup_receiver, setup_sender,
 };
 use sha2::{Digest as _, Sha512};
 use subtle::ConstantTimeEq as _;
 use thiserror::Error as ThisError;
-use x448::StaticSecret as X448Secret;
-use zeroize::Zeroizing;
 
-const FRODO: Algorithm = Algorithm::FrodoKem1344Aes;
-const PSK_DOMAIN: &[u8] = b"stogas.e2ee.psk.v1\0";
-const PSK_ID_DOMAIN: &[u8] = b"stogas.e2ee.psk-id.v1\0";
-const INFO_DOMAIN: &[u8] = b"stogas.e2ee.setup.v1\0";
 const TRANSCRIPT_DOMAIN: &[u8] = b"stogas.e2ee.transcript.v1\0";
-const ROOT_DOMAIN: &[u8] = b"stogas.e2ee.root.v1\0";
-const CONFIRMATION_DOMAIN: &[u8] = b"stogas.e2ee.confirmation.v1\0";
 
-/// What the second exchange, `FrodoKEM-1344` with X448, adds to HPKE: the pre-shared key of its PSK
-/// mode (RFC 9180, section 5.1.2).
-struct Second {
-    key: Zeroizing<[u8; 64]>,
-    id: [u8; 64],
+/// The hash of everything that both sides sent. The hardware evidence signs it and the session's
+/// keys derive from it, so a client accepts only the server that answered this exact hello. Its
+/// fresh public keys make each hello unique. Every part has a fixed size, which the first header
+/// names.
+fn transcript_hash(hello: &[u8], prefix: &[u8], boot_hash: &[u8; 64]) -> [u8; 64] {
+    let mut hash = Sha512::new();
+    hash.update(TRANSCRIPT_DOMAIN);
+    hash.update(hello);
+    hash.update(prefix);
+    hash.update(boot_hash);
+    hash.finalize().into()
 }
 
-impl Second {
-    /// The key is HKDF-SHA512's extract step, salted with a domain label, over both secrets, the
-    /// client's X448 public key and what the server sent: its `FrodoKEM` ciphertext and X448
-    /// public key. Every part has a fixed length. It stays secret while one of the two holds, as TLS
-    /// 1.3's hybrid key exchange keeps its concatenated secrets. The name is a hash of what the
-    /// server sent, so HPKE's key schedule holds the whole exchange: the hello in `info` holds the
-    /// client's two public keys.
-    fn new(frodo: &[u8], x448: &[u8; X448_BYTES], client: &[u8], sent: &[u8]) -> Self {
-        let mut input = Zeroizing::new(Vec::with_capacity(
-            frodo.len() + 2 * X448_BYTES + sent.len(),
-        ));
-        for part in [frodo, x448, client, sent] {
-            input.extend_from_slice(part);
-        }
-        let (key, _) = Hkdf::<Sha512>::extract(Some(PSK_DOMAIN), &input);
-        Self {
-            key: Zeroizing::new(key.into()),
-            id: Sha512::new_with_prefix(PSK_ID_DOMAIN)
-                .chain_update(sent)
-                .finalize()
-                .into(),
-        }
-    }
-
-    fn bundle(&self) -> Result<PskBundle<'_>, HpkeError> {
-        PskBundle::new(self.key.as_ref(), &self.id)
-    }
-}
-
-fn x448_secret() -> Result<X448Secret, Error> {
-    let mut bytes = Zeroizing::new([0; X448_BYTES]);
-    getrandom::fill(bytes.as_mut()).map_err(|_| Error::Crypto)?;
-    Ok(X448Secret::from(*bytes))
-}
-
-/// The secret export of one side's HPKE context, whichever KEM made it.
-type Export = Box<dyn Fn(&[u8], &mut [u8]) -> Result<(), HpkeError>>;
-
-fn send<K: Kem + 'static>(
-    recipient: &[u8],
-    second: Option<&Second>,
-    info: &[u8],
-) -> Result<(Vec<u8>, Export), Error> {
-    // Parsing checks the ML-KEM key and that a point is on P-384.
-    let recipient = K::PublicKey::from_bytes(recipient).map_err(|_| Error::Record)?;
-    let mode = match second {
-        Some(second) => OpModeS::Psk(second.bundle().map_err(|_| Error::Crypto)?),
-        None => OpModeS::Base,
-    };
-    let (encapsulation, context) =
-        setup_sender::<ExportOnlyAead, HkdfSha512, K>(&mode, &recipient, info)
-            .map_err(|_| Error::Crypto)?;
-    Ok((
-        encapsulation.to_bytes().to_vec(),
-        Box::new(move |context_info, output| context.export(context_info, output)),
-    ))
-}
-
-fn receive<K: Kem + 'static>(
-    private_key: &K::PrivateKey,
-    encapsulation: &[u8],
-    second: Option<&Second>,
-    info: &[u8],
-) -> Result<Export, Error> {
-    let encapsulation = K::EncappedKey::from_bytes(encapsulation).map_err(|_| Error::Record)?;
-    let mode = match second {
-        Some(second) => OpModeR::Psk(second.bundle().map_err(|_| Error::Crypto)?),
-        None => OpModeR::Base,
-    };
-    let context =
-        setup_receiver::<ExportOnlyAead, HkdfSha512, K>(&mode, private_key, &encapsulation, info)
-            .map_err(|_| Error::Crypto)?;
-    Ok(Box::new(move |context_info, output| {
-        context.export(context_info, output)
-    }))
-}
-
-/// The session's root, and the public proof that the other side derived it too.
-struct Exports {
-    root: Zeroizing<[u8; 32]>,
-    confirmation: [u8; 32],
-}
-
-impl Exports {
-    fn new(export: &Export, transcript: &[u8; 64]) -> Result<Self, Error> {
-        let mut root = Zeroizing::new([0; 32]);
-        let mut confirmation = [0; 32];
-        export(&[ROOT_DOMAIN, transcript].concat(), root.as_mut()).map_err(|_| Error::Crypto)?;
-        export(
-            &[CONFIRMATION_DOMAIN, transcript].concat(),
-            &mut confirmation,
-        )
-        .map_err(|_| Error::Crypto)?;
-        Ok(Self { root, confirmation })
-    }
-}
-
-/// HPKE's info can bind only the hello, since the encapsulation answers it. Both exports and the
-/// quote bind the server's prefix as well.
-fn setup_info(hello: &[u8]) -> Vec<u8> {
-    [INFO_DOMAIN, &Sha512::digest(hello)].concat()
+/// The label of the setup's step holds the transcript, as TLS 1.3 puts its own into the derivation
+/// of each secret.
+fn label(transcript: &[u8; 64]) -> Vec<u8> {
+    [b":Setup".as_slice(), transcript].concat()
 }
 
 /// A locally prepared exchange with one opaque secret owner.
@@ -157,7 +50,7 @@ pub struct PreparedServerSetup {
     pub response_prefix: Vec<u8>,
 }
 
-/// Prepare the server's HPKE exchange without exporting secrets to an embedding
+/// Prepare the server's side without exporting secrets to an embedding
 /// runtime. This performs no attestation or I/O; the caller owns those steps.
 ///
 /// # Errors
@@ -169,69 +62,46 @@ pub fn prepare_server_setup(
     idle_seconds: u32,
     boot_hash: &[u8; 64],
 ) -> Result<PreparedServerSetup, Error> {
+    prepare_server_setup_with(environment, hello, idle_seconds, boot_hash, &mut system)
+}
+
+fn prepare_server_setup_with(
+    environment: Environment,
+    hello: &[u8],
+    idle_seconds: u32,
+    boot_hash: &[u8; 64],
+    random: &mut impl Random,
+) -> Result<PreparedServerSetup, Error> {
     let exchange = KeyExchange::of_hello(hello).ok_or(Error::Record)?;
-    if hello[HEADER_BYTES] != crate::attestation::environment_byte(environment) || idle_seconds == 0
-    {
+    let (&byte, client) = hello[HEADER_BYTES..].split_first().ok_or(Error::Record)?;
+    if byte != crate::attestation::environment_byte(environment) || idle_seconds == 0 {
         return Err(Error::Record);
     }
-    let (first, second) = hello.split_at(exchange.hello_hpke_end());
-    let recipient = &first[HEADER_BYTES + 1 + 32..];
-    // The second exchange runs first, because its secrets key HPKE's schedule.
-    let mut sent = Vec::new();
-    let second = if exchange.full() {
-        let (frodo, client) = second.split_at(FRODO_PUBLIC_KEY_BYTES);
-        let key = FRODO
-            .encryption_key_from_bytes(frodo)
-            .map_err(|_| Error::Record)?;
-        let (ciphertext, secret) = FRODO
-            .encapsulate_with_rng(&key, &mut UnwrapErr(SysRng))
-            .map_err(|_| Error::Crypto)?;
-        let ephemeral = x448_secret()?;
-        sent.extend_from_slice(ciphertext.value());
-        sent.extend_from_slice(&x448_public(&ephemeral));
-        let shared = x448(&ephemeral, client).ok_or(Error::Authentication)?;
-        Some(Second::new(secret.value(), &shared, client, &sent))
-    } else {
-        None
-    };
-    let info = setup_info(hello);
-    let (encapsulation, export) = if exchange.p384() {
-        send::<MlKem1024P384>(recipient, second.as_ref(), &info)?
-    } else {
-        send::<MlKem1024>(recipient, second.as_ref(), &info)?
-    };
+    let client = PublicKeys::new(exchange, client)?;
+    // Nothing authenticates a hello, so a key that fails validation is a malformed one.
+    client.validate().map_err(|_| Error::Record)?;
     let mut session_id = [0; 32];
-    getrandom::fill(&mut session_id).map_err(|_| Error::Crypto)?;
-    let keys = KeyPair::generate(exchange)?;
+    random(&mut session_id)?;
+    let fresh = Fresh::new(&client, random)?;
     let mut response_prefix = Vec::with_capacity(exchange.server_prefix_bytes() + 32);
     for part in [
         &exchange.header(SERVER_MESSAGE),
         session_id.as_slice(),
         &idle_seconds.to_be_bytes(),
-        &encapsulation,
-        keys.public_key(),
-        &sent,
+        fresh.keys.public.as_bytes(),
+        &fresh.ciphertexts,
     ] {
         response_prefix.extend_from_slice(part);
     }
     let transcript = transcript_hash(hello, &response_prefix, boot_hash);
-    let exports = Exports::new(&export, &transcript)?;
-    response_prefix.extend_from_slice(&exports.confirmation);
+    let (keys, _, step) = fresh.send(None, &label(&transcript));
+    response_prefix.extend_from_slice(step.secret.as_ref());
     Ok(PreparedServerSetup {
-        session: ServerSession::new(&exports.root, session_id, keys),
+        session: ServerSession::new(step, session_id, keys),
         session_id,
         transcript,
         response_prefix,
     })
-}
-
-fn transcript_hash(hello: &[u8], prefix: &[u8], boot_hash: &[u8; 64]) -> [u8; 64] {
-    let mut hash = Sha512::new();
-    hash.update(TRANSCRIPT_DOMAIN);
-    hash.update(hello);
-    hash.update(prefix);
-    hash.update(boot_hash);
-    hash.finalize().into()
 }
 
 #[derive(Debug, ThisError)]
@@ -258,26 +128,10 @@ impl From<crate::attestation::evidence::Error> for SetupError {
     }
 }
 
-/// The private key of a hello's HPKE recipient.
-enum Recipient {
-    MlKem1024(<MlKem1024 as Kem>::PrivateKey),
-    MlKem1024P384(<MlKem1024P384 as Kem>::PrivateKey),
-}
-
-/// A fresh HPKE recipient and its public key.
-fn recipient<K: Kem>() -> Result<(K::PrivateKey, Vec<u8>), Error> {
-    let mut seed = Zeroizing::new(vec![0; K::PrivateKey::size()]);
-    getrandom::fill(&mut seed).map_err(|_| Error::Crypto)?;
-    let private_key = K::PrivateKey::from_bytes(&seed).map_err(|_| Error::Crypto)?;
-    let public_key = K::sk_to_pk(&private_key).to_bytes().to_vec();
-    Ok((private_key, public_key))
-}
-
-/// One fresh client recipient and challenge. Successful completion consumes its
-/// private key; failed evidence appraisal may recover without sending another hello.
+/// One fresh client key pair and its hello. Successful completion consumes the private keys;
+/// failed evidence appraisal may recover without sending another hello.
 pub struct PendingSetup {
-    recipient: Option<Recipient>,
-    second: Option<(DecryptionKey, X448Secret)>,
+    keys: Option<KeyPair>,
     hello: Vec<u8>,
     environment: Environment,
     exchange: KeyExchange,
@@ -287,32 +141,21 @@ impl PendingSetup {
     /// # Errors
     /// Returns Crypto if the platform's secure random generator fails.
     pub fn new(environment: Environment, exchange: KeyExchange) -> Result<Self, SetupError> {
-        let (recipient, public_key) = if exchange.p384() {
-            let (private_key, public_key) = recipient::<MlKem1024P384>()?;
-            (Recipient::MlKem1024P384(private_key), public_key)
-        } else {
-            let (private_key, public_key) = recipient::<MlKem1024>()?;
-            (Recipient::MlKem1024(private_key), public_key)
-        };
-        let mut challenge = [0_u8; 32];
-        getrandom::fill(&mut challenge).map_err(|_| Error::Crypto)?;
+        Self::new_with(environment, exchange, &mut system)
+    }
+
+    fn new_with(
+        environment: Environment,
+        exchange: KeyExchange,
+        random: &mut impl Random,
+    ) -> Result<Self, SetupError> {
+        let keys = KeyPair::generate(exchange, random)?;
         let mut hello = Vec::with_capacity(exchange.client_setup_bytes());
         hello.extend_from_slice(&exchange.header(CLIENT_MESSAGE));
         hello.push(crate::attestation::environment_byte(environment));
-        hello.extend_from_slice(&challenge);
-        hello.extend_from_slice(&public_key);
-        let second = if exchange.full() {
-            let (private, public) = FRODO.generate_keypair_from_rng(&mut UnwrapErr(SysRng));
-            hello.extend_from_slice(public.value());
-            let secret = x448_secret()?;
-            hello.extend_from_slice(&x448_public(&secret));
-            Some((private, secret))
-        } else {
-            None
-        };
+        hello.extend_from_slice(keys.public.as_bytes());
         Ok(Self {
-            recipient: Some(recipient),
-            second,
+            keys: Some(keys),
             hello,
             environment,
             exchange,
@@ -330,7 +173,7 @@ impl PendingSetup {
     /// # Errors
     /// Rejects malformed response framing or a changed setup transcript.
     pub fn inspect<'a>(&self, response: &'a [u8]) -> Result<SetupEvidence<'a>, SetupError> {
-        if self.recipient.is_none() {
+        if self.keys.is_none() {
             return Err(Error::Closed.into());
         }
         let parsed = SetupEvidence::parse(response, self.exchange)?;
@@ -409,48 +252,21 @@ impl PendingSetup {
     }
 
     fn finish(&mut self, parsed: &SetupEvidence<'_>) -> Result<ClientSession, SetupError> {
-        let recipient = self.recipient.take().ok_or(Error::Closed)?;
-        // A changed ciphertext or X448 key yields another secret, which the confirmation below
-        // refuses.
-        let second = if let Some((frodo, secret)) = self.second.take() {
-            let (ciphertext, server) = parsed
-                .second
-                .split_at_checked(FRODO_CIPHERTEXT_BYTES)
-                .ok_or(Error::Record)?;
-            let ciphertext = FRODO
-                .ciphertext_from_bytes(ciphertext)
-                .map_err(|_| Error::Record)?;
-            let frodo = FRODO
-                .decapsulate(&frodo, &ciphertext)
-                .map_err(|_| Error::Crypto)?;
-            let shared = x448(&secret, server).ok_or(Error::Authentication)?;
-            let client = &self.hello[self.hello.len() - X448_BYTES..];
-            Some(Second::new(frodo.value(), &shared, client, parsed.second))
-        } else {
-            None
-        };
-        let info = setup_info(&self.hello);
-        let export = match &recipient {
-            Recipient::MlKem1024(key) => {
-                receive::<MlKem1024>(key, parsed.encapsulation, second.as_ref(), &info)?
-            }
-            Recipient::MlKem1024P384(key) => {
-                receive::<MlKem1024P384>(key, parsed.encapsulation, second.as_ref(), &info)?
-            }
-        };
-        let exports = Exports::new(&export, &self.transcript(parsed))?;
-        // The public confirmation is an independent exporter value, not the
-        // session root. Constant work avoids a comparison timing oracle.
-        if !bool::from(exports.confirmation.ct_eq(parsed.confirmation)) {
+        let keys = self.keys.take().ok_or(Error::Closed)?;
+        let server = PublicKeys::new(self.exchange, parsed.keys)?;
+        let label = label(&self.transcript(parsed));
+        // A changed ciphertext or key gives another secret, which the confirmation refuses. The
+        // comparison takes the same time wherever the two differ.
+        let step = keys.receive(None, &server, parsed.ciphertexts, &label)?;
+        if !bool::from(step.secret.as_ref().ct_eq(parsed.confirmation)) {
             return Err(Error::Authentication.into());
         }
         Ok(ClientSession::new(
-            &exports.root,
+            step,
             parsed.session_id,
             parsed.idle_seconds,
-            self.exchange,
-            parsed.ratchet_key,
-        )?)
+            server,
+        ))
     }
 
     fn transcript(&self, parsed: &SetupEvidence<'_>) -> [u8; 64] {
@@ -464,10 +280,8 @@ impl PendingSetup {
 
 pub struct SetupEvidence<'a> {
     prefix: &'a [u8],
-    encapsulation: &'a [u8],
-    ratchet_key: &'a [u8],
-    /// The server's part of the second exchange, empty in a key exchange without one.
-    second: &'a [u8],
+    keys: &'a [u8],
+    ciphertexts: &'a [u8],
     confirmation: &'a [u8],
     pub session_id: [u8; 32],
     pub idle_seconds: u32,
@@ -505,11 +319,11 @@ impl<'a> SetupEvidence<'a> {
         if length != payload.len() {
             return Err(Error::Record.into());
         }
+        let (keys, ciphertexts) = response[idle..end].split_at(exchange.public_key_bytes());
         Ok(Self {
             prefix: &response[..end],
-            encapsulation: &response[idle..exchange.encapsulation_end()],
-            ratchet_key: &response[exchange.encapsulation_end()..exchange.ratchet_key_end()],
-            second: &response[exchange.ratchet_key_end()..end],
+            keys,
+            ciphertexts,
             confirmation: &response[end..end + 32],
             session_id,
             idle_seconds,

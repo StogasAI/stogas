@@ -66,7 +66,7 @@ impl EvidenceVerifier {
     /// Verify a request record's proof as `verify_log_proof_archive` does, then check content
     /// against the commitments that the record holds. `salts` is the JSON object that the
     /// content's holder shared, with the hex salt of each side that it reveals, as
-    /// `stogas proof --share` writes it. Each digest comes from `request_digest` or
+    /// `stogas verify record --share` writes it. Each digest comes from `request_digest` or
     /// `response_digest` and is 64 bytes, or empty to leave that side unchecked.
     ///
     /// # Errors

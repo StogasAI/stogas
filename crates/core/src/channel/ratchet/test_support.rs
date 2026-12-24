@@ -1,4 +1,7 @@
-use super::{Client, Error, KeyExchange, KeyPair, Outgoing, Reply, Secret, Server, secret};
+use super::{
+    Client, Error, KeyExchange, KeyPair, Outgoing, Reply, Secret, Server, Step,
+    header::HeaderCipher, secret, system,
+};
 use sha2::{Digest as _, Sha512};
 use std::sync::{Arc, Mutex};
 
@@ -18,9 +21,23 @@ pub fn stream(seed: &[u8]) -> impl FnMut(&mut [u8]) -> Result<(), Error> + use<>
     }
 }
 
-/// The keys that a server draws first from a stream.
-pub fn seeded_keys(exchange: KeyExchange, seed: &[u8]) -> KeyPair {
-    KeyPair::generate_with(exchange, &mut stream(seed)).unwrap()
+/// What a setup leaves to both sides, the client's step first, with a fixed root and header key.
+pub fn setup(
+    exchange: KeyExchange,
+    random: &mut impl FnMut(&mut [u8]) -> Result<(), Error>,
+) -> ([Step; 2], KeyPair) {
+    let step = |_| Step {
+        root: secret(&[5; 32]),
+        secret: secret(&[0; 32]),
+        headers: HeaderCipher::new(exchange, &[6; 32]),
+    };
+    let keys = KeyPair::generate(exchange, random).unwrap();
+    ([0, 1].map(step), keys)
+}
+
+/// The same with random keys of the server.
+pub fn random_setup(exchange: KeyExchange) -> ([Step; 2], KeyPair) {
+    setup(exchange, &mut system)
 }
 
 /// A request on its way, with the right to its reply.
@@ -50,13 +67,11 @@ impl Pair {
         exchange: KeyExchange,
         random: &mut impl FnMut(&mut [u8]) -> Result<(), Error>,
     ) -> Self {
-        let root = secret(&[5; 32]);
-        let keys = KeyPair::generate_with(exchange, random).unwrap();
+        let ([client, server], keys) = setup(exchange, random);
+        let client = Client::new(client, keys.public.clone());
         Self {
-            client: Arc::new(Mutex::new(
-                Client::new(exchange, &root, keys.public_key()).unwrap(),
-            )),
-            server: Server::new(&root, keys),
+            client: Arc::new(Mutex::new(client)),
+            server: Server::new(server, keys),
         }
     }
 

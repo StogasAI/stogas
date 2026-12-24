@@ -244,10 +244,10 @@ pub enum KeyExchange {
     MlKem1024,
     /// E2EE: ML-KEM-1024 with P-384, both of which NIST has standardized.
     MlKem1024P384,
-    /// E2EE, its default: ML-KEM-1024, P-384 and X448, with `FrodoKEM-1344` in each session's setup
-    /// and `sntrup1277` in every turn after it. Neither the NSA nor NIST designed the last three.
-    /// A setup carries 45 KB more than with the exchange above, and each request and reply 4 KB.
-    Full,
+    /// E2EE, its default: ML-KEM-1024 with X448 and `sntrup1277`, neither of which the NSA or NIST
+    /// designed. A setup carries 6 KB more than with the exchange above, and each request and reply
+    /// 4 KB.
+    MlKem1024X448Sntrup1277,
 }
 
 impl KeyExchange {
@@ -255,7 +255,7 @@ impl KeyExchange {
         Self::SecP384r1MlKem1024,
         Self::MlKem1024,
         Self::MlKem1024P384,
-        Self::Full,
+        Self::MlKem1024X448Sntrup1277,
     ];
 
     #[must_use]
@@ -264,7 +264,7 @@ impl KeyExchange {
             Self::SecP384r1MlKem1024 => "secp384r1mlkem1024",
             Self::MlKem1024 => SessionKeyExchange::MlKem1024.name(),
             Self::MlKem1024P384 => SessionKeyExchange::MlKem1024P384.name(),
-            Self::Full => SessionKeyExchange::Full.name(),
+            Self::MlKem1024X448Sntrup1277 => SessionKeyExchange::MlKem1024X448Sntrup1277.name(),
         }
     }
 
@@ -281,7 +281,7 @@ impl KeyExchange {
         match self {
             Self::SecP384r1MlKem1024 => Some(kx_group::SECP384R1MLKEM1024),
             Self::MlKem1024 => Some(kx_group::MLKEM1024),
-            Self::MlKem1024P384 | Self::Full => None,
+            Self::MlKem1024P384 | Self::MlKem1024X448Sntrup1277 => None,
         }
     }
 
@@ -290,7 +290,7 @@ impl KeyExchange {
             Self::SecP384r1MlKem1024 => None,
             Self::MlKem1024 => Some(SessionKeyExchange::MlKem1024),
             Self::MlKem1024P384 => Some(SessionKeyExchange::MlKem1024P384),
-            Self::Full => Some(SessionKeyExchange::Full),
+            Self::MlKem1024X448Sntrup1277 => Some(SessionKeyExchange::MlKem1024X448Sntrup1277),
         }
     }
 }
@@ -298,8 +298,7 @@ impl KeyExchange {
 /// A name that no key exchange has.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error(
-    "key exchange must be secp384r1mlkem1024, mlkem1024, mlkem1024-p384 or \
-     mlkem1024-p384-x448-frodokem1344-sntrup1277"
+    "key exchange must be secp384r1mlkem1024, mlkem1024, mlkem1024-p384 or mlkem1024-x448-sntrup1277"
 )]
 pub struct UnknownKeyExchange;
 
@@ -725,7 +724,7 @@ mod tests {
             (KeyExchange::SecP384r1MlKem1024, true, false),
             (KeyExchange::MlKem1024, true, true),
             (KeyExchange::MlKem1024P384, false, true),
-            (KeyExchange::Full, false, true),
+            (KeyExchange::MlKem1024X448Sntrup1277, false, true),
         ] {
             assert_eq!(exchange.name().parse(), Ok(exchange));
             for (security, offered) in [(SecurityMode::Tls, tls), (SecurityMode::E2ee, e2ee)] {

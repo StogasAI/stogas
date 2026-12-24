@@ -147,12 +147,12 @@ fn a_leaf_hashes_the_row_by_meaning() {
 
 #[test]
 fn the_signed_message_has_one_fixed_layout() {
-    let message = message(&[0xb0; 32], 7, 1_000, 61_000, 3, &[0xa5; 64]);
+    let message = message(&[0xb0; 64], 7, 1_000, 61_000, 3, &[0xa5; 64]);
     assert_eq!(
         hex::encode(&message),
         [
             hex::encode(b"stogas.log-batch.v1\0"),
-            "b0".repeat(32),
+            "b0".repeat(64),
             "00000007".into(),
             "00000000000003e8".into(),
             "000000000000ee48".into(),
@@ -259,7 +259,7 @@ fn write_vectors() {
         .collect();
     let secrets = [7; crate::signing::SECRET_BYTES];
     let keys = crate::gateway::NodeKeys::from_secrets(&secrets, &[9; 32]).unwrap();
-    let boot: [u8; 32] = hex::decode(&vectors.batch.boot_sha256)
+    let boot: [u8; 64] = hex::decode(&vectors.batch.boot_sha512)
         .unwrap()
         .try_into()
         .unwrap();
@@ -335,7 +335,7 @@ fn proofs_reject_rows_that_name_another_place() {
 }
 
 #[test]
-fn a_proof_reads_strictly_and_names_itself() {
+fn a_proof_reads_strictly() {
     let vectors: Vectors = serde_json::from_str(VECTORS).unwrap();
     let proof = json!({
         "schema": PROOF_SCHEMA,
@@ -343,10 +343,6 @@ fn a_proof_reads_strictly_and_names_itself() {
         "batch": vectors.batch,
         "path": vectors.paths[0],
     });
-    assert!(Proof::is_proof(&proof));
-    assert!(!Proof::is_proof(
-        &json!({"receipt": {"schema": "stogas.receipt.v1"}})
-    ));
     let bytes = serde_json::to_vec(&proof).unwrap();
     Proof::parse(&bytes).unwrap().verify_inclusion().unwrap();
     for (pointer, schema) in [
@@ -355,7 +351,6 @@ fn a_proof_reads_strictly_and_names_itself() {
     ] {
         let mut newer = proof.clone();
         *newer.pointer_mut(pointer).unwrap() = json!(schema);
-        assert!(Proof::is_proof(&newer));
         assert!(matches!(
             Proof::parse(&serde_json::to_vec(&newer).unwrap()),
             Err(Error::Format(error)) if error.newer
@@ -429,7 +424,7 @@ fn sample_batch(boot: &VerifiedBoot) -> (Vec<Value>, Vec<Hash>, Batch) {
     let mut batch = Batch {
         schema: SCHEMA.into(),
         node_id: node,
-        boot_sha256: hex::encode(boot.document_sha256()),
+        boot_sha512: hex::encode(boot.document_sha512()),
         sequence: 4,
         opened_at: "2026-11-03T08:35:00.000Z".into(),
         sealed_at: "2026-11-03T08:36:00.004Z".into(),
@@ -473,7 +468,7 @@ fn a_proof_verifies_under_the_boot_that_signed_its_batch() {
 
         // Another boot's batch names another document, even with this node's rows.
         let mut other = batch.clone();
-        other.boot_sha256 = "00".repeat(32);
+        other.boot_sha512 = "00".repeat(64);
         other.signature = sign_sample(&other);
         assert!(matches!(proof(&other).verify(boot), Err(Error::Identity)));
         // A batch whose fields changed after signing fails its signature.
@@ -545,7 +540,7 @@ fn a_record_proves_content_under_the_salts_of_its_commitments() {
     let row = |receipt_commitments| VerifiedRow {
         request_id: Some(id.into()),
         node_id: "node".into(),
-        boot_sha256: "00".repeat(32),
+        boot_sha512: "00".repeat(64),
         sequence: 1,
         index: 0,
         leaf_count: 1,

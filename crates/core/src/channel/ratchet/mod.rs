@@ -1,8 +1,10 @@
 //! The ratchet of a session: every turn has fresh keys, and its requests arrive in any order.
 //!
-//! The first request of a turn brings fresh public keys of the client and ciphertexts for the
-//! server's newest keys. The first reply answers with fresh keys and ciphertexts of the server.
-//! Each of the two steps mixes its secrets into the root, which then gives the step's keys:
+//! The setup is the first step: the server answers the client's public keys with fresh keys of its
+//! own and with ciphertexts for the client's. From then on each turn takes two steps. Its first
+//! request brings fresh public keys of the client and ciphertexts for the server's newest keys, and
+//! the first reply answers with fresh keys and ciphertexts of the server. Each step mixes its
+//! secrets into the root, which then gives the step's keys:
 //!
 //! - The client's step gives the keys of the turn's requests, and the key that encrypts the
 //!   headers of the replies.
@@ -31,7 +33,7 @@ mod server;
 mod tree;
 
 pub use client::{Client, Reply};
-pub use keys::KeyPair;
+pub use keys::{Fresh, KeyPair, PublicKeys, Random, Step, system};
 pub use server::Server;
 pub use tree::TURN_REQUESTS;
 
@@ -49,7 +51,7 @@ pub const fn header_bytes(exchange: KeyExchange) -> usize {
     header::header_bytes(exchange)
 }
 
-type Secret = Zeroizing<[u8; 32]>;
+pub type Secret = Zeroizing<[u8; 32]>;
 
 /// The header and the message key of a request or reply that is to be sent.
 pub struct Outgoing {
@@ -88,15 +90,6 @@ fn heap_secret(bytes: &[u8]) -> HeapSecret {
     let mut owned = Box::new(Zeroizing::new([0; 32]));
     owned.copy_from_slice(bytes);
     owned
-}
-
-/// The root of the session, and the header key of its first turn's requests.
-fn initial(exchange: KeyExchange, setup: &Secret) -> (Secret, header::HeaderCipher) {
-    let material = expand::<64>(exchange, None, setup.as_ref(), b":Initialization");
-    (
-        secret(&material[..32]),
-        header::HeaderCipher::new(exchange, &material[32..]),
-    )
 }
 
 #[cfg(test)]

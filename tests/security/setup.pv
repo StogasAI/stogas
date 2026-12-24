@@ -1,53 +1,64 @@
-(* ProVerif 2.05. Symbolic abstraction of channel/setup.rs, not a proof of
-   HPKE, SNP appraisal, byte encoding, erasure, timing or computational bounds.
+(* ProVerif 2.05. Symbolic abstraction of channel/setup.rs and of the step in
+   channel/ratchet/keys.rs, not a proof of SNP appraisal, byte encoding,
+   erasure, timing or computational bounds.
    The trusted server signs only appraised boot/session transcripts, once as
    hardware attestation and once with its boot key. The logged boot names that
    key, and registration, which admits a boot on hardware attestation, is
    outside this model. The network is hostile; clients and servers have
    unbounded concurrent instances.
    A client chooses one of the three key exchanges, and a server answers any of
-   them. The first is ML-KEM-1024 alone. The second adds P-384: the hybrid KEM
-   is abstracted as two independent encapsulations and a combiner. The third
-   also adds FrodoKEM with X448, whose secret keys the same combiner as HPKE's
-   pre-shared key (RFC 9180, section 5.1.2); its public keys are in the hello
-   and what the server sends for it in the server prefix, as in the bytes. That
-   part is one encapsulation to a key with two private halves, and opening it
-   takes both: the hash that makes the pre-shared key from both secrets is
-   assumed to hide it while one of them is secret, as the hybrid KEM's combiner
-   is.
-   Classical recipient secrets are disclosed: the PQ components must suffice.
+   them. The first is ML-KEM-1024 alone. The second adds P-384 and the third
+   X448, which are one curve here, and the third also adds sntrup1277. One
+   derivation mixes the secrets of all of them with both sides' public keys, the
+   ciphertexts and the transcript. It is ideal, so it hides its output while one
+   of the secrets is unknown.
+   The clients' private keys of the curves are disclosed: the lattices must
+   suffice.
    The queries are, in order: the secrecy of a session of each key exchange,
-   and agreement on the transcript and key, which holds the key exchange that
-   the client chose.
-   run-models.py also breaks ML-KEM, FrodoKEM or both, keeps one curve or
-   both undisclosed while both lattice schemes are broken, breaks hardware
-   attestation, the boot key or both, aliases exporters, and removes transcript
-   fields to check that secrecy and agreement queries are live. A session holds
-   while either signature is unforgeable, so a forged hardware signature alone
-   opens nothing. PQ confidentiality alone cannot replace an authentic
-   transcript against an active attacker. *)
+   and agreement on the public keys, the ciphertexts, the root and the
+   transcript, which holds the key exchange that the client chose.
+   run-models.py also breaks ML-KEM, sntrup1277 or both, keeps the curves
+   while both are broken, breaks hardware attestation, the boot key or both,
+   aliases the confirmation, and leaves keys out of the transcript and the
+   derivation to check that secrecy and agreement queries are live. A session holds while either signature is
+   unforgeable, so a forged hardware signature alone opens nothing. PQ
+   confidentiality alone cannot replace an authentic transcript against an
+   active attacker. *)
 free net: channel.
 type sk.
 type pk.
 type coins.
 fun public(sk): pk.
-fun encaps(pk, coins): bitstring.
-fun shared(pk, coins): bitstring.
-reduc forall s:sk, r:coins; decaps(encaps(public(s),r),s) = shared(public(s),r).
-fun public2(sk,sk): pk.
-reduc forall a:sk, b:sk, r:coins; decaps2(encaps(public2(a,b),r),a,b) = shared(public2(a,b),r).
-fun combine(bitstring,bitstring,bitstring,bitstring): bitstring.
-fun root(bitstring,bitstring): bitstring.
-fun confirm(bitstring,bitstring): bitstring.
+(* The secret of two keys of a curve. Either private key gives it, with the other public one. *)
+fun dh(sk,sk): bitstring [private].
+reduc forall a:sk,b:sk; sending(a,public(b)) = dh(a,b).
+reduc forall a:sk,b:sk; receiving(b,public(a)) = dh(a,b).
+fun encaps(pk,coins): bitstring.
+fun shared(pk,coins): bitstring.
+reduc forall s:sk,r:coins; decaps(encaps(public(s),r),s) = shared(public(s),r).
+(* The public keys of ML-KEM-1024, the curve and sntrup1277, and the ciphertexts of both KEMs. A
+   key exchange without an algorithm has a constant in its place. *)
+free absent: pk.
+free none: bitstring.
+fun keys(pk,pk,pk): bitstring [data].
+fun ciphertexts(bitstring,bitstring): bitstring [data].
+(* What the transcript and the derivation hold of them, which is everything. *)
+letfun held(k:bitstring) = k.
+letfun heldct(c:bitstring) = c.
+(* The secrets of the three, the sender's and the receiver's keys, the ciphertexts, the transcript. *)
+fun mix(bitstring,bitstring,bitstring,bitstring,bitstring,bitstring,bitstring): bitstring.
+fun root(bitstring): bitstring.
+fun confirm(bitstring): bitstring.
 fun signature(bitstring,sk): bitstring.
 reduc forall t:bitstring,s:sk; check(signature(t,s),public(s)) = t.
 fun seal(bitstring,bitstring): bitstring.
 reduc forall m:bitstring,k:bitstring; open(seal(m,k),k) = m.
-fun hello(bitstring,bitstring,bitstring,pk,pk,pk): bitstring.
-fun prefix(bitstring,bitstring,bitstring,bitstring,bitstring,bitstring): bitstring.
+(* The key exchange, the environment and the client's keys. *)
+fun hello(bitstring,bitstring,bitstring): bitstring.
+(* The key exchange, the session ID, the idle time, the server's keys and its ciphertexts. *)
+fun prefix(bitstring,bitstring,bitstring,bitstring,bitstring): bitstring.
 fun transcript(bitstring,bitstring,bitstring): bitstring.
-free environment, idle, boot, one, two, three, none: bitstring.
-free absent: pk.
+free environment, idle, boot, one, two, three: bitstring.
 free payload1, payload2, payload3: bitstring [private].
 event issued(bitstring,bitstring).
 event accepted(bitstring,bitstring).
@@ -57,96 +68,94 @@ query attacker(payload3).
 query t:bitstring,k:bitstring; inj-event(accepted(t,k)) ==> inj-event(issued(t,k)).
 
 let client1(attestation:pk, bootkey:pk) =
-  new pq:sk; new challenge:bitstring;
-  let h = hello(one,environment,challenge,public(pq),absent,absent) in
-  out(net,(one,environment,challenge,public(pq),absent,absent));
+  new kem:sk;
+  let ck = keys(public(kem),absent,absent) in
+  let h = hello(one,environment,held(ck)) in
+  out(net,(one,environment,ck));
   (* BREAK_MLKEM *)
-  in(net,(sid:bitstring,expiry:bitstring,ep:bitstring,
-          ratchet:bitstring,quote:bitstring,signed:bitstring,confirmation:bitstring));
-  let p = prefix(sid,expiry,ep,none,none,ratchet) in
+  in(net,(sid:bitstring,expiry:bitstring,sk1:bitstring,ct1:bitstring,
+          quote:bitstring,signed:bitstring,confirmation:bitstring));
+  let p = prefix(one,sid,expiry,held(sk1),heldct(ct1)) in
   let t = transcript(h,p,boot) in
   if check(quote,attestation) = t then
   if check(signed,bootkey) = t then
-  let exporter = combine(decaps(ep,pq),none,none,h) in
-  if confirmation = confirm(exporter,t) then
-  let key = root(exporter,t) in
-  event accepted((h,p,boot),key);
-  out(net,seal(payload1,key)).
+  let keys(serverkem,=absent,=absent) = sk1 in
+  let ciphertexts(ck1,=none) = ct1 in
+  let step = mix(decaps(ck1,kem),none,none,held(sk1),held(ck),heldct(ct1),t) in
+  if confirmation = confirm(step) then
+  event accepted((ck,sk1,ct1,t),root(step));
+  out(net,seal(payload1,root(step))).
 
 let client2(attestation:pk, bootkey:pk) =
-  new classical:sk; new pq:sk; new challenge:bitstring;
-  let h = hello(two,environment,challenge,public(pq),public(classical),absent) in
-  out(net,(two,environment,challenge,public(pq),public(classical),absent));
-  out(net,classical);
+  new kem:sk; new curve:sk;
+  let ck = keys(public(kem),public(curve),absent) in
+  let h = hello(two,environment,held(ck)) in
+  out(net,(two,environment,ck));
   (* BREAK_MLKEM *)
-  in(net,(sid:bitstring,expiry:bitstring,ep:bitstring,ec:bitstring,
-          ratchet:bitstring,quote:bitstring,signed:bitstring,confirmation:bitstring));
-  let p = prefix(sid,expiry,ep,ec,none,ratchet) in
+  out(net,curve);
+  in(net,(sid:bitstring,expiry:bitstring,sk1:bitstring,ct1:bitstring,
+          quote:bitstring,signed:bitstring,confirmation:bitstring));
+  let p = prefix(two,sid,expiry,held(sk1),heldct(ct1)) in
   let t = transcript(h,p,boot) in
   if check(quote,attestation) = t then
   if check(signed,bootkey) = t then
-  let exporter = combine(decaps(ep,pq),decaps(ec,classical),none,h) in
-  if confirmation = confirm(exporter,t) then
-  let key = root(exporter,t) in
-  event accepted((h,p,boot),key);
-  out(net,seal(payload2,key)).
+  let keys(serverkem,servercurve,=absent) = sk1 in
+  let ciphertexts(ck1,=none) = ct1 in
+  let step = mix(decaps(ck1,kem),receiving(curve,servercurve),none,held(sk1),held(ck),heldct(ct1),t) in
+  if confirmation = confirm(step) then
+  event accepted((ck,sk1,ct1,t),root(step));
+  out(net,seal(payload2,root(step))).
 
 let client3(attestation:pk, bootkey:pk) =
-  new classical:sk; new pq:sk; new frodo:sk; new dh:sk; new challenge:bitstring;
-  let h = hello(three,environment,challenge,public(pq),public(classical),public2(frodo,dh)) in
-  out(net,(three,environment,challenge,public(pq),public(classical),public2(frodo,dh)));
-  out(net,classical);
-  out(net,dh);
+  new kem:sk; new curve:sk; new ntru:sk;
+  let ck = keys(public(kem),public(curve),public(ntru)) in
+  let h = hello(three,environment,held(ck)) in
+  out(net,(three,environment,ck));
   (* BREAK_MLKEM *)
-  (* BREAK_FRODOKEM *)
-  in(net,(sid:bitstring,expiry:bitstring,ep:bitstring,ec:bitstring,ef:bitstring,
-          ratchet:bitstring,quote:bitstring,signed:bitstring,confirmation:bitstring));
-  let p = prefix(sid,expiry,ep,ec,ef,ratchet) in
+  out(net,curve);
+  (* BREAK_SNTRUP *)
+  in(net,(sid:bitstring,expiry:bitstring,sk1:bitstring,ct1:bitstring,
+          quote:bitstring,signed:bitstring,confirmation:bitstring));
+  let p = prefix(three,sid,expiry,held(sk1),heldct(ct1)) in
   let t = transcript(h,p,boot) in
   if check(quote,attestation) = t then
   if check(signed,bootkey) = t then
-  let exporter = combine(decaps(ep,pq),decaps(ec,classical),decaps2(ef,frodo,dh),h) in
-  if confirmation = confirm(exporter,t) then
-  let key = root(exporter,t) in
-  event accepted((h,p,boot),key);
-  out(net,seal(payload3,key)).
+  let keys(serverkem,servercurve,serverntru) = sk1 in
+  let ciphertexts(ck1,cn1) = ct1 in
+  let step = mix(decaps(ck1,kem),receiving(curve,servercurve),decaps(cn1,ntru),held(sk1),held(ck),heldct(ct1),t) in
+  if confirmation = confirm(step) then
+  event accepted((ck,sk1,ct1,t),root(step));
+  out(net,seal(payload3,root(step))).
+
+let answer(exchange:bitstring, h:bitstring, ck:bitstring, sk1:bitstring, ct1:bitstring,
+           kemsecret:bitstring, curvesecret:bitstring, ntrusecret:bitstring,
+           attestation:sk, bootkey:sk) =
+  new sid:bitstring;
+  let p = prefix(exchange,sid,idle,held(sk1),heldct(ct1)) in
+  let t = transcript(h,p,boot) in
+  let step = mix(kemsecret,curvesecret,ntrusecret,held(sk1),held(ck),heldct(ct1),t) in
+  event issued((ck,sk1,ct1,t),root(step));
+  out(net,(sid,idle,sk1,ct1,signature(t,attestation),signature(t,bootkey),confirm(step))).
 
 let server(attestation:sk, bootkey:sk) =
-  in(net,(exchange:bitstring,env:bitstring,challenge:bitstring,pp:pk,pc:pk,pf:pk));
-  if env = environment then
-  new rp:coins; new sid:bitstring; new ratchet:bitstring;
-  let ep = encaps(pp,rp) in
+  in(net,(exchange:bitstring,=environment,ck:bitstring));
+  let keys(clientkem,clientcurve,clientntru) = ck in
+  let h = hello(exchange,environment,held(ck)) in
+  new kem:sk; new r:coins;
   if exchange = one then (
-    if pc = absent then if pf = absent then
-    let h = hello(one,env,challenge,pp,absent,absent) in
-    let p = prefix(sid,idle,ep,none,none,ratchet) in
-    let t = transcript(h,p,boot) in
-    let exporter = combine(shared(pp,rp),none,none,h) in
-    let key = root(exporter,t) in
-    event issued((h,p,boot),key);
-    out(net,(sid,idle,ep,ratchet,signature(t,attestation),signature(t,bootkey),confirm(exporter,t)))
+    if clientcurve = absent then if clientntru = absent then
+    answer(one,h,ck,keys(public(kem),absent,absent),ciphertexts(encaps(clientkem,r),none),
+      shared(clientkem,r),none,none,attestation,bootkey)
   ) else if exchange = two then (
-    if pf = absent then
-    new rc:coins;
-    let ec = encaps(pc,rc) in
-    let h = hello(two,env,challenge,pp,pc,absent) in
-    let p = prefix(sid,idle,ep,ec,none,ratchet) in
-    let t = transcript(h,p,boot) in
-    let exporter = combine(shared(pp,rp),shared(pc,rc),none,h) in
-    let key = root(exporter,t) in
-    event issued((h,p,boot),key);
-    out(net,(sid,idle,ep,ec,ratchet,signature(t,attestation),signature(t,bootkey),confirm(exporter,t)))
+    if clientntru = absent then
+    new curve:sk;
+    answer(two,h,ck,keys(public(kem),public(curve),absent),ciphertexts(encaps(clientkem,r),none),
+      shared(clientkem,r),sending(curve,clientcurve),none,attestation,bootkey)
   ) else if exchange = three then (
-    new rc:coins; new rf:coins;
-    let ec = encaps(pc,rc) in
-    let ef = encaps(pf,rf) in
-    let h = hello(three,env,challenge,pp,pc,pf) in
-    let p = prefix(sid,idle,ep,ec,ef,ratchet) in
-    let t = transcript(h,p,boot) in
-    let exporter = combine(shared(pp,rp),shared(pc,rc),shared(pf,rf),h) in
-    let key = root(exporter,t) in
-    event issued((h,p,boot),key);
-    out(net,(sid,idle,ep,ec,ef,ratchet,signature(t,attestation),signature(t,bootkey),confirm(exporter,t)))
+    new curve:sk; new ntru:sk; new q:coins;
+    answer(three,h,ck,keys(public(kem),public(curve),public(ntru)),
+      ciphertexts(encaps(clientkem,r),encaps(clientntru,q)),
+      shared(clientkem,r),sending(curve,clientcurve),shared(clientntru,q),attestation,bootkey)
   ).
 
 process new attestation:sk; new bootkey:sk;

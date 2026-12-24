@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    channel::{Kind, ratchet::test_support::seeded_keys},
-    curves::POINT_BYTES,
+    channel::{Kind, ratchet::test_support::stream},
+    curves::{POINT_BYTES, X448_BYTES},
     mlkem,
 };
 use serde::Deserialize;
@@ -10,28 +10,20 @@ use std::cell::Cell;
 #[path = "../../../../../tests/support/evidence.rs"]
 mod evidence;
 
-/// What an independent implementation made, with the private keys of the hello.
+/// What an independent implementation made from the random bytes of each side's seed.
 #[derive(Deserialize)]
 struct Vector {
     exchange: String,
-    seed_hex: String,
-    ratchet_seed_hex: String,
+    client_seed_hex: String,
+    server_seed_hex: String,
     hello_hex: String,
     response_hex: String,
-    root_hex: String,
-    x448_private_key_hex: Option<String>,
-    x448_shared_secret_hex: Option<String>,
+    start_hex: String,
 }
 
-#[derive(Deserialize)]
-struct Frodo {
-    #[serde(rename = "private_key_hex")]
-    private_key: String,
-    #[serde(rename = "ciphertext_hex")]
-    ciphertext: String,
-    #[serde(rename = "shared_secret_hex")]
-    shared_secret: String,
-}
+/// Where the public keys begin in a hello and in a response.
+const HELLO_KEYS: usize = HEADER_BYTES + 1;
+const RESPONSE_KEYS: usize = HEADER_BYTES + 32 + 4;
 
 fn vectors() -> [Vector; 3] {
     #[derive(Deserialize)]
@@ -45,16 +37,8 @@ fn vectors() -> [Vector; 3] {
     fixture.setups
 }
 
-fn frodo() -> Frodo {
-    serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/frodokem-1344-aes.json"
-    ))
-    .unwrap()
-}
-
-fn frodo_private_key() -> DecryptionKey {
-    let bytes = hex::decode(frodo().private_key).unwrap();
-    FRODO.decryption_key_from_bytes(bytes).unwrap()
+fn unhex(hex: &str) -> Vec<u8> {
+    hex::decode(hex).unwrap()
 }
 
 impl Vector {
@@ -63,34 +47,23 @@ impl Vector {
     }
 
     fn response(&self) -> Vec<u8> {
-        hex::decode(&self.response_hex).unwrap()
-    }
-
-    fn x448_private_key(&self) -> Option<X448Secret> {
-        let bytes = hex::decode(self.x448_private_key_hex.as_ref()?).unwrap();
-        Some(X448Secret::from(
-            <[u8; X448_BYTES]>::try_from(bytes).unwrap(),
-        ))
+        unhex(&self.response_hex)
     }
 
     fn pending(&self) -> PendingSetup {
-        fn key<K: Kem>(seed: &[u8]) -> K::PrivateKey {
-            K::PrivateKey::from_bytes(seed).unwrap()
-        }
-        let (seed, exchange) = (hex::decode(&self.seed_hex).unwrap(), self.exchange());
-        PendingSetup {
-            recipient: Some(if exchange.p384() {
-                Recipient::MlKem1024P384(key::<MlKem1024P384>(&seed))
-            } else {
-                Recipient::MlKem1024(key::<MlKem1024>(&seed))
-            }),
-            second: self
-                .x448_private_key()
-                .map(|secret| (frodo_private_key(), secret)),
-            hello: hex::decode(&self.hello_hex).unwrap(),
-            environment: Environment::Production,
-            exchange,
-        }
+        let mut random = stream(&unhex(&self.client_seed_hex));
+        PendingSetup::new_with(Environment::Production, self.exchange(), &mut random).unwrap()
+    }
+
+    fn prepared(&self) -> PreparedServerSetup {
+        prepare_server_setup_with(
+            Environment::Production,
+            &unhex(&self.hello_hex),
+            600,
+            &Sha512::digest(br#"{"fixture":"synthetic boot record"}"#).into(),
+            &mut stream(&unhex(&self.server_seed_hex)),
+        )
+        .unwrap()
     }
 }
 
@@ -126,18 +99,20 @@ fn exchange_records(client: &ClientSession, server: &mut ServerSession) {
     assert_eq!(request.open(&mut start).unwrap().1, b"status=200");
 }
 
-// Go's standard library made each setup from fixed inputs. The second exchange has the FrodoKEM
-// team's vector and RFC 7748's, so this holds every part of the setup to results that this code
-// did not produce.
+// Both sides make every byte that the independent implementation made from the same random ones,
+// and read its first request.
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn setups_match_an_independent_implementation() {
     for (vector, exchange) in vectors().iter().zip(KeyExchange::ALL) {
         assert_eq!(vector.exchange(), exchange);
-        let mut setup = vector.pending();
-        assert_eq!(setup.hello().len(), exchange.client_setup_bytes());
+        let (mut setup, mut prepared) = (vector.pending(), vector.prepared());
+        assert_eq!(hex::encode(setup.hello()), vector.hello_hex);
         let response = vector.response();
+        let prefix = &response[..exchange.server_prefix_bytes() + 32];
+        assert_eq!(prepared.response_prefix, prefix);
         let id = setup.inspect(&response).unwrap().session_id;
+        assert_eq!(id, prepared.session_id);
         let checks = Cell::new(0);
         let client = setup
             .complete(&response, |evidence| {
@@ -158,50 +133,16 @@ fn setups_match_an_independent_implementation() {
         assert_eq!(checks.get(), 1);
         assert_eq!(*client.id(), id);
         assert_eq!(client.idle_seconds(), 600);
+        let mut start = unhex(&vector.start_hex);
+        let (_, _, metadata) = prepared.session.accept_start(0, &mut start, 0).unwrap();
+        assert_eq!(metadata, b"credentials");
         let request = client.request().unwrap();
         let mut expected_prefix = b"STGS\x01\x03".to_vec();
         expected_prefix.extend_from_slice(&id);
         expected_prefix.extend_from_slice(&0_u64.to_be_bytes());
         assert_eq!(request.prefix().as_slice(), expected_prefix);
-        // The vector's root and the server's first keys give the session's other side.
-        let root = hex::decode(&vector.root_hex).unwrap().try_into().unwrap();
-        let keys = seeded_keys(exchange, &hex::decode(&vector.ratchet_seed_hex).unwrap());
-        let mut server = ServerSession::new(&Zeroizing::new(root), id, keys);
-        exchange_records(&client, &mut server);
+        exchange_records(&client, &mut vector.prepared().session);
     }
-}
-
-#[cfg_attr(not(target_arch = "wasm32"), test)]
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-fn the_second_exchange_matches_the_official_vectors() {
-    let sizes = FRODO.params();
-    assert_eq!(
-        (
-            sizes.encryption_key_length,
-            sizes.ciphertext_length,
-            sizes.shared_secret_length
-        ),
-        (FRODO_PUBLIC_KEY_BYTES, FRODO_CIPHERTEXT_BYTES, 32)
-    );
-    let vector = frodo();
-    let ciphertext = FRODO
-        .ciphertext_from_bytes(&hex::decode(&vector.ciphertext).unwrap())
-        .unwrap();
-    let secret = FRODO
-        .decapsulate(&frodo_private_key(), &ciphertext)
-        .unwrap();
-    assert_eq!(hex::encode(secret.value()), vector.shared_secret);
-    let [.., full] = vectors();
-    let response = full.response();
-    let server = &response[..full.exchange().server_prefix_bytes()];
-    let shared = x448(
-        &full.x448_private_key().unwrap(),
-        &server[server.len() - X448_BYTES..],
-    );
-    assert_eq!(
-        hex::encode(shared.unwrap().as_slice()),
-        full.x448_shared_secret_hex.unwrap()
-    );
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), test)]
@@ -253,17 +194,18 @@ fn a_change_to_any_field_of_the_response_ends_the_setup() {
         let exchange = vector.exchange();
         let response = vector.response();
         let prefix = exchange.server_prefix_bytes();
-        // The quote covers the prefix: the header, the session ID, the idle time, both keys and
-        // what answers the second exchange, at the first and last byte of each part.
+        // The quote covers the prefix: the header, the session ID, the idle time, the keys and the
+        // ciphertexts, at the first and last byte of each part.
+        let ciphertexts = RESPONSE_KEYS + exchange.public_key_bytes();
         let ends = [
             1,
             HEADER_BYTES,
             HEADER_BYTES + 32,
-            HEADER_BYTES + 36,
-            exchange.encapsulation_end(),
-            exchange.encapsulation_end() + mlkem::PUBLIC_KEY_BYTES,
-            exchange.ratchet_key_end(),
-            prefix - X448_BYTES,
+            RESPONSE_KEYS,
+            RESPONSE_KEYS + mlkem::PUBLIC_KEY_BYTES,
+            RESPONSE_KEYS + mlkem::PUBLIC_KEY_BYTES + X448_BYTES,
+            ciphertexts,
+            ciphertexts + mlkem::CIPHERTEXT_BYTES,
             prefix,
         ];
         for place in ends
@@ -297,37 +239,6 @@ fn a_change_to_any_field_of_the_response_ends_the_setup() {
         let fresh = PendingSetup::new(Environment::Production, exchange).unwrap();
         assert_ne!(fresh.hello(), vector.pending().hello());
         assert!(fresh.inspect(&response).is_err());
-    }
-}
-
-// The transcript stays the same, so only the confirmation can show that a secret differs.
-#[test]
-fn every_secret_of_the_setup_decides_the_session_keys() {
-    for exchange in KeyExchange::ALL {
-        for changed in 0..3 {
-            let (mut pending, _, response) = exchanged(exchange);
-            let other = PendingSetup::new(Environment::Production, exchange).unwrap();
-            match (changed, pending.second.take()) {
-                (0, second) => {
-                    pending.recipient = other.recipient;
-                    pending.second = second;
-                }
-                (1, Some((_, x448))) => {
-                    pending.second = Some((other.second.unwrap().0, x448));
-                }
-                (2, Some((frodo, _))) => {
-                    pending.second = Some((frodo, other.second.unwrap().1));
-                }
-                _ => continue,
-            }
-            assert!(
-                matches!(
-                    pending.complete(&response, accept),
-                    Err(SetupError::Protocol(Error::Authentication))
-                ),
-                "{exchange:?} {changed}"
-            );
-        }
     }
 }
 
@@ -401,7 +312,7 @@ fn setup_recipient_policy_matches_wycheproof_p384_points() {
     ))
     .unwrap();
     let [_, vector, _] = vectors();
-    let mut hello = hex::decode(vector.hello_hex).unwrap();
+    let mut hello = unhex(&vector.hello_hex);
     let start = hello.len() - POINT_BYTES;
     let (mut accepted, mut refused) = (0, 0);
     for group in cases["testGroups"].as_array().unwrap() {
@@ -432,9 +343,8 @@ fn setup_recipient_policy_matches_wycheproof_mlkem_encapsulation_keys() {
         "../../../../../tests/fixtures/wycheproof/mlkem_1024_encaps_test.json"
     ))
     .unwrap();
-    let start = HEADER_BYTES + 1 + 32;
-    for (vector, exchange) in vectors().into_iter().zip(KeyExchange::ALL) {
-        let original = hex::decode(vector.hello_hex).unwrap();
+    for (vector, exchange) in vectors().iter().zip(KeyExchange::ALL) {
+        let original = unhex(&vector.hello_hex);
         for group in cases["testGroups"].as_array().unwrap() {
             for case in group["tests"].as_array().unwrap() {
                 // A valid key costs a whole setup.
@@ -443,9 +353,9 @@ fn setup_recipient_policy_matches_wycheproof_mlkem_encapsulation_keys() {
                 }
                 let public = hex::decode(case["ek"].as_str().unwrap()).unwrap();
                 let hello = [
-                    &original[..start],
+                    &original[..HELLO_KEYS],
                     &public,
-                    &original[start + mlkem::PUBLIC_KEY_BYTES..],
+                    &original[HELLO_KEYS + mlkem::PUBLIC_KEY_BYTES..],
                 ]
                 .concat();
                 // Coefficients that are not reduced and bad lengths are refused.
@@ -510,40 +420,68 @@ fn incompatible_setup_is_rejected_even_with_genuine_hardware_evidence() {
     assert_ne!(native.boot().hardware().node_id(), "");
 }
 
+/// The answer of a dishonest server, whose hardware quotes whatever prefix it sends.
+fn requoted(pending: &PendingSetup, prefix: &[u8]) -> Vec<u8> {
+    let boot = br#"{"fixture":"key exchange"}"#;
+    let transcript = transcript_hash(pending.hello(), prefix, &Sha512::digest(boot).into());
+    [prefix, &[0; 32], &evidence::framed(boot, &transcript)].concat()
+}
+
 // A point of low order would give the all-zero secret whatever the other side's key is. The
 // prime and the next value stand for the same two points under another encoding.
 #[test]
-fn an_x448_key_of_low_order_or_not_below_the_prime_is_refused_by_both_sides() {
-    let exchange = KeyExchange::Full;
+fn both_sides_refuse_public_keys_that_fail_validation() {
     let mut one = [0; X448_BYTES];
     one[0] = 1;
     let mut prime = [0xff; X448_BYTES];
     prime[28] = 0xfe;
     let mut after_prime = [0xff; X448_BYTES];
     after_prime[..28].fill(0);
-    for point in [
-        [0_u8; X448_BYTES],
-        one,
-        prime,
-        after_prime,
-        [0xff; X448_BYTES],
-    ] {
-        let (mut pending, _, mut response) = exchanged(exchange);
+    let zero = [0; X448_BYTES];
+    let largest = [0xff; X448_BYTES];
+    let curve = mlkem::PUBLIC_KEY_BYTES;
+    let mut cases: Vec<(KeyExchange, usize, &[u8])> = KeyExchange::ALL
+        .map(|exchange| (exchange, 0, [0xff, 0xff].as_slice()))
+        .into();
+    // Zeros after the first byte are a point off the curve.
+    cases.push((KeyExchange::MlKem1024P384, curve + 1, &[0; POINT_BYTES - 1]));
+    for point in [&zero, &one, &prime, &after_prime, &largest] {
+        cases.push((KeyExchange::MlKem1024X448Sntrup1277, curve, point));
+    }
+    for (exchange, place, bytes) in cases {
+        let (mut pending, prepared, _) = exchanged(exchange);
         let mut hello = pending.hello().to_vec();
-        let end = hello.len();
-        hello[end - X448_BYTES..].copy_from_slice(&point);
+        hello[HELLO_KEYS + place..][..bytes.len()].copy_from_slice(bytes);
         assert_eq!(
             prepare_server_setup(Environment::Production, &hello, 600, &[0; 64]).err(),
-            Some(Error::Authentication)
+            Some(Error::Record)
         );
-        let prefix = exchange.server_prefix_bytes();
-        response[prefix - X448_BYTES..prefix].copy_from_slice(&point);
-        // The quoted transcript refuses the changed prefix first, so finish runs directly.
-        let parsed = SetupEvidence::parse(&response, exchange).unwrap();
+        let mut prefix = prepared.response_prefix[..exchange.server_prefix_bytes()].to_vec();
+        prefix[RESPONSE_KEYS + place..][..bytes.len()].copy_from_slice(bytes);
         assert!(matches!(
-            pending.finish(&parsed),
+            pending.complete(&requoted(&pending, &prefix), accept),
             Err(SetupError::Protocol(Error::Authentication))
         ));
+    }
+}
+
+// Hardware evidence of a changed ciphertext does not help a server that has another secret.
+#[test]
+fn a_changed_ciphertext_fails_the_confirmation() {
+    for exchange in KeyExchange::ALL {
+        let ciphertexts = RESPONSE_KEYS + exchange.public_key_bytes();
+        for place in [ciphertexts, exchange.server_prefix_bytes() - 1] {
+            let (mut pending, prepared, _) = exchanged(exchange);
+            let mut prefix = prepared.response_prefix[..exchange.server_prefix_bytes()].to_vec();
+            prefix[place] ^= 1;
+            let mut response = requoted(&pending, &prefix);
+            let confirmation = prefix.len()..prefix.len() + 32;
+            response[confirmation.clone()].copy_from_slice(&prepared.response_prefix[confirmation]);
+            assert!(matches!(
+                pending.complete(&response, accept),
+                Err(SetupError::Protocol(Error::Authentication))
+            ));
+        }
     }
 }
 
@@ -571,9 +509,9 @@ fn a_message_of_one_key_exchange_is_refused_as_another() {
                 prepare_server_setup(Environment::Production, &renamed, 600, &[0; 64]).err(),
                 Some(Error::Record)
             );
-            // Without the keys that it has more, it is a hello of the other exchange. The answer
-            // to it does not fit what the client sent.
-            if other.client_setup_bytes() < exchange.client_setup_bytes() {
+            // Without the keys that it has more, it is a hello of ML-KEM-1024 alone. The answer to
+            // it does not fit what the client sent.
+            if other == KeyExchange::MlKem1024 {
                 renamed.truncate(other.client_setup_bytes());
                 let prepared =
                     prepare_server_setup(Environment::Production, &renamed, 600, &[0; 64]).unwrap();

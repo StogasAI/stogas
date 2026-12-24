@@ -4,7 +4,7 @@ use crate::kem::MlKem1024P384;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hpke::Deserializable as _;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha512};
 
 use super::{Error, Snapshot, VerifiedSnpReport};
 use crate::{
@@ -86,7 +86,7 @@ pub struct BootReportData {
     pub environment: Environment,
     pub signing_public_key: PublicKey,
     pub hpke_public_key: String,
-    pub tls_spki_sha256: String,
+    pub tls_spki_sha512: String,
     pub registration_challenge: String,
 }
 
@@ -107,14 +107,14 @@ pub struct BootRecord {
 pub(super) struct BootPublication {
     pub schema: String,
     pub boot: BootRecord,
-    pub evidence_sha256: String,
+    pub evidence_sha512: String,
 }
 
 /// The online key's signature and Rekor entry that published a boot.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BootInclusion {
-    pub evidence_sha256: String,
+    pub evidence_sha512: String,
     pub signature: crate::StogasSignature,
     pub inclusion: serde_json::Value,
 }
@@ -136,7 +136,7 @@ pub struct RegisteredBootFacts {
 pub struct VerifiedRegistration {
     record: BootRecord,
     hardware: VerifiedSnpReport,
-    document_sha256: [u8; 32],
+    document_sha512: [u8; 64],
 }
 
 impl VerifiedRegistration {
@@ -171,7 +171,7 @@ impl VerifiedRegistration {
             .api_origin()
             .strip_prefix("https://")
             .ok_or_else(|| invalid("invalid compiled API origin"))?;
-        crate::csr::verify(csr_der, &self.record.report_data.tls_spki_sha256, hostname)
+        crate::csr::verify(csr_der, &self.record.report_data.tls_spki_sha512, hostname)
             .map_err(invalid)
     }
 
@@ -185,11 +185,11 @@ impl VerifiedRegistration {
         serde_json::json!({
             "node_id": self.hardware.node_id(), "chip_id": self.hardware.chip_id(),
             "reported_tcb": self.hardware.reported_tcb(),
-            "boot_sha256": hex::encode(self.document_sha256),
+            "boot_sha512": hex::encode(self.document_sha512),
             "gateway_release_id": self.record.gateway_release_id,
             "signing_public_key": self.record.report_data.signing_public_key,
             "hpke_public_key": self.record.report_data.hpke_public_key,
-            "tls_spki_sha256": self.record.report_data.tls_spki_sha256,
+            "tls_spki_sha512": self.record.report_data.tls_spki_sha512,
             "valid_from_unix_ms": self.hardware.validity().not_before_unix_ms,
             "valid_until_unix_ms": self.hardware.validity().not_after_unix_ms,
             "logged_at_unix_ms": logged_at_unix_ms
@@ -207,8 +207,8 @@ impl VerifiedRegistration {
     }
 
     #[must_use]
-    pub const fn document_sha256(&self) -> &[u8; 32] {
-        &self.document_sha256
+    pub const fn document_sha512(&self) -> &[u8; 64] {
+        &self.document_sha512
     }
 }
 
@@ -245,8 +245,8 @@ impl VerifiedBoot {
     }
 
     #[must_use]
-    pub const fn document_sha256(&self) -> &[u8; 32] {
-        &self.identity.document_sha256
+    pub const fn document_sha512(&self) -> &[u8; 64] {
+        &self.identity.document_sha512
     }
 
     #[must_use]
@@ -264,7 +264,7 @@ impl BootReportData {
         if self.schema != REPORT_DATA_SCHEMA {
             return Err(invalid("unsupported boot report-data schema"));
         }
-        lower_hex::<32>(&self.tls_spki_sha256)?;
+        lower_hex::<64>(&self.tls_spki_sha512)?;
         lower_hex::<32>(&self.registration_challenge)?;
         let recipient = decode(&self.hpke_public_key, crate::kem::PUBLIC_KEY_BYTES)?;
         <MlKem1024P384 as hpke::Kem>::PublicKey::from_bytes(&recipient).map_err(invalid)?;
@@ -349,11 +349,11 @@ impl Snapshot {
     pub fn verify_registered_boot(
         &self,
         document: &[u8],
-        registered_sha256: &[u8; 32],
+        registered_sha512: &[u8; 64],
         now_unix_ms: i64,
     ) -> Result<VerifiedRegistration, Error> {
         let record = parse_record(document)?;
-        if <[u8; 32]>::from(Sha256::digest(document)) != *registered_sha256 {
+        if <[u8; 64]>::from(Sha512::digest(document)) != *registered_sha512 {
             return Err(invalid("boot differs from registered digest"));
         }
         self.verify_boot_report(document, record, now_unix_ms)
@@ -388,12 +388,7 @@ impl Snapshot {
         now_unix_ms: i64,
     ) -> Result<VerifiedBoot, Error> {
         let record = parse_record(document)?;
-        if proof.evidence_sha256.len() != 64
-            || !proof
-                .evidence_sha256
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
+        if !crate::is_lower_hex(&proof.evidence_sha512, 64) {
             return Err(invalid("invalid initial evidence identity"));
         }
         let keys = self.evidence.keys();
@@ -404,7 +399,7 @@ impl Snapshot {
         let publication = serde_json::to_value(BootPublication {
             schema: BOOT_PUBLICATION_SCHEMA.into(),
             boot: record.clone(),
-            evidence_sha256: proof.evidence_sha256,
+            evidence_sha512: proof.evidence_sha512,
         })
         .map_err(invalid)?;
         crate::authority::verify_signature(
@@ -448,7 +443,7 @@ impl Snapshot {
         Ok(VerifiedRegistration {
             record,
             hardware,
-            document_sha256: Sha256::digest(document).into(),
+            document_sha512: Sha512::digest(document).into(),
         })
     }
 }
@@ -468,7 +463,7 @@ fn parse_record(document: &[u8]) -> Result<BootRecord, Error> {
     if record.schema != BOOT_SCHEMA {
         return Err(invalid("unsupported boot schema"));
     }
-    lower_hex::<32>(&record.gateway_release_id)?;
+    lower_hex::<64>(&record.gateway_release_id)?;
     Ok(record)
 }
 

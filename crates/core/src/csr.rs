@@ -7,7 +7,7 @@ use const_oid::{
 };
 use der::{Decode as _, Encode as _, Tag, Tagged as _, asn1::ObjectIdentifier};
 use p384::ecdsa::{Signature, VerifyingKey, signature::Verifier as _};
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha512};
 use x509_cert::{
     ext::pkix::{SubjectAltName, name::GeneralName},
     request::{CertReq, ExtensionReq},
@@ -21,18 +21,18 @@ fn invalid(problem: &str) -> Error {
 
 /// Check that a CSR proves possession of the attested TLS key and asks for a certificate whose
 /// only common name and only DNS name are `hostname`.
-pub fn verify(der: &[u8], tls_spki_sha256: &str, hostname: &str) -> Result<(), Error> {
+pub fn verify(der: &[u8], tls_spki_sha512: &str, hostname: &str) -> Result<(), Error> {
     if der.is_empty() || der.len() > MAX_CSR_BYTES {
         return Err(invalid("has an invalid length"));
     }
     // DER decoding also rejects trailing data and every version but 1.
     let csr = CertReq::from_der(der).map_err(|_| invalid("is not valid DER"))?;
-    verify_possession(&csr, tls_spki_sha256)?;
+    verify_possession(&csr, tls_spki_sha512)?;
     verify_subject(&csr, hostname)?;
     verify_dns_name(&csr, hostname)
 }
 
-fn verify_possession(csr: &CertReq, tls_spki_sha256: &str) -> Result<(), Error> {
+fn verify_possession(csr: &CertReq, tls_spki_sha512: &str) -> Result<(), Error> {
     if csr.algorithm.oid != rfc5912::ECDSA_WITH_SHA_384 || csr.algorithm.parameters.is_some() {
         return Err(invalid("must use ECDSA with SHA-384"));
     }
@@ -61,7 +61,7 @@ fn verify_possession(csr: &CertReq, tls_spki_sha256: &str) -> Result<(), Error> 
         .verify(&info, &signature)
         .map_err(|_| invalid("proof of possession is invalid"))?;
     let spki = key.to_der().map_err(|_| invalid("is not valid DER"))?;
-    if hex::encode(Sha256::digest(spki)) != tls_spki_sha256 {
+    if hex::encode(Sha512::digest(spki)) != tls_spki_sha512 {
         return Err(invalid("SPKI does not match the attested node key"));
     }
     Ok(())

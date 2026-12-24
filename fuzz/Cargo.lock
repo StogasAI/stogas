@@ -859,22 +859,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "frodo-kem"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b45ccffcedaaef8db88dbe462b74303fbdd676afd9e7f2b45f7c753ea433d7f"
-dependencies = [
- "aes",
- "ctutils",
- "hybrid-array",
- "kem",
- "rand_core 0.10.1",
- "sha3",
- "shake",
- "zeroize",
-]
-
-[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1431,16 +1415,6 @@ checksum = "28996985e93b439ec41d932c04b414f8cdfacc0d6b7e98814eee1fe68f1eceb8"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.2",
-]
-
-[[package]]
-name = "kem"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01737161ba802849cfd486b5bd209d38ba4943494c249a8126005170c7621edd"
-dependencies = [
- "crypto-common 0.2.2",
- "rand_core 0.10.1",
 ]
 
 [[package]]
@@ -2412,17 +2386,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sha3"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc9bad02c26382724b2d2692c6f179285e4b54eeecd7968f52a50059c3c11759"
-dependencies = [
- "digest 0.11.3",
- "keccak",
- "sponge-cursor",
-]
-
-[[package]]
 name = "shake"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2611,7 +2574,6 @@ dependencies = [
  "const-oid 0.10.3",
  "der 0.8.3",
  "ed448-goldilocks",
- "frodo-kem",
  "getrandom 0.4.4",
  "ghash",
  "hex",

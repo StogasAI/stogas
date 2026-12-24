@@ -12,13 +12,13 @@ use super::{
 };
 use crate::{
     ReleaseProvenance, StogasSignature, VerifiedCatalogRelease, VerifiedRelease,
-    authority::{self, EvidenceDocument, SignedEvidence, VerifiedSigstore, payload_sha256},
+    authority::{self, EvidenceDocument, SignedEvidence, VerifiedSigstore, payload_sha512},
 };
 
 /// Delivered evidence as it arrived, with what its valid parts say and why the others failed.
 #[derive(Debug, Serialize)]
 pub struct Examination {
-    pub evidence_sha256: String,
+    pub evidence_sha512: String,
     pub document: EvidenceDocument,
     pub signature: StogasSignature,
     pub inclusion: Value,
@@ -181,7 +181,7 @@ impl Verifier {
 
         let mut gateways = Vec::with_capacity(document.gateways.len());
         for gateway in &document.gateways {
-            let release_id = payload_sha256(&gateway.document)?;
+            let release_id = payload_sha512(&gateway.document)?;
             let release = report.check(Step::GatewayRelease, Some(&release_id), || {
                 let release = authority.verify_gateway(gateway, needed(trust, Step::Sigstore)?)?;
                 vouched(&release.provenance, proven)?;
@@ -194,7 +194,7 @@ impl Verifier {
         }
         let mut catalogs = Vec::with_capacity(document.catalogs.len());
         for catalog in &document.catalogs {
-            let release_id = payload_sha256(&catalog.document)?;
+            let release_id = payload_sha512(&catalog.document)?;
             let release = report.check(Step::CatalogRelease, Some(&release_id), || {
                 let release = authority.verify_catalog(catalog, needed(trust, Step::Sigstore)?)?;
                 vouched(&release.provenance, proven)?;
@@ -221,7 +221,7 @@ impl Verifier {
             });
         }
         Ok(Examination {
-            evidence_sha256: payload_sha256(&document)?,
+            evidence_sha512: payload_sha512(&document)?,
             logged_at_unix_ms: signed
                 .as_ref()
                 .and_then(|signed| signed.proof())

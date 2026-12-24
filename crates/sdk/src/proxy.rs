@@ -227,7 +227,7 @@ pub async fn refresh(evidence: &EvidenceClient) -> Result<bool, evidence_client:
     let snapshot = evidence
         .refresh(Instant::now() + evidence.network().patient(SETUP_BUDGET))
         .await?;
-    Ok(original.is_none_or(|old| old.evidence_sha256() != snapshot.evidence_sha256()))
+    Ok(original.is_none_or(|old| old.evidence_sha512() != snapshot.evidence_sha512()))
 }
 
 pub async fn serve_embedded(
@@ -500,7 +500,7 @@ fn route(config: &ServeConfig, request: &Request) -> Result<Route, Failure> {
             | "/v1/messages"
             | "/v1/policies/validate"
             | "/v1/policies/simulate"
-            | "/v1/key/deployments"
+            | "/v1/key/options"
     ) {
         Method::POST
     } else {

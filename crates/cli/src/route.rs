@@ -2,9 +2,13 @@
 //! environment names, or directly.
 
 use anyhow::{Context as _, Result, bail};
-use std::time::Duration;
+use clap::builder::{PossibleValuesParser, TypedValueParser};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use stogas::{
-    Environment, SecurityMode, TransportOptions,
+    Environment, KeyExchange, Requirements, SecurityMode, TransportOptions,
     gateway_request::{Gateway, GatewayResponse},
     network::Network,
 };
@@ -19,6 +23,78 @@ use tokio::{
 const TOR_PORTS: [u16; 2] = [9050, 9150];
 /// A local proxy answers at once; this only bounds a port that drops packets.
 const PROBE: Duration = Duration::from_secs(2);
+
+/// The heading of the options that say how a command connects, which help lists after the
+/// command's own options.
+pub const CONNECTION: &str = "Connection";
+
+/// How a command reaches a gateway, and what it requires of one.
+#[derive(clap::Args)]
+pub struct GatewayOptions {
+    /// How to reach the gateway.
+    #[arg(
+        long,
+        help_heading = CONNECTION,
+        env = "STOGAS_SECURITY",
+        hide_env_values = true,
+        value_name = "MODE",
+        value_parser = security_parser(),
+        default_value = "tls"
+    )]
+    pub security: SecurityMode,
+    /// The key exchange, if not the mode's default.
+    #[arg(
+        long,
+        help_heading = CONNECTION,
+        env = "STOGAS_KEY_EXCHANGE",
+        hide_env_values = true,
+        value_name = "NAME",
+        value_parser = key_exchange_parser()
+    )]
+    pub key_exchange: Option<KeyExchange>,
+    /// Requirements for the gateway's hardware.
+    #[arg(
+        long,
+        help_heading = CONNECTION,
+        env = "STOGAS_REQUIREMENTS",
+        hide_env_values = true,
+        value_name = "FILE"
+    )]
+    requirements: Option<PathBuf>,
+}
+
+impl Default for GatewayOptions {
+    fn default() -> Self {
+        Self {
+            security: SecurityMode::Tls,
+            key_exchange: None,
+            requirements: None,
+        }
+    }
+}
+
+fn security_parser() -> impl TypedValueParser<Value = SecurityMode> {
+    PossibleValuesParser::new(["tls", "e2ee"]).map(|value| match value.as_str() {
+        "tls" => SecurityMode::Tls,
+        _ => SecurityMode::E2ee,
+    })
+}
+
+fn key_exchange_parser() -> impl TypedValueParser<Value = KeyExchange> {
+    PossibleValuesParser::new(KeyExchange::ALL.map(KeyExchange::name)).map(|value| {
+        value
+            .parse()
+            .expect("clap accepts only the names of key exchanges")
+    })
+}
+
+async fn read_requirements(file: &Path) -> Result<Requirements> {
+    let bytes = tokio::fs::read(file)
+        .await
+        .with_context(|| format!("could not read {}", file.display()))?;
+    serde_json::from_slice(&bytes)
+        .with_context(|| format!("{} is not a requirements file", file.display()))
+}
 
 /// What `--tor` or `STOGAS_TOR` asks for.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -68,25 +144,28 @@ impl Route {
         )?)
     }
 
-    /// One verified connection to a production gateway, for a command that sends it something.
-    pub fn gateway(
+    /// One verified connection to a gateway of the environment.
+    pub async fn gateway(
         &self,
-        security: SecurityMode,
-        key_exchange: Option<stogas::KeyExchange>,
-    ) -> TransportOptions {
-        TransportOptions {
-            environment: Environment::Production,
-            security,
-            key_exchange,
+        environment: Environment,
+        options: &GatewayOptions,
+    ) -> Result<TransportOptions> {
+        Ok(TransportOptions {
+            environment,
+            security: options.security,
+            key_exchange: options.key_exchange,
             base_url: None,
             connections: 1,
             proxy: self.proxy.clone(),
             onion: self.onion,
             no_proxy: self.no_proxy.clone(),
             encryption_keys: stogas::EncryptionKeys::default(),
-            requirements: None,
+            requirements: match &options.requirements {
+                Some(file) => Some(read_requirements(file).await?),
+                None => None,
+            },
             workload_identity: None,
-        }
+        })
     }
 }
 

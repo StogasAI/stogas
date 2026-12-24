@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 const TAG_BYTES: usize = 16;
 
 const fn fields_bytes(exchange: KeyExchange) -> usize {
-    exchange.ratchet_key_bytes() + exchange.ratchet_ciphertext_bytes() + 8
+    exchange.public_key_bytes() + exchange.ciphertext_bytes() + 8
 }
 
 pub(super) const fn header_bytes(exchange: KeyExchange) -> usize {
@@ -79,8 +79,8 @@ impl HeaderCipher {
                 tag.try_into().map_err(|_| Error::Record)?,
             )
             .map_err(|_| Error::Authentication)?;
-        let (public, rest) = fields.split_at(self.exchange.ratchet_key_bytes());
-        let (ciphertexts, first) = rest.split_at(self.exchange.ratchet_ciphertext_bytes());
+        let (public, rest) = fields.split_at(self.exchange.public_key_bytes());
+        let (ciphertexts, first) = rest.split_at(self.exchange.ciphertext_bytes());
         Ok(Header {
             public: PublicKeys::new(self.exchange, public)?,
             ciphertexts: ciphertexts.into(),

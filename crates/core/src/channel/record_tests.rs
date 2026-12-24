@@ -279,7 +279,7 @@ fn a_short_request_travels_in_the_packets_that_a_connection_sends_first() {
     let size = |block| {
         let headers = super::super::session::REQUEST_PREFIX_BYTES
             + 2
-            + ratchet::header_bytes(KeyExchange::Full);
+            + ratchet::header_bytes(KeyExchange::MlKem1024X448Sntrup1277);
         (headers + 3 * RECORD_OVERHEAD) as u64 + padded(1, BLOCK) + padded(1, block)
     };
     assert!(size(BODY_BLOCK) <= first_packets);

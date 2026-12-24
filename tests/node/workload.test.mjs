@@ -492,7 +492,7 @@ test('a transport sends the access token, and browsers and Workers take it from 
 			},
 			EncryptedSetup: class {
 				static keyExchange(name) {
-					return name ?? 'mlkem1024-p384-x448-frodokem1344-sntrup1277';
+					return name ?? 'mlkem1024-x448-sntrup1277';
 				}
 			},
 			platform

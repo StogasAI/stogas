@@ -1,5 +1,5 @@
-//! ECDH on P-384 and X448, for HPKE, for the setup's second exchange and for the ratchet. Both
-//! refuse a peer's key that could fix or leak a part of the secret.
+//! ECDH on P-384 and X448, for sessions and for sealed boot secrets. Both refuse a peer's key that
+//! could fix or leak a part of the secret.
 
 use p384::{
     NonZeroScalar, PublicKey as Point, ecdh::diffie_hellman, elliptic_curve::sec1::ToSec1Point as _,

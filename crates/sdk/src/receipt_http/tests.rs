@@ -62,7 +62,7 @@ fn metadata(peer: &VerifiedSession, request: &ContentDigest, response: &ContentD
     serde_json::to_vec(&json!({
         "receipt": {
             "schema": receipt::SCHEMA,
-            "boot_sha256": hex::encode(peer.boot().document_sha256()),
+            "boot_sha512": hex::encode(peer.boot().document_sha512()),
             "request_commitment": hex::encode(commitments[0]),
             "response_commitment": hex::encode(commitments[1]),
             "signature": key.sign(&message).unwrap(),

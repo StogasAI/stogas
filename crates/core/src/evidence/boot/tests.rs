@@ -91,7 +91,7 @@ fn go_csrs_bind_possession_and_exact_service_identity() {
         "../../../../../tests/fixtures/boot-csr-v1.json"
     ))
     .unwrap();
-    let digest = vector["tls_spki_sha256"].as_str().unwrap();
+    let digest = vector["tls_spki_sha512"].as_str().unwrap();
     let verify = crate::csr::verify;
     for (name, hostname) in [
         ("prod", "api.stogas.ai"),
@@ -101,7 +101,7 @@ fn go_csrs_bind_possession_and_exact_service_identity() {
             .decode(vector["requests"][name].as_str().unwrap())
             .unwrap();
         verify(&csr, digest, hostname).unwrap();
-        assert!(verify(&csr, &"00".repeat(32), hostname).is_err());
+        assert!(verify(&csr, &"00".repeat(64), hostname).is_err());
         assert!(verify(&csr, digest, "other.example").is_err());
         let mut trailing = csr.clone();
         trailing.push(0);
@@ -138,12 +138,12 @@ fn canonical_boot_document_and_commitment_match_independent_and_go_vectors() {
         vector["report_data_sha512"]
     );
     assert_eq!(
-        hex::encode(Sha256::digest(document.as_bytes())),
-        vector["document_sha256"]
+        hex::encode(Sha512::digest(document.as_bytes())),
+        vector["document_sha512"]
     );
     for pointer in [
         "/registration_challenge",
-        "/tls_spki_sha256",
+        "/tls_spki_sha512",
         "/signing_public_key",
         "/hpke_public_key",
         "/schema",
@@ -179,7 +179,7 @@ fn boot_parser_rejects_alternate_bytes_unknown_fields_and_invalid_sizes() {
     );
     for (pointer, value) in [
         ("/schema", json!("other")),
-        ("/gateway_release_id", json!("AF".repeat(32))),
+        ("/gateway_release_id", json!("AF".repeat(64))),
     ] {
         let mut record = vector["record"].clone();
         *record.pointer_mut(pointer).unwrap() = value;

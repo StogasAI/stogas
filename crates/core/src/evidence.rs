@@ -10,7 +10,7 @@ use crate::{
     VerifiedCatalogRelease, VerifiedRelease,
     authority::{
         self, Authority, Environment, EvidenceDocument, KeyManifest, RootKey, SignedEvidence,
-        SigstoreFiles, VerifiedEvidence, VerifiedKeys, VerifiedSigstore, payload_sha256,
+        SigstoreFiles, VerifiedEvidence, VerifiedKeys, VerifiedSigstore, payload_sha512,
     },
     format::FormatError,
 };
@@ -148,9 +148,9 @@ impl Snapshot {
         self.collateral.summary(now_unix_ms)
     }
 
-    /// SHA-256 of the canonical evidence document, which includes the keys and vendor collateral.
+    /// SHA-512 of the canonical evidence document, which includes the keys and vendor collateral.
     #[must_use]
-    pub fn evidence_sha256(&self) -> &str {
+    pub fn evidence_sha512(&self) -> &str {
         self.evidence.digest()
     }
 
@@ -162,7 +162,7 @@ impl Snapshot {
     pub fn summary(&self) -> Value {
         let proof = self.evidence.proof();
         serde_json::json!({
-            "evidence_sha256": self.evidence.digest(),
+            "evidence_sha512": self.evidence.digest(),
             "document": self.evidence.document(),
             "signature": proof.map(|proof| &proof.signature),
             "inclusion": proof.map(|proof| &proof.inclusion),
@@ -510,10 +510,10 @@ impl Verifier {
         let trust = evidence.sigstore().trusted_root();
         let mut gateways = BTreeMap::new();
         for gateway in &evidence.document().gateways {
-            let id = payload_sha256(&gateway.document)?;
+            let id = payload_sha512(&gateway.document)?;
             let (entry, reused) = cached(
                 releases.and_then(|snapshot| snapshot.gateways.get(&id)),
-                payload_sha256(gateway)?,
+                payload_sha512(gateway)?,
                 now_unix_ms,
                 || self.authority.verify_gateway(gateway, trust),
             )?;
@@ -522,10 +522,10 @@ impl Verifier {
         }
         let mut catalogs = BTreeMap::new();
         for catalog in &evidence.document().catalogs {
-            let id = payload_sha256(&catalog.document)?;
+            let id = payload_sha512(&catalog.document)?;
             let (entry, reused) = cached(
                 releases.and_then(|snapshot| snapshot.catalogs.get(&id)),
-                payload_sha256(catalog)?,
+                payload_sha512(catalog)?,
                 now_unix_ms,
                 || self.authority.verify_catalog(catalog, trust),
             )?;
@@ -560,7 +560,7 @@ impl Verifier {
     /// same files.
     fn sigstore(&self, files: &Value) -> Result<(Arc<VerifiedSigstore>, bool), Error> {
         let files = SigstoreFiles::deserialize(files).map_err(invalid)?;
-        let digest = payload_sha256(&files)?;
+        let digest = payload_sha512(&files)?;
         if let Some(snapshot) = &self.current
             && snapshot.evidence.sigstore().digest() == digest
         {

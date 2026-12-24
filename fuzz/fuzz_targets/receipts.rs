@@ -18,7 +18,7 @@ fn receipt_stream(wire: &[u8], piece: usize) -> Outcome {
         released.extend(stream.push(bytes).ok()?.concat());
     }
     let signed = stream.signed().ok()?;
-    Some((released, signed.boot_sha256().map(str::to_owned)))
+    Some((released, signed.boot_sha512().map(str::to_owned)))
 }
 
 fn transport_stream(wire: &[u8], piece: usize) -> Outcome {
@@ -48,9 +48,9 @@ fn event_digest(wire: &[u8]) -> Option<canonical::ContentDigest> {
 
 fuzz_target!(|data: &[u8]| {
     let _ = Receipt::parse(data);
-    let _ = Signed::buffered(Some([7; 64]), data).map(|signed| signed.boot_sha256().map(str::len));
+    let _ = Signed::buffered(Some([7; 64]), data).map(|signed| signed.boot_sha512().map(str::len));
     let _ = Signed::detached(Some([7; 64]), data, Some([9; 64]))
-        .map(|signed| signed.boot_sha256().is_some());
+        .map(|signed| signed.boot_sha512().is_some());
     let _ = (request_digest(data), response_digest(data));
 
     // A shared proof writes content back out as JSON, which must keep its digest.

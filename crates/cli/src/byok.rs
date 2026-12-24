@@ -4,7 +4,7 @@
 //! that lets it check this one credential for you. Checking an Azure credential also discovers
 //! the deployments of the account that it connects, which become its targets.
 
-use crate::route::VerifiedGateway;
+use crate::route::{GatewayOptions, Route, VerifiedGateway};
 use crate::{
     account, credentials, customer_encryption,
     dashboard::{Dashboard, gateway_refusal, printable},
@@ -22,7 +22,7 @@ use std::{
     sync::{Mutex, PoisonError},
     time::Duration,
 };
-use stogas::{TransportOptions, gateway_request::GatewayResponse, network::Network};
+use stogas::{Environment, gateway_request::GatewayResponse};
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
@@ -38,22 +38,16 @@ const GRANT_FRESH_FOR: Duration = Duration::from_mins(1);
 #[derive(clap::Args)]
 pub struct CheckArgs {
     /// The credentials' IDs.
-    ///
-    /// Copy ID in a credential's menu on the dashboard copies one.
-    #[arg(required = true, value_parser = parse_id)]
+    #[arg(required = true, value_name = "CREDENTIAL", value_parser = parse_id)]
     credentials: Vec<String>,
     /// The organization that holds the credentials.
-    ///
-    /// Without it, the one that `STOGAS_ORG` names, or else the first organization you joined.
-    #[arg(long, value_parser = parse_organization)]
+    #[arg(long, value_name = "ID", value_parser = parse_organization)]
     organization: Option<String>,
     /// The file with the key that encrypted the credentials.
-    ///
-    /// `stogas encryption-key` writes such a file. Without it, the CLI uses the key that `stogas
-    /// encryption-key` saved under the label that the organization registered, or asks for each key
-    /// once on the terminal. A stored credential needs no key.
-    #[arg(long)]
+    #[arg(long, value_name = "FILE")]
     key_file: Option<PathBuf>,
+    #[command(flatten)]
+    gateway: GatewayOptions,
 }
 
 fn parse_id(value: &str) -> Result<String, String> {
@@ -254,8 +248,11 @@ impl CheckGateway for Verified {
     }
 }
 
-pub async fn run(args: CheckArgs, network: &Network, gateway: TransportOptions) -> Result<()> {
-    let dashboard = account::signed_in(network).await?;
+pub async fn run(args: CheckArgs, route: &Route) -> Result<()> {
+    let gateway = route
+        .gateway(Environment::Production, &args.gateway)
+        .await?;
+    let dashboard = account::signed_in(&route.network(Environment::Production)?).await?;
     let named = args.organization.is_some();
     let organization = match args.organization {
         Some(organization) => organization,

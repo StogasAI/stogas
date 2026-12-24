@@ -5,8 +5,8 @@ use super::{
     DELAY_MS, Error, KeyExchange, MAX_SESSION_REQUESTS, MAX_UNUSED, Outgoing, Secret,
     TURN_REQUESTS,
     header::{Header, HeaderCipher},
-    header_bytes, initial,
-    keys::{KeyPair, Random, system},
+    header_bytes,
+    keys::{Fresh, KeyPair, Random, Step, system},
     tree::Node,
 };
 use std::{collections::BTreeMap, mem};
@@ -49,15 +49,15 @@ struct Next {
 }
 
 impl Server {
+    /// The server's side after the setup's step, which made the keys.
     #[must_use]
-    pub fn new(root: &Secret, keys: KeyPair) -> Self {
-        let (root, requests) = initial(keys.public.exchange(), root);
+    pub fn new(setup: Step, keys: KeyPair) -> Self {
         Self {
             unused: BTreeMap::new(),
             open: None,
             next: Next {
-                root,
-                requests,
+                root: setup.root,
+                requests: setup.headers,
                 keys,
             },
             now_ms: 0,
@@ -169,11 +169,11 @@ impl Server {
         let client = self
             .next
             .keys
-            .receive(&self.next.root, &header, b":Requests")?;
+            .turn(&self.next.root, &header, b":Requests")?;
         let (key, requests) = Node::root(&client.secret).find(exchange, number - first);
         let output = authenticate(&key)?;
         let (keys, ciphertexts, server) =
-            KeyPair::send(&client.root, &header.public, b":Replies", random)?;
+            Fresh::new(&header.public, random)?.send(Some(&client.root), b":Replies");
         let header = Header {
             public: keys.public.clone(),
             ciphertexts,

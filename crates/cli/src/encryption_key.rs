@@ -8,6 +8,7 @@ use crate::{
     credentials,
     customer_encryption::{self, OrganizationKey},
     explain, policy_check,
+    route::{GatewayOptions, Route, VerifiedGateway},
     topup::parse_organization,
 };
 use anyhow::{Context as _, Result, bail};
@@ -16,15 +17,12 @@ use std::{
     io::{self, IsTerminal as _, Read as _, Write as _},
     path::{Path, PathBuf},
 };
-use stogas::{TransportOptions, network::Network};
+use stogas::Environment;
 use zeroize::Zeroizing;
 
 #[derive(clap::Subcommand)]
 pub enum Command {
-    /// Generate a key on this machine and print its public identifier.
-    ///
-    /// Write the key to a new file, save it in this system's keychain under the label that you
-    /// will register it with, or both. Only the identifier is printed.
+    /// Create a key and print its ID.
     #[command(group(
         clap::ArgGroup::new("destination")
             .args(["label", "output"])
@@ -32,58 +30,47 @@ pub enum Command {
             .multiple(true)
     ))]
     Create {
-        /// The organization that will register the key. With --label, the key is saved in this
-        /// system's keychain.
-        #[arg(long, value_parser = parse_organization, requires = "label")]
+        /// The organization to register the key in.
+        #[arg(long, value_name = "ID", value_parser = parse_organization, requires = "label")]
         organization: Option<String>,
-        /// The label that you will register the key under in the organization's encryption keys.
+        /// Save the key in the keychain under this label.
         #[arg(long, value_parser = parse_label, requires = "organization")]
         label: Option<String>,
-        /// A new file for the key, readable only by you. The CLI never overwrites a file.
-        #[arg(long)]
+        /// A new file for the key.
+        #[arg(long, value_name = "FILE")]
         output: Option<PathBuf>,
     },
-    /// Save a key in this system's keychain and print its identifier.
-    ///
-    /// Give the key's file, type the key when asked, or pipe it in.
+    /// Save a key in the keychain and print its ID.
     Import {
         #[command(flatten)]
         name: Name,
-        /// The file with the key. Without it, the CLI asks for the key on the terminal, or reads
-        /// it from a pipe.
-        #[arg(long)]
+        /// The key's file, instead of the terminal or a pipe.
+        #[arg(long, value_name = "FILE")]
         key_file: Option<PathBuf>,
     },
-    /// Copy a saved key to a new file, or pipe it to another program.
-    ///
-    /// Back the key up, or give it to the application that sends it with requests. The file is
-    /// readable only by you, and the CLI prints the key's identifier. With `--output -`, the key
-    /// goes to the program that standard output is piped to, such as your secret manager, and
-    /// never to a terminal.
+    /// Copy a saved key to a file or a pipe.
     Export {
         #[command(flatten)]
         name: Name,
-        /// A new file for the key, or `-` for a pipe. The CLI never overwrites a file.
-        #[arg(long)]
+        /// A new file for the key, or - for a pipe.
+        #[arg(long, value_name = "FILE")]
         output: PathBuf,
     },
-    /// Remove a saved key from this system's keychain and print its identifier.
+    /// Remove a saved key and print its ID.
     Delete {
         #[command(flatten)]
         name: Name,
     },
-    /// Print a key's identifier, which is what an organization registers.
-    ///
-    /// Name a saved key by its organization and label, or give the key's file.
+    /// Print a key's ID, which the organization registers.
     Id {
-        /// The organization that registers the saved key.
-        #[arg(long, value_parser = parse_organization, requires = "label", conflicts_with = "key_file")]
+        /// The organization of a saved key.
+        #[arg(long, value_name = "ID", value_parser = parse_organization, requires = "label", conflicts_with = "key_file")]
         organization: Option<String>,
-        /// The saved key's label in the organization's encryption keys.
+        /// The saved key's label.
         #[arg(long, value_parser = parse_label, requires = "organization")]
         label: Option<String>,
-        /// The file with the key, as `stogas encryption-key` wrote it.
-        #[arg(long, required_unless_present = "organization")]
+        /// The key's file, instead of a saved key.
+        #[arg(long, value_name = "FILE", required_unless_present = "organization")]
         key_file: Option<PathBuf>,
     },
 }
@@ -93,45 +80,36 @@ pub enum Command {
 #[command(group(clap::ArgGroup::new("key_source").args(["key_file", "key"]).required(true)))]
 #[command(group(clap::ArgGroup::new("content").args(["policy", "credential"]).required(true)))]
 pub struct EncryptArgs {
-    /// The file with your organization key, as `stogas encryption-key` wrote it.
-    #[arg(long)]
+    /// The encryption key's file.
+    #[arg(long, value_name = "FILE")]
     key_file: Option<PathBuf>,
-    /// The label of a key that `stogas encryption-key` saved for the organization on this machine.
-    #[arg(long, value_parser = parse_label)]
+    /// The label of a saved encryption key.
+    #[arg(long, value_name = "LABEL", value_parser = parse_label)]
     key: Option<String>,
-    /// The organization that registers the key. Only its requests can use the result.
-    #[arg(long, value_parser = parse_organization)]
+    /// The organization that registers the key.
+    #[arg(long, value_name = "ID", value_parser = parse_organization)]
     organization: String,
-    /// A policy file to encrypt parts of.
-    ///
-    /// The CLI writes the policy with each part encrypted in
-    /// place, after the gateway checks the plugins that hold them, which needs you signed in.
-    #[arg(long)]
+    /// The policy to encrypt parts of.
+    #[arg(long, value_name = "FILE")]
     policy: Option<PathBuf>,
-    /// The JSON Pointer of a part of the policy to encrypt.
-    ///
-    /// For example /plugins/export or /plugins/export/destinations/0/url. Repeat it for more
-    /// parts. A path at or above a plugin
-    /// encrypts each export, redaction and screening plugin under it, and without a path the CLI
-    /// encrypts every one in the policy.
-    #[arg(long, requires = "policy")]
+    /// The JSON Pointer of a part of the policy to encrypt (repeatable).
+    #[arg(long, value_name = "POINTER", requires = "policy")]
     path: Vec<String>,
-    /// The provider of a credential to encrypt.
-    #[arg(long, value_parser = PossibleValuesParser::new(PROVIDERS.map(|(id, _)| id)))]
+    /// Encrypt a credential of this provider.
+    #[arg(
+        long,
+        value_name = "PROVIDER",
+        value_parser = PossibleValuesParser::new(PROVIDERS.map(|(id, _)| id))
+    )]
     credential: Option<String>,
-    /// The file with the credential to encrypt.
-    ///
-    /// An API key, AWS or Google Cloud's credential document, or the Azure application that
-    /// `az ad sp create-for-rbac` prints. Without it, the CLI reads what is
-    /// piped in, or asks for an API key without showing it.
-    #[arg(long, requires = "credential")]
+    /// The credential's file, instead of the terminal or a pipe.
+    #[arg(long, value_name = "FILE", requires = "credential")]
     input: Option<PathBuf>,
-    /// A new file for the result.
-    ///
-    /// The result is the policy with its parts encrypted, or the credential to register. Without
-    /// it, the CLI prints that. The CLI never overwrites a file.
-    #[arg(long)]
+    /// A new file for the result, instead of standard output.
+    #[arg(long, value_name = "FILE")]
     output: Option<PathBuf>,
+    #[command(flatten)]
+    gateway: GatewayOptions,
 }
 
 impl EncryptArgs {
@@ -145,11 +123,7 @@ impl EncryptArgs {
 /// Encrypts with the key from its file, or with the key saved under its label. A policy's parts
 /// are encrypted only after the gateway accepts the plugins that hold them, so that a mistake
 /// shows now rather than when a request needs them.
-pub async fn encrypt(
-    args: EncryptArgs,
-    network: &Network,
-    gateway: TransportOptions,
-) -> Result<()> {
+pub async fn encrypt(args: EncryptArgs, route: &Route) -> Result<()> {
     if let Some(output) = &args.output {
         customer_encryption::refuse_existing(output)?;
     }
@@ -173,9 +147,12 @@ pub async fn encrypt(
     };
     let policy = customer_encryption::read_policy(path)?;
     let parts = customer_encryption::policy_parts(&policy, &args.path)?;
-    let gateway = policy_check::Verified(crate::route::VerifiedGateway::new(gateway));
+    let gateway = route
+        .gateway(Environment::Production, &args.gateway)
+        .await?;
+    let gateway = policy_check::Verified(VerifiedGateway::new(gateway));
     let checked = policy_check::check(
-        &account::signed_in(network).await?,
+        &account::signed_in(&route.network(Environment::Production)?).await?,
         &gateway,
         &args.organization,
         &customer_encryption::policy_check_source(&policy, &parts),
@@ -191,9 +168,9 @@ pub async fn encrypt(
 #[derive(clap::Args)]
 pub struct Name {
     /// The organization that registers the key.
-    #[arg(long, value_parser = parse_organization)]
+    #[arg(long, value_name = "ID", value_parser = parse_organization)]
     organization: String,
-    /// The key's label in the organization's encryption keys.
+    /// The label that the key is saved under.
     #[arg(long, value_parser = parse_label)]
     label: String,
 }

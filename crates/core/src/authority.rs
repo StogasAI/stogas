@@ -10,7 +10,7 @@ use std::sync::Arc;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use stogas_sigstore::{DocumentEntry, TrustedRoot};
 use thiserror::Error;
 
@@ -363,7 +363,7 @@ impl VerifiedSigstore {
         )
         .map_err(sigstore)?;
         Ok(Self {
-            digest: payload_sha256(files)?,
+            digest: payload_sha512(files)?,
             trusted_root: update.trusted_root,
             root_version: update.root_version,
             targets_version: update.targets_version,
@@ -384,7 +384,7 @@ impl VerifiedSigstore {
     #[must_use]
     pub fn summary(&self) -> Value {
         serde_json::json!({
-            "sigstore_sha256": self.digest,
+            "sigstore_sha512": self.digest,
             "root_version": self.root_version,
             "targets_version": self.targets_version
         })
@@ -480,7 +480,7 @@ impl VerifiedEvidence {
         self.keys_logged_unix_ms
     }
 
-    /// SHA-256 of the canonical document: the identity of this evidence revision.
+    /// SHA-512 of the canonical document: the identity of this evidence revision.
     #[must_use]
     pub fn digest(&self) -> &str {
         &self.digest
@@ -607,7 +607,7 @@ impl Authority {
             return Err(invalid("key authorization expired before publication"));
         }
         Ok(VerifiedKeys {
-            digest: payload_sha256(&keys.document)?,
+            digest: payload_sha512(&keys.document)?,
             document: keys.document,
             published_unix_ms: published,
         })
@@ -767,9 +767,9 @@ pub(crate) fn verify_proof(
 ///
 /// # Errors
 /// Returns an error if the payload cannot be serialized as canonical JSON.
-pub fn payload_sha256(payload: &impl Serialize) -> Result<String, Error> {
+pub fn payload_sha512(payload: &impl Serialize) -> Result<String, Error> {
     let value = serde_json::to_value(payload).map_err(invalid)?;
-    Ok(hex::encode(Sha256::digest(canonical_payload(&value)?)))
+    Ok(hex::encode(Sha512::digest(canonical_payload(&value)?)))
 }
 
 /// Rejects evidence in another version of its format, or listing a document in another version of
@@ -796,8 +796,8 @@ fn check_document(
 ) -> Result<VerifiedEvidence, Error> {
     check_shape(&document)?;
     // The caller verified these parts of the same delivery; the document must carry them.
-    if payload_sha256(&document.keys.document)? != keys.digest
-        || payload_sha256(&document.sigstore)? != sigstore.digest()
+    if payload_sha512(&document.keys.document)? != keys.digest
+        || payload_sha512(&document.sigstore)? != sigstore.digest()
     {
         return Err(Error::Invalid(
             "verified keys or Sigstore files differ".into(),
@@ -807,7 +807,7 @@ fn check_document(
         return Err(Error::Authority);
     }
     Ok(VerifiedEvidence {
-        digest: payload_sha256(&document)?,
+        digest: payload_sha512(&document)?,
         expires_unix_ms: keys.document.expiry_unix_ms()?,
         document,
         proof: None,

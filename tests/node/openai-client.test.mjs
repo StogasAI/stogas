@@ -33,7 +33,7 @@ async function fixture(inference, maxRetries = 0, workloadIdentity) {
 		},
 		EncryptedSetup: class {
 			static keyExchange(name) {
-				return name ?? 'mlkem1024-p384-x448-frodokem1344-sntrup1277';
+				return name ?? 'mlkem1024-x448-sntrup1277';
 			}
 			hello = new Uint8Array([99]);
 			maxResponseBytes = 1024;

@@ -9,7 +9,7 @@ const PATHS = new Set([
 	'/v1/messages',
 	'/v1/policies/validate',
 	'/v1/policies/simulate',
-	'/v1/key/deployments'
+	'/v1/key/options'
 ]);
 /** The paths whose requests open encrypted parts with the keys. Routing simulation takes labels. */
 const KEYED = new Set([
@@ -139,7 +139,7 @@ export function createTransportClass({
 	const keyExchangeName = (name) => {
 		if (name !== undefined && typeof name !== 'string')
 			throw new TypeError(
-				'keyExchange must be mlkem1024, mlkem1024-p384 or mlkem1024-p384-x448-frodokem1344-sntrup1277'
+				'keyExchange must be mlkem1024, mlkem1024-p384 or mlkem1024-x448-sntrup1277'
 			);
 		return EncryptedSetup.keyExchange(name);
 	};

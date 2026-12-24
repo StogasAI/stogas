@@ -272,7 +272,6 @@ pub struct VerifiedRelease {
     pub platforms: GatewayReleasePlatforms,
     pub provenance: ReleaseProvenance,
     pub release_tag: String,
-    pub release_manifest_sha256: String,
     pub sequence: u64,
     pub source_commit: String,
     pub source_repository: String,

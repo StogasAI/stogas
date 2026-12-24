@@ -80,7 +80,7 @@ impl AsyncWrite for BenchmarkIo {
     }
 }
 
-async fn connect(config: &Value, chacha: bool) -> (Sender, JoinHandle<()>, Arc<AtomicBool>) {
+async fn connect(config: &Value) -> (Sender, JoinHandle<()>, Arc<AtomicBool>) {
     let mut roots = rustls::RootCertStore::empty();
     roots
         .add(rustls::pki_types::CertificateDer::from(
@@ -90,11 +90,8 @@ async fn connect(config: &Value, chacha: bool) -> (Sender, JoinHandle<()>, Arc<A
         ))
         .unwrap();
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-    provider.cipher_suites = vec![if chacha {
-        rustls::crypto::aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256
-    } else {
-        rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384
-    }];
+    provider.cipher_suites =
+        vec![rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384];
     provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::SECP384R1MLKEM1024];
     let mut client = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -449,8 +446,6 @@ async fn warm_transport_comparison() {
         "e2ee_mlkem1024_p384",
         "e2ee_mlkem1024",
         "tls_update_each_request",
-        "tls_chacha",
-        "e2ee_chacha",
     ];
     let selected = std::env::var("STOGAS_BENCH_MODES").unwrap_or_else(|_| "tls,e2ee".into());
     let case_filter = std::env::var("STOGAS_BENCH_CASES").unwrap_or_default();
@@ -482,12 +477,12 @@ async fn warm_transport_comparison() {
                     .unwrap()
                     .error_for_status()
                     .unwrap();
-                let (mut sender, task, update) = connect(&config, mode.ends_with("chacha")).await;
+                let (mut sender, task, update) = connect(&config).await;
                 let session = if mode.starts_with("e2ee") {
                     let exchange = match mode {
                         "e2ee_mlkem1024_p384" => KeyExchange::MlKem1024P384,
                         "e2ee_mlkem1024" => KeyExchange::MlKem1024,
-                        _ => KeyExchange::Full,
+                        _ => KeyExchange::MlKem1024X448Sntrup1277,
                     };
                     let session = session(&mut sender, exchange).await;
                     Some(Arc::new(Mutex::new(session)))
@@ -544,7 +539,7 @@ async fn warm_transport_comparison() {
                     row["p50_ms"].as_f64().unwrap()
                 );
                 rows.push(row);
-                std::fs::write(&output, serde_json::to_vec_pretty(&json!({"scope":"warm Rust client to Go server on loopback; real TLS13 hybrid/AES256 or ChaCha, HTTP2, production E2EE records and ratchet; synthetic setup evidence; no inference/JSON/authorization/SDK proxy/WAN/SNP; wire bytes exclude TCP/IP; client CPU uses process clock ticks","server":config["go_version"],"server_cpus":config["gomaxprocs"],"client_threads":4,"rows":rows})).unwrap()).unwrap();
+                std::fs::write(&output, serde_json::to_vec_pretty(&json!({"scope":"warm Rust client to Go server on loopback; real TLS13 hybrid/AES256, HTTP2, production E2EE records and ratchet; synthetic setup evidence; no inference/JSON/authorization/SDK proxy/WAN/SNP; wire bytes exclude TCP/IP; client CPU uses process clock ticks","server":config["go_version"],"server_cpus":config["gomaxprocs"],"client_threads":4,"rows":rows})).unwrap()).unwrap();
                 drop(sender);
                 drop(session);
                 task.abort();

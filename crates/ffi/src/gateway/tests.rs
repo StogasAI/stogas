@@ -1,6 +1,6 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha512};
 use stogas_core::{
     attestation::{
         BatchProof, Binding,
@@ -18,7 +18,7 @@ fn take(buffer: StogasBuffer) -> Vec<u8> {
 
 struct Boot {
     keys: *mut StogasNodeKeys,
-    sha256: [u8; 32],
+    sha512: [u8; 64],
     report_data: serde_json::Value,
 }
 
@@ -38,7 +38,7 @@ impl Boot {
 // The document commits the keys through report data copied into a synthetic report.
 fn boot() -> Boot {
     let mut keys = ptr::null_mut();
-    let (spki, challenge, digest) = ([1; 32], [2; 32], [3; 32]);
+    let (spki, challenge, digest) = ([1; 64], [2; 32], [3; 64]);
     let mut report = vec![0; 0x4a0];
     let mut document = StogasBuffer::EMPTY;
     // SAFETY: every pointer addresses live storage of the documented size.
@@ -94,7 +94,7 @@ fn boot() -> Boot {
     let record: serde_json::Value = serde_json::from_slice(&document).unwrap();
     Boot {
         keys,
-        sha256: Sha256::digest(&document).into(),
+        sha512: Sha512::digest(&document).into(),
         report_data: record["report_data"].clone(),
     }
 }
@@ -117,7 +117,7 @@ fn boot_requests_and_receipts_sign_under_the_logged_boot_key() {
         assert_eq!(request(2, &mut signature), 0);
         let status = stogas_node_sign_receipt(
             boot.keys,
-            boot.sha256.as_ptr(),
+            boot.sha512.as_ptr(),
             [5; 64].as_ptr(),
             [6; 64].as_ptr(),
             std::ptr::null(),
@@ -131,7 +131,7 @@ fn boot_requests_and_receipts_sign_under_the_logged_boot_key() {
         let mut keyed = StogasBuffer::EMPTY;
         let status = stogas_node_sign_receipt(
             boot.keys,
-            boot.sha256.as_ptr(),
+            boot.sha512.as_ptr(),
             [5; 64].as_ptr(),
             [6; 64].as_ptr(),
             salts.as_flattened().as_ptr(),
@@ -154,7 +154,7 @@ fn boot_requests_and_receipts_sign_under_the_logged_boot_key() {
     let signature: Signature = serde_json::from_slice(&take(signature)).unwrap();
     assert!(boot.signing_key().verify(&message, &signature).is_ok());
     let signed: serde_json::Value = serde_json::from_slice(&take(receipt)).unwrap();
-    assert_eq!(signed["receipt"]["boot_sha256"], hex::encode(boot.sha256));
+    assert_eq!(signed["receipt"]["boot_sha512"], hex::encode(boot.sha512));
     for side in ["request", "response"] {
         assert_eq!(signed["salts"][side].as_str().unwrap().len(), 64, "{side}");
     }
@@ -185,7 +185,7 @@ fn log_batches_seal_the_shared_vectors_under_the_boot_key() {
         .collect::<Vec<_>>();
     let hex_leaves = leaves.iter().map(hex::encode).collect::<Vec<_>>();
     assert_eq!(vectors["leaves"], serde_json::json!(hex_leaves));
-    let boot_sha256: [u8; 32] = hex::decode(&expected.boot_sha256)
+    let boot_sha512: [u8; 64] = hex::decode(&expected.boot_sha512)
         .unwrap()
         .try_into()
         .unwrap();
@@ -195,7 +195,7 @@ fn log_batches_seal_the_shared_vectors_under_the_boot_key() {
         let status = unsafe {
             stogas_node_sign_log_batch(
                 boot.keys,
-                boot_sha256.as_ptr(),
+                boot_sha512.as_ptr(),
                 node.as_ptr(),
                 node.len(),
                 sequence,
@@ -256,7 +256,7 @@ fn provisioning_opens_once_into_an_erasable_buffer_for_its_boot() {
     let recipient = URL_SAFE_NO_PAD
         .decode(boot.report_data["hpke_public_key"].as_str().unwrap())
         .unwrap();
-    let sealed = secret_release::seal_provisioning(&recipient, &boot.sha256, b"{}").unwrap();
+    let sealed = secret_release::seal_provisioning(&recipient, &boot.sha512, b"{}").unwrap();
     let envelope = serde_json::to_vec(&sealed).unwrap();
     let mut tampered = envelope.clone();
     let at = tampered.len() - 4;
@@ -265,7 +265,7 @@ fn provisioning_opens_once_into_an_erasable_buffer_for_its_boot() {
     // SAFETY: inputs address their declared lengths; the opened buffer is
     // erased and released once.
     unsafe {
-        let open = |digest: &[u8; 32], envelope: &[u8], output: &mut StogasBuffer| {
+        let open = |digest: &[u8; 64], envelope: &[u8], output: &mut StogasBuffer| {
             stogas_node_open_provisioning(
                 boot.keys,
                 digest.as_ptr(),
@@ -274,10 +274,10 @@ fn provisioning_opens_once_into_an_erasable_buffer_for_its_boot() {
                 output,
             )
         };
-        assert_eq!(open(&[9; 32], &envelope, &mut plaintext), 1);
+        assert_eq!(open(&[9; 64], &envelope, &mut plaintext), 1);
         assert!(plaintext.data.is_null());
-        assert_eq!(open(&boot.sha256, &tampered, &mut plaintext), 2);
-        assert_eq!(open(&boot.sha256, &envelope, &mut plaintext), 0);
+        assert_eq!(open(&boot.sha512, &tampered, &mut plaintext), 2);
+        assert_eq!(open(&boot.sha512, &envelope, &mut plaintext), 0);
         assert_eq!(slice::from_raw_parts(plaintext.data, plaintext.len), b"{}");
         stogas_secret_buffer_free(plaintext);
     }

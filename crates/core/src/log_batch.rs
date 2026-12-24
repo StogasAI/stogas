@@ -13,7 +13,7 @@
 //! A row's leaf is SHA-512 of a zero byte, `stogas.log-row.v1`, a zero byte and the row's RFC
 //! 8785 form, so whitespace and key order never matter. An inner node is SHA-512 of a one byte
 //! and its two children. The signed message is `stogas.log-batch.v1`, a zero byte, the boot
-//! document's SHA-256, the big-endian 32-bit batch number, the big-endian 64-bit Unix
+//! document's SHA-512, the big-endian 32-bit batch number, the big-endian 64-bit Unix
 //! milliseconds when the batch opened and when it was signed, the big-endian 32-bit leaf count
 //! and the 64-byte root.
 
@@ -31,9 +31,9 @@ pub const PROOF_SCHEMA: &str = "stogas.log-proof.v1";
 /// The most rows that one batch holds. A gateway opens the next batch after them, so a path
 /// holds at most 13 hashes and a batch's leaves stay well under a megabyte.
 pub const MAX_LEAVES: u32 = 8_192;
-/// A gateway writes a row in at most 144 KiB, and a reader's JSON writes each of its bytes in at
+/// A gateway writes a row in at most 184 KiB, and a reader's JSON writes each of its bytes in at
 /// most six.
-pub const MAX_ROW_BYTES: usize = 6 * 144 * 1024;
+pub const MAX_ROW_BYTES: usize = 6 * 184 * 1024;
 /// A proof holds one row, its batch and its path.
 pub const MAX_PROOF_BYTES: usize = MAX_ROW_BYTES + 64 * 1024;
 const MAX_PATH: usize = 13;
@@ -91,7 +91,7 @@ impl Error {
 pub struct Batch {
     pub schema: String,
     pub node_id: String,
-    pub boot_sha256: String,
+    pub boot_sha512: String,
     pub sequence: u32,
     pub opened_at: String,
     pub sealed_at: String,
@@ -118,7 +118,7 @@ pub struct Proof {
 pub struct VerifiedRow {
     pub request_id: Option<String>,
     pub node_id: String,
-    pub boot_sha256: String,
+    pub boot_sha512: String,
     pub sequence: u32,
     pub index: u32,
     pub leaf_count: u32,
@@ -142,7 +142,7 @@ impl VerifiedRow {
         request_id: &str,
         receipt: &crate::receipt::VerifiedReceipt,
     ) -> bool {
-        self.boot_sha256 == receipt.boot_sha256
+        self.boot_sha512 == receipt.boot_sha512
             && self.request_id.as_deref() == Some(request_id)
             && self.receipt_commitments.as_ref().is_some_and(|held| {
                 held.request == receipt.request_commitment
@@ -298,7 +298,7 @@ pub fn path_root(leaf: &Hash, index: u32, leaf_count: u32, path: &[Hash]) -> Opt
 /// The bytes that a boot's key signs for one batch.
 #[must_use]
 pub fn message(
-    boot_sha256: &[u8; 32],
+    boot_sha512: &[u8; 64],
     sequence: u32,
     opened_at_ms: i64,
     sealed_at_ms: i64,
@@ -307,7 +307,7 @@ pub fn message(
 ) -> Vec<u8> {
     [
         BATCH_DOMAIN,
-        boot_sha256,
+        boot_sha512,
         &sequence.to_be_bytes(),
         &opened_at_ms.to_be_bytes(),
         &sealed_at_ms.to_be_bytes(),
@@ -362,7 +362,7 @@ impl Batch {
             return Err(Error::Invalid);
         }
         Ok(message(
-            &decode_hex(&self.boot_sha256)?,
+            &decode_hex(&self.boot_sha512)?,
             self.sequence,
             opened,
             sealed,
@@ -394,16 +394,6 @@ impl Proof {
         crate::format::check(&value, PROOF_SCHEMA)?;
         crate::format::check(&value["batch"], SCHEMA)?;
         serde_json::from_value(value).map_err(|_| Error::Invalid)
-    }
-
-    /// Whether a JSON document is a request record's proof, in any version of its format, rather than
-    /// a receipt's metadata.
-    #[must_use]
-    pub fn is_proof(value: &Value) -> bool {
-        value
-            .get("schema")
-            .and_then(Value::as_str)
-            .is_some_and(|schema| crate::format::same_format(schema, PROOF_SCHEMA))
     }
 
     /// Check the row's place and path against the batch, without its signature.
@@ -454,7 +444,7 @@ impl Proof {
     /// Rejects altered rows, places, paths, batches, boot references and signatures.
     pub fn verify(&self, boot: &VerifiedBoot) -> Result<VerifiedRow, Error> {
         let index = self.verify_inclusion()?;
-        if self.batch.boot_sha256 != hex::encode(boot.document_sha256())
+        if self.batch.boot_sha512 != hex::encode(boot.document_sha512())
             || self.batch.node_id != boot.hardware().node_id()
         {
             return Err(Error::Identity);
@@ -468,7 +458,7 @@ impl Proof {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             node_id: self.batch.node_id.clone(),
-            boot_sha256: self.batch.boot_sha256.clone(),
+            boot_sha512: self.batch.boot_sha512.clone(),
             sequence: self.batch.sequence,
             index,
             leaf_count: self.batch.leaf_count,

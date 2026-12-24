@@ -24,51 +24,38 @@ const ORGANIZATION: &str = "{org}";
     reason = "each flag of `gh api` is its own switch"
 )]
 pub struct Args {
-    /// A path under /api/, such as /api/account or {org}/keys.
-    ///
-    /// The method can come first, as in `stogas api POST {org}/keys`.
+    /// The method, if not GET, and a path such as {org}/keys.
     #[arg(value_name = "[METHOD] PATH", num_args = 1..=2, required = true)]
     request: Vec<String>,
     /// The request method.
-    ///
-    /// Without it, GET, or POST when fields or --input add a body.
     #[arg(short = 'X', long, value_parser = crate::method_parser(), ignore_case = true)]
     method: Option<Method>,
-    /// A string field, as key=value.
-    ///
-    /// A key can nest, as in key[name]=value, and key[]=value adds to a list.
+    /// Add a string field (repeatable).
     #[arg(short = 'f', long = "raw-field", value_name = "KEY=VALUE")]
     raw_field: Vec<String>,
-    /// A typed field, as key=value.
-    ///
-    /// true, false, null and integers such as 42 or -7 become JSON values, @file reads a file
-    /// (@- standard input), and {org} becomes the organization's ID.
+    /// Add a field that can be a number, true, false, null or @file (repeatable).
     #[arg(short = 'F', long, value_name = "KEY=VALUE")]
     field: Vec<String>,
-    /// A request header, as "Name: value".
+    /// Add a request header (repeatable).
     #[arg(short = 'H', long, value_name = "NAME: VALUE")]
     header: Vec<String>,
-    /// Print the response status and headers before the body.
+    /// Print the response's status and headers too.
     #[arg(short = 'i', long)]
     include: bool,
-    /// A file with the JSON request body, or `-` for standard input.
-    ///
-    /// Fields then go in the query.
-    #[arg(long)]
+    /// A file with the request body, or - for standard input.
+    #[arg(long, value_name = "FILE")]
     input: Option<PathBuf>,
-    /// Get every page of a list, following each response's next cursor.
+    /// Get every page of a list.
     #[arg(long)]
     paginate: bool,
-    /// With --paginate, print one JSON array of every page.
+    /// Print the pages of --paginate as one array.
     #[arg(long, requires = "paginate")]
     slurp: bool,
-    /// Print no response body.
+    /// Do not print the response body.
     #[arg(long)]
     silent: bool,
-    /// The organization that {org} names.
-    ///
-    /// Without it, the one that `STOGAS_ORG` names, or else the first organization you joined.
-    #[arg(long, value_parser = topup::parse_organization)]
+    /// The organization that {org} stands for.
+    #[arg(long, value_name = "ID", value_parser = topup::parse_organization)]
     organization: Option<String>,
 }
 
@@ -232,8 +219,12 @@ async fn prepare(args: &Args, method: &Method, dashboard: &Dashboard) -> Result<
             Some(FieldValue::Typed(text)) => Some(typed(&substitute(&text))),
             Some(FieldValue::File(path)) => Some(Value::String(
                 String::from_utf8(
-                    crate::read_bounded_input(&path, dashboard::MAX_BODY_BYTES, "a field's file")
-                        .await?,
+                    crate::files::read_bounded_input(
+                        &path,
+                        dashboard::MAX_BODY_BYTES,
+                        "a field's file",
+                    )
+                    .await?,
                 )
                 .with_context(|| format!("{} is not UTF-8 text", input_name(&path)))?,
             )),
@@ -253,7 +244,7 @@ async fn prepare(args: &Args, method: &Method, dashboard: &Dashboard) -> Result<
     let body = match &args.input {
         Some(input) => Some(
             serde_json::from_slice::<Value>(
-                &crate::read_bounded_input(input, dashboard::MAX_BODY_BYTES, "request body")
+                &crate::files::read_bounded_input(input, dashboard::MAX_BODY_BYTES, "request body")
                     .await?,
             )
             .context("the request body is not JSON")?,

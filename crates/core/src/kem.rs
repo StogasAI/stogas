@@ -1,7 +1,7 @@
-// HPKE's KEM interface (draft-ietf-hpke-pq) for ML-KEM-1024 alone (0x0042) and for MLKEM1024-P384
-// (0x0051), which joins it with ECDH on P-384 as draft-irtf-cfrg-hybrid-kems joins a KEM and a
-// group. libcrux supplies ML-KEM and RustCrypto P-384. These adapters own the combiner, checked
-// serialization, secret lifetimes and HPKE's labeled key derivation.
+// HPKE's KEM interface (draft-ietf-hpke-pq) for MLKEM1024-P384 (0x0051), which joins ML-KEM-1024
+// with ECDH on P-384 as draft-irtf-cfrg-hybrid-kems joins a KEM and a group. libcrux supplies ML-KEM
+// and RustCrypto P-384. This adapter owns the combiner, checked serialization, secret lifetimes and
+// HPKE's labeled key derivation.
 use crate::{
     curves::{POINT_BYTES, SCALAR_BYTES, ecdh, encode_point, point, scalar},
     mlkem,
@@ -18,20 +18,18 @@ pub const PUBLIC_KEY_BYTES: usize = mlkem::PUBLIC_KEY_BYTES + POINT_BYTES;
 pub const ENCAPSULATION_BYTES: usize = mlkem::CIPHERTEXT_BYTES + POINT_BYTES;
 const LABEL: &[u8] = b"MLKEM1024-P384";
 
-type U1568 = Sum<Sum<U1024, U512>, U32>;
 type U1665 = Sum<Sum<Sum<U1024, U512>, U64>, Sum<U64, U1>>;
 
-/// HPKE PQ's `SHAKE256.LabeledDerive(ikm, "DeriveKeyPair", "", N)`.
-fn derive<const N: usize>(ikm: &[u8], kem_id: u16) -> Zeroizing<[u8; N]> {
-    let length = u16::try_from(N).expect("a seed's size");
+/// HPKE PQ's `SHAKE256.LabeledDerive(ikm, "DeriveKeyPair", "", 32)`.
+fn derive(ikm: &[u8]) -> Zeroizing<[u8; 32]> {
     let mut labeled = Zeroizing::new(Vec::with_capacity(ikm.len() + 29));
     for part in [
         ikm,
         b"HPKE-v1KEM",
-        &kem_id.to_be_bytes(),
+        &MlKem1024P384::KEM_ID.to_be_bytes(),
         &[0, 13],
         b"DeriveKeyPair",
-        &length.to_be_bytes(),
+        &[0, 32],
     ] {
         labeled.extend_from_slice(part);
     }
@@ -178,8 +176,8 @@ impl Kem for MlKem1024P384 {
     fn derive_keypair(ikm: &[u8]) -> (PrivateKey, PublicKey) {
         // The hpke crate's interface cannot fail here. The core never calls it: setup draws a
         // random seed and parses it as a private key, which returns the error.
-        let private = PrivateKey::from_seed(derive(ikm, Self::KEM_ID))
-            .expect("a uniform P-384 scalar is in range");
+        let private =
+            PrivateKey::from_seed(derive(ikm)).expect("a uniform P-384 scalar is in range");
         let public = Self::sk_to_pk(&private);
         (private, public)
     }
@@ -229,120 +227,6 @@ impl Kem for MlKem1024P384 {
             combine(&mlkem_secret, &ecdh_secret, &ephemeral_point, recipient),
             encapsulation,
         ))
-    }
-}
-
-/// ML-KEM-1024 without a second algorithm.
-pub struct MlKem1024;
-
-#[derive(Clone)]
-pub struct MlKemPrivateKey {
-    seed: Zeroizing<[u8; mlkem::SEED_BYTES]>,
-    key: mlkem::PrivateKey,
-    public: MlKemPublicKey,
-}
-
-impl Serializable for MlKemPrivateKey {
-    type OutputSize = U64;
-    fn write_exact(&self, output: &mut [u8]) {
-        output.copy_from_slice(self.seed.as_ref());
-    }
-}
-
-impl Deserializable for MlKemPrivateKey {
-    fn from_bytes(input: &[u8]) -> Result<Self, HpkeError> {
-        let seed = Zeroizing::new(input.try_into().map_err(|_| HpkeError::ValidationError)?);
-        let (key, public) = mlkem::generate(&seed);
-        Ok(Self {
-            seed,
-            key,
-            public: MlKemPublicKey(public),
-        })
-    }
-}
-
-impl ConstantTimeEq for MlKemPrivateKey {
-    fn ct_eq(&self, other: &Self) -> Choice {
-        self.seed.as_ref().ct_eq(other.seed.as_ref())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MlKemPublicKey([u8; mlkem::PUBLIC_KEY_BYTES]);
-encoded!(MlKemPublicKey, U1568);
-
-impl Deserializable for MlKemPublicKey {
-    fn from_bytes(input: &[u8]) -> Result<Self, HpkeError> {
-        input
-            .try_into()
-            .ok()
-            .filter(mlkem::valid)
-            .map(Self)
-            .ok_or(HpkeError::ValidationError)
-    }
-}
-
-#[derive(Clone)]
-pub struct MlKemCiphertext([u8; mlkem::CIPHERTEXT_BYTES]);
-encoded!(MlKemCiphertext, U1568);
-
-impl Deserializable for MlKemCiphertext {
-    fn from_bytes(input: &[u8]) -> Result<Self, HpkeError> {
-        input
-            .try_into()
-            .map(Self)
-            .map_err(|_| HpkeError::ValidationError)
-    }
-}
-
-/// ML-KEM's secret is HPKE's shared secret.
-fn shared(secret: &[u8; 32]) -> SharedSecret<MlKem1024> {
-    let mut shared = SharedSecret::<MlKem1024>::default();
-    shared.0.copy_from_slice(secret);
-    shared
-}
-
-impl Kem for MlKem1024 {
-    const KEM_ID: u16 = 0x0042;
-    type NSecret = U32;
-    type PrivateKey = MlKemPrivateKey;
-    type PublicKey = MlKemPublicKey;
-    type EncappedKey = MlKemCiphertext;
-
-    fn sk_to_pk(private: &MlKemPrivateKey) -> MlKemPublicKey {
-        private.public.clone()
-    }
-
-    fn derive_keypair(ikm: &[u8]) -> (MlKemPrivateKey, MlKemPublicKey) {
-        let seed = derive::<{ mlkem::SEED_BYTES }>(ikm, Self::KEM_ID);
-        let private = MlKemPrivateKey::from_bytes(seed.as_ref()).expect("a seed's size");
-        let public = Self::sk_to_pk(&private);
-        (private, public)
-    }
-
-    fn decap(
-        private: &MlKemPrivateKey,
-        sender: Option<&MlKemPublicKey>,
-        ciphertext: &MlKemCiphertext,
-    ) -> Result<SharedSecret<Self>, HpkeError> {
-        if sender.is_some() {
-            return Err(HpkeError::DecapError);
-        }
-        Ok(shared(&private.key.decapsulate(&ciphertext.0)))
-    }
-
-    fn encap_with_rng(
-        public: &MlKemPublicKey,
-        sender: Option<(&MlKemPrivateKey, &MlKemPublicKey)>,
-        rng: &mut impl CryptoRng,
-    ) -> Result<(SharedSecret<Self>, MlKemCiphertext), HpkeError> {
-        if sender.is_some() {
-            return Err(HpkeError::EncapError);
-        }
-        let mut coins = Zeroizing::new([0; 32]);
-        rng.fill_bytes(coins.as_mut());
-        let (ciphertext, secret) = mlkem::encapsulate(&public.0, &coins);
-        Ok((shared(&secret), MlKemCiphertext(ciphertext)))
     }
 }
 
@@ -411,40 +295,32 @@ mod tests {
         }
     }
 
-    fn hpke_vector<K: Kem>(vector: &Value) {
-        let (private, public) = K::derive_keypair(&bytes(vector, "ikmR"));
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    fn hpke_specification_vector() {
+        let vector = &vectors()["hpke"];
+        let (private, public) = MlKem1024P384::derive_keypair(&bytes(vector, "ikmR"));
         assert_eq!(private.to_bytes().as_slice(), bytes(vector, "skRm"));
         assert_eq!(public.to_bytes().as_slice(), bytes(vector, "pkRm"));
-        let parsed = K::PublicKey::from_bytes(&bytes(vector, "pkRm")).unwrap();
-        assert_eq!(parsed, public);
+        assert_eq!(
+            PublicKey::from_bytes(&bytes(vector, "pkRm")).unwrap(),
+            public
+        );
         let coins = bytes(vector, "ikmE");
-        let (shared, encapsulation) = K::encap_with_rng(&public, None, &mut Coins(&coins)).unwrap();
+        let (shared, encapsulation) =
+            MlKem1024P384::encap_with_rng(&public, None, &mut Coins(&coins)).unwrap();
         assert_eq!(encapsulation.to_bytes().as_slice(), bytes(vector, "enc"));
         assert_eq!(shared.0.as_slice(), bytes(vector, "shared_secret"));
         assert_eq!(
-            K::decap(&private, None, &encapsulation).unwrap().0,
+            MlKem1024P384::decap(&private, None, &encapsulation)
+                .unwrap()
+                .0,
             shared.0
         );
-        // Neither KEM authenticates a sender.
-        assert!(K::decap(&private, Some(&public), &encapsulation).is_err());
-        assert!(K::encap_with_rng(&public, Some((&private, &public)), &mut Coins(&coins)).is_err());
-    }
-
-    #[cfg_attr(not(target_arch = "wasm32"), test)]
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-    fn hpke_specification_vectors() {
-        let vectors = vectors();
-        let mut kems = Vec::new();
-        for vector in vectors["hpke"].as_array().unwrap() {
-            let kem: u16 = vector["kem_id"].as_str().unwrap().parse().unwrap();
-            match kem {
-                MlKem1024::KEM_ID => hpke_vector::<MlKem1024>(vector),
-                MlKem1024P384::KEM_ID => hpke_vector::<MlKem1024P384>(vector),
-                _ => panic!("unknown KEM {kem}"),
-            }
-            kems.push(kem);
-        }
-        assert_eq!(kems, [0x0042, 0x0051, 0x0042]);
+        // The KEM authenticates no sender.
+        assert!(MlKem1024P384::decap(&private, Some(&public), &encapsulation).is_err());
+        let sender = Some((&private, &public));
+        assert!(MlKem1024P384::encap_with_rng(&public, sender, &mut Coins(&coins)).is_err());
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), test)]
@@ -499,43 +375,6 @@ mod tests {
                     .copy_from_slice(&changed.0[mlkem::CIPHERTEXT_BYTES..]);
                 assert!(PublicKey::from_bytes(&key).is_err());
             }
-        }
-    }
-
-    #[cfg_attr(not(target_arch = "wasm32"), test)]
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-    fn mlkem_alone_agrees_with_an_independent_backend_and_checks_public_keys() {
-        use hpke::kem::MlKem1024 as Reference;
-        for byte in 0..8_u8 {
-            let seed = [byte; 64];
-            let private = MlKemPrivateKey::from_bytes(&seed).unwrap();
-            let reference = <Reference as Kem>::PrivateKey::from_bytes(&seed).unwrap();
-            assert_eq!(
-                private.public.to_bytes().as_slice(),
-                Reference::sk_to_pk(&reference).to_bytes().as_slice()
-            );
-            let coins = [byte.wrapping_add(127); 32];
-            let (shared, ciphertext) =
-                MlKem1024::encap_with_rng(&private.public, None, &mut Coins(&coins)).unwrap();
-            for index in [None, Some(0), Some(1567)] {
-                let mut changed = ciphertext.clone();
-                if let Some(index) = index {
-                    changed.0[index] ^= 1;
-                }
-                let actual = MlKem1024::decap(&private, None, &changed).unwrap();
-                let expected = Reference::decap(
-                    &reference,
-                    None,
-                    &<Reference as Kem>::EncappedKey::from_bytes(&changed.0).unwrap(),
-                )
-                .unwrap();
-                assert_eq!(actual.0, expected.0);
-                assert_eq!(actual.0 == shared.0, index.is_none());
-            }
-            let mut unreduced = private.public.0;
-            unreduced[..2].fill(0xff);
-            assert!(MlKemPublicKey::from_bytes(&unreduced).is_err());
-            assert!(MlKemPublicKey::from_bytes(&unreduced[1..]).is_err());
         }
     }
 }

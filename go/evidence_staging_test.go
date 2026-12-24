@@ -138,7 +138,7 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 	}
 	now := time.UnixMilli(fixture.Now)
 	verified, err := snapshot.VerifyReceiptAt(boot, inclusion, encoded, &request, &response, now)
-	if err != nil || verified.BootSHA256 != receipt["boot_sha256"] || verified.RequestCommitment != receipt["request_commitment"] ||
+	if err != nil || verified.BootSHA512 != receipt["boot_sha512"] || verified.RequestCommitment != receipt["request_commitment"] ||
 		verified.ResponseCommitment != receipt["response_commitment"] || !verified.RequestVerified || !verified.ResponseVerified || verified.NodeID == "" {
 		t.Fatalf("valid content receipt rejected: %+v %v", verified, err)
 	}
@@ -186,7 +186,7 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 			}
 		})
 	}
-	for _, field := range []string{"signature", "boot_sha256"} {
+	for _, field := range []string{"signature", "boot_sha512"} {
 		original := receipt[field]
 		receipt[field] = "invalid"
 		changed, _ := json.Marshal(vector.Metadata)

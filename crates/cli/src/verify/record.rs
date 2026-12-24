@@ -1,0 +1,435 @@
+//! `stogas verify record`: a request's record, against the signed batch that holds it, and the
+//! request, the response and the policies against the record.
+
+use super::{Evidence, Output, Share, Shared, Side};
+use crate::{
+    account, dashboard::printable, files::read_bounded_file, organizations, proof_key,
+    route::Route, topup,
+};
+use anyhow::{Context as _, Result, bail};
+use clap::builder::{OsStringValueParser, TypedValueParser as _};
+use serde_json::Value;
+use sha2::{Digest as _, Sha512};
+use std::{
+    ffi::OsString,
+    io,
+    path::{Path, PathBuf},
+};
+use stogas::{Environment, network::Network};
+use stogas_core::{
+    evidence::Verifier,
+    log_batch,
+    receipt::{self, canonical},
+};
+
+#[derive(clap::Args)]
+#[command(group(clap::ArgGroup::new("content").args(["request", "response"]).multiple(true)))]
+#[command(group(clap::ArgGroup::new("salts_from").args(["proof_key_file", "salts"])))]
+pub struct Args {
+    /// The request's ID, or a file with its record's proof
+    #[arg(value_parser = OsStringValueParser::new().map(Source::from))]
+    pub(super) record: Source,
+    /// The organization that the request's ID belongs to
+    #[arg(long, value_name = "ID", value_parser = topup::parse_organization)]
+    pub(super) organization: Option<String>,
+    /// The request body to verify
+    #[arg(long, value_name = "FILE", requires = "salts_from")]
+    pub(super) request: Option<PathBuf>,
+    /// The response to verify
+    #[arg(long, value_name = "FILE", requires = "salts_from")]
+    pub(super) response: Option<PathBuf>,
+    /// The proof key that the request sent
+    #[arg(long, value_name = "FILE", requires = "content")]
+    pub(super) proof_key_file: Option<PathBuf>,
+    /// The salts of a shared proof
+    #[arg(long, value_name = "FILE", requires = "content")]
+    pub(super) salts: Option<PathBuf>,
+    /// A policy that the request must have applied (repeatable)
+    #[arg(long, value_name = "FILE")]
+    pub(super) policy: Vec<PathBuf>,
+    #[command(flatten)]
+    pub(super) share: Share,
+    #[command(flatten)]
+    pub(super) evidence: Evidence,
+    #[command(flatten)]
+    pub(super) output: Output,
+}
+
+impl Args {
+    /// The dashboard gives the proof of a request's ID, even when the evidence is local.
+    pub const fn connects(&self) -> bool {
+        self.evidence.directory.is_none() || matches!(self.record, Source::Request(_))
+    }
+}
+
+/// Where the proof of a record comes from.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum Source {
+    Request(String),
+    File(PathBuf),
+}
+
+impl From<OsString> for Source {
+    fn from(value: OsString) -> Self {
+        value
+            .to_str()
+            .and_then(topup::uuid)
+            .map_or_else(|| Self::File(value.into()), Self::Request)
+    }
+}
+
+/// A verified record, each --policy file with the policy of the record that holds it, and the
+/// content that its commitments proved.
+#[derive(Debug)]
+pub(super) struct Record {
+    pub(super) row: log_batch::VerifiedRow,
+    policies: Vec<NamedPolicy>,
+    pub(super) content: Option<CheckedContent>,
+}
+
+pub async fn run(args: Args, route: &Route) -> Result<()> {
+    let bytes = match &args.record {
+        Source::Request(id) => fetch(&args, id, route).await?,
+        Source::File(path) => read_proof(&args, path).await?,
+    };
+    let verifier = Verifier::stogas(args.output.environment)?;
+    let network = route.network(args.output.environment)?;
+    let (record, shared) = verify(&args, &bytes, &verifier, network).await?;
+    print(&record, shared.as_deref(), args.output.json)
+}
+
+/// Verifies a record's proof, and with --share writes it for others and returns the command that
+/// verifies it.
+pub(super) async fn verify(
+    args: &Args,
+    bytes: &[u8],
+    verifier: &Verifier,
+    network: Network,
+) -> Result<(Record, Option<String>)> {
+    let content = Content::read(args).await?;
+    let proof = parse(bytes)?;
+    let row = verify_row(&proof, &args.evidence, &args.output, verifier, network).await?;
+    let record = Record {
+        policies: named_policies(&args.policy, &proof.row).await?,
+        content: content.map(|content| content.verify(&row)).transpose()?,
+        row,
+    };
+    let shared = match &args.share.directory {
+        Some(directory) => Some(share(args, &record, bytes, directory).await?),
+        None => None,
+    };
+    Ok((record, shared))
+}
+
+pub(super) fn parse(bytes: &[u8]) -> Result<log_batch::Proof> {
+    log_batch::Proof::parse(bytes).context("the record's proof is malformed")
+}
+
+pub(super) async fn verify_row(
+    proof: &log_batch::Proof,
+    evidence: &Evidence,
+    output: &Output,
+    verifier: &Verifier,
+    network: Network,
+) -> Result<log_batch::VerifiedRow> {
+    // A row that does not reach its batch's root fails before any evidence is read.
+    proof.verify_inclusion()?;
+    let boot = &proof.batch.boot_sha512;
+    let boot = super::verified_boot(boot, evidence, output, verifier, network).await?;
+    Ok(proof.verify(&boot)?)
+}
+
+/// The proof of the request's record, as the dashboard API gives it to a member who can read the
+/// request.
+async fn fetch(args: &Args, id: &str, route: &Route) -> Result<Vec<u8>> {
+    // The dashboard serves production accounts, whose records production gateways sign.
+    if args.output.environment != Environment::Production {
+        usage!("a request ID names a production request; leave out --environment");
+    }
+    let dashboard = account::signed_in(&route.network(Environment::Production)?).await?;
+    let organization = match &args.organization {
+        Some(organization) => organization.clone(),
+        None => organizations::default_organization(&dashboard).await?,
+    };
+    let proof: Value = dashboard
+        .get(&format!(
+            "/api/{organization}/analytics/proof?requestId={id}"
+        ))
+        .await?;
+    crate::pretty_json(&proof)
+}
+
+pub(super) async fn read_proof(args: &Args, path: &Path) -> Result<Vec<u8>> {
+    if args.organization.is_some() {
+        usage!(
+            "--organization goes with a request's ID, and {} is a file",
+            path.display()
+        );
+    }
+    read_bounded_file(path, log_batch::MAX_PROOF_BYTES, "proof")
+        .await
+        .map_err(|error| match error.downcast_ref::<io::Error>() {
+            Some(cause) if cause.kind() == io::ErrorKind::NotFound => {
+                error.context("neither the UUID of a request nor a file")
+            }
+            _ => error,
+        })
+}
+
+/// Writes the record's proof into `directory`, with the salts and each side of the content that
+/// it proved and that --hide leaves in, and returns the command that verifies them.
+async fn share(args: &Args, record: &Record, proof: &[u8], directory: &Path) -> Result<String> {
+    let id = record.row.request_id.as_deref().unwrap_or("record");
+    let mut shared = Shared::create("record", directory).await?;
+    let name = |part: &str| format!("request-{id}-{part}.json");
+    shared.write(None, &name("proof"), proof).await?;
+    if let Some(checked) = &record.content {
+        let request = checked
+            .request
+            .as_ref()
+            .filter(|_| args.share.reveals(Side::Request));
+        let response = checked
+            .response
+            .as_ref()
+            .filter(|_| args.share.reveals(Side::Response));
+        if request.is_some() || response.is_some() {
+            let salts = receipt::Salts {
+                request: request.and_then(|_| checked.salts.request.clone()),
+                response: response.and_then(|_| checked.salts.response.clone()),
+            };
+            shared
+                .write_json(
+                    Some("--salts"),
+                    &name("salts"),
+                    &serde_json::to_value(&salts)?,
+                )
+                .await?;
+        }
+        if let Some(request) = request {
+            shared
+                .write_json(Some("--request"), &name("body"), request)
+                .await?;
+        }
+        if let Some(response) = response {
+            shared
+                .write_json(Some("--response"), &name("response"), response)
+                .await?;
+        }
+    }
+    shared.command(args.output.environment)
+}
+
+/// The content that a record's commitments are checked against, and where its salts come from.
+#[derive(Debug)]
+struct Content {
+    salts: Salts,
+    request: Option<Value>,
+    response: Option<Value>,
+}
+
+#[derive(Debug)]
+enum Salts {
+    /// The proof key that the request sent, which gives the record's request its salts.
+    Key(stogas::ProofKey),
+    /// The salts that a shared proof comes with.
+    Shared(receipt::Salts),
+}
+
+/// Content that a record's commitments proved, and the salts that they proved it under.
+#[derive(Debug)]
+pub(super) struct CheckedContent {
+    pub(super) salts: receipt::Salts,
+    pub(super) request: Option<Value>,
+    pub(super) response: Option<Value>,
+}
+
+/// The salts in a shared proof: two salts of 32 bytes in hex, and whitespace.
+const MAX_SALTS_FILE_BYTES: usize = 1024;
+
+impl Content {
+    /// Reads the source of the salts and each side given, or nothing when the command checks no
+    /// content.
+    async fn read(args: &Args) -> Result<Option<Self>> {
+        let salts = match (&args.proof_key_file, &args.salts) {
+            (Some(path), _) => Salts::Key(proof_key::read(path)?),
+            (None, Some(path)) => {
+                let bytes = read_bounded_file(path, MAX_SALTS_FILE_BYTES, "salts").await?;
+                Salts::Shared(
+                    serde_json::from_slice(&bytes)
+                        .context("the salts file does not hold salts as --share writes them")?,
+                )
+            }
+            (None, None) => return Ok(None),
+        };
+        let request = match &args.request {
+            Some(path) => Some(super::read_request(path).await?),
+            None => None,
+        };
+        let response = match &args.response {
+            Some(path) => Some(super::read_response(path).await?),
+            None => None,
+        };
+        Ok(Some(Self {
+            salts,
+            request,
+            response,
+        }))
+    }
+
+    /// Checks each side against the verified record's commitments.
+    fn verify(self, row: &log_batch::VerifiedRow) -> Result<CheckedContent> {
+        let salts = match self.salts {
+            Salts::Shared(salts) => salts,
+            Salts::Key(key) => {
+                let [request, response] = row
+                    .request_id
+                    .as_deref()
+                    .and_then(|id| key.salts(id))
+                    .context("the record names no request ID that a proof key gives salts")?;
+                receipt::Salts {
+                    request: Some(hex::encode(request)),
+                    response: Some(hex::encode(response)),
+                }
+            }
+        };
+        let digest = |side: &Option<Value>| side.as_ref().map(canonical::digest).transpose();
+        row.verify_content(
+            digest(&self.request)?.as_ref(),
+            digest(&self.response)?.as_ref(),
+            &salts,
+        )?;
+        Ok(CheckedContent {
+            salts,
+            request: self.request,
+            response: self.response,
+        })
+    }
+}
+
+/// A policy that the record names, whose content a --policy file holds. The policy that the
+/// request sent has the scope `request` and no ID or revision.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub(super) struct NamedPolicy {
+    file: String,
+    pub(super) scope: String,
+    pub(super) id: Option<String>,
+    pub(super) revision: Option<u64>,
+}
+
+// Four times the largest policy that the dashboard saves.
+const MAX_POLICY_FILE_BYTES: usize = 1 << 20;
+
+/// Finds each file among the policies that a verified record names. The record names a policy by
+/// the SHA-512 of its RFC 8785 form, so a file's formatting and the order of its keys do not
+/// matter, and one file can be the policy of several of the request's resources.
+pub(super) async fn named_policies(files: &[PathBuf], row: &Value) -> Result<Vec<NamedPolicy>> {
+    let versions = row["policy_versions"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let mut named = Vec::new();
+    for path in files {
+        let bytes = read_bounded_file(path, MAX_POLICY_FILE_BYTES, "policy").await?;
+        let policy: Value = serde_json::from_slice(&bytes)
+            .with_context(|| format!("{} is not valid JSON", path.display()))?;
+        // A record names a policy without settings as the empty object.
+        let policy = match policy {
+            Value::Null => serde_json::json!({}),
+            policy => policy,
+        };
+        let canonical = serde_json_canonicalizer::to_string(&policy)
+            .with_context(|| format!("{} has no canonical JSON form", path.display()))?;
+        let sha512 = hex::encode(Sha512::digest(canonical.as_bytes()));
+        let found = named.len();
+        for version in versions {
+            if version["sha512"].as_str() != Some(&sha512) {
+                continue;
+            }
+            named.push(NamedPolicy {
+                file: path.display().to_string(),
+                scope: version["scope"].as_str().unwrap_or_default().to_owned(),
+                id: version["id"].as_str().map(str::to_owned),
+                revision: version["revision"].as_u64(),
+            });
+        }
+        if named.len() == found {
+            bail!(
+                "the request applied no policy with the content of {}",
+                path.display()
+            );
+        }
+    }
+    Ok(named)
+}
+
+fn print(record: &Record, shared: Option<&str>, json: bool) -> Result<()> {
+    let Record {
+        row,
+        policies,
+        content,
+    } = record;
+    let content = content.as_ref();
+    let request_verified = content.is_some_and(|content| content.request.is_some());
+    let response_verified = content.is_some_and(|content| content.response.is_some());
+    if json {
+        let mut output = serde_json::to_value(row)?;
+        output["request_verified"] = request_verified.into();
+        output["response_verified"] = response_verified.into();
+        if !policies.is_empty() {
+            output["policies"] = serde_json::to_value(policies)?;
+        }
+        if let Some(command) = shared {
+            output["verify_command"] = command.into();
+        }
+        out!("{output}")?;
+        return Ok(());
+    }
+    match &row.request_id {
+        Some(id) => out!("Verified the record of request {}", printable(id))?,
+        None => out!("Verified a request record")?,
+    }
+    out!("  node: {}", row.node_id)?;
+    out!("  boot: {}", row.boot_sha512)?;
+    out!(
+        "  batch: {}, leaf index {} of {}",
+        row.sequence,
+        row.index,
+        row.leaf_count
+    )?;
+    out!("  opened: {}", row.opened_at)?;
+    out!("  signed: {}", row.sealed_at)?;
+    out!("  signatures: {}", row.signature_algorithms.join(", "))?;
+    if let Some(commitments) = &row.receipt_commitments {
+        out!("  request commitment: {}", printable(&commitments.request))?;
+        out!(
+            "  response commitment: {}",
+            printable(&commitments.response)
+        )?;
+    }
+    if content.is_some() {
+        let side = |name: &str, verified: bool| {
+            if verified {
+                format!("  {name}: matches the record")
+            } else {
+                format!("  {name}: not checked; the record holds only its commitment")
+            }
+        };
+        out!("{}", side("request", request_verified))?;
+        out!("{}", side("response", response_verified))?;
+    }
+    for policy in policies {
+        match (&policy.id, policy.revision) {
+            (Some(id), Some(revision)) => out!(
+                "  policy: {} is revision {} of the {} policy {}",
+                printable(&policy.file),
+                revision,
+                printable(&policy.scope),
+                printable(id)
+            )?,
+            _ => out!(
+                "  policy: {} is the policy that the request sent",
+                printable(&policy.file)
+            )?,
+        }
+    }
+    super::print_shared(shared)
+}

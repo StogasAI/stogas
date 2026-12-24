@@ -1,11 +1,11 @@
 use super::{
-    Direction, Error, KeyExchange, Kind,
+    Direction, Error, Kind,
     cipher::{Cipher, SoftwareCipher},
-    ratchet::{Client, Reply},
+    ratchet::{Client, PublicKeys, Reply, Step},
     record::{Records, start_header},
 };
 use std::sync::{Arc, Mutex};
-use zeroize::{Zeroize as _, Zeroizing};
+use zeroize::Zeroize as _;
 
 const REQUEST_HEADER: &[u8] = b"STGS\x01\x03";
 pub const REQUEST_PREFIX_BYTES: usize = REQUEST_HEADER.len() + 32 + 8;
@@ -20,20 +20,12 @@ pub struct ClientSession {
 
 impl ClientSession {
     // Only the verified setup path constructs sessions in production.
-    pub(crate) fn new(
-        root: &Zeroizing<[u8; 32]>,
-        id: [u8; 32],
-        idle_seconds: u32,
-        exchange: KeyExchange,
-        server_key: &[u8],
-    ) -> Result<Self, Error> {
-        Ok(Self {
-            client: Some(Arc::new(Mutex::new(Client::new(
-                exchange, root, server_key,
-            )?))),
+    pub(super) fn new(setup: Step, id: [u8; 32], idle_seconds: u32, server: PublicKeys) -> Self {
+        Self {
+            client: Some(Arc::new(Mutex::new(Client::new(setup, server)))),
             id,
             idle_seconds,
-        })
+        }
     }
 
     #[must_use]

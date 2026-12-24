@@ -62,14 +62,6 @@ pub(crate) fn check(document: &Value, expected: &'static str) -> Result<(), Form
     }
 }
 
-/// Whether `schema` names any version of `expected`'s format.
-pub(crate) fn same_format(schema: &str, expected: &str) -> bool {
-    match (version(schema), version(expected)) {
-        (Some((name, _)), Some((expected_name, _))) => name == expected_name,
-        _ => false,
-    }
-}
-
 /// `stogas.evidence.v1` as `("stogas.evidence", 1)`. A version is a decimal without leading
 /// zeros, so each version has one spelling.
 fn version(schema: &str) -> Option<(&str, u32)> {
@@ -160,12 +152,5 @@ mod tests {
         for document in [json!({}), json!(null), json!([]), json!({ "schema": 3 })] {
             assert_eq!(check(&document, EXPECTED), Ok(()));
         }
-    }
-
-    #[test]
-    fn any_version_names_the_same_format() {
-        assert!(same_format("stogas.evidence.v9", EXPECTED));
-        assert!(!same_format("stogas.evidence.v09", EXPECTED));
-        assert!(!same_format("stogas.keys.v2", EXPECTED));
     }
 }

@@ -238,10 +238,10 @@ fn observing(observer: Option<js_sys::Function>) -> impl FnMut(VerificationCheck
 
 #[wasm_bindgen(js_class = EvidenceSnapshot)]
 impl EvidenceSnapshot {
-    /// SHA-256 of the verified evidence document, for immutable archive references.
+    /// SHA-512 of the verified evidence document, for immutable archive references.
     #[must_use]
-    pub fn evidence_sha256(&self) -> String {
-        self.core.evidence_sha256().to_owned()
+    pub fn evidence_sha512(&self) -> String {
+        self.core.evidence_sha512().to_owned()
     }
 
     /// Whether both handles hold one accepted snapshot. A refresh that repeats the current
@@ -428,12 +428,12 @@ impl EvidenceSnapshot {
     pub fn verify_registered_boot_csr(
         &self,
         document: &[u8],
-        registered_sha256: &[u8],
+        registered_sha512: &[u8],
         csr_der: &[u8],
     ) -> Result<JsValue, JsValue> {
-        let digest = registered_sha256
+        let digest = registered_sha512
             .try_into()
-            .map_err(|_| js_sys::Error::new("registered digest must be 32 bytes"))?;
+            .map_err(|_| js_sys::Error::new("registered digest must be 64 bytes"))?;
         let verified = self
             .core
             .verify_registered_boot(document, digest, super::wall_clock_ms()?)

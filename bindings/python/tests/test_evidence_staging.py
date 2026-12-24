@@ -27,15 +27,15 @@ class StagingEvidenceTests(unittest.TestCase):
         boot_bytes = (json.dumps(boot, sort_keys=True, separators=(",", ":")) + "\n").encode()
         evidence = json.dumps(fixture["evidence"]).encode()
         summary = json.loads(verifier.verify_evidence_archive(evidence))
-        self.assertEqual(summary["evidence_sha256"], archive["document"]["evidence_sha256"])
+        self.assertEqual(summary["evidence_sha512"], archive["document"]["evidence_sha512"])
         verified = verifier.verify_boot_archive(json.dumps(archive).encode(), evidence)
-        archive["document"]["evidence_sha256"] = "0" * 64
+        archive["document"]["evidence_sha512"] = "0" * 128
         with self.assertRaises(VerificationError):
             verifier.verify_boot_archive(json.dumps(archive).encode(), evidence)
         del verifier
         gc.collect()
         self.assertEqual(
-            json.loads(verified.summary())["boot_sha256"], hashlib.sha256(boot_bytes).hexdigest()
+            json.loads(verified.summary())["boot_sha512"], hashlib.sha512(boot_bytes).hexdigest()
         )
         # Historical handles retain the same receipt verification boundary.
         with self.assertRaises(VerificationError):
@@ -54,7 +54,7 @@ class StagingEvidenceTests(unittest.TestCase):
         receipt = json.loads(
             verified.verify_receipt(json.dumps(metadata).encode(), request, response)
         )
-        self.assertEqual(receipt["boot_sha256"], hashlib.sha256(boot_bytes).hexdigest())
+        self.assertEqual(receipt["boot_sha512"], hashlib.sha512(boot_bytes).hexdigest())
         self.assertEqual((receipt["request_verified"], receipt["response_verified"]), (True, True))
         # One side proves itself without the other side's content or salt.
         response_only = {**metadata, "salts": {"response": vector["salts"]["response"]}}

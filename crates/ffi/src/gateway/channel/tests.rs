@@ -135,7 +135,7 @@ fn setup_abi_rejects_bad_inputs_without_publishing_owners() {
     reason = "One ABI ownership lifecycle, including failure, replay and child handles outliving their session"
 )]
 fn binary_abi_authentication_ownership_and_fail_closed_boundaries() {
-    let (client, session) = established(KeyExchange::Full);
+    let (client, session) = established(KeyExchange::MlKem1024X448Sntrup1277);
     let mut request = client.request().unwrap();
     let start = request.seal(Kind::Metadata, b"credentials").unwrap();
     // SAFETY: every pointer below refers to live owned storage, outputs are

@@ -2,7 +2,7 @@ use crate::byok::{PROVIDERS, provider_name};
 use anyhow::{Context, Result, bail};
 use aws_lc_rs::{aead, hkdf};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha512};
 use std::{
     fs::OpenOptions,
     io::{self, IsTerminal as _, Read, Write as _},
@@ -74,7 +74,7 @@ impl hkdf::KeyType for ContentKeyLength {
 }
 
 fn key_id(root: &[u8]) -> String {
-    let mut hash = Sha256::new();
+    let mut hash = Sha512::new();
     hash.update(b"stogas.customer-key.v1\0");
     hash.update(root);
     hex::encode(hash.finalize())

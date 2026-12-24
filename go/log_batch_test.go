@@ -51,8 +51,8 @@ func TestLogBatchesSealTheSharedVectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer keys.Close()
-	var boot [32]byte
-	if _, err := hex.Decode(boot[:], []byte(vectors.Batch["boot_sha256"].(string))); err != nil {
+	var boot [64]byte
+	if _, err := hex.Decode(boot[:], []byte(vectors.Batch["boot_sha512"].(string))); err != nil {
 		t.Fatal(err)
 	}
 	node := vectors.Batch["node_id"].(string)

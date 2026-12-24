@@ -24,8 +24,7 @@ fn key_exchange(name: Option<&str>) -> Result<KeyExchange, JsError> {
     name.map_or(Ok(KeyExchange::default()), |name| {
         name.parse().map_err(|()| {
             JsError::new(
-                "keyExchange must be mlkem1024, mlkem1024-p384 or \
-                 mlkem1024-p384-x448-frodokem1344-sntrup1277",
+                "keyExchange must be mlkem1024, mlkem1024-p384 or mlkem1024-x448-sntrup1277",
             )
         })
     })

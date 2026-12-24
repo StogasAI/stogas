@@ -43,7 +43,7 @@ fn prints_the_identifier_of_a_key_file() {
     std::fs::remove_file(&key).unwrap();
     assert!(created.status.success(), "{created:?}");
     assert!(printed.status.success(), "{printed:?}");
-    assert_eq!(created.stdout.len(), 65, "{created:?}");
+    assert_eq!(created.stdout.len(), 129, "{created:?}");
     assert_eq!(printed.stdout, created.stdout);
 }
 

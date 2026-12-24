@@ -81,10 +81,10 @@ impl NodeKeys {
     pub fn report_data(
         &self,
         environment: Environment,
-        tls_spki_sha256: &[u8; 32],
+        tls_spki_sha512: &[u8; 64],
         challenge: &[u8; 32],
     ) -> Result<[u8; 64], Error> {
-        self.boot_report_data(environment, tls_spki_sha256, challenge)
+        self.boot_report_data(environment, tls_spki_sha512, challenge)
             .commitment()
             .map_err(|_| Error::Input("boot report data"))
     }
@@ -96,12 +96,12 @@ impl NodeKeys {
     pub fn boot_document(
         &self,
         environment: Environment,
-        tls_spki_sha256: &[u8; 32],
+        tls_spki_sha512: &[u8; 64],
         challenge: &[u8; 32],
         report: &[u8],
-        gateway_release_id: &[u8; 32],
+        gateway_release_id: &[u8; 64],
     ) -> Result<Vec<u8>, Error> {
-        let data = self.boot_report_data(environment, tls_spki_sha256, challenge);
+        let data = self.boot_report_data(environment, tls_spki_sha512, challenge);
         let commitment = data
             .commitment()
             .map_err(|_| Error::Input("boot report data"))?;
@@ -157,7 +157,7 @@ impl NodeKeys {
     /// Rejects malformed or oversized metadata, and randomness or signing failures.
     pub fn sign_receipt(
         &self,
-        boot_sha256: &[u8; 32],
+        boot_sha512: &[u8; 64],
         request: &ContentDigest,
         response: &ContentDigest,
         metadata: &[u8],
@@ -170,12 +170,12 @@ impl NodeKeys {
             getrandom::fill(salts.as_flattened_mut()).map_err(|_| signing::Error::Randomness)?;
             salts
         };
-        self.sign_salted_receipt(boot_sha256, [request, response], metadata, &salts)
+        self.sign_salted_receipt(boot_sha512, [request, response], metadata, &salts)
     }
 
     fn sign_salted_receipt(
         &self,
-        boot_sha256: &[u8; 32],
+        boot_sha512: &[u8; 64],
         [request, response]: [&ContentDigest; 2],
         metadata: &[u8],
         [request_salt, response_salt]: &[Salt; 2],
@@ -197,7 +197,7 @@ impl NodeKeys {
         Ok(SignedReceipt {
             receipt: Receipt {
                 schema: receipt::SCHEMA.into(),
-                boot_sha256: hex::encode(boot_sha256),
+                boot_sha512: hex::encode(boot_sha512),
                 request_commitment: hex::encode(request_commitment),
                 response_commitment: hex::encode(response_commitment),
                 signature,
@@ -218,7 +218,7 @@ impl NodeKeys {
     /// that cannot be written or that run backwards, and signing failures.
     pub fn sign_log_batch(
         &self,
-        boot_sha256: &[u8; 32],
+        boot_sha512: &[u8; 64],
         node_id: &str,
         sequence: u32,
         [opened_at_ms, sealed_at_ms]: [i64; 2],
@@ -247,7 +247,7 @@ impl NodeKeys {
         }
         let root = log_batch::root(leaves);
         let message = log_batch::message(
-            boot_sha256,
+            boot_sha512,
             sequence,
             opened_at_ms,
             sealed_at_ms,
@@ -262,7 +262,7 @@ impl NodeKeys {
         Ok(Batch {
             schema: log_batch::SCHEMA.into(),
             node_id: node_id.into(),
-            boot_sha256: hex::encode(boot_sha256),
+            boot_sha512: hex::encode(boot_sha512),
             sequence,
             opened_at,
             sealed_at,
@@ -280,7 +280,7 @@ impl NodeKeys {
     /// provisioning key that has already opened its envelope.
     pub fn open_provisioning(
         &self,
-        boot_sha256: &[u8; 32],
+        boot_sha512: &[u8; 64],
         envelope: &[u8],
     ) -> Result<Zeroizing<Vec<u8>>, Error> {
         let mut recipient = self
@@ -291,7 +291,7 @@ impl NodeKeys {
             recipient
                 .as_ref()
                 .ok_or(Error::Input("provisioning key already used"))?,
-            boot_sha256,
+            boot_sha512,
             envelope,
         )?;
         *recipient = None;
@@ -302,7 +302,7 @@ impl NodeKeys {
     fn boot_report_data(
         &self,
         environment: Environment,
-        tls_spki_sha256: &[u8; 32],
+        tls_spki_sha512: &[u8; 64],
         challenge: &[u8; 32],
     ) -> BootReportData {
         BootReportData {
@@ -310,7 +310,7 @@ impl NodeKeys {
             environment,
             signing_public_key: self.signing.public_key().clone(),
             hpke_public_key: self.recipient_public.clone(),
-            tls_spki_sha256: hex::encode(tls_spki_sha256),
+            tls_spki_sha512: hex::encode(tls_spki_sha512),
             registration_challenge: hex::encode(challenge),
         }
     }

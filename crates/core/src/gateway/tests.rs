@@ -104,7 +104,7 @@ fn session_evidence_reproduces_the_independent_certificate_extension() {
 #[test]
 fn boot_documents_commit_the_quote_and_boot_requests_verify_under_the_boot_key() {
     let keys = node_keys();
-    let (spki, challenge) = ([3; 32], [4; 32]);
+    let (spki, challenge) = ([3; 64], [4; 32]);
     let report_data = keys
         .report_data(Environment::Production, &spki, &challenge)
         .unwrap();
@@ -116,7 +116,7 @@ fn boot_documents_commit_the_quote_and_boot_requests_verify_under_the_boot_key()
             &spki,
             &challenge,
             &report,
-            &[5; 32],
+            &[5; 64],
         )
         .unwrap();
     let record: BootRecord = serde_json::from_slice(&document).unwrap();
@@ -131,7 +131,7 @@ fn boot_documents_commit_the_quote_and_boot_requests_verify_under_the_boot_key()
             &spki,
             &challenge,
             &report,
-            &[5; 32]
+            &[5; 64]
         )
         .is_err()
     );
@@ -155,13 +155,13 @@ fn boot_documents_commit_the_quote_and_boot_requests_verify_under_the_boot_key()
 fn receipts_commit_freshly_salted_content_and_verify_under_the_boot_key() {
     let keys = node_keys();
     let public = keys.signing.public_key();
-    let boot = [6; 32];
+    let boot = [6; 64];
     let metadata = br#"{"node_id":"amber-anchor-00","receipt":{"ignored":true},"salts":{"ignored":true},"usage":{"b":1,"a":2}}"#;
     let (request, response) = ([7; 64], [8; 64]);
     let signed = keys
         .sign_receipt(&boot, &request, &response, metadata, None)
         .unwrap();
-    assert_eq!(signed.receipt.boot_sha256, hex::encode(boot));
+    assert_eq!(signed.receipt.boot_sha512, hex::encode(boot));
     let salt = |salt: &Option<String>| receipt::decode_hex::<32>(salt.as_deref().unwrap()).unwrap();
     let commitments = [
         canonical::commitment(Side::Request, &salt(&signed.salts.request), &request),
@@ -236,16 +236,16 @@ fn provisioning_key_opens_exactly_one_envelope() {
     let keys = node_keys();
     let recipient = URL_SAFE_NO_PAD.decode(&keys.recipient_public).unwrap();
     let envelope = serde_json::to_vec(
-        &secret_release::seal_provisioning(&recipient, &[1; 32], b"{\"secret\":1}").unwrap(),
+        &secret_release::seal_provisioning(&recipient, &[1; 64], b"{\"secret\":1}").unwrap(),
     )
     .unwrap();
     assert_eq!(
-        keys.open_provisioning(&[1; 32], &envelope)
+        keys.open_provisioning(&[1; 64], &envelope)
             .unwrap()
             .as_slice(),
         b"{\"secret\":1}"
     );
-    assert!(keys.open_provisioning(&[1; 32], &envelope).is_err());
+    assert!(keys.open_provisioning(&[1; 64], &envelope).is_err());
 }
 
 #[test]
@@ -253,17 +253,17 @@ fn provisioning_rejects_other_boots_and_recipients_without_spending_the_key() {
     let keys = node_keys();
     let recipient = URL_SAFE_NO_PAD.decode(&keys.recipient_public).unwrap();
     let envelope = serde_json::to_vec(
-        &secret_release::seal_provisioning(&recipient, &[1; 32], b"{}").unwrap(),
+        &secret_release::seal_provisioning(&recipient, &[1; 64], b"{}").unwrap(),
     )
     .unwrap();
-    assert!(keys.open_provisioning(&[2; 32], &envelope).is_err());
+    assert!(keys.open_provisioning(&[2; 64], &envelope).is_err());
     let mut changed: serde_json::Value = serde_json::from_slice(&envelope).unwrap();
-    changed["boot_sha256"] = json!(hex::encode([2; 32]));
+    changed["boot_sha512"] = json!(hex::encode([2; 64]));
     let changed = serde_json::to_vec(&changed).unwrap();
-    assert!(keys.open_provisioning(&[2; 32], &changed).is_err());
+    assert!(keys.open_provisioning(&[2; 64], &changed).is_err());
     let other = node_keys();
-    assert!(other.open_provisioning(&[1; 32], &envelope).is_err());
-    assert!(keys.open_provisioning(&[1; 32], &envelope).is_ok());
+    assert!(other.open_provisioning(&[1; 64], &envelope).is_err());
+    assert!(keys.open_provisioning(&[1; 64], &envelope).is_ok());
 }
 
 #[test]
@@ -281,14 +281,10 @@ fn provisioning_opens_the_committed_control_vector_and_rejects_malformed_envelop
         "../../../../tests/fixtures/boot-provisioning-v1.json"
     ))
     .unwrap();
-    let digest = |field: &serde_json::Value| -> [u8; 32] {
-        hex::decode(field.as_str().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap()
-    };
+    let bytes = |field: &serde_json::Value| hex::decode(field.as_str().unwrap()).unwrap();
     let sealed = &vector["sealed"];
-    let (seed, boot) = (digest(&vector["seed_hex"]), digest(&sealed["boot_sha256"]));
+    let seed: [u8; 32] = bytes(&vector["seed_hex"]).try_into().unwrap();
+    let boot: [u8; 64] = bytes(&sealed["boot_sha512"]).try_into().unwrap();
     let keys = NodeKeys::from_secrets(&[42; signing::SECRET_BYTES], &seed).unwrap();
     let ciphertext = sealed["ciphertext"].as_str().unwrap();
     let encapsulated = sealed["encapsulated_key"].as_str().unwrap();
@@ -328,8 +324,8 @@ fn write_content_receipt_sample() {
         &std::fs::read(format!("{fixtures}/hardware-registration-v1.json")).unwrap(),
     )
     .unwrap();
-    let boot: [u8; 32] =
-        Sha256::digest(crate::canonical_json(&registration["boot"]).unwrap()).into();
+    let boot: [u8; 64] =
+        Sha512::digest(crate::canonical_json(&registration["boot"]).unwrap()).into();
     // The diagnostic boot that produced the hardware samples derived its key from these secrets.
     let keys = NodeKeys::from_secrets(&[42; signing::SECRET_BYTES], &[0; 32]).unwrap();
     assert_eq!(
@@ -373,8 +369,7 @@ fn write_content_receipt_sample() {
             boot key of the hardware session sample. The digests are SHA-512 of each side's RFC \
             8785 form; check them to test another implementation. Regenerate with \
             `cargo test -p stogas-core --features gateway -- --ignored \
-            write_content_receipt_sample`; scripts/data/evidence-fixtures.ts keeps boot_sha256 \
-            current.",
+            write_content_receipt_sample` after the sample's boot changes.",
         "request": request,
         "response": response,
         "request_digest": hex::encode(request_digest),

@@ -44,12 +44,8 @@ function binding(refresh, setups = []) {
 			}
 			free() {}
 			static keyExchange(name) {
-				if (name === undefined) return 'mlkem1024-p384-x448-frodokem1344-sntrup1277';
-				if (
-					['mlkem1024', 'mlkem1024-p384', 'mlkem1024-p384-x448-frodokem1344-sntrup1277'].includes(
-						name
-					)
-				)
+				if (name === undefined) return 'mlkem1024-x448-sntrup1277';
+				if (['mlkem1024', 'mlkem1024-p384', 'mlkem1024-x448-sntrup1277'].includes(name))
 					return name;
 				throw new Error('keyExchange must be one of three names');
 			}
@@ -128,7 +124,7 @@ test('options are explicit and confidential fetch never falls through to ordinar
 		['POST', '/v1/messages'],
 		['POST', '/v1/policies/validate'],
 		['POST', '/v1/policies/simulate'],
-		['POST', '/v1/key/deployments'],
+		['POST', '/v1/key/options'],
 		['GET', '/v1/catalog'],
 		['GET', '/v1/models'],
 		['GET', `/v1/catalog/parts/${'0a'.repeat(64)}`]
@@ -362,13 +358,10 @@ test('each request may choose its key exchange, and every session uses the same 
 	await assert.rejects(send({ keyExchange: 'mlkem1024-p384' }), /Encrypted setup failed/);
 	// Naming the default is the same as naming none.
 	await assert.rejects(
-		send({ keyExchange: 'mlkem1024-p384-x448-frodokem1344-sntrup1277' }),
+		send({ keyExchange: 'mlkem1024-x448-sntrup1277' }),
 		/Encrypted setup failed/
 	);
-	assert.deepEqual(
-		[...new Set(setups)],
-		['mlkem1024-p384-x448-frodokem1344-sntrup1277', 'mlkem1024-p384']
-	);
+	assert.deepEqual([...new Set(setups)], ['mlkem1024-x448-sntrup1277', 'mlkem1024-p384']);
 	assert.deepEqual(evidence, ['https://r2.example/evidence']);
 	await assert.rejects(send({ keyExchange: 1 }), TypeError);
 	await assert.rejects(send({ keyExchange: 'x25519' }), /keyExchange must be/);

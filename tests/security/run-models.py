@@ -4,7 +4,9 @@ Usage: python3 tests/security/run-models.py /path/to/proverif
 No solver is downloaded, and nothing is added to runtime packages.
 """
 
+import concurrent.futures
 import itertools
+import os
 import pathlib
 import re
 import subprocess
@@ -19,18 +21,20 @@ native_tls = (base / "native_tls.pv").read_text()
 registration = (base / "registration.pv").read_text()
 receipts = (base / "receipts.pv").read_text()
 binding = (base / "binding.pv").read_text()
-BREAK_MLKEM, BREAK_FRODOKEM = "(* BREAK_MLKEM *)", "(* BREAK_FRODOKEM *)"
+BREAK_MLKEM, BREAK_SNTRUP = "(* BREAK_MLKEM *)", "(* BREAK_SNTRUP *)"
 BREAK_HARDWARE, BREAK_BOOT_KEY = "(* BREAK_HARDWARE *)", "(* BREAK_BOOT_KEY *)"
 BOOT_KEY_CHECK = "  if check(signed,bootkey) = t then\n"
 assert setup.count(BOOT_KEY_CHECK) == 3
-assert setup.count(BREAK_MLKEM) == 3 and setup.count(BREAK_FRODOKEM) == 1
-# The models disclose each curve's secret, as a quantum computer would. Without these lines the
-# curves hold.
-P384, X448 = "  out(net,classical);\n", "  out(net,dh);\n"
-assert setup.count(P384) == 2 and setup.count(X448) == 1
-lattices_broken = setup.replace(BREAK_MLKEM, "out(net,pq);").replace(
-    BREAK_FRODOKEM, "out(net,frodo);"
-)
+assert setup.count(BREAK_MLKEM) == 3 and setup.count(BREAK_SNTRUP) == 1
+# The setup's model discloses the clients' private keys of the curves, as a quantum computer
+# would. Without these lines the curves hold.
+CURVE = "  out(net,curve);\n"
+assert setup.count(CURVE) == 2
+mlkem_broken = setup.replace(BREAK_MLKEM, "out(net,kem);")
+lattices_broken = mlkem_broken.replace(BREAK_SNTRUP, "out(net,ntru);")
+# What the transcript and the derivation hold of the public keys and of the ciphertexts.
+HELD, HELD_CT = "letfun held(k:bitstring) = k.", "letfun heldct(c:bitstring) = c."
+assert setup.count(HELD) == 1 and setup.count(HELD_CT) == 1
 CHALLENGE = "binding(environment,boot,challenge,"
 OPEN_SIGNER = "(* BREAK_OPEN_SIGNER *)"
 assert native_tls.count(CHALLENGE) == 2
@@ -41,8 +45,7 @@ assert receipts.count(SALT) == 1
 # The algorithms of the ratchet, and the fresh private keys of each.
 RATCHET = {
     "MLKEM": "out(net,(c1kem,s1kem,c2kem,s2kem));",
-    "P384": "out(net,(c1dh,s1dh,c2dh,s2dh));",
-    "X448": "out(net,(c1x,s1x,c2x,s2x));",
+    "CURVE": "out(net,(c1dh,s1dh,c2dh,s2dh));",
     "SNTRUP": "out(net,(c1ntru,s1ntru,c2ntru,s2ntru));",
 }
 
@@ -73,30 +76,18 @@ variants = {
     ),
     "setup-classical-broken": (setup, [True, True, True, True]),
     # Every key exchange rests on ML-KEM once the curves are broken, except the third, which
-    # falls only with FrodoKEM as well.
-    "setup-mlkem-broken": (
-        setup.replace(BREAK_MLKEM, "out(net,pq);"),
-        [False, False, True, True],
-    ),
-    "setup-frodokem-broken": (
-        setup.replace(BREAK_FRODOKEM, "out(net,frodo);"),
+    # falls only with sntrup1277 as well.
+    "setup-mlkem-broken": (mlkem_broken, [False, False, True, True]),
+    "setup-sntrup-broken": (
+        setup.replace(BREAK_SNTRUP, "out(net,ntru);"),
         [True, True, True, True],
     ),
-    "setup-every-kem-broken": (lattices_broken, [False, False, False, True]),
-    # Without a quantum computer the curves count. With both lattice schemes broken, the first
-    # key exchange has nothing left, the second stays secret while P-384 holds, and the third
-    # while either curve does.
+    "setup-every-algorithm-broken": (lattices_broken, [False, False, False, True]),
+    # Without a quantum computer the curves count, and hold the second and the third key exchange
+    # when both lattices are broken.
     "setup-lattices-broken-curves-hold": (
-        lattices_broken.replace(P384, "").replace(X448, ""),
+        lattices_broken.replace(CURVE, ""),
         [False, True, True, True],
-    ),
-    "setup-lattices-and-x448-broken": (
-        lattices_broken.replace(P384, ""),
-        [False, True, True, True],
-    ),
-    "setup-lattices-and-p384-broken": (
-        lattices_broken.replace(X448, ""),
-        [False, False, True, True],
     ),
     # AMD signs reports with ECDSA alone. A session survives a forged report, and a leaked
     # boot key, but not both, and not a forged report once the client stops checking the
@@ -119,23 +110,30 @@ variants = {
         setup.replace(BREAK_HARDWARE, "out(net,attestation);").replace(BOOT_KEY_CHECK, ""),
         [False, False, False, False],
     ),
-    "setup-exporter-alias": (
-        setup.replace("confirm(exporter,t)", "root(exporter,t)"),
+    "setup-confirmation-alias": (
+        setup.replace("confirm(step)", "root(step)"),
         [False, False, False, True],
     ),
-    "setup-unbound-ratchet": (
-        setup.replace(",ratchet) in", ",boot) in")
-        .replace("event accepted((h,p,boot),key)", "event accepted((h,p,boot,ratchet),key)")
-        .replace("event issued((h,p,boot),key)", "event issued((h,p,boot,ratchet),key)"),
+    # The setup's secrets do not depend on the server's new ML-KEM key, so without it in the
+    # transcript and the derivation the network could replace the key that the first turn uses.
+    "setup-unbound-mlkem-key": (
+        setup.replace(
+            HELD,
+            "letfun held(k:bitstring) = let keys(a:pk,b:pk,c:pk) = k in keys(absent,b,c) else k.",
+        ),
         [True, True, True, False],
     ),
-    # Without ML-KEM, a transcript that leaves out the third key exchange's own part lets the
-    # network replace it.
-    "setup-unbound-second-exchange": (
-        setup.replace(BREAK_MLKEM, "out(net,pq);")
-        .replace("public(classical),public2(frodo,dh)) in", "public(classical),absent) in")
-        .replace("hello(three,env,challenge,pp,pc,pf)", "hello(three,env,challenge,pp,pc,absent)")
-        .replace(",ep,ec,ef,ratchet) in", ",ep,ec,none,ratchet) in"),
+    # With ML-KEM broken as well, the network could even answer in the server's place, had the
+    # transcript and the derivation left out sntrup1277.
+    "setup-unbound-sntrup": (
+        mlkem_broken.replace(
+            HELD,
+            "letfun held(k:bitstring) = let keys(a:pk,b:pk,c:pk) = k in keys(a,b,absent) else k.",
+        ).replace(
+            HELD_CT,
+            "letfun heldct(k:bitstring) = "
+            "let ciphertexts(a:bitstring,b:bitstring) = k in ciphertexts(a,none) else k.",
+        ),
         [False, False, False, False],
     ),
     "native-tls-classical-broken": (native_tls, [True, True]),
@@ -219,15 +217,25 @@ variants = {
         [False],
     ),
 }
-with tempfile.TemporaryDirectory(prefix="stogas-models-") as directory:
-    for name, (source, expected) in variants.items():
-        path = pathlib.Path(directory) / f"{name}.pv"
-        path.write_text(source)
-        result = subprocess.run(
-            [sys.argv[1], str(path)], capture_output=True, text=True, timeout=120
-        )
-        actual = re.findall(r"^RESULT .* is (true|false)\.$", result.stdout, re.MULTILINE)
-        if result.returncode or actual != [str(value).lower() for value in expected]:
-            print(result.stdout, result.stderr)
-            raise SystemExit(f"{name}: unexpected proof result {actual}, wanted {expected}")
-        print(f"{name}: {', '.join(actual)}")
+
+
+def solve(directory, name, source, expected):
+    path = pathlib.Path(directory) / f"{name}.pv"
+    path.write_text(source)
+    result = subprocess.run([sys.argv[1], str(path)], capture_output=True, text=True, timeout=120)
+    actual = re.findall(r"^RESULT .* is (true|false)\.$", result.stdout, re.MULTILINE)
+    if result.returncode or actual != [str(value).lower() for value in expected]:
+        print(result.stdout, result.stderr)
+        raise SystemExit(f"{name}: unexpected proof result {actual}, wanted {expected}")
+    return f"{name}: {', '.join(actual)}"
+
+
+with (
+    tempfile.TemporaryDirectory(prefix="stogas-models-") as directory,
+    concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as solvers,
+):
+    solutions = [
+        solvers.submit(solve, directory, name, *variant) for name, variant in variants.items()
+    ]
+    for solution in solutions:
+        print(solution.result())

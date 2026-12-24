@@ -21,7 +21,7 @@ const MAX_SECRET_BYTES: usize = 64 * 1024;
 #[serde(deny_unknown_fields)]
 pub struct Provisioning {
     pub schema: String,
-    pub boot_sha256: String,
+    pub boot_sha512: String,
     /// Unpadded base64url encapsulated key.
     pub encapsulated_key: String,
     /// Unpadded base64url AES-256-GCM ciphertext and tag.
@@ -49,7 +49,7 @@ pub enum Error {
 /// cryptographic failure.
 pub fn seal_provisioning(
     public_key: &[u8],
-    boot_sha256: &[u8; 32],
+    boot_sha512: &[u8; 64],
     plaintext: &[u8],
 ) -> Result<Provisioning, Error> {
     if public_key.len() != PUBLIC_KEY_BYTES {
@@ -69,11 +69,11 @@ pub fn seal_provisioning(
     )
     .map_err(|_| Error::Crypto)?;
     let ciphertext = sender
-        .seal(plaintext, &associated_data(boot_sha256))
+        .seal(plaintext, &associated_data(boot_sha512))
         .map_err(|_| Error::Crypto)?;
     Ok(Provisioning {
         schema: PROVISIONING_SCHEMA.into(),
-        boot_sha256: hex::encode(boot_sha256),
+        boot_sha512: hex::encode(boot_sha512),
         encapsulated_key: URL_SAFE_NO_PAD.encode(encapsulated_key.to_bytes()),
         ciphertext: URL_SAFE_NO_PAD.encode(ciphertext),
     })
@@ -83,7 +83,7 @@ pub fn seal_provisioning(
 #[cfg(feature = "gateway")]
 pub(crate) fn open_provisioning(
     private_key: &crate::kem::PrivateKey,
-    boot_sha256: &[u8; 32],
+    boot_sha512: &[u8; 64],
     envelope: &[u8],
 ) -> Result<zeroize::Zeroizing<Vec<u8>>, Error> {
     use hpke::{OpModeR, setup_receiver};
@@ -92,7 +92,7 @@ pub(crate) fn open_provisioning(
             .map_err(|_| Error::InvalidInput("envelope encoding"))?,
     )
     .map_err(|_| Error::InvalidInput("envelope fields"))?;
-    if envelope.schema != PROVISIONING_SCHEMA || envelope.boot_sha256 != hex::encode(boot_sha256) {
+    if envelope.schema != PROVISIONING_SCHEMA || envelope.boot_sha512 != hex::encode(boot_sha512) {
         return Err(Error::InvalidInput("envelope belongs to another boot"));
     }
     let encapsulated_key = decode(&envelope.encapsulated_key, ENCAPSULATED_KEY_BYTES)?;
@@ -110,16 +110,16 @@ pub(crate) fn open_provisioning(
     )
     .map_err(|_| Error::Authentication)?;
     recipient
-        .open(&ciphertext, &associated_data(boot_sha256))
+        .open(&ciphertext, &associated_data(boot_sha512))
         .map(zeroize::Zeroizing::new)
         .map_err(|_| Error::Authentication)
 }
 
 // Canonical JSON of the envelope's public binding, with a final newline.
-fn associated_data(boot_sha256: &[u8; 32]) -> Vec<u8> {
+fn associated_data(boot_sha512: &[u8; 64]) -> Vec<u8> {
     format!(
-        "{{\"boot_sha256\":\"{}\",\"schema\":\"{PROVISIONING_SCHEMA}\"}}\n",
-        hex::encode(boot_sha256)
+        "{{\"boot_sha512\":\"{}\",\"schema\":\"{PROVISIONING_SCHEMA}\"}}\n",
+        hex::encode(boot_sha512)
     )
     .into_bytes()
 }
@@ -147,8 +147,8 @@ mod tests {
     fn seals_for_the_exact_recipient_and_boot() {
         let (private_key, public_key) = MlKem1024P384::gen_keypair();
         let sealed =
-            seal_provisioning(&public_key.to_bytes(), &[7; 32], b"provider-secret").unwrap();
-        assert_eq!(sealed.boot_sha256, hex::encode([7; 32]));
+            seal_provisioning(&public_key.to_bytes(), &[7; 64], b"provider-secret").unwrap();
+        assert_eq!(sealed.boot_sha512, hex::encode([7; 64]));
         let encapsulated = <MlKem1024P384 as hpke::Kem>::EncappedKey::from_bytes(
             &URL_SAFE_NO_PAD.decode(&sealed.encapsulated_key).unwrap(),
         )
@@ -165,23 +165,23 @@ mod tests {
         };
         assert!(
             receiver()
-                .open(&ciphertext, &associated_data(&[8; 32]))
+                .open(&ciphertext, &associated_data(&[8; 64]))
                 .is_err()
         );
         assert_eq!(
             receiver()
-                .open(&ciphertext, &associated_data(&[7; 32]))
+                .open(&ciphertext, &associated_data(&[7; 64]))
                 .unwrap(),
             b"provider-secret"
         );
         // The binding is the canonical JSON Control publishes beside the ciphertext.
         let binding =
-            serde_json::json!({"schema": PROVISIONING_SCHEMA, "boot_sha256": hex::encode([7; 32])});
+            serde_json::json!({"schema": PROVISIONING_SCHEMA, "boot_sha512": hex::encode([7; 64])});
         assert_eq!(
             crate::canonical_json(&binding).unwrap().into_bytes(),
-            associated_data(&[7; 32])
+            associated_data(&[7; 64])
         );
-        assert!(seal_provisioning(&public_key.to_bytes()[1..], &[7; 32], b"x").is_err());
-        assert!(seal_provisioning(&public_key.to_bytes(), &[7; 32], b"").is_err());
+        assert!(seal_provisioning(&public_key.to_bytes()[1..], &[7; 64], b"x").is_err());
+        assert!(seal_provisioning(&public_key.to_bytes(), &[7; 64], b"").is_err());
     }
 }

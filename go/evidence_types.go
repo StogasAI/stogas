@@ -57,11 +57,11 @@ type BootIdentity struct {
 	NodeID           string    `json:"node_id"`
 	ChipID           string    `json:"chip_id"`
 	ReportedTCB      string    `json:"reported_tcb"`
-	BootSHA256       string    `json:"boot_sha256"`
+	BootSHA512       string    `json:"boot_sha512"`
 	GatewayReleaseID string    `json:"gateway_release_id"`
 	SigningPublicKey PublicKey `json:"signing_public_key"`
 	HPKEPublicKey    string    `json:"hpke_public_key"`
-	TLSSPKISHA256    string    `json:"tls_spki_sha256"`
+	TLSSPKISHA512    string    `json:"tls_spki_sha512"`
 	ValidFromUnixMS  int64     `json:"valid_from_unix_ms"`
 	ValidUntilUnixMS int64     `json:"valid_until_unix_ms"`
 	LoggedAtUnixMS   *int64    `json:"logged_at_unix_ms"`
@@ -71,7 +71,7 @@ type BootIdentity struct {
 // hardware-bound boot key. A side left unchecked is signed only as its commitment.
 type VerifiedReceipt struct {
 	NodeID             string `json:"node_id"`
-	BootSHA256         string `json:"boot_sha256"`
+	BootSHA512         string `json:"boot_sha512"`
 	RequestCommitment  string `json:"request_commitment"`
 	ResponseCommitment string `json:"response_commitment"`
 	RequestVerified    bool   `json:"request_verified"`

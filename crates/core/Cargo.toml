@@ -33,9 +33,8 @@ hex.workspace = true
 hkdf = "0.13.0"
 # Enable erasure for HKDF's HMAC state through Cargo feature unification.
 hmac = { version = "0.13.0", features = ["zeroize"] }
-# hpke requires one built-in KEM feature; kem.rs supplies both KEMs over libcrux's ML-KEM.
+# hpke requires one built-in KEM feature; kem.rs supplies the hybrid KEM over libcrux's ML-KEM.
 hpke = { version = "0.15.3", default-features = false, features = ["alloc", "getrandom", "aes", "nistp"] }
-frodo-kem = { version = "0.2.0", default-features = false, features = ["frodo1344aes"] }
 hybrid-array = { version = "0.4.15", features = ["extra-sizes"] }
 libcrux-ml-dsa = { version = "0.0.13", default-features = false, features = ["mldsa87"] }
 libcrux-ml-kem = { version = "0.0.13", default-features = false, features = ["mlkem1024"] }
@@ -56,7 +55,7 @@ x509-cert = { version = "0.3.0", default-features = false }
 zeroize.workspace = true
 
 [dev-dependencies]
-# hpke's own KEMs, on RustCrypto's ML-KEM, check kem.rs.
+# hpke's own hybrid KEM, on RustCrypto's ML-KEM, checks kem.rs.
 hpke = { version = "0.15.3", default-features = false, features = ["mlkem"] }
 ml-kem = { version = "=0.3.8", default-features = false, features = ["zeroize"] }
 # Signs as the Rekor submitter in tests; the Sigstore crate verifies that key.

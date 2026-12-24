@@ -5,13 +5,25 @@ import (
 	"testing"
 )
 
-// Both roles agree on every key while requests and replies overtake each other and get lost.
-func TestTheRatchetsRolesAgree(t *testing.T) {
-	for _, exchange := range []Exchange{MLKEM1024, MLKEM1024P384, Full} {
-		root := bytes.Repeat([]byte{5}, 32)
-		keys := exchange.Keys(SystemRandom)
-		client := NewClient(exchange, root, keys.Public, SystemRandom)
-		server := NewServer(exchange, root, keys, SystemRandom)
+// Both roles agree on every key, from the setup on, while requests and replies overtake each other
+// and get lost.
+func TestTheRolesAgree(t *testing.T) {
+	for _, exchange := range []Exchange{MLKEM1024, MLKEM1024P384, MLKEM1024X448SNTRUP1277} {
+		bootHash := [64]byte{7}
+		setup := NewSetup(exchange, 1, SystemRandom)
+		prefix, answered := Answer(setup.Hello, 600, bootHash, SystemRandom)
+		completed, err := setup.Complete(prefix, bootHash)
+		if err != nil || completed.ID != answered.ID || completed.IdleSeconds != 600 || completed.Transcript != answered.Transcript {
+			t.Fatalf("%s: setup: %v", exchange.Name(), err)
+		}
+		for _, changed := range []int{6, 41, 42, len(prefix) - 1} {
+			other := bytes.Clone(prefix)
+			other[changed] ^= 1
+			if _, err := setup.Complete(other, bootHash); err == nil {
+				t.Fatalf("%s: accepted a change to byte %d", exchange.Name(), changed)
+			}
+		}
+		client, server := completed.Client(SystemRandom), answered.Server(SystemRandom)
 		requests, replies := map[uint64]Message{}, map[uint64]Message{}
 		accept := func(number uint64) {
 			key, reply, err := server.Accept(number, requests[number].Header)

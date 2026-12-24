@@ -2,11 +2,10 @@
 mod async_tests;
 
 use super::{
-    ClientSession, Direction, Error, KeyExchange, Kind, ServerSession, ratchet::KeyPair,
-    record::Records, record_size,
+    ClientSession, Direction, Error, KeyExchange, Kind, ServerSession,
+    ratchet::test_support::random_setup, record::Records, record_size,
 };
 use serde::Deserialize;
-use zeroize::Zeroizing;
 
 #[derive(Deserialize)]
 struct Vector {
@@ -49,10 +48,12 @@ fn header() -> Vec<u8> {
 }
 
 fn sessions_of(exchange: KeyExchange) -> (ClientSession, ServerSession) {
-    let (root, id) = (Zeroizing::new([1; 32]), [2; 32]);
-    let keys = KeyPair::generate(exchange).unwrap();
-    let client = ClientSession::new(&root, id, 600, exchange, keys.public_key()).unwrap();
-    (client, ServerSession::new(&root, id, keys))
+    let ([client, server], keys) = random_setup(exchange);
+    let public = keys.public.clone();
+    (
+        ClientSession::new(client, [2; 32], 600, public),
+        ServerSession::new(server, [2; 32], keys),
+    )
 }
 
 /// For tests that any key exchange passes alike. sntrup1277 is very slow in a build that counts

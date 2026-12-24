@@ -111,7 +111,7 @@ fn sign_lasting(document: &Value, seed: u8) -> StogasSignature {
 
 fn verified_keys(keys: &KeyManifest) -> VerifiedKeys {
     VerifiedKeys {
-        digest: payload_sha256(keys).unwrap(),
+        digest: payload_sha512(keys).unwrap(),
         document: keys.clone(),
         published_unix_ms: 0,
     }
@@ -428,12 +428,12 @@ fn unsigned_payload_identity_ignores_wrapping_signatures_and_key_order() {
     let payload = json!({"schema":"stogas.gateway.release.v1", "build":{"z":2,"a":1}});
     let reordered = json!({"build":{"a":1,"z":2}, "schema":"stogas.gateway.release.v1"});
     assert_eq!(
-        payload_sha256(&payload).unwrap(),
-        payload_sha256(&reordered).unwrap()
+        payload_sha512(&payload).unwrap(),
+        payload_sha512(&reordered).unwrap()
     );
     assert_eq!(
-        payload_sha256(&payload).unwrap(),
-        hex::encode(Sha256::digest(
+        payload_sha512(&payload).unwrap(),
+        hex::encode(Sha512::digest(
             br#"{"build":{"a":1,"z":2},"schema":"stogas.gateway.release.v1"}"#
         ))
     );

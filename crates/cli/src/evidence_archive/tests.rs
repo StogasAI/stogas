@@ -21,7 +21,7 @@ fn objects(document: &Value) -> BTreeMap<String, Value> {
             Value::Object(members) => parts.extend(members.values()),
             _ => continue,
         }
-        objects.insert(payload_sha256(part).unwrap(), part.clone());
+        objects.insert(payload_sha512(part).unwrap(), part.clone());
     }
     objects
 }
@@ -29,7 +29,7 @@ fn objects(document: &Value) -> BTreeMap<String, Value> {
 #[test]
 fn rebuilds_the_published_evidence() {
     let evidence = evidence();
-    let expected = payload_sha256(&evidence["document"]).unwrap();
+    let expected = payload_sha512(&evidence["document"]).unwrap();
     let index = Index::parse(INDEX).unwrap();
     let objects = objects(&evidence["document"]);
     let references = index.references().unwrap();
@@ -37,7 +37,7 @@ fn rebuilds_the_published_evidence() {
     let platform = &evidence["document"]["platforms"]["sev_snp"];
     for list in ["hardware_policies", "vendor_collateral"] {
         for part in platform[list].as_array().unwrap() {
-            assert!(references.contains_key(&payload_sha256(part).unwrap()));
+            assert!(references.contains_key(&payload_sha512(part).unwrap()));
         }
     }
     assert!(references.len() > 8);
@@ -71,15 +71,15 @@ fn rebuilds_a_document_of_another_format() {
         "another_member": { "nested": ["kept"] },
         "another_list": [1, "two", { "three": { "nested": ["kept"] } }],
     });
-    let expected = payload_sha256(&document).unwrap();
+    let expected = payload_sha512(&document).unwrap();
     let object = document["another_member"].clone();
-    let hash = payload_sha256(&object).unwrap();
+    let hash = payload_sha512(&object).unwrap();
     let index = json!({
         "schema": ARCHIVE_SCHEMA,
         "document": {
             "schema": "stogas.evidence.v9",
-            "another_member": { "object_sha256": hash, "size_bytes": 19 },
-            "another_list": [1, "two", { "three": { "object_sha256": hash, "size_bytes": 19 } }],
+            "another_member": { "object_sha512": hash, "size_bytes": 19 },
+            "another_list": [1, "two", { "three": { "object_sha512": hash, "size_bytes": 19 } }],
         },
         "signature": "any",
         "inclusion": "any",
@@ -101,12 +101,12 @@ fn rebuilds_a_document_of_another_format() {
 #[test]
 fn rejects_substituted_indexes_and_objects() {
     let evidence = evidence();
-    let expected = payload_sha256(&evidence["document"]).unwrap();
+    let expected = payload_sha512(&evidence["document"]).unwrap();
     let index: Value = serde_json::from_slice(INDEX).unwrap();
     for (pointer, value) in [
         ("/schema", json!("stogas.evidence-archive.v2")),
         ("/unknown", json!(true)),
-        ("/document/keys/object_sha256", json!("../outside")),
+        ("/document/keys/object_sha512", json!("../outside")),
         ("/document/keys/size_bytes", json!(MAX_INPUT_BYTES)),
         ("/document/keys/size_bytes", json!(-1)),
         ("/document/keys/unknown", json!(true)),
@@ -149,7 +149,7 @@ fn rejects_substituted_indexes_and_objects() {
         .remove("sigstore");
     assert!(rebuild(&without_member, &objects).contains("archived digest"));
 
-    let hash = index["document"]["gateways"][0]["object_sha256"]
+    let hash = index["document"]["gateways"][0]["object_sha512"]
         .as_str()
         .unwrap();
     let mut substituted = objects.clone();

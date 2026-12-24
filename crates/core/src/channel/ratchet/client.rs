@@ -4,8 +4,7 @@
 use super::{
     Error, KeyExchange, MAX_SESSION_REQUESTS, Outgoing, Secret,
     header::{Header, HeaderCipher},
-    initial,
-    keys::{KeyPair, PublicKeys, Random, system},
+    keys::{Fresh, KeyPair, PublicKeys, Random, Step, system},
     tree::Leaves,
 };
 use std::sync::{Arc, Mutex, Weak};
@@ -62,20 +61,16 @@ pub struct Reply {
 }
 
 impl Client {
-    /// # Errors
-    /// Rejects public keys of another key exchange's size or that fail validation.
-    pub fn new(exchange: KeyExchange, root: &Secret, server: &[u8]) -> Result<Self, Error> {
-        let server = PublicKeys::new(exchange, server)?;
-        server.validate()?;
-        let (root, headers) = initial(exchange, root);
-        Ok(Self {
+    /// The client's side after the setup's step, which validated the server's keys.
+    pub fn new(setup: Step, server: PublicKeys) -> Self {
+        Self {
             state: State::Ready(Ready {
-                root,
-                headers,
+                root: setup.root,
+                headers: setup.headers,
                 server,
             }),
             next: 0,
-        })
+        }
     }
 
     /// The number, header and key of the next request, and the right to its reply.
@@ -130,7 +125,7 @@ impl Ready {
     /// The client's step. A failure of the generator leaves the state as it was.
     fn open(&self, first: u64, random: &mut impl Random) -> Result<Open, Error> {
         let (keys, ciphertexts, step) =
-            KeyPair::send(&self.root, &self.server, b":Requests", random)?;
+            Fresh::new(&self.server, random)?.send(Some(&self.root), b":Requests");
         Ok(Open {
             requests: Leaves::new(&step.secret),
             headers: self.headers.clone(),
@@ -174,7 +169,7 @@ impl Reply {
                 if header.first != self.first {
                     return Err(Error::Record);
                 }
-                let step = waiting.keys.receive(&waiting.root, &header, b":Replies")?;
+                let step = waiting.keys.turn(&waiting.root, &header, b":Replies")?;
                 (header, step)
             }
         };

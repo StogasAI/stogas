@@ -167,7 +167,7 @@ async fn real_tls_rejects_unsupported_profiles_and_unattested_certificates_befor
             tls13,
             SECP384R1MLKEM1024,
             Some(TLS13_CHACHA20_POLY1305_SHA256),
-            true,
+            false,
         ),
         (
             SECP384R1MLKEM1024,

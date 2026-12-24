@@ -39,7 +39,7 @@ func LogRowLeaf(row []byte) (LogLeaf, error) {
 // sealedAt, and returns the signed batch as JSON. The batch carries its root but not its leaves.
 // Times are kept to the millisecond. A lasting signature also holds the part of SLH-DSA, which
 // takes about half a second of one processor and adds 40 KB of text.
-func (k *NodeKeys) SignLogBatch(bootSHA256 [32]byte, nodeID string, sequence uint32, openedAt, sealedAt time.Time, leaves []LogLeaf, lasting bool) ([]byte, error) {
+func (k *NodeKeys) SignLogBatch(bootSHA512 [64]byte, nodeID string, sequence uint32, openedAt, sealedAt time.Time, leaves []LogLeaf, lasting bool) ([]byte, error) {
 	if len(leaves) == 0 || len(leaves) > MaxLogBatchLeaves {
 		return nil, ErrGatewayInput
 	}
@@ -50,7 +50,7 @@ func (k *NodeKeys) SignLogBatch(bootSHA256 [32]byte, nodeID string, sequence uin
 	var buffer C.StogasBuffer
 	id := []byte(nodeID)
 	err := k.call(func(handle *C.StogasNodeKeys) C.uint32_t {
-		return C.stogas_node_sign_log_batch(handle, bytePointer(bootSHA256[:]), bytePointer(id), C.size_t(len(id)), C.uint32_t(sequence),
+		return C.stogas_node_sign_log_batch(handle, bytePointer(bootSHA512[:]), bytePointer(id), C.size_t(len(id)), C.uint32_t(sequence),
 			C.int64_t(openedAt.UnixMilli()), C.int64_t(sealedAt.UnixMilli()), (*C.uint8_t)(unsafe.Pointer(&leaves[0][0])), C.size_t(len(leaves)), parts, &buffer)
 	})
 	runtime.KeepAlive(leaves)

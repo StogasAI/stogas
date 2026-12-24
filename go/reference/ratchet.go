@@ -22,11 +22,11 @@ type Keys struct {
 func (e Exchange) Keys(random Random) *Keys {
 	keys := &Keys{mlkem: must(mlkem.NewDecapsulationKey1024(random(64)))}
 	keys.Public = keys.mlkem.EncapsulationKey().Bytes()
-	if e != MLKEM1024 {
+	switch e {
+	case MLKEM1024P384:
 		keys.p384 = must(ecdh.P384().NewPrivateKey(random(48)))
 		keys.Public = append(keys.Public, keys.p384.PublicKey().Bytes()...)
-	}
-	if e == Full {
+	case MLKEM1024X448SNTRUP1277:
 		keys.x448 = random(x448Bytes)
 		keys.Public = append(keys.Public, X448(keys.x448, X448BasePoint)...)
 		keys.sntrup = NewSntrupKey(random)
@@ -35,28 +35,27 @@ func (e Exchange) Keys(random Random) *Keys {
 	return keys
 }
 
-// agree returns the secrets of the curves with the other side's keys: P-384, then X448.
+// agree returns the secret of the curve with the other side's keys, or nothing without one.
 func (keys *Keys) agree(peer []byte) []byte {
-	var secrets []byte
+	curve := peer[mlkemPublicBytes:]
 	if keys.p384 != nil {
-		point := must(ecdh.P384().NewPublicKey(peer[mlkemPublicBytes:][:pointBytes]))
-		secrets = must(keys.p384.ECDH(point))
+		return must(keys.p384.ECDH(must(ecdh.P384().NewPublicKey(curve))))
 	}
-	if keys.x448 != nil {
-		secret := X448(keys.x448, peer[mlkemPublicBytes+pointBytes:][:x448Bytes])
-		if bytes.Equal(secret, make([]byte, x448Bytes)) {
-			panic("X448 key of low order")
-		}
-		secrets = append(secrets, secret...)
+	if keys.x448 == nil {
+		return nil
 	}
-	return secrets
+	secret := X448(keys.x448, curve[:x448Bytes])
+	if bytes.Equal(secret, make([]byte, x448Bytes)) {
+		panic("X448 key of low order")
+	}
+	return secret
 }
 
-// step is what one side's step of the ratchet gives to both.
+// step is what one side's step gives to both.
 type step struct {
 	// The next step's root.
 	root []byte
-	// The root of the tree of a turn's requests or replies.
+	// The root of the tree of a turn's requests or replies, or the setup's confirmation.
 	secret []byte
 	// The key of the headers that the step's receiver sends next.
 	headers []byte
@@ -70,26 +69,32 @@ func (e Exchange) mix(root, secrets, sender, receiver, ciphertexts []byte, label
 	return step{material[:32], material[32:64], material[64:]}
 }
 
-func (e Exchange) send(root, receiver []byte, label string, random Random) (*Keys, []byte, step) {
-	keys := e.Keys(random)
+// answer returns fresh keys, ciphertexts for the receiver's keys, and the secrets of both.
+func (e Exchange) answer(receiver []byte, random Random) (keys *Keys, ciphertexts, secrets []byte) {
+	keys = e.Keys(random)
 	lattice := must(mlkem.NewEncapsulationKey1024(receiver[:mlkemPublicBytes]))
 	secrets, ciphertexts, err := mlkemtest.Encapsulate1024(lattice, random(32))
 	if err != nil {
 		panic(err)
 	}
 	secrets = append(secrets, keys.agree(receiver)...)
-	if e == Full {
-		ciphertext, secret := SntrupEncapsulate(receiver[mlkemPublicBytes+pointBytes+x448Bytes:], random)
+	if e == MLKEM1024X448SNTRUP1277 {
+		ciphertext, secret := SntrupEncapsulate(receiver[mlkemPublicBytes+x448Bytes:], random)
 		ciphertexts = append(ciphertexts, ciphertext...)
 		secrets = append(secrets, secret...)
 	}
+	return keys, ciphertexts, secrets
+}
+
+func (e Exchange) send(root, receiver []byte, label string, random Random) (*Keys, []byte, step) {
+	keys, ciphertexts, secrets := e.answer(receiver, random)
 	return keys, ciphertexts, e.mix(root, secrets, keys.Public, receiver, ciphertexts, label)
 }
 
 func (e Exchange) receive(root []byte, keys *Keys, sender, ciphertexts []byte, label string) step {
 	secrets := must(keys.mlkem.Decapsulate(ciphertexts[:mlkemCiphertextBytes]))
 	secrets = append(secrets, keys.agree(sender)...)
-	if e == Full {
+	if e == MLKEM1024X448SNTRUP1277 {
 		secrets = append(secrets, keys.sntrup.Decapsulate(ciphertexts[mlkemCiphertextBytes:])...)
 	}
 	return e.mix(root, secrets, sender, keys.Public, ciphertexts, label)
@@ -127,11 +132,6 @@ func (e Exchange) open(key []byte, number uint64, sealed []byte) (header, error)
 	return header{fields[:end], fields[end : end+e.CiphertextBytes()], binary.BigEndian.Uint64(fields[len(fields)-8:])}, nil
 }
 
-func (e Exchange) initial(root []byte) (next, headers []byte) {
-	material := e.expand(nil, root, ":Initialization", 64)
-	return material[:32], material[32:]
-}
-
 // Message is the header and the key of a request or a reply.
 type Message struct {
 	Number         uint64
@@ -158,9 +158,9 @@ type clientTurn struct {
 	replies []byte
 }
 
-func NewClient(exchange Exchange, root, server []byte, random Random) *Client {
-	next, headers := exchange.initial(root)
-	return &Client{Exchange: exchange, random: random, root: next, headers: headers, server: server}
+// NewClient takes what the setup's step gives, and the server's public keys.
+func NewClient(exchange Exchange, root, headers, server []byte, random Random) *Client {
+	return &Client{Exchange: exchange, random: random, root: root, headers: headers, server: server}
 }
 
 // turn is the newest one that began at or before a number.
@@ -217,9 +217,9 @@ type serverTurn struct {
 	requestHeaders, requests, replyHeaders, replies []byte
 }
 
-func NewServer(exchange Exchange, root []byte, keys *Keys, random Random) *Server {
-	next, headers := exchange.initial(root)
-	return &Server{Exchange: exchange, random: random, root: next, headers: headers, keys: keys}
+// NewServer takes what the setup's step gives, and the server's keys.
+func NewServer(exchange Exchange, root, headers []byte, keys *Keys, random Random) *Server {
+	return &Server{Exchange: exchange, random: random, root: root, headers: headers, keys: keys}
 }
 
 // Accept returns the key of a request, and the header and key of its reply.

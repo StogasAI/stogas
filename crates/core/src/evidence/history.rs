@@ -63,7 +63,7 @@ mod tests {
         let summary = verifier
             .verify_evidence_archive(&bytes(&evidence), later)
             .unwrap();
-        assert_eq!(summary["evidence_sha256"], current.evidence_sha256());
+        assert_eq!(summary["evidence_sha512"], current.evidence_sha512());
         assert_eq!(summary["document"], evidence["document"]);
         let boot = verifier
             .verify_boot_archive(&bytes(&archive), &bytes(&evidence), later)
@@ -128,10 +128,10 @@ mod tests {
             .verify_boot_archive(&bytes(&archive), &bytes(&evidence), now)
             .unwrap();
         for (pointer, replacement) in [
-            ("/document/evidence_sha256", json!("0".repeat(64))),
+            ("/document/evidence_sha512", json!("0".repeat(128))),
             (
-                "/document/boot/report_data/tls_spki_sha256",
-                json!("0".repeat(64)),
+                "/document/boot/report_data/tls_spki_sha512",
+                json!("0".repeat(128)),
             ),
             (
                 "/inclusion/verificationMaterial/timestampVerificationData/rfc3161Timestamps/0/signedTimestamp",
@@ -293,7 +293,7 @@ impl Verifier {
         let at = logged_time(&archive.inclusion, now_unix_ms)?;
         let snapshot = self.historical_verifier()?.refresh(evidence, at)?;
         if archive.document.schema != BOOT_PUBLICATION_SCHEMA
-            || snapshot.evidence_sha256() != archive.document.evidence_sha256
+            || snapshot.evidence_sha512() != archive.document.evidence_sha512
         {
             return Err(super::invalid("boot archive evidence identity differs"));
         }
@@ -308,7 +308,7 @@ impl Verifier {
         let boot = snapshot.verify_published_boot(
             document.as_bytes(),
             BootInclusion {
-                evidence_sha256: archive.document.evidence_sha256,
+                evidence_sha512: archive.document.evidence_sha512,
                 signature: archive.signature,
                 inclusion: archive.inclusion,
             },

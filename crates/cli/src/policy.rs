@@ -10,6 +10,7 @@ use crate::{
     encryption_key::{self, parse_label},
     explain, organizations,
     policy_check::{self, CheckGateway, GrantApi},
+    route::{GatewayOptions, Route, VerifiedGateway},
     topup::{parse_organization, uuid},
 };
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
@@ -24,7 +25,7 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use stogas::{TransportOptions, network::Network};
+use stogas::Environment;
 
 /// What can hold a policy, as the dashboard API names it.
 const SCOPES: [&str; 6] = [
@@ -50,74 +51,59 @@ pub struct Target {
     /// What holds the policy.
     #[arg(value_parser = SCOPES)]
     scope: String,
-    /// Its ID, from Copy ID in its menu on the dashboard or from `stogas api`.
-    ///
-    /// The organization scope needs none.
+    /// Its ID, except for an organization.
     #[arg(value_parser = parse_id)]
     id: Option<String>,
-    /// The organization's ID; without it, the one that `STOGAS_ORG` names, or else the first
-    /// organization you joined.
-    #[arg(long, value_parser = parse_organization)]
+    /// The organization that the policy belongs to.
+    #[arg(long, value_name = "ID", value_parser = parse_organization)]
     organization: Option<String>,
-    /// The file with your organization key.
-    ///
-    /// Each value that the key encrypts then reads in plain
-    /// text as {"encrypt": value}, and saving encrypts every value of an export, redaction or
-    /// screening plugin that is written so, after the gateway checks those plugins. To change
-    /// keys, give the new key first and then the old one: saving encrypts what the old key opened
-    /// with the new key.
-    #[arg(long, conflicts_with = "key")]
+    /// The file of a key that opens encrypted values (repeatable).
+    #[arg(long, value_name = "FILE", conflicts_with = "key")]
     key_file: Vec<PathBuf>,
-    /// The label of a key that `stogas encryption-key` saved for the organization on this
-    /// machine, in place of --key-file.
-    #[arg(long, value_parser = parse_label)]
+    /// The label of a saved key that opens encrypted values (repeatable).
+    #[arg(long, value_name = "LABEL", value_parser = parse_label)]
     key: Vec<String>,
+}
+
+/// A command that saves a policy has a gateway check its encrypted plugins first.
+#[derive(clap::Args)]
+pub struct EditArgs {
+    #[command(flatten)]
+    target: Target,
+    #[command(flatten)]
+    gateway: GatewayOptions,
 }
 
 #[derive(clap::Args)]
 pub struct SetArgs {
     #[command(flatten)]
-    target: Target,
-    /// The file with the policy. Without it, the CLI reads what is piped in.
+    edit: EditArgs,
+    /// The policy's file, instead of standard input.
     #[arg(long)]
     file: Option<PathBuf>,
-    /// The revision that the policy was written from, as `stogas policy get` reports it.
-    ///
-    /// The save fails when the policy has another revision. Without it, the policy replaces
-    /// whichever revision is saved.
-    #[arg(long)]
+    /// Save only if the policy still has this revision.
+    #[arg(long, value_name = "NUMBER")]
     revision: Option<u64>,
-    /// Report what saving would encrypt, and save nothing.
+    /// Report what would be encrypted, and save nothing.
     #[arg(long)]
     dry_run: bool,
 }
 
 #[derive(clap::Subcommand)]
 pub enum Command {
-    /// Open a policy in $VISUAL or $EDITOR, and save it when you close the file.
-    Edit(Target),
-    /// Print a saved policy as JSON, for a script or an agent to read.
+    /// Edit a policy in your editor.
+    Edit(EditArgs),
+    /// Print a policy as JSON.
     Get(Target),
-    /// Save a policy from a file or from what is piped in, without an editor or a question.
+    /// Save a policy from a file or standard input.
     Set(SetArgs),
-    /// Print the SHA-512 that names a policy's content.
-    ///
-    /// The command reads a file or what is piped in. Request records name each policy by this
-    /// value, and `Stogas-Accept-Policies` takes it. The command needs no account and sends
-    /// nothing.
+    /// Print the hash that names a policy's content.
     Hash(HashArgs),
-}
-
-impl Command {
-    /// Whether the command saves a policy, whose encrypted plugins a gateway checks first.
-    pub const fn checks(&self) -> bool {
-        matches!(self, Self::Edit(_) | Self::Set(_))
-    }
 }
 
 #[derive(clap::Args)]
 pub struct HashArgs {
-    /// The file with the policy. Without it, the CLI reads what is piped in.
+    /// The policy's file, instead of standard input.
     #[arg(long)]
     file: Option<PathBuf>,
 }
@@ -126,10 +112,11 @@ fn parse_id(value: &str) -> Result<String, String> {
     uuid(value).ok_or_else(|| "an ID is a UUID, as Copy ID copies it on the dashboard".into())
 }
 
-pub async fn run(command: Command, network: &Network, gateway: TransportOptions) -> Result<()> {
-    let (target, set) = match &command {
-        Command::Edit(target) | Command::Get(target) => (target, None),
-        Command::Set(args) => (&args.target, Some(args)),
+pub async fn run(command: Command, route: &Route) -> Result<()> {
+    let (target, gateway, set) = match &command {
+        Command::Edit(args) => (&args.target, Some(&args.gateway), None),
+        Command::Get(target) => (target, None, None),
+        Command::Set(args) => (&args.edit.target, Some(&args.edit.gateway), Some(args)),
         Command::Hash(args) => {
             out!("{}", content_sha512(&read_input(args.file.as_deref())?)?)?;
             return Ok(());
@@ -161,7 +148,12 @@ pub async fn run(command: Command, network: &Network, gateway: TransportOptions)
     let input = set
         .map(|args| read_input(args.file.as_deref()))
         .transpose()?;
-    let dashboard = account::signed_in(network).await?;
+    // Only a save needs a gateway, so `get` never connects to this one.
+    let unused = GatewayOptions::default();
+    let gateway = route
+        .gateway(Environment::Production, gateway.unwrap_or(&unused))
+        .await?;
+    let dashboard = account::signed_in(&route.network(Environment::Production)?).await?;
     let organization = match organization {
         Some(organization) => organization,
         None => organizations::default_organization(&dashboard).await?,
@@ -176,7 +168,7 @@ pub async fn run(command: Command, network: &Network, gateway: TransportOptions)
     }
     let several_keys = keys.len() > 1;
     let remote = Remote::new(&dashboard, &organization, scope, &id);
-    let gateway = policy_check::Verified(crate::route::VerifiedGateway::new(gateway));
+    let gateway = policy_check::Verified(VerifiedGateway::new(gateway));
     let opening = (!keys.is_empty())
         .then(|| Opening::new(&remote, keys, &organization, &dashboard, &gateway));
     let result = match (&command, &opening) {

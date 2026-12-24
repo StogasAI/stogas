@@ -1,6 +1,6 @@
 use super::*;
 use axum::{Router, body::to_bytes, routing::post};
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha512};
 use std::{sync::atomic::AtomicUsize, time::Duration};
 use stogas_core::{authority::Environment, channel::setup::PendingSetup};
 use tokio::{sync::Notify, task::JoinSet};
@@ -800,8 +800,8 @@ async fn client_fixture_request(
     let session = pending
         .complete(&response, |evidence| {
             assert_eq!(
-                hex::encode(Sha256::digest(evidence.boot_document)),
-                fixture["document_sha256"]
+                hex::encode(Sha512::digest(evidence.boot_document)),
+                fixture["document_sha512"]
             );
             assert_eq!(evidence.boot_inclusion, b"{}");
             Ok(())

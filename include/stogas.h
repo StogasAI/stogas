@@ -81,7 +81,7 @@ uint32_t stogas_abi_version(void);
  * the transport opens further connections by itself when requests need them.
  * Optional key_exchange names a key exchange of the security mode, when not its default. tls has
  * secp384r1mlkem1024, the default, and mlkem1024. e2ee has mlkem1024, mlkem1024-p384 and
- * mlkem1024-p384-x448-frodokem1344-sntrup1277, the default.
+ * mlkem1024-x448-sntrup1277, the default.
  * Optional base_url overrides the HTTPS origin, never the compiled evidence authorities.
  * Optional proxy is a "socks5h://host:port" proxy, such as Tor's, for every connection.
  * Optional onion, true or false, reaches the environment at its onion address through proxy.

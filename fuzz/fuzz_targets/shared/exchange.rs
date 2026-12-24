@@ -5,7 +5,7 @@ use stogas_core::channel::KeyExchange;
 /// so only a few lengths pick them.
 pub const fn picked(input: &[u8]) -> KeyExchange {
     match input.len() {
-        64 => KeyExchange::Full,
+        64 => KeyExchange::MlKem1024X448Sntrup1277,
         65..=128 => KeyExchange::MlKem1024P384,
         _ => KeyExchange::MlKem1024,
     }

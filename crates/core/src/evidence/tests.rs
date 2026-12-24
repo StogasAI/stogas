@@ -8,7 +8,7 @@ pub(super) fn logged_evidence(document: &Value) -> Value {
         "../../../../tests/fixtures/evidence-proofs-v1.json"
     ))
     .unwrap();
-    let id = payload_sha256(document).unwrap();
+    let id = payload_sha512(document).unwrap();
     let proof = &fixtures["proofs"][&id];
     assert!(proof.is_object(), "missing logged evidence fixture {id}");
     serde_json::json!({
@@ -73,7 +73,7 @@ pub(super) mod staging {
     }
 
     fn gateway_id(evidence: &Value) -> String {
-        payload_sha256(&evidence["document"]["gateways"][0]["document"]).unwrap()
+        payload_sha512(&evidence["document"]["gateways"][0]["document"]).unwrap()
     }
 
     #[test]
@@ -100,8 +100,8 @@ pub(super) mod staging {
         }
         let summary = first.summary();
         assert_eq!(
-            summary["evidence_sha256"],
-            payload_sha256(&evidence["document"]).unwrap()
+            summary["evidence_sha512"],
+            payload_sha512(&evidence["document"]).unwrap()
         );
         for field in ["document", "signature", "inclusion"] {
             assert_eq!(summary[field], evidence[field]);
@@ -143,7 +143,7 @@ pub(super) mod staging {
             &second.gateways[&id].value
         ));
         assert!(second.compatible_catalog(&id).is_some());
-        assert!(second.compatible_catalog(&"0".repeat(64)).is_none());
+        assert!(second.compatible_catalog(&"0".repeat(128)).is_none());
 
         let mut altered = next;
         let sev_snp = &mut altered["document"]["platforms"]["sev_snp"];
@@ -202,7 +202,7 @@ pub(super) mod staging {
         let reformatted = serde_json::to_vec_pretty(&evidence).unwrap();
         let other = verifier.refresh(&reformatted, now).unwrap();
         assert!(!Arc::ptr_eq(&earlier, &other));
-        assert_eq!(other.evidence_sha256(), first.evidence_sha256());
+        assert_eq!(other.evidence_sha512(), first.evidence_sha512());
 
         // A repeat fails at the root deadline exactly as a complete verification does.
         let deadline = first.evidence().valid_until(now).unwrap();
@@ -510,10 +510,6 @@ pub(super) mod staging {
         assert!(first.catalogs.keys().eq(second.catalogs.keys()));
         let id = gateway_id(&next);
         assert!(second.compatible_catalog(&id).is_some());
-        assert_eq!(
-            first.gateway(&id).unwrap().release_manifest_sha256,
-            second.gateway(&id).unwrap().release_manifest_sha256
-        );
         // Already-running requests retain their original evidence; new work uses the current set.
         assert_eq!(
             first.evidence().keys().active_key.key_id,
@@ -690,7 +686,7 @@ pub(super) mod staging {
             Err(Error::CollateralExpired)
         ));
         assert!(matches!(
-            snapshot.verify_snp_report(&report, &expected, &"ff".repeat(32), now),
+            snapshot.verify_snp_report(&report, &expected, &"ff".repeat(64), now),
             Err(Error::Authority(authority::Error::NotApproved("gateway")))
         ));
         let mut wrong_binding = expected;

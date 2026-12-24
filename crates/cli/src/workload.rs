@@ -16,22 +16,24 @@ use zeroize::Zeroizing;
 
 #[derive(clap::Args, Clone, Debug)]
 pub struct Options {
-    /// The ID of the API key that trusts this workload.
-    #[arg(long, env = "STOGAS_API_KEY_ID", value_name = "KEY_ID")]
+    /// The API key that trusts this workload.
+    #[arg(
+        long,
+        env = "STOGAS_API_KEY_ID",
+        hide_env_values = true,
+        value_name = "ID"
+    )]
     pub api_key_id: Option<String>,
-    /// A file with the platform's token.
-    ///
-    /// The CLI reads it again for every exchange, because platforms replace it. Without a file, it
-    /// takes the token from `STOGAS_IDENTITY_TOKEN`, which GitLab CI can set for a job, or requests
-    /// the job's token in GitHub Actions.
+    /// The file with the platform's token.
     #[arg(
         long,
         env = "STOGAS_IDENTITY_TOKEN_FILE",
+        hide_env_values = true,
         value_name = "FILE",
         requires = "api_key_id"
     )]
     pub identity_token_file: Option<PathBuf>,
-    /// The audience of the token that the CLI requests in GitHub Actions.
+    /// The audience of the token that GitHub Actions issues.
     #[arg(
         long,
         default_value = "stogas",
@@ -74,7 +76,7 @@ impl Options {
 pub struct Args {
     #[command(flatten)]
     options: Options,
-    /// Print the token endpoint's whole response, with `expires_in`, instead of the token alone.
+    /// Print the whole response as JSON.
     #[arg(long)]
     json: bool,
 }

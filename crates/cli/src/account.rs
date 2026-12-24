@@ -57,24 +57,15 @@ pub async fn register_account(network: &Network) -> Result<()> {
 #[derive(clap::Args)]
 pub struct Login {
     /// Sign in to this organization.
-    ///
-    /// Where the organization requires single sign-on, its sign-in opens in a browser, or the
-    /// command prints a link for any device, and the command waits for it. An access token that
-    /// this machine already has stays the same.
-    #[arg(long, value_parser = parse_organization)]
+    #[arg(long, value_name = "ID", value_parser = parse_organization)]
     organization: Option<String>,
-    /// How long the access token works, such as `8h`, `30d` or `12w`, or `never` [default: 90d]
-    ///
-    /// It works for 1 hour to 366 days. The dashboard's Account page changes this later.
+    /// How long the access token works, such as 8h, 30d or never.
     #[arg(long, value_name = "TIME", value_parser = parse_lifetime)]
     expires_in: Option<String>,
-    /// Approve the sign-in in a browser instead of entering your password here.
-    ///
-    /// A browser opens on this computer. Over SSH, through Tor, or without a display, the
-    /// command prints a code to enter on any device instead.
+    /// Sign in with your browser.
     #[arg(long)]
     web: bool,
-    /// Approve the sign-in on any device with a code that the command prints.
+    /// Sign in on any device with a code.
     #[arg(long, conflicts_with = "web")]
     device_code: bool,
 }

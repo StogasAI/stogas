@@ -155,14 +155,14 @@ test('browser boot history remains offline and separate from current evidence', 
 						)
 					)
 				};
-				archive.document.evidence_sha256 = '0'.repeat(64);
+				archive.document.evidence_sha512 = '0'.repeat(128);
 				let rejected = false;
 				try {
 					core.verify_boot_archive(encode(archive), encode(fixture.evidence));
 				} catch {
 					rejected = true;
 				}
-				return { digest: verified.boot_sha256, node: verified.node_id, rejected, saved };
+				return { digest: verified.boot_sha512, node: verified.node_id, rejected, saved };
 			} finally {
 				core.free();
 				Date.now = previousNow;
@@ -172,14 +172,14 @@ test('browser boot history remains offline and separate from current evidence', 
 	);
 	const signed = {
 		node_id: result.node,
-		boot_sha256: receipt.receipt.boot_sha256,
+		boot_sha512: receipt.receipt.boot_sha512,
 		request_commitment: receipt.receipt.request_commitment,
 		response_commitment: receipt.receipt.response_commitment
 	};
 	const row = {
 		request_id: proof.row.request_id,
 		node_id: proof.batch.node_id,
-		boot_sha256: receipt.receipt.boot_sha256,
+		boot_sha512: receipt.receipt.boot_sha512,
 		sequence: 4,
 		index: 2,
 		leaf_count: 3,
@@ -190,7 +190,7 @@ test('browser boot history remains offline and separate from current evidence', 
 		receipt_commitments: proof.row.receipt_commitments
 	};
 	expect(result).toEqual({
-		digest: receipt.receipt.boot_sha256,
+		digest: receipt.receipt.boot_sha512,
 		node: proof.batch.node_id,
 		rejected: true,
 		saved: {
@@ -256,7 +256,7 @@ test('encrypted setup cannot release a browser session without its own verified 
 					rejected++;
 				}
 			}
-			// A setup without a name uses the default, which has every part.
+			// A setup without a name uses the default.
 			const sizes = (name?: string) => {
 				const setup = new api.EncryptedSetup('staging', name);
 				const both = [setup.hello.length, setup.maxResponseBytes];
@@ -265,7 +265,7 @@ test('encrypted setup cannot release a browser session without its own verified 
 			};
 			const setupSizes = [
 				sizes(),
-				...['mlkem1024-p384-x448-frodokem1344-sntrup1277', 'mlkem1024-p384', 'mlkem1024'].map(sizes)
+				...['mlkem1024-x448-sntrup1277', 'mlkem1024-p384', 'mlkem1024'].map(sizes)
 			];
 			let unknownKeyExchange = false;
 			try {
@@ -293,13 +293,14 @@ test('encrypted setup cannot release a browser session without its own verified 
 			Date.now = platformNow;
 		}
 	}, fixture);
-	// A confirmation of 32 bytes, a length of 4 bytes and 56 KiB of evidence follow the server's
-	// prefix. The default's prefix adds the ratchet's X448 and sntrup1277 keys, a FrodoKEM
-	// ciphertext and another X448 key.
+	// The hello has the client's public keys after 7 bytes, and the reply the server's keys and
+	// ciphertexts after 42. A confirmation of 32 bytes, a length of 4 bytes and 56 KiB of evidence
+	// follow. The keys and ciphertexts are those of ML-KEM-1024, P-384, X448 and sntrup1277.
 	const end = 32 + 4 + 56 * 1024;
-	const full = [23_280, 3372 + 56 + 2067 + 21_696 + 56 + end];
+	const hedged = [7 + 1568 + 56 + 2067, 42 + 1568 + 56 + 2067 + 1568 + 1847 + end];
+	const p384 = [7 + 1568 + 97, 42 + 1568 + 97 + 1568 + end];
 	expect(result).toEqual({
-		setupSizes: [full, full, [1704, 3372 + end], [1607, 3178 + end]],
+		setupSizes: [hedged, hedged, p384, [7 + 1568, 42 + 1568 + 1568 + end]],
 		unknownKeyExchange: true,
 		fresh: true,
 		retainedHello: true,

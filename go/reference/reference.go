@@ -29,37 +29,30 @@ type Exchange byte
 const (
 	MLKEM1024 Exchange = 1 + iota
 	MLKEM1024P384
-	// Full adds X448 and sntrup1277 to every turn, and X448 and FrodoKEM-1344 to the setup.
-	Full
+	MLKEM1024X448SNTRUP1277
 )
 
 func (e Exchange) Name() string {
-	return [...]string{"mlkem1024", "mlkem1024-p384", "mlkem1024-p384-x448-frodokem1344-sntrup1277"}[e-1]
+	return [...]string{"mlkem1024", "mlkem1024-p384", "mlkem1024-x448-sntrup1277"}[e-1]
 }
 
 func (e Exchange) protocol() string { return "stogas.e2ee.ratchet.v1/" + e.Name() }
 
-// EncapsulationBytes is the size of the setup's HPKE public key, and of its encapsulation: one of
-// ML-KEM-1024, then an uncompressed P-384 point.
-func (e Exchange) EncapsulationBytes() int {
-	if e == MLKEM1024 {
-		return mlkemPublicBytes
-	}
-	return mlkemPublicBytes + pointBytes
-}
-
-// PublicBytes is the size of a turn's public keys: those of ML-KEM-1024, P-384, X448 and
-// sntrup1277.
+// PublicBytes is the size of one side's public keys: that of ML-KEM-1024, then an uncompressed
+// P-384 point, or those of X448 and sntrup1277.
 func (e Exchange) PublicBytes() int {
-	if e == Full {
-		return e.EncapsulationBytes() + x448Bytes + sntrupPublicBytes
+	switch e {
+	case MLKEM1024P384:
+		return mlkemPublicBytes + pointBytes
+	case MLKEM1024X448SNTRUP1277:
+		return mlkemPublicBytes + x448Bytes + sntrupPublicBytes
 	}
-	return e.EncapsulationBytes()
+	return mlkemPublicBytes
 }
 
-// CiphertextBytes is the size of a turn's ciphertexts: those of ML-KEM-1024 and sntrup1277.
+// CiphertextBytes is the size of a step's ciphertexts: those of ML-KEM-1024 and sntrup1277.
 func (e Exchange) CiphertextBytes() int {
-	if e == Full {
+	if e == MLKEM1024X448SNTRUP1277 {
 		return mlkemCiphertextBytes + sntrupCiphertextBytes
 	}
 	return mlkemCiphertextBytes

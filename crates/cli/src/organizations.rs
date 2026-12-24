@@ -317,7 +317,7 @@ fn described(organization: &Organization) -> String {
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// List only the organizations with this in their name.
+    /// List only organizations with this in their name.
     search: Option<String>,
 }
 

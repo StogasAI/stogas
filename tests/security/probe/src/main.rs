@@ -8,9 +8,6 @@ use aes_gcm::{
     Aes256Gcm,
     aead::{AeadInOut as _, KeyInit as _},
 };
-use frodo_kem::dynamic::Algorithm::FrodoKem1344Aes as FRODO;
-use getrandom::SysRng;
-use hpke::rand_core::UnwrapErr;
 use libcrux_ml_kem::mlkem1024;
 use std::hint::black_box;
 
@@ -57,7 +54,7 @@ fn main() {
     );
     let case = std::env::args()
         .nth(1)
-        .expect("aes|hkdf|records|mlkem|frodokem|sntrup|x448|hybrid|p384|ed448|control");
+        .expect("aes|hkdf|records|mlkem|sntrup|x448|hybrid|p384|ed448|control");
     match case.as_str() {
         "aes" => {
             let mut key = [42; 32];
@@ -84,7 +81,7 @@ fn main() {
             let mut output = [0; 96];
             hkdf::Hkdf::<sha2::Sha512>::new(Some(&key), &[3; 64])
                 .expand(
-                    b"stogas.e2ee.ratchet.v1/mlkem1024-p384:Requests",
+                    b"stogas.e2ee.ratchet.v1/mlkem1024-x448-sntrup1277:Requests",
                     &mut output,
                 )
                 .unwrap();
@@ -112,35 +109,6 @@ fn main() {
             }
             public(&mut key[..3168]);
         }
-        "frodokem" => {
-            // The client of a setup with FrodoKEM decapsulates. The key is the rejection secret,
-            // the public key, the secret matrix and the public key's hash; only the two secret
-            // parts are tainted.
-            let (private_key, public_key) = FRODO.generate_keypair_from_rng(&mut UnwrapErr(SysRng));
-            let (ciphertext, expected) = FRODO
-                .encapsulate_with_rng(&public_key, &mut UnwrapErr(SysRng))
-                .unwrap();
-            let mut bytes = private_key.value().to_vec();
-            let matrix = 32 + public_key.value().len();
-            secret(&mut bytes[..32]);
-            secret(&mut bytes[matrix..matrix + 21_504]);
-            let key = FRODO.decryption_key_from_bytes(&bytes).unwrap();
-            let actual = FRODO.decapsulate(&key, &ciphertext).unwrap();
-            let mut actual = actual.value().to_vec();
-            public(&mut actual);
-            assert_eq!(actual, expected.value());
-            // A changed ciphertext takes the implicit rejection path.
-            for index in [0, 21_503, 21_695] {
-                let mut changed = ciphertext.value().to_vec();
-                changed[index] ^= 1;
-                let changed = FRODO.ciphertext_from_bytes(&changed).unwrap();
-                let rejected = FRODO.decapsulate(&key, &changed).unwrap();
-                let mut rejected = rejected.value().to_vec();
-                public(&mut rejected);
-                black_box(rejected);
-            }
-            public(&mut bytes);
-        }
         "sntrup" => {
             // Every random byte is tainted, so the private key and the message are too. The
             // suppression file allows the one branch that key generation takes on them.
@@ -167,8 +135,8 @@ fn main() {
             }
         }
         "x448" => {
-            // Both sides of a setup and of a turn make a public key from a fresh secret and
-            // multiply the peer's key by it.
+            // Both sides of a step make a public key from a fresh secret and multiply the peer's key
+            // by it.
             let mut bytes = [42; 56];
             secret(&mut bytes);
             let key = x448::StaticSecret::from(bytes);
@@ -219,7 +187,7 @@ fn main() {
             };
             let peer = curves::encode_point(&curves::scalar(&[9; 48]).unwrap());
             for byte in [1, 42, 127, 254] {
-                // Setup and every ratchet turn multiply the peer's point by a secret scalar.
+                // Every step multiplies the peer's point by a secret scalar.
                 let mut scalar = curves::scalar(&[byte; 48]).unwrap();
                 secret(bytes_of(&mut *scalar));
                 let mut shared = curves::ecdh(&scalar, &peer).unwrap();

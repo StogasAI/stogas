@@ -17,6 +17,7 @@ struct Fixture {
 struct Transcript {
     exchange: String,
     root_hex: String,
+    headers_hex: String,
     seed_hex: String,
     steps: Vec<Step>,
 }
@@ -69,6 +70,7 @@ fn both_sides_repeat_an_independent_implementation() {
     for (transcript, exchange) in fixture.transcripts.iter().zip(KeyExchange::ALL) {
         assert_eq!(transcript.exchange, exchange.name());
         assert_eq!(transcript.root_hex, hex::encode([5; 32]));
+        assert_eq!(transcript.headers_hex, hex::encode([6; 32]));
         let mut random = stream(&hex::decode(&transcript.seed_hex).unwrap());
         let mut pair = Pair::with(exchange, &mut random);
         let mut requests = BTreeMap::new();

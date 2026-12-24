@@ -562,7 +562,7 @@ fn policy_checks_take_the_transport_s_keys() {
     for path in [
         "/v1/policies/validate",
         "/v1/policies/simulate",
-        "/v1/key/deployments",
+        "/v1/key/options",
     ] {
         let request = request(&config, &format!("/{}{path}", config.client_capability));
         assert!(
@@ -574,7 +574,7 @@ fn policy_checks_take_the_transport_s_keys() {
     for (path, keyed) in [
         ("/v1/policies/validate", true),
         ("/v1/policies/simulate", false),
-        ("/v1/key/deployments", false),
+        ("/v1/key/options", false),
     ] {
         assert_eq!(opens_encrypted_parts(path), keyed, "{path}");
     }

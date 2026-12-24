@@ -71,7 +71,7 @@ jobs:
           set -euo pipefail
           if [ -e "$RUNNER_TEMP/approved/stogas-signature.json" ]; then
             cargo build --locked --package stogas-cli
-            target/debug/stogas verify-release "$RUNNER_TEMP/approved"
+            target/debug/stogas verify release "$RUNNER_TEMP/approved"
             # The CLI accepts any of a release's files beside its proofs. A publication needs
             # every file and nothing else.
             python3 -B release/release.py gate "$RUNNER_TEMP/approved"

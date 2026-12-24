@@ -1,7 +1,7 @@
 import { abortableReader, readBoundedBody, TransportError } from './http.js';
 
 // The largest response body, its Stogas metadata and the JSON that joins them.
-const MAX_BUFFERED_RESPONSE = 64 * 1024 * 1024 + 64 * 1024 + 16;
+const MAX_BUFFERED_RESPONSE = 64 * 1024 * 1024 + 80 * 1024 + 16;
 
 // Whether a request asks for a receipt in its Stogas-Metadata header, whose only value is v1.
 // Any other value is refused before the request is sent, as in the other SDKs.

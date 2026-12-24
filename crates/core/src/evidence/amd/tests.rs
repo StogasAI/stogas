@@ -123,7 +123,7 @@ fn latest(number: u8, not_before: i64, revoked: &[&[u8]]) -> Latest {
             },
             revoked: revoked.iter().map(|serial| serial.to_vec()).collect(),
         },
-        der_sha256: [number; 32],
+        der_sha512: [number; 64],
         conflicting: false,
     }
 }
@@ -133,7 +133,7 @@ fn only_a_newer_crl_replaces_the_latest_and_a_conflict_blocks_its_product() {
     let mut state = latest(2, 10, &[]);
     // Another signature over the same contents is the same CRL.
     let mut resigned = latest(2, 10, &[]);
-    resigned.der_sha256 = [9; 32];
+    resigned.der_sha512 = [9; 64];
     assert!(matches!(learn(&mut state, resigned), (false, Ok(()))));
     assert!(matches!(
         learn(&mut state, latest(1, 20, &[])),

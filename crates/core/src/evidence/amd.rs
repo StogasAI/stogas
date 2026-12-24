@@ -9,7 +9,7 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use stogas_sev_snp::{Crl, Endorsement, Product, SigningKey};
 
 use super::{Error, Validity};
@@ -25,7 +25,7 @@ struct Revocation {
 #[derive(Debug)]
 struct Latest {
     revocation: Revocation,
-    der_sha256: [u8; 32],
+    der_sha512: [u8; 64],
     /// Another CRL with the same number but other contents arrived. AMD never issues two, so
     /// the product's revocation state stays unknown until a newer CRL replaces both.
     conflicting: bool,
@@ -65,11 +65,11 @@ impl Revocations {
     }
 
     fn observe_crl(&self, der: &[u8], now: i64) -> Result<(), Error> {
-        let der_sha256: [u8; 32] = Sha256::digest(der).into();
+        let der_sha512: [u8; 64] = Sha512::digest(der).into();
         if let Some(latest) = self
             .lock()?
             .values()
-            .find(|latest| latest.der_sha256 == der_sha256)
+            .find(|latest| latest.der_sha512 == der_sha512)
         {
             return if latest.conflicting {
                 Err(Error::CrlOrder)
@@ -81,7 +81,7 @@ impl Revocations {
         let (product, revocation) = authenticate(der, now)?;
         let latest = Latest {
             revocation,
-            der_sha256,
+            der_sha512,
             conflicting: false,
         };
         let (changed, learned) = match self.lock()?.entry(product) {
@@ -182,7 +182,7 @@ fn learn(old: &mut Latest, new: Latest) -> (bool, Result<(), Error>) {
 
 #[derive(Debug)]
 struct Platform {
-    /// The SHA-256 digests of the ARK, ASK and VCEK that it was verified from.
+    /// The SHA-512 digests of the ARK, ASK and VCEK that it was verified from.
     digest: String,
     endorsement: Endorsement,
     certificates: Validity,
@@ -232,9 +232,9 @@ impl Store {
             let ark = get(crate::AmdCollateralType::Ark)?;
             let ask = get(crate::AmdCollateralType::Ask)?;
             let crl = get(crate::AmdCollateralType::Crl)?;
-            used.extend([&ark.sha256, &ask.sha256, &crl.sha256]);
+            used.extend([&ark.sha512, &ask.sha512, &crl.sha512]);
             // CRL freshness and revocation are checked on every use.
-            let digest = format!("{}{}{}", ark.sha256, ask.sha256, vcek.sha256);
+            let digest = format!("{}{}{}", ark.sha512, ask.sha512, vcek.sha512);
             let cached = prior
                 .and_then(|store| store.platforms.get(&id))
                 .filter(|platform| platform.digest == digest);
@@ -339,7 +339,7 @@ fn verify_platform(
 struct Row<'a> {
     ca_product_name: &'a str,
     der: Vec<u8>,
-    sha256: String,
+    sha512: String,
     product_name: Option<&'a str>,
     chip_id: Option<&'a str>,
     reported_tcb: Option<&'a str>,
@@ -358,14 +358,14 @@ fn parse_rows(
         let der = URL_SAFE_NO_PAD
             .decode(&row.der_base64url)
             .map_err(|_| collateral_error("AMD collateral DER is not base64url"))?;
-        let sha256 = hex::encode(Sha256::digest(&der));
-        if !digests.insert(sha256.clone()) {
+        let sha512 = hex::encode(Sha512::digest(&der));
+        if !digests.insert(sha512.clone()) {
             return Err(collateral_error("duplicate AMD collateral"));
         }
         let entry = Row {
             ca_product_name: &row.ca_product_name,
             der,
-            sha256,
+            sha512,
             product_name: row.product_name.as_deref(),
             chip_id: row.chip_id.as_deref(),
             reported_tcb: row.reported_tcb.as_deref(),

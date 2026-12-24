@@ -1,7 +1,7 @@
 use super::{super::test_support::*, *};
 use crate::{
-    channel::ratchet::{Client, keys::PublicKeys, secret},
-    curves::{POINT_BYTES, X448_BYTES, point},
+    channel::ratchet::{Client, PublicKeys},
+    curves::{X448_BYTES, point},
     mlkem,
 };
 use p384::elliptic_curve::sec1::ToSec1Point as _;
@@ -328,7 +328,7 @@ fn a_changed_header_or_number_takes_no_step() {
                     .accept(number, header, 0, check(&request.sent.secret))
                     .err()
             };
-            let next = pair.server.next.keys.public_key().to_vec();
+            let next = pair.server.next.keys.public.as_bytes().to_vec();
             for place in 0..request.sent.header.len() {
                 let mut changed = request.sent.header.clone();
                 changed[place] ^= 1;
@@ -357,9 +357,9 @@ fn a_changed_header_or_number_takes_no_step() {
                 refused(&mut pair.server, request.number + 1, &request.sent.header),
                 Some(Error::Authentication)
             );
-            assert_eq!(pair.server.next.keys.public_key(), next);
+            assert_eq!(pair.server.next.keys.public.as_bytes(), next);
             let answer = pair.deliver(request, 0);
-            assert_eq!(pair.server.next.keys.public_key() != next, opens);
+            assert_eq!(pair.server.next.keys.public.as_bytes() != next, opens);
             if opens && pair.server.open.as_ref().unwrap().first == 0 {
                 answer.read();
             }
@@ -385,9 +385,8 @@ type Change<T> = Box<dyn Fn(&mut T)>;
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn a_dishonest_step_is_refused_and_every_public_key_is_bound() {
-    const P384: usize = mlkem::PUBLIC_KEY_BYTES;
-    const X448: usize = P384 + POINT_BYTES;
-    const SNTRUP: usize = X448 + X448_BYTES;
+    const MLKEM: usize = mlkem::PUBLIC_KEY_BYTES;
+    const SNTRUP: usize = MLKEM + X448_BYTES;
     for exchange in KeyExchange::ALL {
         let mut pair = Pair::new(exchange);
         let request = pair.request();
@@ -397,7 +396,7 @@ fn a_dishonest_step_is_refused_and_every_public_key_is_bound() {
             .requests
             .open(&request.sent.header, request.number)
             .unwrap();
-        let other = KeyPair::generate(exchange).unwrap();
+        let other = KeyPair::generate(exchange, &mut system).unwrap();
         let mut cases: Vec<(&str, Change<Header>, bool)> = Vec::new();
         let replace = |change: Change<Vec<u8>>| -> Change<Header> {
             Box::new(move |header| {
@@ -414,11 +413,11 @@ fn a_dishonest_step_is_refused_and_every_public_key_is_bound() {
             replace(Box::new(|bytes| bytes[..2].fill(0xff))),
             false,
         ));
-        let key = other.public_key().to_vec();
+        let key = other.public.as_bytes().to_vec();
         cases.push((
             "other mlkem",
             replace(Box::new(move |bytes| {
-                bytes[..P384].copy_from_slice(&key[..P384]);
+                bytes[..MLKEM].copy_from_slice(&key[..MLKEM]);
             })),
             true,
         ));
@@ -428,28 +427,28 @@ fn a_dishonest_step_is_refused_and_every_public_key_is_bound() {
             true,
         ));
         cases.push(("first", Box::new(|header| header.first = 1), false));
-        if exchange.p384() {
+        if exchange == KeyExchange::MlKem1024P384 {
             cases.push((
                 "off the curve",
-                replace(Box::new(|bytes| bytes[X448 - 1] ^= 1)),
+                replace(Box::new(|bytes| *bytes.last_mut().unwrap() ^= 1)),
                 false,
             ));
             cases.push((
                 "negated",
                 replace(Box::new(|bytes| {
-                    let negated = negate(&bytes[P384..X448]);
-                    bytes[P384..X448].copy_from_slice(&negated);
+                    let negated = negate(&bytes[MLKEM..]);
+                    bytes[MLKEM..].copy_from_slice(&negated);
                 })),
                 true,
             ));
         }
-        if exchange.full() {
+        if exchange == KeyExchange::MlKem1024X448Sntrup1277 {
             cases.push((
                 "low order",
-                replace(Box::new(|bytes| bytes[X448..SNTRUP].fill(0))),
+                replace(Box::new(|bytes| bytes[MLKEM..SNTRUP].fill(0))),
                 false,
             ));
-            let key = other.public_key().to_vec();
+            let key = other.public.as_bytes().to_vec();
             cases.push((
                 "other sntrup",
                 replace(Box::new(move |bytes| {
@@ -657,7 +656,10 @@ static ALLOCATOR: stogas_alloc_probe::Counting = stogas_alloc_probe::Counting;
 #[test]
 fn the_most_unused_keys_and_turns_fit_the_sessions_memory_charge() {
     // Thousands of turns are quicker with fewer algorithms, and add less than 10 KiB each way.
-    for (exchange, turns) in [(KeyExchange::Full, false), (KeyExchange::MlKem1024, true)] {
+    for (exchange, turns) in [
+        (KeyExchange::MlKem1024X448Sntrup1277, false),
+        (KeyExchange::MlKem1024, true),
+    ] {
         let mut pair = Pair::new(exchange);
         let baseline = stogas_alloc_probe::used();
         let mut largest = 0;
@@ -739,18 +741,17 @@ fn the_headers_stay_within_the_bound_of_gcm() {
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn a_key_exchange_reads_no_header_of_another() {
-    let root = secret(&[5; 32]);
     for exchange in KeyExchange::ALL {
+        let request = Pair::new(exchange).request();
         for other in KeyExchange::ALL {
-            let keys = KeyPair::generate(other).unwrap();
+            let mut server = Pair::new(other).server;
             assert_eq!(
-                Client::new(exchange, &root, keys.public_key()).is_ok(),
+                PublicKeys::new(exchange, server.next.keys.public.as_bytes()).is_ok(),
                 exchange == other
             );
             if exchange != other {
-                let request = Pair::new(exchange).request();
                 assert!(
-                    Server::new(&root, keys)
+                    server
                         .accept::<()>(0, &request.sent.header, 0, |_| panic!())
                         .is_err()
                 );

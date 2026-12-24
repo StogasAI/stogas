@@ -222,7 +222,7 @@ fn request_metadata(request: &Request<Bytes>) -> Result<Vec<u8>, Error> {
                     | "/v1/policies/validate"
                     | "/v1/policies/simulate"
                     | "/v1/byok/check"
-                    | "/v1/key/deployments"
+                    | "/v1/key/options"
             ))
             || (request.body().is_empty()
                 && ((request.method() == "GET" && is_catalog_read(path))
