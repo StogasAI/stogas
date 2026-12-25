@@ -1,8 +1,11 @@
-//! Reusable native E2EE sessions. HTTP sockets carry ciphertext and need no affinity.
+//! Reusable native E2EE sessions. Each has connections of its own, so that its requests go straight
+//! to the gateway that it reached. A connection that reaches another gateway still serves it: that
+//! gateway passes the ciphertext on.
 use crate::{
-    encrypted_http::{self, Carriage},
+    encrypted_http::{self, CONNECTION_REQUESTS, Carriage},
     encrypted_setup,
     evidence_client::{self, EvidenceClient, wall_clock_ms},
+    https::HttpsClient,
     native_http::{self, Channel, RequestContext},
     network::SETUP_BUDGET,
     receipt_http,
@@ -85,7 +88,6 @@ pub struct Client {
 }
 struct Inner {
     evidence: Arc<EvidenceClient>,
-    http: Carriage,
     endpoint: Url,
     environment: Environment,
     exchange: KeyExchange,
@@ -105,6 +107,7 @@ struct State {
 struct Owner {
     channel: Channel,
     node_id: String,
+    http: Carriage,
     state: Mutex<SessionState>,
     changed: Arc<Notify>,
     force_close: Notify,
@@ -146,7 +149,7 @@ impl Opening {
             return Err(Error::Closed);
         }
         let started = SystemTime::now();
-        let (http, _held) = inner.http.client(0);
+        let http = inner.evidence.carriage();
         let connection = tokio::select! {
             biased;
             () = &mut closing => return Err(Error::Closed),
@@ -159,7 +162,7 @@ impl Opening {
                 deadline,
             ) => result?,
         };
-        let owner = Owner::new(connection, Arc::clone(&inner.changed), started);
+        let owner = Owner::new(connection, http, Arc::clone(&inner.changed), started);
         let mut state = inner.state.lock().map_err(|_| Error::State)?;
         if state.closed {
             return Err(Error::Closed);
@@ -193,12 +196,14 @@ impl Drop for Lease {
 impl Owner {
     fn new(
         connection: encrypted_setup::Connection,
+        http: HttpsClient,
         changed: Arc<Notify>,
         started: SystemTime,
     ) -> Self {
         Self {
             node_id: connection.appraisal.boot().hardware().node_id().to_owned(),
             channel: Channel::new(connection.snapshot, connection.appraisal),
+            http: Carriage::new(http),
             state: Mutex::new(SessionState {
                 core: connection.session,
                 active: 0,
@@ -246,9 +251,10 @@ impl Drop for Inner {
 }
 
 impl Client {
-    /// Spread requests over `sessions`, each opened once all before it are busy. A session takes
-    /// any number of requests. The fixed evidence client supplies the credential-free outer HTTP
-    /// configuration.
+    /// Spread requests over `sessions`, each opened once all before it are busy. More open while
+    /// each open one carries as many requests as one connection takes, though a session takes any
+    /// number of them, so no request waits for another session. The fixed evidence client supplies
+    /// the credential-free outer HTTP configuration.
     pub fn new(
         evidence: Arc<EvidenceClient>,
         endpoint: Url,
@@ -258,7 +264,6 @@ impl Client {
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
-                http: Carriage::new(evidence.carriage()),
                 evidence,
                 endpoint,
                 environment,
@@ -329,7 +334,7 @@ impl Client {
         (lease, exchange, context): (Lease, ClientRequest, Arc<RequestContext>),
     ) -> Result<(Lease, Response<Body>, Arc<RequestContext>), Error> {
         let response = encrypted_http::send(
-            &self.inner.http,
+            &lease.owner.http,
             self.inner.endpoint.clone(),
             &lease.owner.node_id,
             exchange,
@@ -441,45 +446,53 @@ impl Client {
             }
             !(session.retired && session.active == 0)
         });
-        state.owners.sort_by_key(|owner| {
-            owner
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .active
-        });
-        // The least busy session takes the request. A retired one only finishes its responses, so
-        // it never holds back a new session.
-        let mut selected = None;
-        let mut busy = false;
-        let mut open = 0;
-        for owner in &state.owners {
-            let mut session = owner.state.lock().map_err(|_| Error::State)?;
-            if !session.retired && selected.is_none() {
-                match session.core.request() {
-                    Ok(request) => {
-                        busy = session.active > 0;
-                        session.active += 1;
-                        let previous =
-                            std::mem::replace(&mut session.dispatched, SystemTime::now());
-                        let lease = Lease {
-                            owner: Arc::clone(owner),
-                            previous,
-                        };
-                        selected = Some(Box::new((lease, request)));
-                    }
-                    Err(channel::Error::Limit | channel::Error::Closed) => {
-                        session.retired = true;
-                        session.core.close();
-                    }
-                    Err(error) => return Err(error.into()),
+        let sessions = self.inner.sessions.get();
+        let now = Instant::now();
+        let (selected, grow) = loop {
+            // A retired session only finishes its responses, so it never holds back a new one.
+            let mut open = Vec::with_capacity(state.owners.len());
+            for owner in &state.owners {
+                let session = owner.state.lock().map_err(|_| Error::State)?;
+                if !session.retired {
+                    open.push((owner, session.active));
                 }
             }
-            open += usize::from(!session.retired);
-        }
-        let now = Instant::now();
-        let spread = busy && open < self.inner.sessions.get() && now >= state.spread_at;
-        let grow = !state.opening && (selected.is_none() || spread);
+            // The requests share the first sessions, the least busy first. The others take what
+            // those cannot, the oldest first, so that they go idle and end once the load falls.
+            // While all are full, the least busy one takes more, over another connection.
+            let (shared, others) = open.split_at(open.len().min(sessions));
+            let free = |(_, active): &&(&Arc<Owner>, usize)| *active < CONNECTION_REQUESTS;
+            let selected = (shared.iter().filter(free))
+                .min_by_key(|(_, active)| *active)
+                .or_else(|| others.iter().find(free))
+                .or_else(|| open.iter().min_by_key(|(_, active)| *active));
+            let Some(&(owner, active)) = selected else {
+                break (None, true);
+            };
+            let mut session = owner.state.lock().map_err(|_| Error::State)?;
+            match session.core.request() {
+                Ok(request) => {
+                    session.active += 1;
+                    let previous = std::mem::replace(&mut session.dispatched, SystemTime::now());
+                    let lease = Lease {
+                        owner: Arc::clone(owner),
+                        previous,
+                    };
+                    let spread =
+                        active >= CONNECTION_REQUESTS || (active > 0 && open.len() < sessions);
+                    break (
+                        Some(Box::new((lease, request))),
+                        spread && now >= state.spread_at,
+                    );
+                }
+                Err(channel::Error::Limit | channel::Error::Closed) => {
+                    session.retired = true;
+                    session.core.close();
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
+        let grow = grow && !state.opening;
         if grow {
             state.opening = true;
             state.spread_at = now + PAUSE;
@@ -540,7 +553,7 @@ impl Client {
                         .body(Bytes::new())
                         .map_err(|_| Error::State)?;
                     let response = encrypted_http::send(
-                        &self.inner.http,
+                        &owner.http,
                         self.inner.endpoint.clone(),
                         &owner.node_id,
                         exchange,

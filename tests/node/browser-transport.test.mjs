@@ -14,7 +14,7 @@ function binding(refresh, setups = []) {
 			assert.equal(environment, 'prod');
 			return {
 				environment,
-				e2ee_origin: 'https://e2ee.example',
+				api_origin: 'https://api.example',
 				evidence_origins: ['https://r2.example/evidence', 'https://aws.example/evidence']
 			};
 		},
@@ -73,11 +73,11 @@ test('options are explicit and confidential fetch never falls through to ordinar
 		assert.throws(() => new Transport(options), /Unsupported|positive safe integer|boolean/);
 	for (const proxied of [true, false, undefined]) new Transport({ proxied }).close();
 	for (const baseURL of [
-		'http://e2ee.example/v1',
-		'https://user@e2ee.example/v1',
-		'https://e2ee.example/v1?',
-		'https://e2ee.example/v1#',
-		'https://e2ee.example/other'
+		'http://api.example/v1',
+		'https://user@api.example/v1',
+		'https://api.example/v1?',
+		'https://api.example/v1#',
+		'https://api.example/other'
 	])
 		assert.throws(() => new Transport({ baseURL }), /HTTPS/);
 	let calls = 0;
@@ -89,11 +89,11 @@ test('options are explicit and confidential fetch never falls through to ordinar
 	});
 	for (const url of [
 		'https://unrelated.example/v1/chat/completions',
-		'https://e2ee.example/v1/models',
-		'https://e2ee.example/v1/files',
-		'https://e2ee.example/v1/chat/completions?key=secret',
-		'https://e2ee.example/v1/chat/completions?beta=true',
-		'https://e2ee.example/v1/messages?beta=false'
+		'https://api.example/v1/models',
+		'https://api.example/v1/files',
+		'https://api.example/v1/chat/completions?key=secret',
+		'https://api.example/v1/chat/completions?beta=true',
+		'https://api.example/v1/messages?beta=false'
 	])
 		await assert.rejects(
 			transport.fetch(url, {
@@ -113,7 +113,7 @@ test('options are explicit and confidential fetch never falls through to ordinar
 		'/v1/messages'
 	])
 		await assert.rejects(
-			transport.fetch(`https://e2ee.example${path}`),
+			transport.fetch(`https://api.example${path}`),
 			(error) => error.submission === 'not_sent'
 		);
 	assert.equal(calls, 0);
@@ -137,7 +137,7 @@ test('options are explicit and confidential fetch never falls through to ordinar
 			}
 		});
 		await assert.rejects(
-			carrying.fetch(`https://e2ee.example${path}`, {
+			carrying.fetch(`https://api.example${path}`, {
 				method,
 				body: method === 'POST' ? '{}' : undefined
 			})
@@ -146,12 +146,12 @@ test('options are explicit and confidential fetch never falls through to ordinar
 		await carrying.close();
 	}
 	const options = transport.openAIOptions('secret');
-	assert.equal(options.baseURL, 'https://e2ee.example/v1');
+	assert.equal(options.baseURL, 'https://api.example/v1');
 	assert.equal('maxRetries' in options, false);
 	assert.equal(options.fetch, transport.fetch);
 	await transport.close();
 	await assert.rejects(
-		transport.fetch('https://e2ee.example/v1/chat/completions', { method: 'POST' }),
+		transport.fetch('https://api.example/v1/chat/completions', { method: 'POST' }),
 		(error) => error.submission === 'not_sent'
 	);
 });
@@ -343,13 +343,13 @@ test('each request may choose its key exchange, and every session uses the same 
 	const evidence = [];
 	const transport = new Transport({
 		fetch: async (url) => {
-			if (url === 'https://e2ee.example/v1/session') return new Response(null, { status: 503 });
+			if (url === 'https://api.example/v1/session') return new Response(null, { status: 503 });
 			evidence.push(url);
 			return new Response('{}');
 		}
 	});
 	const send = (init) =>
-		transport.fetch('https://e2ee.example/v1/chat/completions', {
+		transport.fetch('https://api.example/v1/chat/completions', {
 			method: 'POST',
 			body: '{}',
 			...init

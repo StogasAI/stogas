@@ -28,6 +28,8 @@ pub enum Error {
     Http(#[from] https::Error),
     #[error("origin did not return a bounded encrypted setup")]
     Response,
+    #[error("the gateways take no new encrypted session at the moment")]
+    Refused,
     #[error("encrypted setup state is unavailable")]
     State,
     #[error(transparent)]
@@ -44,6 +46,15 @@ pub enum Error {
 }
 
 impl Error {
+    /// Whether another connection may carry the same setup.
+    fn may_pass_elsewhere(&self) -> bool {
+        match self {
+            Self::Refused => true,
+            Self::Http(error) => error.lost_connection(),
+            _ => false,
+        }
+    }
+
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
@@ -55,7 +66,7 @@ impl Error {
                 ..
             } => error.code(),
             Self::Setup(_) => "invalid_attestation",
-            Self::Response | Self::Http(_) => "setup_delivery_failed",
+            Self::Response | Self::Refused | Self::Http(_) => "setup_delivery_failed",
             Self::State => "verification_unavailable",
         }
     }
@@ -115,9 +126,10 @@ async fn connect_inner(
     let (bytes, ()) = tokio::try_join!(
         async {
             match deliver(http, &endpoint, hello.clone(), maximum).await {
-                // A change of network loses the connection that carried earlier requests. A setup
-                // runs nothing, so a new connection may carry it again.
-                Err(Error::Http(error)) if error.lost_connection() => {
+                // A setup runs nothing, so it may go out twice. A new connection may reach another
+                // gateway than the one that stopped or that has no room.
+                Err(error) if error.may_pass_elsewhere() => {
+                    http.reconnect();
                     deliver(http, &endpoint, hello, maximum).await
                 }
                 result => result,
@@ -162,6 +174,9 @@ async fn deliver(
     let mut response = http
         .fetch(Method::POST, endpoint, headers, https::full(hello))
         .await?;
+    if response.status() == StatusCode::SERVICE_UNAVAILABLE {
+        return Err(Error::Refused);
+    }
     if response.status() != StatusCode::OK
         || response
             .headers()

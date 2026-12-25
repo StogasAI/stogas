@@ -52,7 +52,7 @@ function fixture(options = {}) {
 	const exchange = new Exchange();
 	let releases = 0;
 	let calls = 0;
-	const request = new Request('https://e2ee.example/v1/chat/completions', {
+	const request = new Request('https://api.example/v1/chat/completions', {
 		method: 'POST',
 		headers: { authorization: 'Bearer private-key', 'content-type': 'application/json' },
 		body: '{"messages":[]}'
@@ -69,7 +69,7 @@ function fixture(options = {}) {
 			return sendSessionRequest({
 				exchange,
 				nodeID: 'test-owner',
-				endpoint: 'https://e2ee.example/v1/session',
+				endpoint: 'https://api.example/v1/session',
 				request,
 				fetch: async (...args) => {
 					calls++;
@@ -104,7 +104,7 @@ test('binary HTTP keeps credentials inside the first record and streams across a
 		const result = await state.send();
 		assert.equal(await result.text(), 'data: hello\n\ndata: [DONE]\n\n');
 		assert.equal(result.headers.get('content-type'), 'text/event-stream');
-		assert.equal(sent.url, 'https://e2ee.example/v1/session');
+		assert.equal(sent.url, 'https://api.example/v1/session');
 		assert.deepEqual(sent.init.headers, {
 			'content-type': SESSION_CONTENT_TYPE,
 			accept: SESSION_CONTENT_TYPE,
@@ -187,7 +187,7 @@ test('an aborted unsent request never reaches Fetch', async () => {
 test('upload cancellation releases a stalled body before submission', async () => {
 	const abort = new AbortController();
 	let cancelled = 0;
-	const request = new Request('https://e2ee.example/v1/responses', {
+	const request = new Request('https://api.example/v1/responses', {
 		method: 'POST',
 		duplex: 'half',
 		body: new ReadableStream({
@@ -278,7 +278,7 @@ test('source chunks fill every upload record except the last, without base64', a
 			fetch: async () =>
 				response([record(1, JSON.stringify({ status: 204, headers: {} })), record(3)])
 		});
-		const request = new Request('https://e2ee.example/v1/chat/completions', {
+		const request = new Request('https://api.example/v1/chat/completions', {
 			method: 'POST',
 			duplex: 'half',
 			body: source()

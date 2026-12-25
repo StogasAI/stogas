@@ -919,7 +919,7 @@ async fn encrypted_setup_bounds_delivery_and_never_recovers_invalid_protocol_dat
                 let max = MlKem1024P384.max_server_setup_bytes();
                 let body = match case.as_str() {
                     "status" => {
-                        response = response.status(503);
+                        response = response.status(502);
                         Body::empty()
                     }
                     "type" => {

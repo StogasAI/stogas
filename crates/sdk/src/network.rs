@@ -92,8 +92,8 @@ struct Login {
 /// them.
 struct Onion {
     address: RwLock<Address>,
-    /// The API and E2EE hosts, which connect only through the onion address.
-    hosts: Vec<String>,
+    /// The API's host, which connects only through the onion address.
+    api: String,
     /// The evidence hosts. Until verified evidence names the address, they connect through the
     /// proxy's exit, which sees only the host name, because TLS still checks the host.
     evidence: Vec<String>,
@@ -106,7 +106,7 @@ enum Address {
     /// The verified evidence names no onion address.
     Unpublished,
     Named {
-        /// Passes TLS for the API, E2EE and evidence hosts on unread.
+        /// Passes TLS for the API and evidence hosts on unread.
         api: Arc<str>,
         /// The dashboard, which answers plain HTTP inside Tor's own encryption.
         app: Arc<str>,
@@ -444,21 +444,17 @@ impl fmt::Display for Proxy {
 
 impl Onion {
     fn new(environment: Environment) -> Result<Self, TransportError> {
-        let hosts = |origins: &[&str]| {
-            origins
-                .iter()
-                .map(|origin| {
-                    Url::parse(origin)
-                        .ok()
-                        .and_then(|url| url.host_str().map(str::to_owned))
-                        .ok_or_else(|| TransportError::local("invalid compiled origin"))
-                })
-                .collect::<Result<Vec<_>, _>>()
+        let host = |origin| {
+            Url::parse(origin)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .ok_or_else(|| TransportError::local("invalid compiled origin"))
         };
         Ok(Self {
             address: RwLock::new(Address::Unknown),
-            hosts: hosts(&[environment.api_origin(), environment.e2ee_origin()])?,
-            evidence: hosts(&environment.evidence_origins())?,
+            api: host(environment.api_origin())?,
+            evidence: (environment.evidence_origins().into_iter().map(host))
+                .collect::<Result<_, _>>()?,
         })
     }
 
@@ -468,9 +464,8 @@ impl Onion {
     /// onion address shows the exit no other host. Evidence that names no address leaves the
     /// exit, as Tor Browser keeps a site without one.
     fn target(&self, host: &str) -> io::Result<Arc<str>> {
-        let names = |hosts: &[String]| hosts.iter().any(|name| name.eq_ignore_ascii_case(host));
-        let evidence = names(&self.evidence);
-        if !evidence && !names(&self.hosts) {
+        let evidence = (self.evidence.iter()).any(|name| name.eq_ignore_ascii_case(host));
+        if !evidence && !self.api.eq_ignore_ascii_case(host) {
             return Ok(host.into());
         }
         match &*self.address.read().unwrap_or_else(PoisonError::into_inner) {

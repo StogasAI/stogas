@@ -164,17 +164,17 @@ impl HttpsClient {
         pool.client.clone()
     }
 
+    /// Opens a new connection for the next request. Requests under way keep theirs.
+    pub(crate) fn reconnect(&self) {
+        self.pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .client = self.connector.client(self.http2_only);
+    }
+
     /// A client of the same route and TLS that shares no connection with this one.
     pub(crate) fn separate(&self) -> Self {
         Self::build(self.connector.clone(), false)
-    }
-
-    /// A client of the same route and trust that speaks only HTTP/1.1, so each request under way has
-    /// a connection of its own.
-    pub(crate) fn http1(&self) -> Self {
-        let mut tls = rustls::ClientConfig::clone(self.connector.tls.config());
-        tls.alpn_protocols = vec![b"http/1.1".to_vec()];
-        Self::new(self.connector.network.clone(), tls)
     }
 
     /// Another client for the one server that this client reaches, once that server has answered

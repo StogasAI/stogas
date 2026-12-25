@@ -26,42 +26,24 @@ const MAX_METADATA_BYTES: usize = 16 * 1024;
 const MAX_REQUEST_BYTES: usize = 128 * 1024 * 1024;
 
 /// The requests that one HTTP/2 connection carries at once: the least that RFC 9113 recommends a
-/// server to allow, and what the E2EE load balancer allows.
-const CONNECTION_REQUESTS: usize = 100;
+/// server to allow. A gateway allows more, but a proxy before it may not.
+pub const CONNECTION_REQUESTS: usize = 100;
 
-/// The largest body that goes out over HTTP/2. There the E2EE load balancer takes 64 KiB of a
-/// request in each round trip and has no setting for it, so this much takes eight. A new connection
-/// over HTTP/1.1 is as fast for it, with its handshakes, and far faster for more: 10 MB take about
-/// 12 round trips instead of 160.
-const SHARED_BODY_BYTES: usize = 512 * 1024;
-
-/// The HTTPS connections that carry the encrypted requests of one origin, as many as the requests
-/// under way need.
+/// The HTTPS connections that carry the requests of one session, as many as those under way need.
 ///
 /// An HTTPS client keeps one HTTP/2 connection to a server, where a request past the server's limit
-/// would wait for another one to end. So each client in `shared` carries only as many as every
-/// server allows. Over HTTP/1.1 a client opens a connection for each request, and the first carries
-/// all.
-pub struct Carriage {
-    shared: Mutex<Vec<(HttpsClient, Arc<()>)>>,
-    large: HttpsClient,
-}
+/// would wait for another one to end. So each client carries only as many as every server allows.
+/// Over HTTP/1.1 a client opens a connection for each request, and the first carries all.
+pub struct Carriage(Mutex<Vec<(HttpsClient, Arc<()>)>>);
 
 impl Carriage {
     pub fn new(client: HttpsClient) -> Self {
-        Self {
-            large: client.http1(),
-            shared: Mutex::new(vec![(client, Arc::default())]),
-        }
+        Self(Mutex::new(vec![(client, Arc::default())]))
     }
 
-    /// A client with room for a request with a body of `length` bytes, and a value that the request
-    /// holds until it ends.
-    pub fn client(&self, length: usize) -> (HttpsClient, Arc<()>) {
-        if length > SHARED_BODY_BYTES {
-            return (self.large.clone(), Arc::default());
-        }
-        let mut clients = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+    /// A client with room for a request, and a value that the request holds until it ends.
+    pub fn client(&self) -> (HttpsClient, Arc<()>) {
+        let mut clients = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         // The list holds each value too. The oldest client comes first, so that later ones go idle
         // and lose their connections once the load falls.
         let free =
@@ -133,7 +115,7 @@ pub async fn send(
             .seal(Kind::Metadata, &metadata)
             .map_err(|_| Error::Request)?,
     );
-    let (http, held) = carriage.client(request.body().len());
+    let (http, held) = carriage.client();
     let cancelled = Arc::new(AtomicBool::new(false));
     let upload = Upload {
         encoder,

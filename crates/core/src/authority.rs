@@ -58,21 +58,13 @@ impl Environment {
         }
     }
 
+    /// The gateways, which take ordinary HTTPS, attested TLS and E2EE at one address.
     #[must_use]
     pub const fn api_origin(self) -> &'static str {
         match self {
             Self::Production => "https://api.stogas.ai",
             #[cfg(feature = "staging")]
             Self::Staging => "https://api-staging.stogas.ai",
-        }
-    }
-
-    #[must_use]
-    pub const fn e2ee_origin(self) -> &'static str {
-        match self {
-            Self::Production => "https://e2ee.stogas.ai",
-            #[cfg(feature = "staging")]
-            Self::Staging => "https://e2ee-staging.stogas.ai",
         }
     }
 
@@ -225,9 +217,9 @@ pub struct EvidenceDocument {
 
 /// The onion addresses of an environment's public hosts.
 ///
-/// The API's address also serves the E2EE and evidence hosts. Its relay reads only the server
-/// name in each TLS handshake and passes the connection on unread, so clients check the same
-/// certificates and attestation as without Tor.
+/// The API's address also serves the evidence hosts. Its relay reads only the server name in each
+/// TLS handshake and passes the connection on unread, so clients check the same certificates and
+/// attestation as without Tor.
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct OnionServices {

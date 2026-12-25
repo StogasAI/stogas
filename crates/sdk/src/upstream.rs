@@ -13,10 +13,7 @@ pub fn origin(options: &TransportOptions) -> Result<Url> {
     let value = options
         .base_url
         .as_deref()
-        .unwrap_or_else(|| match options.security {
-            SecurityMode::Tls => options.environment.api_origin(),
-            SecurityMode::E2ee => options.environment.e2ee_origin(),
-        });
+        .unwrap_or_else(|| options.environment.api_origin());
     let url = Url::parse(value).context("invalid upstream URL")?;
     if url.scheme() != "https"
         || url.host_str().is_none()

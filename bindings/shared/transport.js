@@ -201,7 +201,7 @@ export function createTransportClass({
 			this.#keyExchange = keyExchangeName(options.keyExchange);
 			const patience = proxied ? PROXIED_PATIENCE : 1;
 			const config = transport_configuration(options.environment ?? 'prod');
-			this.#baseURL = baseURL(options.baseURL ?? `${config.e2ee_origin}/v1`);
+			this.#baseURL = baseURL(options.baseURL ?? `${config.api_origin}/v1`);
 			if (options.workloadIdentity !== undefined) {
 				const identity = workloadIdentity(options.workloadIdentity);
 				if (!platform && !identity.identityToken)

@@ -164,22 +164,19 @@ fn configuration_and_browser_preflight_cannot_expand_the_transport_scope() {
     assert!(ServeConfig::new(&TransportOptions::default(), "0.0.0.0:1234", None).is_err());
     assert!(ServeConfig::new(&TransportOptions::default(), "[::]:1234", None).is_err());
     assert!(ServeConfig::new(&TransportOptions::default(), "[::1]:1234", None).is_ok());
-    let mut options = TransportOptions::default();
-    assert_eq!(
-        ServeConfig::new(&options, "127.0.0.1:1234", None)
-            .unwrap()
-            .upstream
-            .as_str(),
-        "https://api.stogas.ai/"
-    );
-    options.security = SecurityMode::E2ee;
-    assert_eq!(
-        ServeConfig::new(&options, "127.0.0.1:1234", None)
-            .unwrap()
-            .upstream
-            .as_str(),
-        "https://e2ee.stogas.ai/"
-    );
+    for security in [SecurityMode::Tls, SecurityMode::E2ee] {
+        let options = TransportOptions {
+            security,
+            ..TransportOptions::default()
+        };
+        assert_eq!(
+            ServeConfig::new(&options, "127.0.0.1:1234", None)
+                .unwrap()
+                .upstream
+                .as_str(),
+            "https://api.stogas.ai/"
+        );
+    }
     let config = config(Some("https://client.example"));
     let mut preflight = request(
         &config,

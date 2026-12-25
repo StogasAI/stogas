@@ -251,10 +251,7 @@ fn the_onion_address_serves_every_host_of_its_environment_once_evidence_names_it
     else {
         panic!("an onion route");
     };
-    assert_eq!(
-        onion.hosts,
-        ["api-staging.stogas.ai", "e2ee-staging.stogas.ai"]
-    );
+    assert_eq!(onion.api, "api-staging.stogas.ai");
     assert_eq!(
         onion.evidence,
         ["evidence-staging.stogas.ai", "evidence2-staging.stogas.ai"]
@@ -460,21 +457,21 @@ async fn the_onion_address_replaces_only_its_environment_s_hosts() {
     let first = services("first");
     let second = services("second");
     let other = ["app.stogas.ai", "api-staging.stogas.ai", "example.com"];
-    // Before verified evidence: evidence comes through the exit, the API and E2EE wait.
+    // Before verified evidence: evidence comes through the exit, and the API waits.
     for host in ["evidence.stogas.ai", "EVIDENCE2.stogas.ai"]
         .into_iter()
         .chain(other)
     {
         assert_eq!(proxied_target(true, &[], host).await, Ok(host.to_owned()));
     }
-    for host in ["api.stogas.ai", "E2EE.Stogas.AI"] {
+    for host in ["api.stogas.ai", "API.Stogas.AI"] {
         let refusal = proxied_target(true, &[], host).await.unwrap_err();
         assert!(refusal.contains("waits for verified evidence"), "{refusal}");
     }
     // Once evidence names it, every host of the environment goes to the onion address.
     for host in [
         "api.stogas.ai",
-        "E2EE.Stogas.AI",
+        "API.Stogas.AI",
         "evidence.stogas.ai",
         "evidence2.stogas.ai",
     ] {
@@ -495,7 +492,7 @@ async fn the_onion_address_replaces_only_its_environment_s_hosts() {
         );
     }
     // Evidence that names no address leaves the exit, as for a site without one.
-    for host in ["evidence.stogas.ai", "api.stogas.ai", "e2ee.stogas.ai"] {
+    for host in ["evidence.stogas.ai", "api.stogas.ai"] {
         assert_eq!(
             proxied_target(true, &[Some(&first), None], host).await,
             Ok(host.to_owned())

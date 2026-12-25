@@ -160,8 +160,8 @@ impl EvidenceClient {
         Ok(self.current.read().map_err(|_| Error::State)?.clone())
     }
 
-    /// A client of its own for the E2EE origin. It carries no application headers, cookies or
-    /// redirect behavior.
+    /// A client that shares no connection with another one, for one E2EE session. It carries no
+    /// application headers, cookies or redirect behavior.
     pub(crate) fn carriage(&self) -> HttpsClient {
         self.client.separate()
     }

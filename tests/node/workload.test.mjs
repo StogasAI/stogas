@@ -480,7 +480,7 @@ test('a transport sends the access token, and browsers and Workers take it from 
 		createTransportClass({
 			transport_configuration: (environment) => ({
 				environment,
-				e2ee_origin: 'https://e2ee.example',
+				api_origin: 'https://api.example',
 				app_origin: 'https://app.example',
 				evidence_origins: ['https://r2.example/evidence']
 			}),
@@ -533,7 +533,7 @@ test('a transport sends the access token, and browsers and Workers take it from 
 	await keyed.close();
 	// Without a token, the request goes nowhere else.
 	await assert.rejects(
-		transport.fetch('https://e2ee.example/v1/chat/completions', { method: 'POST', body: '{}' }),
+		transport.fetch('https://api.example/v1/chat/completions', { method: 'POST', body: '{}' }),
 		{ name: 'StogasTransportError', submission: 'not_sent', message: /No identity matches/ }
 	);
 	assert.deepEqual(sent, [ENDPOINT]);

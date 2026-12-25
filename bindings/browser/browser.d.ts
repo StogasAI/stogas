@@ -14,9 +14,10 @@ export interface StogasTransportOptions {
 	 */
 	keyExchange?: StogasKeyExchange;
 	/**
-	 * How many sessions share the requests of each key exchange. One takes any number of requests
-	 * at once and stays on the gateway that it reached, so more of them spread a heavy load over
-	 * more gateways. Each opens once those before it are busy. Default: one.
+	 * How many sessions share the requests of each key exchange. Each stays on the gateway that it
+	 * reached, so more of them spread a heavy load over more gateways. Each opens once those before
+	 * it are busy. This is no limit: the transport opens further sessions by itself when requests
+	 * need them. Default: one.
 	 */
 	connections?: number;
 	/** Carries every request, evidence included. One that uses a proxy, such as Tor, sends them all through it. */

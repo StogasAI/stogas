@@ -69,10 +69,10 @@ function fixture({
 		Setup,
 		evidence,
 		environment: 'staging',
-		endpoint: 'https://e2ee.example/v1/session',
+		endpoint: 'https://api.example/v1/session',
 		connections,
 		fetch: async (url, options) => {
-			assert.equal(url, 'https://e2ee.example/v1/session');
+			assert.equal(url, 'https://api.example/v1/session');
 			assert.equal(options.headers.authorization, undefined);
 			if (options.body instanceof Uint8Array) {
 				setups++;
@@ -123,7 +123,7 @@ function fixture({
 		},
 		send(signal, onProgress) {
 			return transport.send(
-				new Request('https://e2ee.example/v1/chat/completions', {
+				new Request('https://api.example/v1/chat/completions', {
 					method: 'POST',
 					headers: { authorization: 'Bearer private-key' },
 					body: '{}',
@@ -318,7 +318,7 @@ test('the refusal stands when no other session can start', async () => {
 	assert.equal(refused.status, 503);
 	assert.equal(refused.headers.get('retry-after'), '1');
 	assert.deepEqual(await refused.json(), { error: 'gateway_draining' });
-	assert.equal(state.setups, 2);
+	assert.equal(state.setups, 3, 'the resend tries one setup, twice, and sends nothing');
 	assert.equal(state.requests, 1);
 	assert.equal(state.cores[0].freed, true);
 	await state.transport.close();
@@ -536,14 +536,71 @@ function openStreams() {
 	};
 }
 
-test('one session carries every request, however many wait for their responses', async () => {
+test('a session with a hundred requests at once is full, and no request waits for another session', async () => {
+	const setups = [];
 	const streams = openStreams();
-	const state = fixture({ fetchResponse: streams.fetchResponse });
-	const open = await Promise.all(Array.from({ length: 1_000 }, () => state.send()));
-	assert.equal(state.setups, 1);
+	const state = fixture({
+		fetchResponse: streams.fetchResponse,
+		fetchSetup: () => new Promise((resolve) => setups.push(resolve))
+	});
+	const opened = () =>
+		setups.at(-1)(
+			new Response(new Uint8Array([12]), { headers: { 'content-type': SESSION_CONTENT_TYPE } })
+		);
+	const many = (length) => Promise.all(Array.from({ length }, () => state.send()));
+	const sent = (node) => state.nodes.filter((name) => name === node).length;
+	const first = many(100);
+	await until(() => state.setups === 1);
+	opened();
+	const open = await first;
+	assert.equal(state.setups, 1, 'the session had room');
+	// The full session takes these too, while one other opens.
+	open.push(...(await many(50)));
+	assert.deepEqual([state.setups, sent('node-0')], [2, 150]);
+	opened();
+	await until(() => state.cores.length === 2);
+	open.push(...(await many(100)));
+	assert.deepEqual([state.setups, sent('node-1')], [2, 100]);
+	// With both full, the least busy one takes the next.
+	open.push(await state.send());
+	assert.deepEqual([state.setups, sent('node-1')], [3, 101]);
+	opened();
+	await until(() => state.cores.length === 3);
 	streams.end();
 	await Promise.all(open.map((response) => response.text()));
+	// The first session has room again, so the others go idle.
+	const next = await many(20);
+	assert.deepEqual([sent('node-0'), sent('node-1'), sent('node-2')], [170, 101, 0]);
+	streams.end();
+	await Promise.all(next.map((response) => response.text()));
 	await state.transport.close();
+	assert.equal(state.closeRequests, 3);
+});
+
+test('a setup that a gateway refuses goes out once more, and any other answer is final', async () => {
+	const accepted = () =>
+		new Response(new Uint8Array([12]), { headers: { 'content-type': SESSION_CONTENT_TYPE } });
+	const refused = () => new Response('busy', { status: 503 });
+	const unknown = () => new Response('unknown key exchange', { status: 400 });
+	for (const [answers, setups, failure] of [
+		[[refused, accepted], 2],
+		[[refused, refused, accepted], 2, /take no new encrypted session/],
+		[[refused, unknown, accepted], 2, /did not return an encrypted setup/],
+		[[unknown, accepted], 1, /did not return an encrypted setup/]
+	]) {
+		const state = fixture({ fetchSetup: () => answers[state.setups - 1]() });
+		if (failure)
+			await assert.rejects(state.send(), (error) => {
+				assert.equal(error.submission, 'not_sent');
+				assert.match(error.cause.message, failure);
+				return true;
+			});
+		else assert.deepEqual(await (await state.send()).json(), { ok: true });
+		assert.equal(state.setups, setups);
+		assert.equal(state.requests, failure ? 0 : 1);
+		assert.equal(state.setupFreed, 1);
+		await state.transport.close();
+	}
 });
 
 test('sessions that share the requests open while all before them are busy, and no request waits for one', async () => {
@@ -606,7 +663,7 @@ test('a session that fails to open beside another fails no request, and the next
 					? new Response(new Uint8Array([12]), {
 							headers: { 'content-type': SESSION_CONTENT_TYPE }
 						})
-					: new Response(null, { status: 503 })
+					: new Response(null, { status: 502 })
 		});
 		const open = [await state.send()];
 		for (const setups of [2, 3, 4]) {

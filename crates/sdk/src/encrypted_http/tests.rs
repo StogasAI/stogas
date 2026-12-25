@@ -109,7 +109,10 @@ impl Server {
         .unwrap();
         Self {
             endpoint,
-            task: tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }),
+            task: tokio::spawn(async move {
+                let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+                axum::serve(listener, app).await.unwrap();
+            }),
         }
     }
 }
@@ -435,20 +438,20 @@ impl Held {
         self.requests.fetch_add(1, Ordering::SeqCst);
         self.release.acquire().await.unwrap().forget();
     }
-    /// Sends one request with a body of `length` bytes, then `count` more at once, and returns once
-    /// all of them wait at the server.
+    /// Sends one request, then `count` more at once, and returns once all of them wait at the
+    /// server.
     async fn fill(
         &self,
         carriage: &Arc<Carriage>,
         endpoint: &Url,
-        (count, length): (usize, usize),
+        count: usize,
     ) -> JoinSet<Version> {
         let request = || {
             let (carriage, endpoint) = (Arc::clone(carriage), endpoint.clone());
             async move {
-                let (http, _held) = carriage.client(length);
-                let body = https::full(vec![0; length]);
-                let response = http.fetch(Method::POST, &endpoint, HeaderMap::new(), body);
+                let (http, _held) = carriage.client();
+                let response =
+                    http.fetch(Method::POST, &endpoint, HeaderMap::new(), https::empty());
                 let response = response.await.unwrap();
                 assert_eq!(response.status(), StatusCode::OK);
                 response.version()
@@ -477,7 +480,8 @@ impl Held {
         assert!(versions.iter().all(|version| *version == versions[0]));
         versions[0]
     }
-    /// Serves over TLS with the limit of the E2EE load balancer, for as long as the task lives.
+    /// Serves over TLS with the lowest limit that RFC 9113 recommends, for as long as the task
+    /// lives.
     async fn serve(&self) -> (Url, Arc<Carriage>, JoinSet<()>) {
         let key = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -539,26 +543,13 @@ impl Held {
 async fn requests_past_the_limit_of_one_http2_connection_open_another() {
     let held = Held::new();
     let (endpoint, carriage, _serving) = held.serve().await;
-    let running = held.fill(&carriage, &endpoint, (250, 0)).await;
+    let running = held.fill(&carriage, &endpoint, 250).await;
     // The requests that started at once opened no more connections than they needed.
     assert_eq!(held.connections.load(Ordering::SeqCst), 3);
     assert_eq!(held.finish(running).await, Version::HTTP_2);
     // The first connection takes the next requests, so the others go idle.
-    let (_, load) = carriage.client(0);
-    assert!(Arc::ptr_eq(&load, &carriage.shared.lock().unwrap()[0].1));
-}
-
-#[tokio::test]
-async fn a_large_request_takes_a_connection_of_its_own() {
-    let held = Held::new();
-    let (endpoint, carriage, _serving) = held.serve().await;
-    let running = (held.fill(&carriage, &endpoint, (3, SHARED_BODY_BYTES))).await;
-    assert_eq!(held.finish(running).await, Version::HTTP_2);
-    assert_eq!(held.connections.load(Ordering::SeqCst), 1);
-    // One more byte takes a connection of its own, and the next request uses it again.
-    let running = (held.fill(&carriage, &endpoint, (3, SHARED_BODY_BYTES + 1))).await;
-    assert_eq!(held.finish(running).await, Version::HTTP_11);
-    assert_eq!(held.connections.load(Ordering::SeqCst), 1 + 3);
+    let (_, load) = carriage.client();
+    assert!(Arc::ptr_eq(&load, &carriage.0.lock().unwrap()[0].1));
 }
 
 #[tokio::test]
@@ -574,8 +565,8 @@ async fn an_http1_server_gets_a_connection_for_each_request_from_one_client() {
     ))
     .await;
     let carriage = Arc::new(http());
-    let running = held.fill(&carriage, &server.endpoint, (250, 0)).await;
-    assert_eq!(carriage.shared.lock().unwrap().len(), 1);
+    let running = held.fill(&carriage, &server.endpoint, 250).await;
+    assert_eq!(carriage.0.lock().unwrap().len(), 1);
     assert_eq!(held.finish(running).await, Version::HTTP_11);
 }
 

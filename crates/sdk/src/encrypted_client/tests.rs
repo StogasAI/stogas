@@ -26,6 +26,7 @@ async fn fixture(sessions: usize) -> (Client, Arc<Owner>, SharedServer, Arc<Requ
             snapshot,
             appraisal,
         },
+        client.inner.evidence.carriage(),
         Arc::clone(&client.inner.changed),
         SystemTime::now(),
     ));
@@ -51,6 +52,7 @@ fn add_owner(
             snapshot: Arc::clone(&context.snapshot),
             appraisal: Arc::clone(&context.session),
         },
+        client.inner.evidence.carriage(),
         Arc::clone(&client.inner.changed),
         SystemTime::now(),
     );
@@ -308,8 +310,8 @@ async fn the_refusal_stands_when_no_other_session_can_start() {
     );
     assert_eq!(
         *arrivals.lock().unwrap(),
-        [Some((0, owner.node_id.clone())), None],
-        "the resend tries one setup and sends nothing"
+        [Some((0, owner.node_id.clone())), None, None],
+        "the resend tries one setup, twice, and sends nothing"
     );
 }
 
@@ -317,7 +319,11 @@ async fn the_refusal_stands_when_no_other_session_can_start() {
 async fn one_session_takes_every_request_until_its_idle_hint() {
     let (client, owner, server, _) = fixture(1).await;
     // No reply has arrived, and nothing bounds the requests that wait for one.
-    let mut requests: Vec<_> = (0..1_000).map(|_| ready(&client)).collect();
+    let taken = || {
+        let (lease, request, _) = next(&client);
+        (lease, request)
+    };
+    let mut requests: Vec<_> = (0..1_000).map(|_| taken()).collect();
     assert_eq!(owner.state.lock().unwrap().active, 1_000);
     let mut peer = Records::new(&server, 999);
     peer.open(&requests[999].1.seal(Kind::Metadata, b"{}").unwrap());
@@ -326,7 +332,7 @@ async fn one_session_takes_every_request_until_its_idle_hint() {
         .open(&mut peer.seal(Kind::Padding, &[]))
         .unwrap();
     owner.state.lock().unwrap().dispatched = SystemTime::now() - Duration::from_secs(599);
-    let next = ready(&client);
+    let next = taken();
     assert_eq!(next.1.number(), 1_000);
     // Each request, not each response, renews the session.
     assert!(owner.state.lock().unwrap().dispatched.elapsed().unwrap() < Duration::from_secs(1));
@@ -383,6 +389,75 @@ async fn sessions_that_share_the_requests_open_while_all_before_them_are_busy() 
 }
 
 #[tokio::test]
+async fn a_full_session_opens_another_and_takes_every_request_until_then() {
+    let (client, first, _, context) = fixture(1).await;
+    let mut held: Vec<_> = (0..CONNECTION_REQUESTS).map(|_| ready(&client)).collect();
+    let (lease, request, opening) = next(&client);
+    assert!(Arc::ptr_eq(&lease.owner, &first));
+    held.push((lease, request));
+    // One setup runs at a time.
+    held.push(ready(&client));
+    assert_eq!(first.state.lock().unwrap().active, CONNECTION_REQUESTS + 2);
+    drop(opening.expect("the only session was full"));
+    let (second, _) = add_owner(&client, &context, "second");
+    let mut others: Vec<_> = (0..CONNECTION_REQUESTS).map(|_| ready(&client)).collect();
+    assert_eq!(second.state.lock().unwrap().active, CONNECTION_REQUESTS);
+    // Both are full, and the second carries less.
+    let (lease, request, opening) = next(&client);
+    assert!(Arc::ptr_eq(&lease.owner, &second));
+    others.push((lease, request));
+    drop(opening.expect("every session was full"));
+    let (third, _) = add_owner(&client, &context, "third");
+    // Each has room for one request again. The oldest takes it, so that the others go idle.
+    held.truncate(CONNECTION_REQUESTS - 1);
+    others.truncate(CONNECTION_REQUESTS - 1);
+    for owner in [&first, &second, &third] {
+        let taken = ready(&client);
+        assert!(Arc::ptr_eq(&taken.0.owner, owner));
+        held.push(taken);
+    }
+    drop((held, others));
+}
+
+#[tokio::test]
+async fn each_session_has_connections_of_its_own() {
+    use axum::extract::ConnectInfo;
+    use std::net::SocketAddr;
+    let peers = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&peers);
+    let server = Server::new(Router::new().route(
+        "/v1/session",
+        post(
+            move |ConnectInfo(peer): ConnectInfo<SocketAddr>| async move {
+                observed.lock().unwrap().push(peer.port());
+            },
+        ),
+    ))
+    .await;
+    let (client, first, _, context) = fixture(2).await;
+    let (second, _) = add_owner(&client, &context, "second");
+    for owner in [&first, &second].repeat(3) {
+        let exchange = owner.state.lock().unwrap().core.request().unwrap();
+        let endpoint = server.endpoint.clone();
+        let sent = encrypted_http::send(
+            &owner.http,
+            endpoint,
+            "node",
+            exchange,
+            request(),
+            deadline(),
+        );
+        assert!(sent.await.is_err(), "the server answers without encryption");
+    }
+    let peers = std::mem::take(&mut *peers.lock().unwrap());
+    assert_eq!(peers.len(), 6);
+    for (index, peer) in peers.iter().enumerate() {
+        let other = peers.iter().skip(1 - index % 2).step_by(2);
+        assert!(other.into_iter().all(|other| other != peer), "{peers:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_session_that_fails_to_open_beside_another_fails_no_request() {
     let (mut client, owner, peer, _) = fixture(2).await;
     let (server, arrivals) = gateway(vec![(id(&owner), peer)], |_, _| None).await;
@@ -406,7 +481,7 @@ async fn a_session_that_fails_to_open_beside_another_fails_no_request() {
     let mut arrivals = arrivals.lock().unwrap().clone();
     arrivals.sort();
     let sent = Some((0, owner.node_id.clone()));
-    assert_eq!(arrivals, [None, sent.clone(), sent]);
+    assert_eq!(arrivals, [None, None, sent.clone(), sent]);
     assert!(!owner.state.lock().unwrap().retired);
     // Another session tries again only after a pause, while every open one is busy.
     let held = [ready(&client), ready(&client)];
@@ -561,12 +636,19 @@ async fn cancelled_requests_leave_the_session_and_its_open_response_usable() {
 }
 
 #[tokio::test]
-async fn a_setup_whose_connection_was_lost_goes_once_more_over_a_new_one() {
+async fn a_setup_that_was_lost_or_refused_goes_once_more_over_a_new_connection() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    // The gateway loses the connection after the hello, before or within its answer.
-    for lost in [
-        "",
-        "HTTP/1.1 200 OK\r\ncontent-type: application/vnd.stogas.session\r\ncontent-length: 9\r\n\r\nhalf",
+    const REFUSED: &str = "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n";
+    const UNKNOWN: &str = "HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n";
+    const HALF: &str = "HTTP/1.1 200 OK\r\ncontent-type: application/vnd.stogas.session\r\ncontent-length: 9\r\n\r\nhalf";
+    // The answers of a gateway that loses the connection before or within its first answer, or that
+    // has no room for a session and leaves the connection open.
+    for (answers, lost) in [
+        (["", REFUSED], true),
+        ([HALF, REFUSED], true),
+        ([REFUSED, REFUSED], false),
+        ([REFUSED, UNKNOWN], false),
+        ([UNKNOWN, ""], false),
     ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (mut client, owner, _, _) = fixture(1).await;
@@ -576,9 +658,11 @@ async fn a_setup_whose_connection_was_lost_goes_once_more_over_a_new_one() {
             listener.local_addr().unwrap()
         ))
         .unwrap();
+        let hellos = Arc::new(Mutex::new(Vec::new()));
+        let received = Arc::clone(&hellos);
         let server = tokio::spawn(async move {
-            let mut hellos = Vec::new();
-            loop {
+            let mut open = Vec::new();
+            for answer in answers {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = Vec::new();
                 let hello = loop {
@@ -593,26 +677,33 @@ async fn a_setup_whose_connection_was_lost_goes_once_more_over_a_new_one() {
                         break request[end + 4..].to_vec();
                     }
                 };
-                hellos.push(hello);
-                let answer = if hellos.len() == 1 {
-                    lost
-                } else {
-                    "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n"
-                };
+                received.lock().unwrap().push(hello);
                 socket.write_all(answer.as_bytes()).await.unwrap();
-                socket.shutdown().await.unwrap();
-                if hellos.len() == 2 {
-                    return hellos;
+                if !lost {
+                    open.push(socket);
                 }
             }
+            std::future::pending::<()>().await;
+            drop(open);
         });
         let error = client.send(request(), deadline()).await.err().unwrap();
+        server.abort();
+        let hellos = hellos.lock().unwrap();
+        let last = if answers[0] == UNKNOWN {
+            assert_eq!(hellos.len(), 1, "another connection changes nothing");
+            answers[0]
+        } else {
+            assert_eq!(hellos.len(), 2);
+            assert_eq!(hellos[0], hellos[1]);
+            answers[1]
+        };
         assert!(
-            matches!(error, Error::Setup(encrypted_setup::Error::Response)),
-            "{error}"
+            match error {
+                Error::Setup(encrypted_setup::Error::Refused) => last == REFUSED,
+                Error::Setup(encrypted_setup::Error::Response) => last == UNKNOWN,
+                _ => false,
+            },
+            "{error} after {answers:?}"
         );
-        let hellos = server.await.unwrap();
-        assert_eq!(hellos[0], hellos[1]);
-        assert_eq!(hellos.len(), 2);
     }
 }

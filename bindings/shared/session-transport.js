@@ -7,6 +7,12 @@ import { wantsReceipt } from './receipt-response.js';
 const MAX_REFUSAL_BYTES = 1024;
 // How long after a session failed to open beside busy ones the next one tries.
 const PAUSE_MS = 5_000;
+// A session with this many requests at once is full, as in the Rust SDK: another one opens then,
+// which may reach another gateway.
+const FULL = 100;
+
+const leastBusy = (sessions) =>
+	sessions.reduce((least, next) => (next.active < least.active ? next : least));
 
 // The injected setup constructor is the fixed Rust verification implementation.
 // This module only schedules requests and owns HTTP/session lifetimes.
@@ -27,7 +33,8 @@ export class SessionTransport {
 	#closed = false;
 	#shutdown = new AbortController();
 
-	// Requests spread over `connections` sessions, each opened once all before it are busy.
+	// Requests spread over `connections` sessions, each opened once all before it are busy. More
+	// open while each open one is full.
 	constructor({
 		Setup,
 		evidence,
@@ -138,10 +145,10 @@ export class SessionTransport {
 					await waitWithSignal(this.#opening ?? this.#setup(), deadline.signal);
 					continue;
 				}
-				// The least busy session takes the request, which holds it from here: one that
-				// retires while evidence loads is not freed under the request.
-				const owner = usable.reduce((least, next) => (next.active < least.active ? next : least));
-				const busy = owner.active++ > 0;
+				// The request holds its session from here: one that retires while evidence loads is
+				// not freed under the request.
+				const owner = this.#choose(usable);
+				const active = owner.active++;
 				await this.#evidence.keepRecent(deadline.signal);
 				if (this.#closed || owner.retired) {
 					this.#release(owner);
@@ -175,9 +182,8 @@ export class SessionTransport {
 				// Another session opens for later requests. Its failure fails none of them, and one
 				// after a pause tries again.
 				if (
-					busy &&
+					(active >= FULL || (active > 0 && this.#usable().length < this.#connections)) &&
 					!this.#opening &&
-					this.#usable().length < this.#connections &&
 					performance.now() >= this.#spreadAt
 				)
 					this.#setup().catch(() => {
@@ -193,6 +199,15 @@ export class SessionTransport {
 	// A retired session only finishes its responses, so it holds back no new one.
 	#usable() {
 		return this.#sessions.filter((owner) => !owner.retired);
+	}
+
+	// The requests share the first sessions, the least busy first. The others take what those
+	// cannot, the oldest first, so that they go idle and end once the load falls. While all are
+	// full, the least busy one takes more.
+	#choose(sessions) {
+		const free = (owner) => owner.active < FULL;
+		const shared = sessions.slice(0, this.#connections).filter(free);
+		return shared.length ? leastBusy(shared) : (sessions.find(free) ?? leastBusy(sessions));
 	}
 
 	// Setup belongs to the transport. Canceling one waiter must not cancel a shared handshake
@@ -219,20 +234,32 @@ export class SessionTransport {
 			}
 			// Evidence that a pause left old is renewed while the gateway answers.
 			const recent = this.#evidence.keepRecent(signal);
-			const response = await this.#fetch(this.#endpoint, {
-				method: 'POST',
-				body: setup.hello,
-				credentials: 'omit',
-				redirect: 'manual',
-				signal,
-				headers: { 'content-type': SESSION_CONTENT_TYPE, accept: SESSION_CONTENT_TYPE }
-			});
+			const deliver = () =>
+				this.#fetch(this.#endpoint, {
+					method: 'POST',
+					body: setup.hello,
+					credentials: 'omit',
+					redirect: 'manual',
+					signal,
+					headers: { 'content-type': SESSION_CONTENT_TYPE, accept: SESSION_CONTENT_TYPE }
+				});
+			let response = await deliver();
+			if (response.status === 503) {
+				// A setup runs nothing, so it may go out twice. A gateway that stops closes its
+				// connection with this answer, so the next one reaches another gateway.
+				await response.body?.cancel().catch(() => {});
+				response = await deliver();
+			}
 			if (
 				response.status !== 200 ||
 				response.headers.get('content-type') !== SESSION_CONTENT_TYPE
 			) {
 				await response.body?.cancel().catch(() => {});
-				throw new Error('origin did not return an encrypted setup');
+				throw new Error(
+					response.status === 503
+						? 'the gateways take no new encrypted session at the moment'
+						: 'origin did not return an encrypted setup'
+				);
 			}
 			const bytes = await readBoundedBody(response, setup.maxResponseBytes, signal);
 			await recent;

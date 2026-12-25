@@ -667,7 +667,9 @@ async fn a_connection_that_fell_silent_is_closed_and_replaced() {
 async fn the_kernel_watches_connections_without_pings() {
     let server = tls_server("localhost", &[b"h2", b"http/1.1"]).await;
     let client = trusting(Network::direct(), &server.certificate);
-    let http1 = client.http1();
+    let mut tls = rustls::ClientConfig::clone(client.connector.tls.config());
+    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let http1 = HttpsClient::new(Network::direct(), tls);
     let url = format!("https://localhost:{}/", server.address.port());
     assert_eq!(version(&client, &url).await.unwrap(), "HTTP/2.0");
     assert_eq!(version(&http1, &url).await.unwrap(), "HTTP/1.1");

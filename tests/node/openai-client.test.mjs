@@ -14,7 +14,7 @@ async function fixture(inference, maxRetries = 0, workloadIdentity) {
 	const Transport = createTransportClass({
 		transport_configuration: () => ({
 			environment: 'prod',
-			e2ee_origin: 'https://gateway.example',
+			api_origin: 'https://gateway.example',
 			app_origin: 'https://app.example',
 			evidence_origins: ['https://evidence.example/latest.json']
 		}),
