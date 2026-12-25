@@ -16,24 +16,28 @@ pub const MAX_RECORD_PLAINTEXT: usize = MAX_RECORD_BYTES - RECORD_OVERHEAD;
 pub(super) const MAX_RECORDS: u64 = 1 << 24;
 pub(super) const MAX_REQUEST_BODY: u64 = 128 * 1024 * 1024;
 pub(super) const MAX_RESPONSE_BODY: u64 = 64 * 1024 * 1024;
-// Only the final request data record may be short, so uploads cannot multiply
-// per-record key work with tiny records: metadata, full data and completion.
+// Only the last record of a request's body may be short, so uploads cannot multiply per-record key
+// work with tiny records: metadata, full records and completion.
 const MAX_REQUEST_RECORDS: u64 = MAX_REQUEST_BODY.div_ceil(MAX_RECORD_PLAINTEXT as u64) + 2;
 pub const MAX_REQUEST_WIRE_BYTES: u64 =
     super::session::REQUEST_PREFIX_BYTES as u64 + MAX_REQUEST_RECORDS * MAX_RECORD_BYTES as u64;
-// Padding completes a record to whole blocks or adds up to a sixteenth of its content.
-pub const MAX_RESPONSE_WIRE_BYTES: u64 = MAX_RESPONSE_BODY
-    + MAX_RESPONSE_BODY / 16
-    + MAX_RECORDS * (RECORD_OVERHEAD as u64 + BLOCK)
+// Padding completes a size to whole blocks or adds up to a sixteenth of it: first to each piece of
+// a response and then to all of them together.
+const MAX_RESPONSE_PADDED: u64 =
+    MAX_RESPONSE_BODY + MAX_RESPONSE_BODY / 16 + MAX_RECORDS * REPLY_BLOCK;
+pub const MAX_RESPONSE_WIRE_BYTES: u64 = MAX_RESPONSE_PADDED
+    + MAX_RESPONSE_PADDED / 16
+    + MAX_RECORDS * RECORD_OVERHEAD as u64
     + MAX_RECORD_BYTES as u64;
 
-/// Padding completes the content of a record to whole blocks. An event with one token is shorter
-/// than a block on every interface, so the records of a stream have one size whatever its tokens
-/// are.
-const BLOCK: u64 = 512;
-/// The blocks of a request's whole body. No larger power of two leaves a short request, with the
-/// keys of a new turn, within the ten packets that a connection sends before its first answer.
-const BODY_BLOCK: u64 = 4096;
+/// The blocks of metadata.
+const METADATA_BLOCK: u64 = 512;
+/// The blocks of each piece of a reply. An event with one token is shorter than a block on every
+/// interface, so the records of a stream have one size whatever its tokens are.
+const REPLY_BLOCK: u64 = 512;
+/// The blocks of a request's body. No larger power of two leaves a short request, with the keys of
+/// a new turn, within the ten packets that a connection sends before its first answer.
+const REQUEST_BLOCK: u64 = 4096;
 
 /// The size that padding gives to content of this one: a whole number of blocks, or of the steps
 /// of Padmé (<https://doi.org/10.2478/popets-2019-0056>) where those are larger.
@@ -45,12 +49,20 @@ fn padded(size: u64, block: u64) -> u64 {
     size.next_multiple_of(step.max(block))
 }
 
+/// The size that padding gives to the body of a request, in a session and over attested TLS.
+#[must_use]
+pub fn padded_request(size: usize) -> usize {
+    usize::try_from(padded(size as u64, REQUEST_BLOCK)).unwrap_or(size)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
-    /// Before the single metadata record; a response may first send keepalives.
+    /// Before the single metadata record; a response may first send records without content.
     Metadata,
     Body,
-    /// After a short request data record; only completion may follow.
+    /// After the last content of a request; only padding and completion may follow.
+    Padding,
+    /// After a record of a request's body that was not full; only completion may follow.
     Tail,
     Finished,
     Failed,
@@ -64,6 +76,11 @@ pub(super) struct Records<C: Cipher = SoftwareCipher> {
     header: Option<Vec<u8>>,
     pub(super) sequence: u64,
     pub(super) body_bytes: u64,
+    /// The content and padding of the body so far.
+    pub(super) padded_bytes: u64,
+    /// The part of the body that no short content has ended yet, which the sender completes
+    /// together.
+    piece_bytes: u64,
     direction: Direction,
     pub(super) phase: Phase,
 }
@@ -90,6 +107,8 @@ impl<C: Cipher> Records<C> {
             header,
             sequence: 0,
             body_bytes: 0,
+            padded_bytes: 0,
+            piece_bytes: 0,
             direction,
             phase: Phase::Metadata,
         }
@@ -130,15 +149,18 @@ impl<C: Cipher> Records<C> {
         content: &[u8],
     ) -> Result<Vec<u8>, Error> {
         let mut operation = Operation::new(self);
-        let mut encoded = Zeroizing::new(operation.records.encode(kind, content)?);
-        let offset = operation.records.prefix_size(&encoded)?;
-        let (key, nonce) = operation.records.next_key()?;
-        let (prefix, plaintext) = encoded.split_at_mut(offset);
-        let tag = C::from_key(key)?.encrypt(nonce, prefix, plaintext).await?;
-        encoded.extend_from_slice(&tag);
-        operation.records.advance(kind, content.len());
+        let mut wire = Vec::new();
+        for (kind, content, zeros) in operation.records.with_padding(kind, content) {
+            let mut encoded = operation.records.encode(kind, content, zeros)?;
+            let offset = operation.records.prefix_size(&encoded)?;
+            let (key, nonce) = operation.records.next_key()?;
+            let (prefix, plaintext) = encoded.split_at_mut(offset);
+            let tag = C::from_key(key)?.encrypt(nonce, prefix, plaintext).await?;
+            operation.records.advance(kind, content.len(), zeros);
+            append(&mut wire, &mut encoded, &tag);
+        }
         operation.completed = true;
-        Ok(std::mem::take(&mut *encoded))
+        Ok(wire)
     }
 
     pub(super) async fn open_async<'a>(
@@ -158,19 +180,24 @@ impl<C: Cipher> Records<C> {
         Ok(result)
     }
 
-    fn encode(&self, kind: Kind, content: &[u8]) -> Result<Vec<u8>, Error> {
-        self.check(kind, content.len())?;
+    fn encode(
+        &self,
+        kind: Kind,
+        content: &[u8],
+        zeros: usize,
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        self.check(kind, content.len(), zeros)?;
         let header = if self.sequence == 0 {
             Some(self.header.as_deref().ok_or(Error::Closed)?)
         } else {
             None
         };
-        let length = RECORD_OVERHEAD + content.len() + header.map_or(0, |header| 2 + header.len());
+        let length = RECORD_OVERHEAD + header.map_or(0, |header| 2 + header.len()) + content.len();
+        let length = length + zeros;
         if length > MAX_RECORD_BYTES {
             return Err(Error::Limit);
         }
-        let length = MAX_RECORD_BYTES.min(length + self.padding(kind, content.len())?);
-        let mut encoded = Vec::with_capacity(length);
+        let mut encoded = Zeroizing::new(Vec::with_capacity(length));
         let size = u32::try_from(length).map_err(|_| Error::Limit)?;
         encoded.extend_from_slice(&size.to_be_bytes());
         if let Some(header) = header {
@@ -184,17 +211,38 @@ impl<C: Cipher> Records<C> {
         Ok(encoded)
     }
 
-    /// How many zeros follow a record's kind, as in TLS 1.3, so that its length tells little about
-    /// its content. A request's last record hides the size of the whole body, whose other records
-    /// are full. A record without content has nothing to hide.
-    fn padding(&self, kind: Kind, size: usize) -> Result<usize, Error> {
-        let size = size as u64;
-        let (total, block) = if self.direction == Direction::Request && kind == Kind::Data {
-            (self.body_bytes + size, BODY_BLOCK)
-        } else {
-            (size, BLOCK)
+    /// The records that carry this content, each with how many zeros end it, as in TLS 1.3, so that
+    /// sizes tell little about content. What a side sends at once is completed together: the whole
+    /// body of a request, and each piece of a reply, up to its first record that is not full. The
+    /// end of a message completes the size of all its pieces. Zeros that a record has no room for
+    /// go into records of their own.
+    fn with_padding<'a>(
+        &self,
+        kind: Kind,
+        content: &'a [u8],
+    ) -> impl Iterator<Item = (Kind, &'a [u8], usize)> + use<'a, C> {
+        let size = content.len() as u64;
+        let block = match self.direction {
+            Direction::Request => REQUEST_BLOCK,
+            Direction::Response => REPLY_BLOCK,
         };
-        usize::try_from(padded(total, block) - total).map_err(|_| Error::Limit)
+        let header = self.header.as_ref().map_or(0, |header| 2 + header.len());
+        let room = MAX_RECORD_PLAINTEXT.saturating_sub(header + content.len());
+        let missing =
+            |bytes, block| usize::try_from(padded(bytes, block) - bytes).unwrap_or(usize::MAX);
+        let (before, own, after) = match kind {
+            // The header can leave less room than this, and metadata is one record.
+            Kind::Metadata => (0, missing(size, METADATA_BLOCK).min(room), 0),
+            Kind::Data if content.len() < MAX_RECORD_PLAINTEXT => {
+                let zeros = missing(self.piece_bytes + size, block);
+                (0, zeros.min(room), zeros.saturating_sub(room))
+            }
+            Kind::Finished => (missing(self.padded_bytes, block), 0, 0),
+            Kind::Data | Kind::Padding => (0, 0, 0),
+        };
+        padding_records(before)
+            .chain([(kind, content, own)])
+            .chain(padding_records(after))
     }
 
     fn prefix_size(&self, encoded: &[u8]) -> Result<usize, Error> {
@@ -237,7 +285,7 @@ impl<C: Cipher> Records<C> {
         let plaintext = &mut sealed[..length];
         match self.read_plaintext(plaintext) {
             Ok((kind, size)) => {
-                self.advance(kind, size);
+                self.advance(kind, size, length - 1 - size);
                 Ok((kind, &plaintext[..size]))
             }
             Err(error) => {
@@ -255,7 +303,7 @@ impl<C: Cipher> Records<C> {
             .rposition(|byte| *byte != 0)
             .ok_or(Error::Record)?;
         let kind = Kind::try_from(plaintext[size])?;
-        self.check(kind, size)?;
+        self.check(kind, size, plaintext.len() - 1 - size)?;
         Ok((kind, size))
     }
 
@@ -277,68 +325,104 @@ impl<C: Cipher> Records<C> {
         error
     }
 
-    fn check(&self, kind: Kind, size: usize) -> Result<(), Error> {
+    fn check(&self, kind: Kind, size: usize, zeros: usize) -> Result<(), Error> {
         if matches!(self.phase, Phase::Finished | Phase::Failed) {
             return Err(Error::Closed);
         }
         if self.sequence >= MAX_RECORDS || size > MAX_RECORD_PLAINTEXT {
             return Err(Error::Limit);
         }
-        match kind {
-            Kind::Metadata if self.phase != Phase::Metadata || size == 0 => Err(Error::Record),
-            Kind::Data => {
-                if self.phase != Phase::Body || size == 0 {
-                    return Err(Error::Record);
-                }
-                let max_body = match self.direction {
-                    Direction::Request => MAX_REQUEST_BODY,
-                    Direction::Response => MAX_RESPONSE_BODY,
-                };
-                if self.body_bytes > max_body || size as u64 > max_body - self.body_bytes {
-                    return Err(Error::Limit);
-                }
-                Ok(())
+        let in_order = match kind {
+            Kind::Metadata => self.phase == Phase::Metadata && size != 0,
+            Kind::Data => self.phase == Phase::Body && size != 0,
+            Kind::Padding => {
+                size == 0
+                    && (self.direction == Direction::Response
+                        || matches!(self.phase, Phase::Body | Phase::Padding))
             }
-            Kind::Finished if self.phase == Phase::Metadata || size != 0 => Err(Error::Record),
-            Kind::Keepalive if self.direction != Direction::Response || size != 0 => {
-                Err(Error::Record)
-            }
-            _ => Ok(()),
+            Kind::Finished => self.phase != Phase::Metadata && size == 0,
+        };
+        if !in_order {
+            return Err(Error::Record);
         }
+        let (bytes, limit) = match self.direction {
+            // The padding of an upload counts too, because it costs the server the same work.
+            Direction::Request => (self.padded_bytes + zeros as u64, MAX_REQUEST_BODY),
+            Direction::Response => (self.body_bytes, MAX_RESPONSE_BODY),
+        };
+        if bytes.saturating_add(size as u64) > limit {
+            return Err(Error::Limit);
+        }
+        Ok(())
     }
 
-    fn advance(&mut self, kind: Kind, size: usize) {
+    fn advance(&mut self, kind: Kind, size: usize, zeros: usize) {
         self.header = None;
         self.sequence += 1;
         match kind {
             Kind::Metadata => self.phase = Phase::Body,
-            Kind::Data => {
+            Kind::Data | Kind::Padding => {
+                let full = size == MAX_RECORD_PLAINTEXT;
                 self.body_bytes += size as u64;
-                if self.direction == Direction::Request && size < MAX_RECORD_PLAINTEXT {
-                    self.phase = Phase::Tail;
+                self.padded_bytes += (size + zeros) as u64;
+                self.piece_bytes = if full {
+                    self.piece_bytes + size as u64
+                } else {
+                    0
+                };
+                if self.direction == Direction::Request {
+                    self.phase = if full {
+                        Phase::Body
+                    } else if size + zeros == MAX_RECORD_PLAINTEXT {
+                        Phase::Padding
+                    } else {
+                        Phase::Tail
+                    };
                 }
             }
             Kind::Finished => {
                 self.phase = Phase::Finished;
                 self.keys = None;
             }
-            Kind::Keepalive => (),
         }
     }
 }
 
+/// Records without content that hold this many zeros.
+fn padding_records<'a>(zeros: usize) -> impl Iterator<Item = (Kind, &'a [u8], usize)> {
+    let last = zeros % MAX_RECORD_PLAINTEXT;
+    (0..zeros / MAX_RECORD_PLAINTEXT)
+        .map(|_| MAX_RECORD_PLAINTEXT)
+        .chain((last != 0).then_some(last))
+        .map(|zeros| (Kind::Padding, [].as_slice(), zeros))
+}
+
+/// Appends a record to those of the same call. One alone, as almost always, is not copied.
+fn append(wire: &mut Vec<u8>, encoded: &mut Vec<u8>, tag: &[u8]) {
+    encoded.extend_from_slice(tag);
+    if wire.is_empty() {
+        *wire = std::mem::take(encoded);
+    } else {
+        wire.append(encoded);
+    }
+}
+
 impl Records<SoftwareCipher> {
+    /// The record of this content, and with it any records that its padding needs.
     pub(super) fn seal(&mut self, kind: Kind, content: &[u8]) -> Result<Vec<u8>, Error> {
         let mut operation = Operation::new(self);
-        let mut encoded = Zeroizing::new(operation.records.encode(kind, content)?);
-        let offset = operation.records.prefix_size(&encoded)?;
-        let (key, nonce) = operation.records.next_key()?;
-        let (prefix, plaintext) = encoded.split_at_mut(offset);
-        let tag = SoftwareCipher::from_key(key)?.encrypt_now(nonce, prefix, plaintext)?;
-        encoded.extend_from_slice(&tag);
-        operation.records.advance(kind, content.len());
+        let mut wire = Vec::new();
+        for (kind, content, zeros) in operation.records.with_padding(kind, content) {
+            let mut encoded = operation.records.encode(kind, content, zeros)?;
+            let offset = operation.records.prefix_size(&encoded)?;
+            let (key, nonce) = operation.records.next_key()?;
+            let (prefix, plaintext) = encoded.split_at_mut(offset);
+            let tag = SoftwareCipher::from_key(key)?.encrypt_now(nonce, prefix, plaintext)?;
+            operation.records.advance(kind, content.len(), zeros);
+            append(&mut wire, &mut encoded, &tag);
+        }
         operation.completed = true;
-        Ok(std::mem::take(&mut *encoded))
+        Ok(wire)
     }
 
     pub(super) fn open<'a>(&mut self, encoded: &'a mut [u8]) -> Result<(Kind, &'a [u8]), Error> {

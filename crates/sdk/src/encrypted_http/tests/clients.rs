@@ -110,7 +110,7 @@ async fn forward(
             .await
             .map_err(std::io::Error::other)
     }
-    send(output, &mut writer, Kind::Keepalive, &[]).await?;
+    send(output, &mut writer, Kind::Padding, &[]).await?;
     let waiting = request.send();
     tokio::pin!(waiting);
     let mut response = loop {
@@ -118,7 +118,7 @@ async fn forward(
             () = output.closed() => return Ok(()),
             response = &mut waiting => break response.map_err(std::io::Error::other)?,
             () = tokio::time::sleep(Duration::from_secs(15)) => {
-                send(output, &mut writer, Kind::Keepalive, &[]).await?;
+                send(output, &mut writer, Kind::Padding, &[]).await?;
             }
         }
     };

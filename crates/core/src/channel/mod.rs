@@ -15,7 +15,7 @@ pub use exchange::KeyExchange;
 pub use plaintext::PlaintextBuffer;
 pub use record::{
     MAX_RECORD_BYTES, MAX_RECORD_PLAINTEXT, MAX_REQUEST_WIRE_BYTES, MAX_RESPONSE_WIRE_BYTES,
-    record_size,
+    padded_request, record_size,
 };
 pub use server::{ServerReader, ServerSession, ServerWriter};
 pub use session::{ClientRequest, ClientSession, RequestEncoder};
@@ -45,7 +45,9 @@ pub enum Kind {
     Metadata = 1,
     Data = 2,
     Finished = 3,
-    Keepalive = 4,
+    /// A record without content. Its zeros complete the size of the whole message, and without any
+    /// it only keeps the connection alive.
+    Padding = 4,
 }
 
 impl TryFrom<u8> for Kind {
@@ -56,7 +58,7 @@ impl TryFrom<u8> for Kind {
             1 => Ok(Self::Metadata),
             2 => Ok(Self::Data),
             3 => Ok(Self::Finished),
-            4 => Ok(Self::Keepalive),
+            4 => Ok(Self::Padding),
             _ => Err(Error::Record),
         }
     }

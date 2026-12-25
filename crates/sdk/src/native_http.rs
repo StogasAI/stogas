@@ -7,7 +7,7 @@ use crate::{
 };
 use axum::{
     body::Body,
-    http::{Request, Response, StatusCode},
+    http::{Request, Response, StatusCode, header::CONTENT_ENCODING},
 };
 use hyper::body::Bytes;
 use rustls::{crypto::SupportedKxGroup, pki_types::ServerName};
@@ -144,6 +144,7 @@ impl Client {
             Some(false) => None,
             None => return Err(Error::Metadata),
         };
+        let request = padded(request);
         // Hyper consumes a submitted request, so the first attempt sends a clone.
         let (response, context) = match self.submit(request.clone(), deadline).await {
             Err(Error::Pool(
@@ -204,6 +205,23 @@ impl Client {
         self.pool.close(deadline).await.map_err(Error::from)
     }
 }
+
+/// Completes the size of a body with spaces, which every JSON reader skips and no provider gets, so
+/// that the sizes on the network tell little about a prompt, as in an encrypted session. Nothing can
+/// follow a compressed body, so that one goes as it is.
+fn padded(request: Request<Bytes>) -> Request<Bytes> {
+    if request.headers().contains_key(CONTENT_ENCODING) {
+        return request;
+    }
+    request.map(|body| {
+        let size = stogas_core::channel::padded_request(body.len());
+        let mut padded = Vec::with_capacity(size);
+        padded.extend_from_slice(&body);
+        padded.resize(size, b' ');
+        padded.into()
+    })
+}
+
 async fn dispatch(
     (permit, context): (http2_pool::Permit<Channel>, Arc<RequestContext>),
     request: Request<Bytes>,

@@ -250,7 +250,8 @@ pub unsafe extern "C" fn stogas_channel_complete(reader: *mut StogasChannelReade
 
 /// # Safety
 /// Writer is live and exclusive. Input has `len` readable bytes and may be null
-/// only when empty. Output is writable and disjoint. Release its owned buffer.
+/// only when empty. Output is writable and disjoint, and receives the encoded record with any
+/// records that its padding needs. Release its owned buffer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_channel_seal(
     writer: *mut StogasChannelWriter,

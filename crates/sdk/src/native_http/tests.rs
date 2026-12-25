@@ -59,7 +59,9 @@ async fn serve(io: DuplexStream, number: usize, answer: Answer, arrivals: Arriva
                     let mut body = request.into_body();
                     let mut received = Vec::new();
                     while let Some(data) = body.data().await {
-                        received.extend_from_slice(&data.unwrap());
+                        let data = data.unwrap();
+                        received.extend_from_slice(&data);
+                        body.flow_control().release_capacity(data.len()).unwrap();
                     }
                     arrivals.lock().unwrap().push((number, received.into()));
                     let mut response = Response::builder();
@@ -111,8 +113,43 @@ async fn a_refused_request_goes_once_to_a_new_connection() {
         assert_eq!(response.status(), 200);
         assert!(response.extensions().get::<Arc<RequestContext>>().is_some());
         assert_eq!(text(response).await, "admitted");
-        let body = request().into_body();
+        let body = padded(request()).into_body();
         assert_eq!(*arrivals.lock().unwrap(), [(0, body.clone()), (1, body)]);
+    }
+}
+
+#[tokio::test]
+async fn a_request_shows_only_its_padded_size() {
+    let sizes = [
+        (0, 0),
+        (1, 4_096),
+        (4_096, 4_096),
+        (4_097, 8_192),
+        (1_048_577, 1_081_344),
+    ];
+    let (client, arrivals, _) = client(vec![Answer::Admit]).await;
+    let post = |body: Vec<u8>, compressed: bool| {
+        let mut request = Request::post("https://gateway.test/v1/responses");
+        if compressed {
+            request = request.header(CONTENT_ENCODING, "gzip");
+        }
+        request.body(Bytes::from(body)).unwrap()
+    };
+    for (size, padded) in sizes {
+        let body = vec![b'a'; size];
+        client
+            .send(post(body.clone(), false), deadline())
+            .await
+            .unwrap();
+        let (_, received) = arrivals.lock().unwrap().pop().unwrap();
+        assert_eq!(received.len(), padded);
+        assert!(received.starts_with(&body) && received[size..].iter().all(|byte| *byte == b' '));
+
+        client
+            .send(post(body.clone(), true), deadline())
+            .await
+            .unwrap();
+        assert_eq!(arrivals.lock().unwrap().pop().unwrap().1, body);
     }
 }
 

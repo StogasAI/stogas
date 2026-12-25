@@ -1,7 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use stogas_core::channel::{Error, Kind, MAX_RECORD_BYTES};
+use stogas_core::channel::{Error, Kind, record_size};
 
 #[path = "../../tests/support/channel.rs"]
 mod channel_fixture;
@@ -60,7 +60,7 @@ fuzz_target!(|input: &[u8]| {
             assert!(reader.complete().is_err());
         }
         let kind = match command[0] >> 4 {
-            0 => Kind::Keepalive,
+            0 => Kind::Padding,
             1 => Kind::Metadata,
             2 => Kind::Finished,
             _ => Kind::Data,
@@ -75,7 +75,12 @@ fuzz_target!(|input: &[u8]| {
             assert_eq!(sealed, Err(Error::Closed));
         } else {
             match sealed {
-                Ok(bytes) => assert!(bytes.len() <= MAX_RECORD_BYTES),
+                Ok(bytes) => {
+                    let mut rest = bytes.as_slice();
+                    while !rest.is_empty() {
+                        rest = &rest[record_size(&rest[..4]).unwrap()..];
+                    }
+                }
                 Err(_) => closed_writer = true,
             }
         }

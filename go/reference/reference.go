@@ -150,6 +150,8 @@ const (
 	requestDirection = 1
 	metadataRecord   = 1
 	dataRecord       = 2
+	finishedRecord   = 3
+	paddingRecord    = 4
 )
 
 // Padded is the size that padding gives to content of this size: a whole number of blocks, or of
@@ -172,44 +174,89 @@ type RecordWriter struct {
 	keys      *RecordKeys
 	direction byte
 	header    []byte
-	body      int
+	// The content and padding of the body so far, and its content since the last record that was not
+	// full of content.
+	whole, piece int
 }
 
 func NewRecordWriter(secret, id []byte, number uint64, direction byte, header []byte) *RecordWriter {
 	return &RecordWriter{keys: NewRecordKeys(secret, id, number, direction), direction: direction, header: header}
 }
 
-// Seal returns the next record: its length, the header in the first record, and the encrypted
-// content, kind and padding. The padding completes each content, but the data of a request
-// together.
+// missing is the padding that content of this size needs.
+func (w *RecordWriter) missing(size int) int {
+	if w.direction == requestDirection {
+		return Padded(size, 4096) - size
+	}
+	return Padded(size, 512) - size
+}
+
+// Seal returns the record of this content and the records that its padding needs. The padding
+// completes what a side sends at once, which ends with the first content that does not fill a
+// record, and at the end the whole body. What the last record has no room for follows in records
+// without content.
 func (w *RecordWriter) Seal(kind byte, content []byte) []byte {
+	switch kind {
+	case metadataRecord:
+		return w.record(kind, content, Padded(len(content), 512)-len(content))
+	case dataRecord:
+		w.piece += len(content)
+		w.whole += len(content)
+		room := maxRecordContent - len(content)
+		if room == 0 {
+			return w.record(kind, content, 0)
+		}
+		padding := w.missing(w.piece)
+		w.piece = 0
+		w.whole += padding
+		return append(w.record(kind, content, min(padding, room)), w.padding(padding-room)...)
+	case finishedRecord:
+		return append(w.padding(w.missing(w.whole)), w.record(kind, content, 0)...)
+	}
+	return w.record(kind, content, 0)
+}
+
+// padding returns records without content that hold this much padding.
+func (w *RecordWriter) padding(size int) (wire []byte) {
+	for ; size > 0; size -= maxRecordContent {
+		wire = append(wire, w.record(paddingRecord, nil, min(size, maxRecordContent))...)
+	}
+	return wire
+}
+
+// record returns one record: its length, the header in the first one, and the encrypted content,
+// kind and padding.
+func (w *RecordWriter) record(kind byte, content []byte, padding int) []byte {
 	prefix := make([]byte, 4)
 	if w.keys.sequence == 0 {
 		prefix = binary.BigEndian.AppendUint16(prefix, uint16(len(w.header)))
 		prefix = append(prefix, w.header...)
 	}
-	padding := Padded(len(content), 512) - len(content)
-	if w.direction == requestDirection && kind == dataRecord {
-		w.body += len(content)
-		padding = Padded(w.body, 4096) - w.body
-	}
 	aead, nonce := w.keys.next()
 	unpadded := len(prefix) + len(content) + 1 + aead.Overhead()
+	// Metadata shares its record with the header, so it can have less room than its padding needs.
 	size := min(unpadded+padding, maxRecordBytes)
 	binary.BigEndian.PutUint32(prefix, uint32(size))
 	plaintext := append(slices.Clone(content), kind)
 	return aead.Seal(prefix, nonce, append(plaintext, make([]byte, size-unpadded)...), prefix)
 }
 
-// BodyLengths returns the lengths of the records that carry a body of this size in full records
-// and a last one.
+// BodyLengths returns the lengths of the records after the metadata of a message whose body has
+// this size and travels in full records and a last one.
 func BodyLengths(direction byte, size int) []int {
 	secret := make([]byte, 32)
 	writer := NewRecordWriter(secret, secret, 0, direction, nil)
 	writer.Seal(metadataRecord, []byte("{}"))
-	var lengths []int
+	var wire []byte
 	for content := range slices.Chunk(make([]byte, size), maxRecordContent) {
-		lengths = append(lengths, len(writer.Seal(dataRecord, content)))
+		wire = append(wire, writer.Seal(dataRecord, content)...)
+	}
+	wire = append(wire, writer.Seal(finishedRecord, nil)...)
+	var lengths []int
+	for len(wire) != 0 {
+		length := int(binary.BigEndian.Uint32(wire))
+		lengths = append(lengths, length)
+		wire = wire[length:]
 	}
 	return lengths
 }

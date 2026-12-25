@@ -143,7 +143,7 @@ async fn gateway(
                     metadata["refused"] = true.into();
                 }
                 let bytes = [
-                    records.seal(Kind::Keepalive, &[]),
+                    records.seal(Kind::Padding, &[]),
                     records.seal(Kind::Metadata, &serde_json::to_vec(&metadata).unwrap()),
                     records.seal(
                         Kind::Data,
@@ -323,7 +323,7 @@ async fn one_session_takes_every_request_until_its_idle_hint() {
     peer.open(&requests[999].1.seal(Kind::Metadata, b"{}").unwrap());
     requests[999]
         .1
-        .open(&mut peer.seal(Kind::Keepalive, &[]))
+        .open(&mut peer.seal(Kind::Padding, &[]))
         .unwrap();
     owner.state.lock().unwrap().dispatched = SystemTime::now() - Duration::from_secs(599);
     let next = ready(&client);
@@ -536,14 +536,14 @@ async fn cancelled_requests_leave_the_session_and_its_open_response_usable() {
     let (lease, mut active) = ready(&client);
     let mut peer = Records::new(&server, 0);
     peer.open(&active.seal(Kind::Metadata, b"{}").unwrap());
-    active.open(&mut peer.seal(Kind::Keepalive, &[])).unwrap();
+    active.open(&mut peer.seal(Kind::Padding, &[])).unwrap();
     for number in 1..=1_000 {
         assert_eq!(ready(&client).1.number(), number);
     }
     let (later, mut request) = ready(&client);
     let mut after = Records::new(&server, 1_001);
     after.open(&request.seal(Kind::Metadata, b"{}").unwrap());
-    request.open(&mut after.seal(Kind::Keepalive, &[])).unwrap();
+    request.open(&mut after.seal(Kind::Padding, &[])).unwrap();
     // A session that ended leaves the next request to a new one, and its open response finishes.
     owner.state.lock().unwrap().core.close();
     let Next::Open(_opening) = client.next().unwrap() else {

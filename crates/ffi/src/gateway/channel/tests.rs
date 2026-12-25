@@ -240,7 +240,7 @@ fn binary_abi_authentication_ownership_and_fail_closed_boundaries() {
         assert_eq!(stogas_channel_complete(reader), 0);
         stogas_channel_reader_free(reader);
         for (kind, content) in [
-            (Kind::Keepalive, b"".as_slice()),
+            (Kind::Padding, b"".as_slice()),
             (Kind::Metadata, b"status=200"),
             (Kind::Data, b"response body"),
             (Kind::Finished, b""),

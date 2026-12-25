@@ -58,7 +58,7 @@ fn send(client: &ClientSession) -> (ClientRequest, Vec<u8>) {
 /// The reply's first record.
 fn accept(server: &mut ServerSession, number: u64, start: &mut [u8]) -> Vec<u8> {
     let (_, mut writer, _): (_, ServerWriter, _) = server.accept_start(number, start, 0).unwrap();
-    writer.seal(Kind::Keepalive, &[]).unwrap()
+    writer.seal(Kind::Padding, &[]).unwrap()
 }
 
 fn setup(

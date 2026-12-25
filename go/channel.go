@@ -26,6 +26,7 @@ void stogas_channel_writer_free(StogasChannelWriter *);
 import "C"
 
 import (
+	"math"
 	"sync"
 	"time"
 	"unsafe"
@@ -213,6 +214,7 @@ type ChannelWriter struct {
 	handle *C.StogasChannelWriter
 }
 
+// Seal returns the encoded record of this content, and with it any records that its padding needs.
 func (w *ChannelWriter) Seal(kind byte, plaintext []byte) ([]byte, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -229,7 +231,7 @@ func (w *ChannelWriter) Seal(kind byte, plaintext []byte) ([]byte, error) {
 		return nil, err
 	}
 	defer C.stogas_buffer_free(output)
-	if output.data == nil || output.len > 65536 {
+	if output.data == nil || output.len > math.MaxInt32 {
 		return nil, ErrChannelCrypto
 	}
 	return C.GoBytes(unsafe.Pointer(output.data), C.int(output.len)), nil

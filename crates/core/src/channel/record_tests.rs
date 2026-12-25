@@ -45,7 +45,7 @@ fn authentic_invalid_grammar_and_usage_bounds_permanently_close_both_directions(
             false,
             0,
             0,
-            Kind::Keepalive,
+            Kind::Padding,
             vec![],
             Error::Record,
         ),
@@ -81,7 +81,7 @@ fn authentic_invalid_grammar_and_usage_bounds_permanently_close_both_directions(
             true,
             0,
             1,
-            Kind::Keepalive,
+            Kind::Padding,
             vec![1],
             Error::Record,
         ),
@@ -126,7 +126,7 @@ fn authentic_invalid_grammar_and_usage_bounds_permanently_close_both_directions(
             true,
             0,
             MAX_RECORDS,
-            Kind::Keepalive,
+            Kind::Padding,
             vec![],
             Error::Limit,
         ),
@@ -141,6 +141,7 @@ fn authentic_invalid_grammar_and_usage_bounds_permanently_close_both_directions(
             };
             state.sequence = sequence;
             state.body_bytes = body;
+            state.padded_bytes = body;
         }
         let mut prefix = vec![0; 4];
         if sequence == 0 {
@@ -166,7 +167,7 @@ fn authentic_invalid_grammar_and_usage_bounds_permanently_close_both_directions(
         assert_eq!(decoder.open(&mut wire), Err(expected));
         assert!(encoder.keys.is_none());
         assert!(decoder.keys.is_none());
-        assert_eq!(encoder.seal(Kind::Keepalive, &[]), Err(Error::Closed));
+        assert_eq!(encoder.seal(Kind::Padding, &[]), Err(Error::Closed));
         assert_eq!(decoder.complete(), Err(Error::Truncated));
     }
 }
@@ -174,51 +175,73 @@ fn authentic_invalid_grammar_and_usage_bounds_permanently_close_both_directions(
 #[test]
 fn padding_completes_content_to_the_next_size_of_a_small_set() {
     for (size, block, expected) in [
-        (0, BLOCK, 0),
-        (1, BLOCK, 512),
-        (512, BLOCK, 512),
-        (513, BLOCK, 1_024),
-        (8_193, BLOCK, 8_704),
+        (0, REPLY_BLOCK, 0),
+        (1, REPLY_BLOCK, 512),
+        (512, REPLY_BLOCK, 512),
+        (513, REPLY_BLOCK, 1_024),
+        (8_193, REPLY_BLOCK, 8_704),
         // Padmé's steps grow past a block here: a sixteenth of the largest power of two within the
         // size, and a thirty-second from 64 KiB on.
-        (16_385, BLOCK, 17_408),
-        (1, BODY_BLOCK, 4_096),
-        (4_097, BODY_BLOCK, 8_192),
-        (65_537, BODY_BLOCK, 69_632),
-        (1_048_577, BODY_BLOCK, 1_081_344),
-        (MAX_REQUEST_BODY, BODY_BLOCK, MAX_REQUEST_BODY),
+        (16_385, REPLY_BLOCK, 17_408),
+        (1, REQUEST_BLOCK, 4_096),
+        (4_097, REQUEST_BLOCK, 8_192),
+        (65_537, REQUEST_BLOCK, 69_632),
+        (1_048_577, REQUEST_BLOCK, 1_081_344),
+        (MAX_REQUEST_BODY, REQUEST_BLOCK, MAX_REQUEST_BODY),
     ] {
         assert_eq!(padded(size, block), expected, "{size}");
     }
     // Each size grows by less than a block or a sixteenth, and never beyond a larger size's.
     let mut previous = 0;
     for size in (1..200_000).chain((200_000..MAX_REQUEST_BODY).step_by(99_991)) {
-        for block in [BLOCK, BODY_BLOCK] {
+        for block in [REPLY_BLOCK, REQUEST_BLOCK] {
             let grown = padded(size, block) - size;
             assert!(grown < block || grown * 16 < size, "{size}");
         }
-        let next = padded(size, BODY_BLOCK);
+        let next = padded(size, REQUEST_BLOCK);
         assert!(next >= previous);
         previous = next;
     }
 }
 
-/// The lengths of the records that carry these contents after the metadata record.
+/// The lengths of the records that follow the metadata of a message with these contents.
 fn lengths(direction: Direction, contents: &[&[u8]]) -> Vec<usize> {
     let (mut encoder, mut decoder) = (records(direction), records(direction));
-    let mut send = |kind, content: &[u8]| {
-        let mut wire = encoder.seal(kind, content).unwrap();
-        let length = wire.len();
-        assert_eq!(record_size(&wire[..4]), Ok(length));
-        assert_eq!(decoder.open(&mut wire).unwrap(), (kind, content));
-        length
-    };
-    send(Kind::Metadata, b"metadata");
-    let lengths = contents
+    let mut metadata = encoder.seal(Kind::Metadata, b"metadata").unwrap();
+    decoder.open(&mut metadata).unwrap();
+    let mut lengths = Vec::new();
+    let end = [(Kind::Finished, b"".as_slice())];
+    for (kind, content) in contents
         .iter()
-        .map(|content| send(Kind::Data, content))
-        .collect();
-    assert_eq!(send(Kind::Finished, &[]), RECORD_OVERHEAD);
+        .map(|content| (Kind::Data, *content))
+        .chain(end)
+    {
+        let mut wire = encoder.seal(kind, content).unwrap();
+        let mut rest = wire.as_mut_slice();
+        let mut opened = Vec::new();
+        while !rest.is_empty() {
+            let length = record_size(&rest[..4]).unwrap();
+            let (record, following) = rest.split_at_mut(length);
+            rest = following;
+            let (kind, content) = decoder.open(record).unwrap();
+            opened.push((kind, content.to_vec()));
+            lengths.push(length);
+        }
+        // The padding of a piece follows its content, and that of the whole precedes the end.
+        let own = if kind == Kind::Finished {
+            opened.pop().unwrap()
+        } else {
+            opened.remove(0)
+        };
+        assert_eq!(own, (kind, content.to_vec()));
+        assert!(
+            opened
+                .iter()
+                .all(|record| *record == (Kind::Padding, Vec::new()))
+        );
+    }
+    decoder.complete().unwrap();
+    assert_eq!(lengths.pop(), Some(RECORD_OVERHEAD));
     lengths
 }
 
@@ -236,8 +259,9 @@ fn padding_matches_an_independent_implementation() {
         };
         let body = vec![7; usize::try_from(vector["size"].as_u64().unwrap()).unwrap()];
         let contents: Vec<&[u8]> = body.chunks(MAX_RECORD_PLAINTEXT).collect();
+        let lengths = [lengths(direction, &contents), vec![RECORD_OVERHEAD]].concat();
         assert_eq!(
-            serde_json::json!(lengths(direction, &contents)),
+            serde_json::json!(lengths),
             vector["record_lengths"],
             "{}",
             vector["size"]
@@ -264,12 +288,166 @@ fn a_request_shows_only_the_padded_size_of_its_whole_body() {
             last + (total.next_multiple_of(4_096) - total)
         );
     }
-    // A body whose next size lies beyond a record ends in a full one.
+    // What the last record has no room for follows in another without content, so bodies with the
+    // same padded size look the same however they fill their records.
+    for body in [MAX_RECORD_PLAINTEXT - 1, MAX_RECORD_PLAINTEXT] {
+        assert_eq!(
+            lengths(Direction::Request, &[&full[..body]]),
+            [
+                MAX_RECORD_BYTES,
+                RECORD_OVERHEAD + 65_536 - MAX_RECORD_PLAINTEXT
+            ]
+        );
+    }
     assert_eq!(
-        lengths(Direction::Request, &[&full[..MAX_RECORD_PLAINTEXT - 1]]),
-        [MAX_RECORD_BYTES]
+        lengths(Direction::Request, &[&full, &full[..21]]),
+        [
+            MAX_RECORD_BYTES,
+            RECORD_OVERHEAD + 65_536 - MAX_RECORD_PLAINTEXT
+        ]
     );
-    assert_eq!(lengths(Direction::Request, &[&full]), [MAX_RECORD_BYTES]);
+}
+
+/// What a side sends at once shows only its size in Padmé's steps, however its last record is
+/// filled. Here a step is the thirty-second part of the largest power of two within the size.
+#[test]
+fn padding_hides_the_size_of_a_large_message() {
+    let step = 128 * 1024;
+    let shown = |direction, body: usize| {
+        let body = vec![7; body];
+        let contents: Vec<&[u8]> = body.chunks(MAX_RECORD_PLAINTEXT).collect();
+        lengths(direction, &contents)
+    };
+    for direction in [Direction::Request, Direction::Response] {
+        let smallest = shown(direction, 32 * step + 1);
+        let content: usize = smallest.iter().map(|length| length - RECORD_OVERHEAD).sum();
+        assert_eq!(content, 33 * step);
+        // At most the last record of a request is not full.
+        assert!(
+            smallest
+                .iter()
+                .rev()
+                .skip(1)
+                .all(|length| *length == MAX_RECORD_BYTES)
+        );
+        for body in [32 * step + 40_000, 33 * step - 1, 33 * step] {
+            assert_eq!(shown(direction, body), smallest, "{body}");
+        }
+        assert_ne!(shown(direction, 33 * step + 1), smallest);
+    }
+}
+
+#[test]
+fn the_end_of_a_long_stream_hides_how_many_events_it_had() {
+    let total = |events: usize| {
+        lengths(Direction::Response, &vec![b"event".as_slice(); events])
+            .iter()
+            .map(|length| length - RECORD_OVERHEAD)
+            .sum::<usize>()
+    };
+    // Up to 32 blocks a step is one block, and here it is 32.
+    assert_eq!([1, 32, 33].map(total), [512, 32 * 512, 34 * 512]);
+    assert_eq!(
+        [1_025, 1_056, 1_057].map(total),
+        [1_056 * 512, 1_056 * 512, 1_088 * 512]
+    );
+}
+
+/// A record as an authentic peer could send it, whatever it holds.
+fn sealed(sender: &mut Records, mut plaintext: Vec<u8>) -> Vec<u8> {
+    let length = u32::try_from(4 + plaintext.len() + TAG_BYTES).unwrap();
+    let (key, nonce) = sender.next_key().unwrap();
+    let tag = SoftwareCipher::from_key(key)
+        .unwrap()
+        .encrypt_now(nonce, &length.to_be_bytes(), &mut plaintext)
+        .unwrap();
+    sender.sequence += 1;
+    [&length.to_be_bytes()[..], &plaintext, &tag].concat()
+}
+
+fn plaintext(kind: Kind, content: &[u8], zeros: usize) -> Vec<u8> {
+    [content, &[kind as u8], &vec![0; zeros]].concat()
+}
+
+#[test]
+fn nothing_but_padding_and_completion_follows_the_end_of_a_request_body() {
+    let full = vec![7; MAX_RECORD_PLAINTEXT];
+    let room = MAX_RECORD_PLAINTEXT;
+    // Two records after the metadata, each with its kind, content and zeros, and whether the second
+    // is accepted.
+    for (first, second, accepted) in [
+        // After full data comes more data, padding or completion.
+        ((Kind::Data, &full[..], 0), (Kind::Data, &full[..], 0), true),
+        ((Kind::Data, &full, 0), (Kind::Padding, b"", 9), true),
+        ((Kind::Data, &full, 0), (Kind::Finished, b"", 0), true),
+        // Padding ends the content, and goes on for as long as each record is full.
+        (
+            (Kind::Data, b"a", room - 1),
+            (Kind::Padding, b"", room),
+            true,
+        ),
+        ((Kind::Data, b"a", room - 1), (Kind::Data, b"a", 0), false),
+        ((Kind::Padding, b"", room), (Kind::Padding, b"", 0), true),
+        ((Kind::Padding, b"", room), (Kind::Data, b"a", 0), false),
+        // Whatever it holds, a record that is not full is the last one of the body.
+        ((Kind::Data, b"a", room - 2), (Kind::Padding, b"", 0), false),
+        ((Kind::Data, b"a", 0), (Kind::Data, b"a", 0), false),
+        ((Kind::Data, b"a", 0), (Kind::Finished, b"", 0), true),
+        (
+            (Kind::Padding, b"", room - 1),
+            (Kind::Padding, b"", 0),
+            false,
+        ),
+        ((Kind::Padding, b"", 0), (Kind::Finished, b"", 0), true),
+        // Padding holds nothing.
+        ((Kind::Data, &full, 0), (Kind::Padding, b"a", 0), false),
+    ] {
+        let (mut sender, mut receiver) = (records(Direction::Request), records(Direction::Request));
+        let mut metadata = sender.seal(Kind::Metadata, b"metadata").unwrap();
+        receiver.open(&mut metadata).unwrap();
+        for ((kind, content, zeros), accepted) in [(first, true), (second, accepted)] {
+            let mut wire = sealed(&mut sender, plaintext(kind, content, zeros));
+            let expected = if accepted {
+                Ok((kind, content))
+            } else {
+                Err(Error::Record)
+            };
+            assert_eq!(receiver.open(&mut wire), expected);
+        }
+    }
+}
+
+#[test]
+fn the_padding_of_a_request_counts_against_its_limit_and_that_of_a_reply_does_not() {
+    for (direction, limit, expected) in [
+        (Direction::Request, MAX_REQUEST_BODY, Err(Error::Limit)),
+        (Direction::Response, MAX_RESPONSE_BODY, Ok(())),
+    ] {
+        for (zeros, expected) in [(100, Ok(())), (101, expected)] {
+            let (mut sender, mut receiver) = (records(direction), records(direction));
+            for state in [&mut sender, &mut receiver] {
+                state.phase = Phase::Body;
+                state.sequence = 1;
+                state.body_bytes = limit - 100;
+                state.padded_bytes = limit - 100;
+            }
+            let mut wire = sealed(&mut sender, plaintext(Kind::Padding, b"", zeros));
+            assert_eq!(receiver.open(&mut wire).map(|_| ()), expected);
+        }
+    }
+    // The largest body needs no padding, so its sender never meets the limit.
+    let mut sender = records(Direction::Request);
+    sender.seal(Kind::Metadata, b"metadata").unwrap();
+    sender.piece_bytes = MAX_REQUEST_BODY - 5;
+    sender.padded_bytes = MAX_REQUEST_BODY - 5;
+    assert_eq!(
+        sender.seal(Kind::Data, b"12345").unwrap().len(),
+        RECORD_OVERHEAD + 5
+    );
+    assert_eq!(
+        sender.seal(Kind::Finished, &[]).unwrap().len(),
+        RECORD_OVERHEAD
+    );
 }
 
 #[test]
@@ -280,10 +458,10 @@ fn a_short_request_travels_in_the_packets_that_a_connection_sends_first() {
         let headers = super::super::session::REQUEST_PREFIX_BYTES
             + 2
             + ratchet::header_bytes(KeyExchange::MlKem1024X448Sntrup1277);
-        (headers + 3 * RECORD_OVERHEAD) as u64 + padded(1, BLOCK) + padded(1, block)
+        (headers + 3 * RECORD_OVERHEAD) as u64 + padded(1, REPLY_BLOCK) + padded(1, block)
     };
-    assert!(size(BODY_BLOCK) <= first_packets);
-    assert!(size(2 * BODY_BLOCK) > first_packets);
+    assert!(size(REQUEST_BLOCK) <= first_packets);
+    assert!(size(2 * REQUEST_BLOCK) > first_packets);
 }
 
 #[test]
@@ -294,10 +472,11 @@ fn the_records_of_a_stream_have_one_size_whatever_its_tokens_are() {
         lengths(Direction::Response, &events),
         [RECORD_OVERHEAD + 512; 5]
     );
+    // The end completes all of them together: 41,984 bytes to a step of 2,048.
     let page = vec![9; 40_000];
     assert_eq!(
         lengths(Direction::Response, &[&page[..513], &page]),
-        [RECORD_OVERHEAD + 1_024, RECORD_OVERHEAD + 40_960]
+        [1_024, 40_960, 1_024].map(|size| RECORD_OVERHEAD + size)
     );
 }
 
@@ -342,14 +521,7 @@ fn content_may_end_in_zeros_and_padding_holds_nothing_else() {
             state.phase = Phase::Body;
             state.sequence = 1;
         }
-        let size = u32::try_from(4 + plaintext.len() + TAG_BYTES).unwrap();
-        let (prefix, mut sealed) = (size.to_be_bytes(), plaintext);
-        let (key, nonce) = encoder.next_key().unwrap();
-        let tag = SoftwareCipher::from_key(key)
-            .unwrap()
-            .encrypt_now(nonce, &prefix, &mut sealed)
-            .unwrap();
-        let mut wire = [prefix.to_vec(), sealed, tag.to_vec()].concat();
+        let mut wire = sealed(&mut encoder, plaintext);
         assert_eq!(decoder.open(&mut wire), Err(Error::Record));
         assert!(
             wire[4..wire.len() - TAG_BYTES]
@@ -361,14 +533,14 @@ fn content_may_end_in_zeros_and_padding_holds_nothing_else() {
 }
 
 #[test]
-fn response_keepalives_preserve_body_budget_and_completion_and_release_keys() {
+fn records_without_content_may_come_at_any_time_in_a_reply() {
     let mut encoder = records(Direction::Response);
     let mut decoder = records(Direction::Response);
     for kind in [
-        Kind::Keepalive,
-        Kind::Keepalive,
+        Kind::Padding,
+        Kind::Padding,
         Kind::Metadata,
-        Kind::Keepalive,
+        Kind::Padding,
         Kind::Finished,
     ] {
         let content = if kind == Kind::Metadata {

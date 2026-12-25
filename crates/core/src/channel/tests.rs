@@ -140,14 +140,17 @@ fn record_body_count_and_size_boundaries_close_exhausted_state() {
             MAX_RECORD_PLAINTEXT
         );
         let full = MAX_RECORD_PLAINTEXT as u64;
-        encoder.body_bytes = limit - full;
-        decoder.body_bytes = limit - full;
+        for records in [&mut encoder, &mut decoder] {
+            records.body_bytes = limit - full;
+            records.padded_bytes = limit - full;
+        }
         let mut last = encoder
             .seal(Kind::Data, &vec![1; MAX_RECORD_PLAINTEXT])
             .unwrap();
         decoder.open(&mut last).unwrap();
         // A peer ignoring its body bound can still emit an authentic record.
         encoder.body_bytes = 0;
+        encoder.padded_bytes = 0;
         let mut excess = encoder.seal(Kind::Data, &[2]).unwrap();
         assert_eq!(decoder.open(&mut excess), Err(Error::Limit));
         assert_eq!(decoder.complete(), Err(Error::Truncated));
@@ -461,23 +464,25 @@ fn response_stream_reuses_one_record_buffer_across_large_and_small_records() {
     for (kind, data) in [
         (Kind::Metadata, vec![b'm'; 16 * 1024]),
         (Kind::Data, vec![b'd'; super::MAX_RECORD_PLAINTEXT]),
-        (Kind::Keepalive, vec![]),
+        (Kind::Padding, vec![]),
         (Kind::Data, b"small".to_vec()),
         (Kind::Finished, vec![]),
     ] {
-        let record = encoder.seal(kind, &data).unwrap();
-        let mut events = 0;
-        for fragment in record.chunks(517) {
+        let wire = encoder.seal(kind, &data).unwrap();
+        let mut events = Vec::new();
+        for fragment in wire.chunks(517) {
             reader
-                .push(fragment, |seen_kind, plaintext| {
-                    events += 1;
-                    assert_eq!(seen_kind, kind);
-                    assert_eq!(plaintext, data);
+                .push(fragment, |kind, plaintext| {
+                    events.push((kind, plaintext.to_vec()));
                     Ok(())
                 })
                 .unwrap();
         }
-        assert_eq!(events, 1);
+        // The size of the whole message is completed before its end.
+        if kind == Kind::Finished {
+            assert_eq!(events.remove(0), (Kind::Padding, vec![]));
+        }
+        assert_eq!(events, [(kind, data)]);
     }
     reader.finish().unwrap();
 }

@@ -295,11 +295,11 @@ func codec(out string, header []byte) {
 	// The sizes around each block, each step of Padmé and each full record.
 	var bodies []map[string]any
 	for _, direction := range []byte{1, 2} {
-		for _, size := range []int{1, 511, 512, 513, 4096, 4097, 8193, 16385, 32769, 65514, 65515, 65516, 69612, 131030, 131073, 1048577, 5000000} {
+		for _, size := range []int{1, 511, 512, 513, 4096, 4097, 8193, 16385, 32769, 65514, 65515, 65516, 69612, 131030, 131073, 1048577, 2097153, 5000000} {
 			bodies = append(bodies, map[string]any{"direction": direction, "size": size, "record_lengths": ref.BodyLengths(direction, size)})
 		}
 	}
-	write(out, "channel-records.json", map[string]any{"description": "Independent Go HKDF-SHA512 one-way per-record chains and AES-256-GCM vectors with a fixed encrypted ratchet header; root_hex is the supplied message secret. Each body lists the lengths of the padded records that carry it.", "root_hex": hx(root), "session_id_hex": hx(id), "header_hex": hx(header), "streams": streams, "invalid_firsts": invalid, "bodies": bodies})
+	write(out, "channel-records.json", map[string]any{"description": "Independent Go HKDF-SHA512 one-way per-record chains and AES-256-GCM vectors with a fixed encrypted ratchet header; root_hex is the supplied message secret. Each body lists the lengths of the records that follow the metadata of its message: its content, the padding of the whole and completion.", "root_hex": hx(root), "session_id_hex": hx(id), "header_hex": hx(header), "streams": streams, "invalid_firsts": invalid, "bodies": bodies})
 }
 
 // Length-prefixed session evidence with a synthetic, unsigned SNP report.
