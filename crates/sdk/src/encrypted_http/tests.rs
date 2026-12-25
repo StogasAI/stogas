@@ -1,5 +1,5 @@
 use super::*;
-use axum::{Router, body::to_bytes, routing::post};
+use axum::{Router, body::to_bytes, http::Version, routing::post};
 use sha2::{Digest as _, Sha512};
 use std::{sync::atomic::AtomicUsize, time::Duration};
 use stogas_core::{authority::Environment, channel::setup::PendingSetup};
@@ -201,7 +201,7 @@ async fn acknowledged_response_waits_for_provider_status_and_preserves_retry_hea
                 async move {
                     let wire = to_bytes(request.into_body(), 1024 * 1024).await.unwrap();
                     let mut records = Records::from_request(&server, &wire);
-                    let ack = records.seal(Kind::Keepalive, &[]);
+                    let ack = records.seal(Kind::Padding, &[]);
                     let metadata = serde_json::to_vec(&json!({
                         "status": status,
                         "refused": refused,
@@ -213,7 +213,7 @@ async fn acknowledged_response_waits_for_provider_status_and_preserves_retry_hea
                         sent.notify_one();
                         waiting.notified().await;
                         for (kind, bytes) in [
-                            (Kind::Keepalive, &[][..]),
+                            (Kind::Padding, &[][..]),
                             (Kind::Metadata, metadata.as_slice()),
                             (Kind::Data, br#"{"message":"provider result"}"#.as_slice()),
                             (Kind::Finished, &[][..]),
@@ -307,7 +307,7 @@ async fn binary_upload_streams_bounded_records_and_authenticates_fragmented_resp
                         }
                         Kind::Data => data.extend_from_slice(&bytes),
                         Kind::Finished => assert_eq!(bytes, b""),
-                        Kind::Keepalive => panic!("unexpected upload keepalive"),
+                        Kind::Padding => panic!("unexpected padding of an upload"),
                     }
                     input = &input[length..];
                 }
@@ -324,7 +324,7 @@ async fn binary_upload_streams_bounded_records_and_authenticates_fragmented_resp
                     ]
                 );
                 let wire = [
-                    records.seal(Kind::Keepalive, &[]),
+                    records.seal(Kind::Padding, &[]),
                     records.seal(
                         Kind::Metadata,
                         br#"{"status":200,"headers":{"Content-Type":"text/plain"}}"#,
@@ -428,32 +428,41 @@ impl Held {
         Self {
             connections: Arc::default(),
             requests: Arc::default(),
-            release: Arc::new(tokio::sync::Semaphore::new(1)),
+            release: Arc::new(tokio::sync::Semaphore::new(0)),
         }
     }
     async fn arrive(&self) {
         self.requests.fetch_add(1, Ordering::SeqCst);
         self.release.acquire().await.unwrap().forget();
     }
-    /// Sends one request, as a session's setup does, then `count` at once, and returns once all of
-    /// them wait at the server.
-    async fn fill(&self, carriage: &Arc<Carriage>, endpoint: &Url, count: usize) -> JoinSet<()> {
+    /// Sends one request with a body of `length` bytes, then `count` more at once, and returns once
+    /// all of them wait at the server.
+    async fn fill(
+        &self,
+        carriage: &Arc<Carriage>,
+        endpoint: &Url,
+        (count, length): (usize, usize),
+    ) -> JoinSet<Version> {
         let request = || {
             let (carriage, endpoint) = (Arc::clone(carriage), endpoint.clone());
             async move {
-                let (http, _held) = carriage.client();
-                let body = https::empty();
+                let (http, _held) = carriage.client(length);
+                let body = https::full(vec![0; length]);
                 let response = http.fetch(Method::POST, &endpoint, HeaderMap::new(), body);
-                assert_eq!(response.await.unwrap().status(), StatusCode::OK);
+                let response = response.await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                response.version()
             }
         };
+        let before = self.requests.load(Ordering::SeqCst);
+        self.release.add_permits(1);
         request().await;
         let mut running = JoinSet::new();
         for _ in 0..count {
             running.spawn(request());
         }
         tokio::time::timeout(Duration::from_secs(20), async {
-            while self.requests.load(Ordering::SeqCst) != count + 1 {
+            while self.requests.load(Ordering::SeqCst) != before + count + 1 {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
         })
@@ -461,72 +470,95 @@ impl Held {
         .expect("a request waited for another one to end");
         running
     }
+    /// Lets `running` finish and returns the one HTTP version that they used.
+    async fn finish(&self, running: JoinSet<Version>) -> Version {
+        self.release.add_permits(running.len());
+        let versions = running.join_all().await;
+        assert!(versions.iter().all(|version| *version == versions[0]));
+        versions[0]
+    }
+    /// Serves over TLS with the limit of the E2EE load balancer, for as long as the task lives.
+    async fn serve(&self) -> (Url, Arc<Carriage>, JoinSet<()>) {
+        let key = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut config = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![key.cert.der().clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(key.signing_key.serialize_der()).into(),
+            )
+            .unwrap();
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("https://{}/v1/session", listener.local_addr().unwrap());
+        let held = self.clone();
+        let mut serving = JoinSet::new();
+        serving.spawn(async move {
+            loop {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let (acceptor, held) = (acceptor.clone(), held.clone());
+                held.connections.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let tls = acceptor.accept(tcp).await.unwrap();
+                    let answer = hyper::service::service_fn(move |request: http::Request<_>| {
+                        let held = held.clone();
+                        async move {
+                            http_body_util::BodyExt::collect(request.into_body()).await?;
+                            held.arrive().await;
+                            Ok::<_, hyper::Error>(Response::new(https::empty()))
+                        }
+                    });
+                    let mut server = hyper_util::server::conn::auto::Builder::new(
+                        hyper_util::rt::TokioExecutor::new(),
+                    );
+                    server.http2().max_concurrent_streams(100);
+                    let _ = server
+                        .serve_connection(hyper_util::rt::TokioIo::new(tls), answer)
+                        .await;
+                });
+            }
+        });
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(key.cert.der().clone()).unwrap();
+        let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        let http = HttpsClient::new(crate::network::Network::direct(), tls);
+        let carriage = Arc::new(Carriage::new(http));
+        (Url::parse(&endpoint).unwrap(), carriage, serving)
+    }
 }
 
 #[tokio::test]
 async fn requests_past_the_limit_of_one_http2_connection_open_another() {
-    let key = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let mut config = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![key.cert.der().clone()],
-            rustls::pki_types::PrivatePkcs8KeyDer::from(key.signing_key.serialize_der()).into(),
-        )
-        .unwrap();
-    config.alpn_protocols = vec![b"h2".to_vec()];
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("https://{}/v1/session", listener.local_addr().unwrap());
-    let endpoint = Url::parse(&endpoint).unwrap();
     let held = Held::new();
-    let server = held.clone();
-    let mut serving = JoinSet::new();
-    serving.spawn(async move {
-        loop {
-            let (tcp, _) = listener.accept().await.unwrap();
-            let (acceptor, server) = (acceptor.clone(), server.clone());
-            server.connections.fetch_add(1, Ordering::SeqCst);
-            tokio::spawn(async move {
-                let tls = acceptor.accept(tcp).await.unwrap();
-                let mut connection = h2::server::Builder::new()
-                    .max_concurrent_streams(100)
-                    .handshake::<_, Bytes>(tls)
-                    .await
-                    .unwrap();
-                while let Some(Ok((_, mut response))) = connection.accept().await {
-                    let server = server.clone();
-                    tokio::spawn(async move {
-                        server.arrive().await;
-                        response.send_response(Response::new(()), true).unwrap();
-                    });
-                }
-            });
-        }
-    });
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(key.cert.der().clone()).unwrap();
-    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    let http = HttpsClient::new(crate::network::Network::direct(), tls);
-    let carriage = Arc::new(Carriage::new(http));
-    let running = held.fill(&carriage, &endpoint, 250).await;
+    let (endpoint, carriage, _serving) = held.serve().await;
+    let running = held.fill(&carriage, &endpoint, (250, 0)).await;
     // The requests that started at once opened no more connections than they needed.
     assert_eq!(held.connections.load(Ordering::SeqCst), 3);
-    held.release.add_permits(250);
-    running.join_all().await;
+    assert_eq!(held.finish(running).await, Version::HTTP_2);
     // The first connection takes the next requests, so the others go idle.
-    held.release.add_permits(1);
-    let (http, load) = carriage.client();
-    assert!(Arc::ptr_eq(&load, &carriage.0.lock().unwrap()[0].1));
-    drop(http);
-    assert_eq!(held.connections.load(Ordering::SeqCst), 3);
+    let (_, load) = carriage.client(0);
+    assert!(Arc::ptr_eq(&load, &carriage.shared.lock().unwrap()[0].1));
+}
+
+#[tokio::test]
+async fn a_large_request_takes_a_connection_of_its_own() {
+    let held = Held::new();
+    let (endpoint, carriage, _serving) = held.serve().await;
+    let running = (held.fill(&carriage, &endpoint, (3, SHARED_BODY_BYTES))).await;
+    assert_eq!(held.finish(running).await, Version::HTTP_2);
+    assert_eq!(held.connections.load(Ordering::SeqCst), 1);
+    // One more byte takes a connection of its own, and the next request uses it again.
+    let running = (held.fill(&carriage, &endpoint, (3, SHARED_BODY_BYTES + 1))).await;
+    assert_eq!(held.finish(running).await, Version::HTTP_11);
+    assert_eq!(held.connections.load(Ordering::SeqCst), 1 + 3);
 }
 
 #[tokio::test]
@@ -542,10 +574,9 @@ async fn an_http1_server_gets_a_connection_for_each_request_from_one_client() {
     ))
     .await;
     let carriage = Arc::new(http());
-    let running = held.fill(&carriage, &server.endpoint, 250).await;
-    assert_eq!(carriage.0.lock().unwrap().len(), 1);
-    held.release.add_permits(250);
-    running.join_all().await;
+    let running = held.fill(&carriage, &server.endpoint, (250, 0)).await;
+    assert_eq!(carriage.shared.lock().unwrap().len(), 1);
+    assert_eq!(held.finish(running).await, Version::HTTP_11);
 }
 
 #[tokio::test]

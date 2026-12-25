@@ -40,6 +40,7 @@ ruzstd = "0.9.1"
 serde_json.workspace = true
 serde.workspace = true
 sha2.workspace = true
+socket2 = { version = "0.6.7", features = ["all"] }
 stogas-core.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "time"] }
@@ -51,6 +52,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 brotli = "9"
+hyper-util = { version = "0.1.20", features = ["server-auto"] }
 rcgen = "0.14.4"
 reqwest.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

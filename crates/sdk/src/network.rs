@@ -9,6 +9,7 @@ use crate::TransportError;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use percent_encoding::percent_decode_str;
+use socket2::{SockRef, TcpKeepalive};
 use std::{
     fmt,
     future::Future,
@@ -286,6 +287,22 @@ impl Network {
 /// network.
 pub(crate) const fn ping_limit(setup: Duration) -> Duration {
     setup.saturating_mul(2)
+}
+
+/// Has the kernel watch a connection over HTTP/1.1, which knows no pings, with the same patience:
+/// after [`PING_AFTER`] the other end has `limit` to answer.
+pub(crate) fn watch(stream: &TcpStream, limit: Duration) {
+    const PROBES: u32 = 3;
+    let probes = TcpKeepalive::new()
+        .with_time(PING_AFTER)
+        .with_interval(limit / PROBES)
+        .with_retries(PROBES);
+    let socket = SockRef::from(stream);
+    // A system that lacks one of these options still carries the requests.
+    let _ = socket.set_tcp_keepalive(&probes);
+    // No probe goes out while data waits for its receipt.
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    let _ = socket.set_tcp_user_timeout(Some(PING_AFTER + limit));
 }
 
 /// Whether a connection that carried its last request at `used` is still worth another. Wall time

@@ -146,7 +146,7 @@ impl Opening {
             return Err(Error::Closed);
         }
         let started = SystemTime::now();
-        let (http, _held) = inner.http.client();
+        let (http, _held) = inner.http.client(0);
         let connection = tokio::select! {
             biased;
             () = &mut closing => return Err(Error::Closed),

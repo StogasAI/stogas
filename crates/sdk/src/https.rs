@@ -29,7 +29,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 use tokio::net::TcpStream;
 use tokio_rustls::{TlsConnector, client::TlsStream};
@@ -169,6 +169,14 @@ impl HttpsClient {
         Self::build(self.connector.clone(), false)
     }
 
+    /// A client of the same route and trust that speaks only HTTP/1.1, so each request under way has
+    /// a connection of its own.
+    pub(crate) fn http1(&self) -> Self {
+        let mut tls = rustls::ClientConfig::clone(self.connector.tls.config());
+        tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+        Self::new(self.connector.network.clone(), tls)
+    }
+
     /// Another client for the one server that this client reaches, once that server has answered
     /// over HTTP/2. It opens a single connection, however many requests start at once.
     pub(crate) fn beside(&self) -> Option<Self> {
@@ -247,6 +255,11 @@ impl Response {
     #[must_use]
     pub fn headers(&self) -> &HeaderMap {
         self.0.headers()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn version(&self) -> Version {
+        self.0.version()
     }
 
     /// The length that the response declared, before any decoding.
@@ -390,8 +403,12 @@ impl Connector {
             .pool_idle_timeout(network::MAX_IDLE)
             .http2_only(http2_only)
             .http2_keep_alive_interval(PING_AFTER)
-            .http2_keep_alive_timeout(network::ping_limit(self.network.patient(SETUP_BUDGET)))
+            .http2_keep_alive_timeout(self.ping_limit())
             .build(self.clone())
+    }
+
+    fn ping_limit(&self) -> Duration {
+        network::ping_limit(self.network.patient(SETUP_BUDGET))
     }
 }
 
@@ -434,9 +451,12 @@ impl tower_service::Service<Uri> for Connector {
             let name = ServerName::try_from(name)
                 .map_err(|_| invalid("invalid server name"))?
                 .to_owned();
-            Ok(Socket::Tls(Box::new(TokioIo::new(
-                connector.tls.connect(name, tcp).await?,
-            ))))
+            let stream = connector.tls.connect(name, tcp).await?;
+            let (tcp, session) = stream.get_ref();
+            if session.alpn_protocol() != Some(b"h2") {
+                network::watch(tcp, connector.ping_limit());
+            }
+            Ok(Socket::Tls(Box::new(TokioIo::new(stream))))
         })
     }
 }

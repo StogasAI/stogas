@@ -29,22 +29,39 @@ const MAX_REQUEST_BYTES: usize = 128 * 1024 * 1024;
 /// server to allow, and what the E2EE load balancer allows.
 const CONNECTION_REQUESTS: usize = 100;
 
+/// The largest body that goes out over HTTP/2. There the E2EE load balancer takes 64 KiB of a
+/// request in each round trip and has no setting for it, so this much takes eight. A new connection
+/// over HTTP/1.1 is as fast for it, with its handshakes, and far faster for more: 10 MB take about
+/// 12 round trips instead of 160.
+const SHARED_BODY_BYTES: usize = 512 * 1024;
+
 /// The HTTPS connections that carry the encrypted requests of one origin, as many as the requests
 /// under way need.
 ///
 /// An HTTPS client keeps one HTTP/2 connection to a server, where a request past the server's limit
-/// would wait for another one to end. So each client here carries only as many as every server
-/// allows. Over HTTP/1.1 a client opens a connection for each request, and the first carries all.
-pub struct Carriage(Mutex<Vec<(HttpsClient, Arc<()>)>>);
+/// would wait for another one to end. So each client in `shared` carries only as many as every
+/// server allows. Over HTTP/1.1 a client opens a connection for each request, and the first carries
+/// all.
+pub struct Carriage {
+    shared: Mutex<Vec<(HttpsClient, Arc<()>)>>,
+    large: HttpsClient,
+}
 
 impl Carriage {
     pub fn new(client: HttpsClient) -> Self {
-        Self(Mutex::new(vec![(client, Arc::default())]))
+        Self {
+            large: client.http1(),
+            shared: Mutex::new(vec![(client, Arc::default())]),
+        }
     }
 
-    /// A client with room for a request, and a value that the request holds until it ends.
-    pub fn client(&self) -> (HttpsClient, Arc<()>) {
-        let mut clients = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+    /// A client with room for a request with a body of `length` bytes, and a value that the request
+    /// holds until it ends.
+    pub fn client(&self, length: usize) -> (HttpsClient, Arc<()>) {
+        if length > SHARED_BODY_BYTES {
+            return (self.large.clone(), Arc::default());
+        }
+        let mut clients = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         // The list holds each value too. The oldest client comes first, so that later ones go idle
         // and lose their connections once the load falls.
         let free =
@@ -110,17 +127,18 @@ pub async fn send(
         return Err(Error::NotSentDeadline);
     }
     let (mut encoder, decoder) = exchange.split();
-    let prefix = Bytes::copy_from_slice(&encoder.prefix());
-    let metadata = Bytes::from(
+    let mut start = encoder.prefix().to_vec();
+    start.extend(
         encoder
             .seal(Kind::Metadata, &metadata)
             .map_err(|_| Error::Request)?,
     );
+    let (http, held) = carriage.client(request.body().len());
     let cancelled = Arc::new(AtomicBool::new(false));
     let upload = Upload {
         encoder,
+        start,
         body: request.into_body(),
-        initial: VecDeque::from([prefix, metadata]),
         finished: false,
         cancelled: Arc::clone(&cancelled),
         deadline,
@@ -138,7 +156,6 @@ pub async fn send(
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(CONTENT_TYPE));
     headers.insert(header::ACCEPT, HeaderValue::from_static(CONTENT_TYPE));
     headers.insert("stogas-node-id", node_id);
-    let (http, held) = carriage.client();
     let response = timeout_at(deadline, http.fetch(Method::POST, &endpoint, headers, body))
         .await
         .map_err(|_| Error::Deadline)??;
@@ -270,34 +287,43 @@ fn request_metadata(request: &Request<Bytes>) -> Result<Vec<u8>, Error> {
 
 struct Upload {
     encoder: channel::RequestEncoder,
+    /// What precedes the body, until the first piece takes it.
+    start: Vec<u8>,
     body: Bytes,
-    initial: VecDeque<Bytes>,
     finished: bool,
     cancelled: Arc<AtomicBool>,
     deadline: Instant,
 }
 impl Upload {
+    /// The next piece to send. The start and the end of a request go out with a piece of its body,
+    /// so a small request is one HTTP/2 frame.
     fn next(&mut self) -> Result<Option<Bytes>, Error> {
-        if self.cancelled.load(Ordering::Acquire) {
+        if self.finished || self.cancelled.load(Ordering::Acquire) {
             return Ok(None);
         }
         if Instant::now() >= self.deadline {
             return Err(Error::Deadline);
         }
-        if let Some(bytes) = self.initial.pop_front() {
-            return Ok(Some(bytes));
-        }
+        let mut piece = std::mem::take(&mut self.start);
         if !self.body.is_empty() {
-            let bytes = self
+            let content = self
                 .body
                 .split_to(self.body.len().min(MAX_RECORD_PLAINTEXT));
-            return Ok(Some(Bytes::from(self.encoder.seal(Kind::Data, &bytes)?)));
+            append(&mut piece, self.encoder.seal(Kind::Data, &content)?);
         }
-        if self.finished {
-            return Ok(None);
+        if self.body.is_empty() {
+            self.finished = true;
+            append(&mut piece, self.encoder.seal(Kind::Finished, &[])?);
         }
-        self.finished = true;
-        Ok(Some(Bytes::from(self.encoder.seal(Kind::Finished, &[])?)))
+        Ok(Some(Bytes::from(piece)))
+    }
+}
+/// Adds `records` to `piece`, without a copy when it is empty.
+fn append(piece: &mut Vec<u8>, records: Vec<u8>) {
+    if piece.is_empty() {
+        *piece = records;
+    } else {
+        piece.extend(records);
     }
 }
 struct CancelUpload(Arc<AtomicBool>);
@@ -389,7 +415,7 @@ impl Incoming {
                             self.pending.push_back(Bytes::copy_from_slice(bytes));
                         }
                     }
-                    Kind::Finished | Kind::Keepalive => {}
+                    Kind::Finished | Kind::Padding => {}
                 }
                 Ok(())
             })

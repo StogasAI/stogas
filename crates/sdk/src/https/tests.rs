@@ -645,6 +645,35 @@ async fn a_connection_that_fell_silent_is_closed_and_replaced() {
 }
 
 #[tokio::test]
+async fn the_kernel_watches_connections_without_pings() {
+    let server = tls_server("localhost", &[b"h2", b"http/1.1"]).await;
+    let client = trusting(Network::direct(), &server.certificate);
+    let http1 = client.http1();
+    let url = format!("https://localhost:{}/", server.address.port());
+    assert_eq!(version(&client, &url).await.unwrap(), "HTTP/2.0");
+    assert_eq!(version(&http1, &url).await.unwrap(), "HTTP/1.1");
+    for (client, watched) in [(client, false), (http1, true)] {
+        let uri = Uri::try_from(&url).unwrap();
+        let socket = tower_service::Service::call(&mut client.connector.clone(), uri);
+        let Socket::Tls(stream) = socket.await.unwrap() else {
+            panic!("no TLS");
+        };
+        let socket = socket2::SockRef::from(stream.inner().get_ref().0);
+        assert_eq!(socket.keepalive().unwrap(), watched);
+        #[cfg(target_os = "linux")]
+        if watched {
+            // Three probes, so the connection ends after as long as an HTTP/2 one without answers.
+            assert_eq!(socket.tcp_keepalive_time().unwrap(), PING_AFTER);
+            let interval = socket.tcp_keepalive_interval().unwrap();
+            assert_eq!(interval, client.connector.ping_limit() / 3);
+            assert_eq!(socket.tcp_keepalive_retries().unwrap(), 3);
+            let limit = PING_AFTER + client.connector.ping_limit();
+            assert_eq!(socket.tcp_user_timeout().unwrap(), Some(limit));
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_pause_in_wall_time_opens_a_new_connection() {
     let server = tls_server("localhost", &[b"h2"]).await;
     let relay = Relay::new(server.address).await;

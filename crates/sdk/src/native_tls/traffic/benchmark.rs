@@ -173,46 +173,35 @@ fn request_body(
     let mut decoder = None;
     let body: Body = if let Some(session) = session {
         let request = session.lock().unwrap().request().unwrap();
-        let (writer, reader) = request.split();
+        let (mut writer, reader) = request.split();
         decoder = Some(reader);
-        let chunks = stream::unfold(
-            (writer, data, 0_usize, 0_u8),
-            |(mut writer, data, position, stage)| async move {
-                let (bytes, position, next) = match stage {
-                    0 => (Bytes::copy_from_slice(&writer.prefix()), position, 1),
-                    1 => (
-                        Bytes::from(
-                            writer
-                                .seal(
-                                    Kind::Metadata,
-                                    br#"{"method":"POST","path":"/upload","headers":{}}"#,
-                                )
-                                .unwrap(),
-                        ),
-                        position,
-                        2,
-                    ),
-                    2 if position < data.len() => {
-                        let end = (position + MAX_RECORD_PLAINTEXT).min(data.len());
-                        (
-                            Bytes::from(writer.seal(Kind::Data, &data[position..end]).unwrap()),
-                            end,
-                            2,
-                        )
-                    }
-                    2 => (
-                        Bytes::from(writer.seal(Kind::Finished, &[]).unwrap()),
-                        position,
-                        3,
-                    ),
-                    _ => return None,
-                };
-                Some((
-                    Ok::<_, Infallible>(Frame::data(bytes)),
-                    (writer, data, position, next),
-                ))
-            },
+        let mut start = writer.prefix().to_vec();
+        start.extend(
+            writer
+                .seal(
+                    Kind::Metadata,
+                    br#"{"method":"POST","path":"/upload","headers":{}}"#,
+                )
+                .unwrap(),
         );
+        // In the pieces that the SDK sends.
+        let chunks = stream::unfold(Some((writer, start, data)), |state| async move {
+            let (mut writer, start, mut data) = state?;
+            let content = data.split_to(data.len().min(MAX_RECORD_PLAINTEXT));
+            let sealed = writer.seal(Kind::Data, &content).unwrap();
+            let mut piece = if start.is_empty() {
+                sealed
+            } else {
+                [start, sealed].concat()
+            };
+            let rest = if data.is_empty() {
+                piece.extend(writer.seal(Kind::Finished, &[]).unwrap());
+                None
+            } else {
+                Some((writer, Vec::new(), data))
+            };
+            Some((Ok::<_, Infallible>(Frame::data(Bytes::from(piece))), rest))
+        });
         StreamBody::new(chunks).boxed()
     } else {
         let chunks = stream::unfold((data, 0), |(data, position)| async move {
@@ -332,17 +321,15 @@ fn percentile(values: &mut [f64], percent: usize) -> f64 {
 
 fn cases(large: Bytes) -> Vec<Case> {
     let mut cases = Vec::new();
-    for (name, body) in [
-        ("4KiB", Bytes::from(vec![b'a'; 4096])),
-        ("64KiB", Bytes::from(vec![b'a'; 64 << 10])),
-        ("1MiB", Bytes::from(vec![b'a'; 1 << 20])),
-        ("3M_tokens", large),
-        ("96MiB", Bytes::from(vec![b'a'; 96 << 20])),
+    let body = |bytes: usize| Bytes::from(vec![b'a'; bytes]);
+    for (name, body, concurrencies) in [
+        ("4KiB", body(4096), &[1, 8, 64, 200][..]),
+        ("64KiB", body(64 << 10), &[1, 8, 64, 200]),
+        ("1MiB", body(1 << 20), &[1, 8, 64]),
+        ("3M_tokens", large, &[1, 8]),
+        ("96MiB", body(96 << 20), &[1]),
     ] {
-        for concurrency in [1, 8] {
-            if name == "96MiB" && concurrency != 1 {
-                continue;
-            }
+        for &concurrency in concurrencies {
             cases.push(Case {
                 name: name.into(),
                 body: body.clone(),
@@ -353,10 +340,10 @@ fn cases(large: Bytes) -> Vec<Case> {
             });
         }
     }
-    for concurrency in [1, 8] {
+    for concurrency in [1, 8, 64, 200] {
         cases.push(Case {
             name: "stream_256B".into(),
-            body: Bytes::from(vec![b'a'; 4096]),
+            body: body(4096),
             response: 128 << 10,
             chunk: 256,
             flush: true,
