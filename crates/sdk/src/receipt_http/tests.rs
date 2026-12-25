@@ -137,11 +137,18 @@ async fn terminal_delimiter_requires_eof_and_valid_receipt_without_repeating_the
     let request = request();
     let completion = json!({"object": "chat.completion", "choices": []});
     let receipt = metadata(&peer, &request, &canonical::digest(&completion).unwrap());
+    // Comments of spaces pad each event, and nothing follows the last one.
+    let padding = b":  \n: \n\n".as_slice();
     let wire = [
-        br#"data: {"object":"chat.completion.chunk","choices":[]}"#.as_slice(),
-        b"\n\ndata: {\"object\":\"chat.completion.chunk\",\"choices\":[],\"stogas\":",
+        padding,
+        br#"data: {"object":"chat.completion.chunk","choices":[]}"#,
+        b"\n\n",
+        padding,
+        b"data: {\"object\":\"chat.completion.chunk\",\"choices\":[],\"stogas\":",
         receipt.as_slice(),
-        b"}\n\ndata: [DONE]\n\n",
+        b"}\n\n",
+        padding,
+        b"data: [DONE]\n\n",
     ]
     .concat();
     for (body, digest, valid) in [
@@ -149,6 +156,7 @@ async fn terminal_delimiter_requires_eof_and_valid_receipt_without_repeating_the
         (wire.clone(), [0; 64], false),
         (wire[..wire.len() - 1].to_vec(), request, false),
         ([wire.as_slice(), b"injected"].concat(), request, false),
+        ([wire.as_slice(), padding].concat(), request, false),
     ] {
         let source = stream::iter(
             body.into_iter()

@@ -1,6 +1,11 @@
 use super::*;
 use serde_json::{Value, json};
 
+/// The gateway says that it is still working, and completes the size of what it writes with
+/// spaces before it. Both are comments.
+const WAITING: &[u8] = b": STOGAS PROCESSING\n\n";
+const PADDING: &[u8] = b":   \n:  \n\n";
+
 #[test]
 fn unsigned_sse_cannot_release_completion_before_transport_finishes() {
     for terminal in [
@@ -9,11 +14,15 @@ fn unsigned_sse_cannot_release_completion_before_transport_finishes() {
         b"event: response.incomplete\ndata: {\"type\":\"response.incomplete\"}\n\n",
         b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
     ] {
-        let wire = [
-            b": STOGAS PROCESSING\n\ndata: hello\n\n".as_slice(),
+        let parts = [
+            PADDING,
+            WAITING,
+            PADDING,
+            b"data: hello\n\n".as_slice(),
+            PADDING,
             terminal,
-        ]
-        .concat();
+        ];
+        let wire = parts.concat();
         for split in 0..=wire.len() {
             let mut guard = StreamCompletion::default();
             let output = [
@@ -25,7 +34,9 @@ fn unsigned_sse_cannot_release_completion_before_transport_finishes() {
             assert!(guard.finish().unwrap());
         }
         // A stream may end between events, as after an error event, and nowhere else.
-        let between_events = [0, 21, 34];
+        let between_events: Vec<usize> = (0..parts.len())
+            .map(|count| parts[..count].concat().len())
+            .collect();
         for end in 0..wire.len() {
             let mut guard = StreamCompletion::default();
             let output = guard.push(&wire[..end]).unwrap().concat();
@@ -36,10 +47,12 @@ fn unsigned_sse_cannot_release_completion_before_transport_finishes() {
                 assert!(guard.finish().is_err(), "ended at {end}");
             }
         }
-        let mut guard = StreamCompletion::default();
-        guard.push(&wire).unwrap();
-        assert!(guard.push(b"extra").is_err());
-        assert!(guard.finish().is_err());
+        for after in [b"extra".as_slice(), PADDING] {
+            let mut guard = StreamCompletion::default();
+            guard.push(&wire).unwrap();
+            assert!(guard.push(after).is_err());
+            assert!(guard.finish().is_err());
+        }
     }
 }
 
@@ -408,13 +421,11 @@ mod hardware {
     }
 
     fn wire(events: &[Vec<u8>], bag: &Value, terminal: &[u8]) -> Vec<u8> {
-        let keepalive = b": STOGAS PROCESSING\n\n".as_slice();
-        let mut wire = keepalive.to_vec();
+        let mut wire = [PADDING, WAITING].concat();
         for event in events {
-            wire.extend_from_slice(event);
-            wire.extend_from_slice(keepalive);
+            wire.extend([PADDING, event, WAITING].concat());
         }
-        [wire, signed_end(bag, terminal)].concat()
+        [&wire, PADDING, &signed_end(bag, terminal)].concat()
     }
 
     /// The chunk that carries a Chat Completions stream's bag.
@@ -428,7 +439,7 @@ mod hardware {
     /// or on the terminal event of a Responses or Messages stream.
     fn signed_end(bag: &Value, terminal: &[u8]) -> Vec<u8> {
         if terminal == b"data: [DONE]\n\n" {
-            return [receipt_chunk(bag), terminal.to_vec()].concat();
+            return [&receipt_chunk(bag), PADDING, terminal].concat();
         }
         let (name, data) = std::str::from_utf8(terminal)
             .unwrap()
@@ -614,6 +625,7 @@ mod hardware {
         }
         for bad in [
             [&sent[..], b"trailing"].concat(),
+            [&sent[..], PADDING].concat(),
             [&events.concat()[..], &comment, &comment, terminal].concat(),
             [&events.concat()[..], &comment, &events[0], terminal].concat(),
             [&events.concat()[..], terminal].concat(),
