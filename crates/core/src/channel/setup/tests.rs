@@ -242,6 +242,46 @@ fn a_change_to_any_field_of_the_response_ends_the_setup() {
     }
 }
 
+// Whoever changes the hello on its way gets an honest answer to the changed one, with evidence
+// that is genuine. It belongs to another session, also where both keys give the same secret.
+#[test]
+fn a_change_to_any_field_of_the_hello_ends_the_setup() {
+    for exchange in KeyExchange::ALL {
+        let boot = br#"{"fixture":"key exchange"}"#;
+        let (mut pending, _, response) = exchanged(exchange);
+        let hello = pending.hello().to_vec();
+        let mut answered = 0;
+        for place in [
+            HEADER_BYTES - 1,
+            HEADER_BYTES,
+            HELLO_KEYS,
+            HELLO_KEYS + mlkem::PUBLIC_KEY_BYTES - 1,
+            hello.len() - 1,
+        ] {
+            let mut changed = hello.clone();
+            changed[place] ^= 1;
+            let Ok(prepared) = prepare_server_setup(
+                Environment::Production,
+                &changed,
+                600,
+                &Sha512::digest(boot).into(),
+            ) else {
+                continue;
+            };
+            let mut response = prepared.response_prefix;
+            response.extend_from_slice(&evidence::framed(boot, &prepared.transcript));
+            assert!(matches!(
+                pending.complete(&response, accept),
+                Err(SetupError::Binding(_))
+            ));
+            answered += 1;
+        }
+        // The server refuses another message, environment or size, and a point off the curve.
+        assert!((1..=3).contains(&answered), "{exchange:?} {answered}");
+        pending.complete(&response, accept).unwrap();
+    }
+}
+
 #[test]
 fn setup_rejects_truncated_extended_and_oversized_evidence() {
     for vector in vectors() {

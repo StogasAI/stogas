@@ -398,6 +398,71 @@ fn signatures_take_fresh_randomness() {
     key.public_key().verify_lasting(b"", &second).unwrap();
 }
 
+/// A broken random source that gives the same bytes each time.
+struct Stuck;
+
+impl getrandom::rand_core::TryRng for Stuck {
+    type Error = std::convert::Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        Ok(0)
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        Ok(0)
+    }
+
+    fn try_fill_bytes(&mut self, bytes: &mut [u8]) -> Result<(), Self::Error> {
+        bytes.fill(0);
+        Ok(())
+    }
+}
+
+impl getrandom::rand_core::TryCryptoRng for Stuck {}
+
+#[test]
+fn a_stuck_random_source_repeats_no_secret_number() {
+    let key = signer(7);
+    // Two signatures with the same `r` come from the same secret number and reveal the key.
+    let r = |message: &[u8]| {
+        let signature: ecdsa::Signature = key
+            .ecdsa_p384
+            .sign_prehash_with_rng(&mut Stuck, &Sha384::digest(message))
+            .unwrap();
+        key.public_key()
+            .ecdsa_p384
+            .verify_prehash(&Sha384::digest(message), &signature)
+            .unwrap();
+        signature.r().to_bytes()
+    };
+    assert_ne!(r(b"first"), r(b"second"));
+    // Ed448 encodes its point first, from the key and the message alone.
+    let point = |message: &[u8]| *key.ed448.sign_raw(message).r_bytes();
+    assert_ne!(point(b"first"), point(b"second"));
+}
+
+#[test]
+fn a_faulty_signer_gives_no_lasting_signature() {
+    let secrets = [7; SECRET_BYTES];
+    let faults: [fn(&mut SigningKey, SigningKey); 4] = [
+        |key, other| key.mldsa87 = other.mldsa87,
+        |key, other| key.ecdsa_p384 = other.ecdsa_p384,
+        |key, other| key.ed448 = other.ed448,
+        |key, other| key.slhdsa_sha2_256s = other.slhdsa_sha2_256s,
+    ];
+    for (part, fault) in faults.into_iter().enumerate() {
+        let mut key = SigningKey::from_secrets(&secrets).unwrap();
+        let mut changed = secrets;
+        // The first byte of each algorithm's secret.
+        changed[[0, 32, 80, 137][part]] ^= 1;
+        fault(&mut key, SigningKey::from_secrets(&changed).unwrap());
+        assert!(
+            matches!(key.sign_lasting(b"document"), Err(Error::Verification)),
+            "{part}"
+        );
+    }
+}
+
 #[test]
 fn joins_the_parts_of_remote_signers() {
     let key = signer(7);

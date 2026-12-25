@@ -651,6 +651,86 @@ fn a_copied_state_reads_neither_the_past_nor_what_follows_fresh_turns() {
 #[global_allocator]
 static ALLOCATOR: stogas_alloc_probe::Counting = stogas_alloc_probe::Counting;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod erasure {
+    use super::{
+        super::super::{expand, secret},
+        *,
+    };
+    use zeroize::Zeroizing;
+
+    /// Three turns with one request each, from the same random bytes every time. `made` gets each
+    /// secret with the turn that made it, or with 0 for the keys of messages, which are used at
+    /// once.
+    fn three_turns(exchange: KeyExchange, mut made: impl FnMut(u8, &[u8])) -> Box<Pair> {
+        let mut noted = |turn, side| {
+            let mut bytes = Zeroizing::new(vec![0; 1 << 15]);
+            stream(&[turn, side])(&mut bytes).unwrap();
+            made(turn, &bytes);
+            stream(&[turn, side])
+        };
+        let mut pair = Box::new(Pair::with(exchange, &mut noted(0, 0)));
+        let mut random = [1, 2, 3].map(|turn| (turn, noted(turn, 0), noted(turn, 1)));
+        for (turn, client, server) in &mut random {
+            let (number, sent, reply) = Client::request_with(&pair.client, client).unwrap();
+            // Both steps once more, for the secrets that they give to nobody.
+            let next = &pair.server.next;
+            let header = next.requests.open(&sent.header, number).unwrap();
+            let requests = next.keys.turn(&next.root, &header, b":Requests").unwrap();
+            let (_, _, replies) = Fresh::new(&header.public, &mut stream(&[*turn, 1]))
+                .unwrap()
+                .send(Some(&requests.root), b":Replies");
+            let ((), answer) = pair
+                .server
+                .accept_with(number, &sent.header, 0, check(&sent.secret), server)
+                .unwrap();
+            for (step, message) in [(&requests, &sent), (&replies, &answer)] {
+                made(*turn, step.root.as_slice());
+                made(*turn, step.secret.as_slice());
+                // The tree's first leaf is the key of the message, and all beside its path stay
+                // unused.
+                let mut node = step.secret.clone();
+                for _ in 0..TURN_REQUESTS.trailing_zeros() {
+                    let children = expand::<64>(exchange, None, node.as_slice(), b":Tree");
+                    made(*turn, children.as_slice());
+                    node = secret(&children[..32]);
+                }
+                assert!(node == *message.secret);
+                made(0, message.secret.as_slice());
+            }
+            reply
+                .receive(&answer.header, check(&answer.secret))
+                .unwrap();
+        }
+        pair
+    }
+
+    // Whoever reads the memory of either side later finds nothing of an earlier turn there, in what
+    // is in use or in what was freed.
+    #[test]
+    fn memory_holds_no_secret_of_an_earlier_turn() {
+        for exchange in KeyExchange::ALL {
+            std::thread::spawn(move || {
+                let mut secrets = Vec::new();
+                three_turns(exchange, |turn, secret| {
+                    secrets.extend(secret.as_chunks().0.iter().map(|piece| (turn, *piece)));
+                });
+                let of = |turns: std::ops::RangeInclusive<u8>| -> Vec<[u8; 16]> {
+                    let made = secrets.iter().filter(|(turn, _)| turns.contains(turn));
+                    made.map(|(_, piece)| *piece).collect()
+                };
+                let (pair, memory) = stogas_alloc_probe::keep(|| three_turns(exchange, |_, _| ()));
+                assert!(memory.holds_any(&of(3..=3)), "the newest root");
+                assert!(!memory.holds_any(&of(0..=2)), "{exchange:?}");
+                drop(pair);
+                assert!(!memory.holds_any(&of(0..=3)), "{exchange:?}");
+            })
+            .join()
+            .unwrap();
+        }
+    }
+}
+
 // The gateway charges 1 MiB for a session.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

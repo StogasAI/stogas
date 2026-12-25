@@ -8,4 +8,5 @@ const fn erases_on_drop<T: zeroize::ZeroizeOnDrop>() {}
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn dependency_secret_owners_require_erasure() {
     erases_on_drop::<aes::Aes256>();
+    erases_on_drop::<aes_gcm::Aes256Gcm>();
 }
