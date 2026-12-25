@@ -1,5 +1,5 @@
 use super::*;
-use crate::network::MAX_IDLE;
+use crate::network::{MAX_IDLE, REPLY_WINDOW};
 use http_body_util::BodyExt as _;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -58,6 +58,7 @@ fn harness(connections: usize, streams: u32) -> (Pool<usize>, Harness) {
                 live.fetch_add(1, Ordering::SeqCst);
                 let mut server = h2::server::Builder::new()
                     .max_concurrent_streams(streams)
+                    .max_send_buffer_size(1 << 30)
                     .handshake(server)
                     .await
                     .unwrap();
@@ -188,6 +189,28 @@ async fn opens_another_connection_only_once_every_open_one_is_full() {
     pool.close(deadline()).await.unwrap();
     until(|| server.live.load(Ordering::SeqCst) == 0).await;
     assert!(matches!(pool.acquire(deadline()).await, Err(Error::Closed)));
+}
+
+#[tokio::test]
+async fn replies_that_nobody_reads_hold_up_no_other() {
+    let (pool, mut server) = harness(1, 100);
+    let mut unread = Vec::new();
+    for _ in 0..4 {
+        let call = start(&pool, "/unread").await;
+        let mut reply = next(&mut server).await.respond(b"", false);
+        let size = REPLY_WINDOW as usize;
+        reply.reserve_capacity(2 * size);
+        until(|| reply.capacity() == size).await;
+        reply.send_data(vec![0; size].into(), true).unwrap();
+        unread.push(call.await.unwrap().unwrap());
+    }
+    let call = start(&pool, "/read").await;
+    next(&mut server).await.respond(b"done", true);
+    assert_eq!(text(call.await.unwrap().unwrap()).await, "done");
+    assert_eq!(server.calls.load(Ordering::SeqCst), 1);
+    for reply in unread {
+        assert_eq!(text(reply).await.len(), REPLY_WINDOW as usize);
+    }
 }
 
 #[tokio::test]

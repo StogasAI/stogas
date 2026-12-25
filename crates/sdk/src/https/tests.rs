@@ -6,6 +6,7 @@ use axum::{
     response::IntoResponse as _,
     routing::{any, get},
 };
+use futures_util::{StreamExt as _, stream};
 use http::header::LOCATION;
 use rustls::{
     RootCertStore, ServerConfig,
@@ -375,6 +376,8 @@ struct TlsServer {
     certificate: CertificateDer<'static>,
     names: mpsc::UnboundedReceiver<Option<String>>,
     groups: mpsc::UnboundedReceiver<Option<rustls::NamedGroup>>,
+    /// Once for each large reply that has gone out in full.
+    sent: mpsc::UnboundedReceiver<()>,
     task: JoinHandle<()>,
 }
 impl Drop for TlsServer {
@@ -384,7 +387,7 @@ impl Drop for TlsServer {
 }
 
 /// An HTTPS server for `name` that offers `protocols` by ALPN and answers with the HTTP version
-/// of each request.
+/// of each request, or at `/large` with as many mebibytes as the query says.
 async fn tls_server(name: &str, protocols: &[&[u8]]) -> TlsServer {
     tls_server_with(
         name,
@@ -423,15 +426,31 @@ async fn tls_server_with(
         names: sender,
         groups: group_sender,
     };
-    let app = Router::new().route(
-        "/",
-        get(|request: Incoming| async move { format!("{:?}", request.version()) }),
-    );
+    let (sender, sent) = mpsc::unbounded_channel();
+    let app = Router::new()
+        .route(
+            "/",
+            get(|request: Incoming| async move { format!("{:?}", request.version()) }),
+        )
+        .route(
+            "/large",
+            get(|request: Incoming| async move {
+                let parts = request.uri().query().unwrap().parse().unwrap();
+                let body = stream::iter(0..parts)
+                    .map(|_| Ok::<_, io::Error>(vec![0; 1 << 20]))
+                    .chain(stream::poll_fn(move |_| {
+                        let _ = sender.send(());
+                        Poll::Ready(None)
+                    }));
+                axum::body::Body::from_stream(body)
+            }),
+        );
     TlsServer {
         address,
         certificate: key.cert.der().clone(),
         names,
         groups,
+        sent,
         task: tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }),
     }
 }
@@ -670,6 +689,30 @@ async fn the_kernel_watches_connections_without_pings() {
             let limit = PING_AFTER + client.connector.ping_limit();
             assert_eq!(socket.tcp_user_timeout().unwrap(), Some(limit));
         }
+    }
+}
+
+#[tokio::test]
+async fn replies_that_nobody_reads_hold_up_no_other() {
+    const PARTS: usize = 15; // of a mebibyte each, and the end needs a little room too
+    let mut server = tls_server("localhost", &[b"h2"]).await;
+    let client = trusting(Network::direct(), &server.certificate);
+    let url = format!("https://localhost:{}/", server.address.port());
+    let mut unread = Vec::new();
+    for _ in 0..4 {
+        let reply = Url::parse(&format!("{url}large?{PARTS}")).unwrap();
+        unread.push(client.get(&reply, HeaderMap::new()).await.unwrap());
+        let sent = tokio::time::timeout(Duration::from_secs(5), server.sent.recv());
+        sent.await.expect("the reply waits for its reader").unwrap();
+    }
+    assert_eq!(version(&client, &url).await.unwrap(), "HTTP/2.0");
+    server.names.recv().await.unwrap();
+    assert!(
+        server.names.try_recv().is_err(),
+        "opened another connection"
+    );
+    for reply in unread {
+        assert_eq!(reply.decoded(PARTS << 20).await.unwrap().len(), PARTS << 20);
     }
 }
 

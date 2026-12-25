@@ -37,6 +37,12 @@ pub(crate) const PING_AFTER: Duration = Duration::from_secs(20);
 /// How long a connection stays in use without a request. Azure's gateways forget one after four
 /// minutes, the soonest of the large clouds, and tell neither end.
 pub(crate) const MAX_IDLE: Duration = Duration::from_mins(3);
+/// How much of a reply may arrive before the application reads it, as in `OkHttp`. A proxy in front of
+/// the gateway can hold back everything that a connection carries while it has no room to pass one
+/// reply on, so an application that leaves more than this unread stops its other requests.
+pub(crate) const REPLY_WINDOW: u32 = 16 << 20;
+/// How much all replies on a connection may hold unread together, as in Go's client.
+pub(crate) const CONNECTION_WINDOW: u32 = 1 << 30;
 /// RFC 8305's connection attempt delay.
 const NEXT_ATTEMPT: Duration = Duration::from_millis(250);
 /// Tor may build a new circuit, and reaching an onion service adds a rendezvous.

@@ -1,7 +1,7 @@
 //! HTTPS for evidence, E2EE and the dashboard. Connections open through the SDK's [`Network`],
 //! which is how a proxy and the onion addresses apply to these requests too.
 
-use crate::network::{self, Network, PING_AFTER, SETUP_BUDGET};
+use crate::network::{self, CONNECTION_WINDOW, Network, PING_AFTER, REPLY_WINDOW, SETUP_BUDGET};
 use bytes::Bytes;
 use futures_util::{Stream, TryStreamExt as _};
 use http::{
@@ -402,6 +402,8 @@ impl Connector {
             .pool_timer(TokioTimer::new())
             .pool_idle_timeout(network::MAX_IDLE)
             .http2_only(http2_only)
+            .http2_initial_stream_window_size(REPLY_WINDOW)
+            .http2_initial_connection_window_size(CONNECTION_WINDOW)
             .http2_keep_alive_interval(PING_AFTER)
             .http2_keep_alive_timeout(self.ping_limit())
             .build(self.clone())

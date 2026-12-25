@@ -1,6 +1,6 @@
 //! HTTP/2 connections, as many as the requests need under the peer's stream limit. The connector
 //! owns authentication. Submitted requests are never replayed.
-use crate::network::{self, PING_AFTER};
+use crate::network::{self, CONNECTION_WINDOW, PING_AFTER, REPLY_WINDOW};
 use axum::http::{Request, Response};
 use futures_util::{future::BoxFuture, task::AtomicWaker};
 use http_body_util::Full;
@@ -327,6 +327,8 @@ impl<M: Send + Sync + 'static> Channel<M> {
         };
         let (sender, mut connection) = http2::Builder::new(TokioExecutor::new())
             .initial_max_send_streams(0)
+            .initial_stream_window_size(REPLY_WINDOW)
+            .initial_connection_window_size(CONNECTION_WINDOW)
             .timer(TokioTimer::new())
             .keep_alive_interval(PING_AFTER)
             .keep_alive_timeout(network::ping_limit(setup))
