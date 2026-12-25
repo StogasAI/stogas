@@ -333,8 +333,10 @@ fn write_content_receipt_sample() {
         registration["boot"]["report_data"]["signing_public_key"]
     );
     // Formatting, key order, an escaped character, a number's spelling and the encryption
-    // keys all leave the request's digest unchanged.
-    let request = "{\n  \"model\": \"openai-gpt-5\",\n  \"temperature\": 0.50,\n  \"messages\": [\
+    // keys all leave the request's digest unchanged. A reader that rounds twice takes top_p,
+    // which is 0.9 + 0.05 in doubles, for 0.95.
+    let request = "{\n  \"model\": \"openai-gpt-5\",\n  \"temperature\": 0.50,\n  \
+                   \"top_p\": 0.9500000000000001,\n  \"messages\": [\
                    {\"role\": \"user\", \"content\": \"Say h\\u00e9llo\"}],\n  \
                    \"encryption_keys\": {\"vault\": \"sample-key\"}\n}\n";
     let response = r#"{"id":"chatcmpl-sample","object":"chat.completion","created":1700000000,"model":"openai-gpt-5","choices":[{"index":0,"message":{"role":"assistant","content":"Héllo 🌍"},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":3,"total_tokens":12}}"#;
