@@ -83,7 +83,6 @@ pub type AllowedIgvm = ReleaseEvidence<GatewayReleaseManifest>;
 #[serde(deny_unknown_fields)]
 pub struct GatewayReleaseManifest {
     pub artifacts: GatewayReleaseArtifacts,
-    pub build: GatewayReleaseBuild,
     pub minimum_catalog_sequence: u64,
     pub platforms: GatewayReleasePlatforms,
     pub source: ReleaseSource,
@@ -103,54 +102,25 @@ pub struct GatewayReleaseArtifacts {
 
 /// A file that a release manifest lists.
 ///
-/// Build proofs, package registries and stores name it by its SHA-256. Its SHA-512 ties its bytes
-/// to the Stogas signature over the manifest, so that the digest is as strong as the signature.
+/// Its SHA-512 ties its bytes to the Stogas signature over the manifest, so that the digest is as
+/// strong as the signature.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseArtifact {
-    pub sha256: String,
     pub sha512: String,
     pub size_bytes: u64,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct GatewayReleaseBuild {
-    pub environment: GatewayReleaseBuildEnvironment,
-    pub go_vendor_tree_sha512: String,
-    pub go_version: String,
-    pub guix_channel_commit: String,
-    pub initramfs_sha512: String,
-    pub input_sha512: BTreeMap<String, String>,
-    pub kernel_config_sha512: String,
-    pub kernel_version: String,
-    pub linux_bz_image_sha512: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct GatewayReleaseBuildEnvironment {
-    pub lc_all: String,
-    pub source_date_epoch: String,
-    pub tz: String,
-    pub umask: String,
 }
 
 /// How a release starts on AMD SEV-SNP.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatewayReleaseSevSnp {
-    pub check_kvm: bool,
     pub launch_measurement: String,
-    pub launch_policies: LaunchPolicies,
-    pub measurement_command: String,
-    pub measurement_tool: String,
-    pub measurement_tool_sha512: String,
-    pub measurement_tool_version: String,
+    /// How the release launches on each AMD product that it names, sorted by product.
+    pub launch_policies: Vec<AmdSevSnpLaunchPolicy>,
     /// The memory that the image's memory map describes to the guest.
     pub memory_mib: u32,
     pub vcpu_count: u16,
-    pub vmm: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -163,13 +133,6 @@ pub struct LaunchValues {
     pub image_id: String,
     pub policy: String,
     pub vmpl: u8,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct LaunchPolicies {
-    pub policies: Vec<AmdSevSnpLaunchPolicy>,
-    pub schema: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

@@ -102,13 +102,13 @@ def required_checks(targets, preview=False):
     return checks
 
 
-def check_qualification(report, manifest_sha256, targets, version):
+def check_qualification(report, manifest_sha512, targets, version):
     """Return whether the report qualifies a preview, which only a pre-release version may be."""
     if (
-        set(report) != {"schema", "environment", "manifest_sha256", "checks"}
+        set(report) != {"schema", "environment", "manifest_sha512", "checks"}
         or report["schema"] != "stogas.sdk-qualification.v1"
         or report["environment"] != "prod"
-        or report["manifest_sha256"] != manifest_sha256
+        or report["manifest_sha512"] != manifest_sha512
     ):
         raise ValueError("Qualification does not identify this production artifact set")
     found = set()
@@ -164,7 +164,7 @@ def check_release(directory, *, reports=True):
         if type(artifact["size"]) is not int or not 0 < artifact["size"] <= 2 * 1024**3:
             raise ValueError("Invalid release artifact size")
     present_metadata = METADATA & {path.name for path in directory.iterdir()}
-    manifest_sha256 = verify_inventory(directory, manifest, present_metadata)
+    manifest_sha512 = verify_inventory(directory, manifest, present_metadata)
     with release_source(directory, manifest) as source:
         targets = json.loads((source / "release/targets.json").read_text())["targets"]
         if manifest["version"] != json.loads((source / "package.json").read_text())["version"]:
@@ -179,7 +179,7 @@ def check_release(directory, *, reports=True):
         check_container(directory, manifest)
     preview = reports and check_qualification(
         read_document(directory / "qualification.json"),
-        manifest_sha256,
+        manifest_sha512,
         targets,
         manifest["version"],
     )
@@ -374,21 +374,21 @@ def python_version(version):
     return f"{release}{ {'alpha': 'a', 'beta': 'b', 'rc': 'rc'}[match[1]] }{int(match[2] or 0)}"
 
 
-def combine_reports(paths, destination, manifest_sha256, targets, version):
+def combine_reports(paths, destination, manifest_sha512, targets, version):
     checks = []
     for path in paths:
         report = read_document(path)
-        if report.get("manifest_sha256") != manifest_sha256 or report.get("environment") != "prod":
+        if report.get("manifest_sha512") != manifest_sha512 or report.get("environment") != "prod":
             raise ValueError("Cannot combine qualifications from different artifacts")
         checks.extend(report["checks"])
     report = {
         "schema": "stogas.sdk-qualification.v1",
         "environment": "prod",
-        "manifest_sha256": manifest_sha256,
+        "manifest_sha512": manifest_sha512,
         "checks": sorted(
             checks, key=lambda check: (check["platform"], check["package"], check["case"])
         ),
     }
-    preview = check_qualification(report, manifest_sha256, targets, version)
+    preview = check_qualification(report, manifest_sha512, targets, version)
     write_json(destination, report)
     return preview

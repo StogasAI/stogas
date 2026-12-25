@@ -29,7 +29,7 @@ pub mod signing;
 pub use types::*;
 
 use serde_json::Value;
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha256};
 use stogas_sev_snp::{PlatformRule, Product};
 #[cfg(feature = "staging")]
 use stogas_sigstore::read_claimed_attestation;
@@ -41,7 +41,6 @@ pub const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
 // The formats of the release documents that evidence lists.
 pub const GATEWAY_RELEASE_SCHEMA: &str = "stogas.gateway.release.v1";
 pub const CATALOG_RELEASE_SCHEMA: &str = "stogas.catalog.release.v1";
-pub const LAUNCH_POLICIES_SCHEMA: &str = "stogas.snp-launch-policies.v1";
 const MAX_NODES: usize = 1_024;
 /// Release sequences stay exact in every JSON consumer.
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -253,9 +252,7 @@ fn validate_catalog_shape(manifest: &CatalogReleaseManifest) -> Result<(), Error
 }
 
 fn valid_artifact(artifact: &ReleaseArtifact, maximum_bytes: u64) -> bool {
-    is_lower_hex(&artifact.sha256, 32)
-        && is_lower_hex(&artifact.sha512, 64)
-        && (1..=maximum_bytes).contains(&artifact.size_bytes)
+    is_lower_hex(&artifact.sha512, 64) && (1..=maximum_bytes).contains(&artifact.size_bytes)
 }
 
 fn validate_gateway_release_manifest(manifest: &GatewayReleaseManifest) -> Result<(), Error> {
@@ -264,46 +261,19 @@ fn validate_gateway_release_manifest(manifest: &GatewayReleaseManifest) -> Resul
             "invalid gateway release manifest shape".into(),
         ));
     }
-    validate_gateway_release_build(&manifest.build)?;
-    let Some(sev_snp) = &manifest.platforms.sev_snp else {
-        return Ok(());
-    };
-    validate_gateway_launch_policies(&sev_snp.launch_policies)?;
-    let launch_policies = canonical_json(
-        &serde_json::to_value(&sev_snp.launch_policies).map_err(|error| {
-            Error::InvalidEvidence(format!("launch policy serialization: {error}"))
-        })?,
-    )?;
-    let launch_policies_sha512 = hex::encode(Sha512::digest(launch_policies.as_bytes()));
-    if manifest
-        .build
-        .input_sha512
-        .get("stogas/release/snp-launch-policies.json")
-        != Some(&launch_policies_sha512)
-    {
-        return Err(Error::InvalidEvidence(
-            "gateway launch policy artifact does not match the release manifest".into(),
-        ));
-    }
-    Ok(())
+    let sev_snp = manifest.platforms.sev_snp.as_ref();
+    sev_snp.map_or(Ok(()), |sev_snp| {
+        validate_gateway_launch_policies(&sev_snp.launch_policies)
+    })
 }
 
 fn sev_snp_launch_is_valid(sev_snp: &GatewayReleaseSevSnp) -> bool {
-    sev_snp.check_kvm
-        && sev_snp.vmm == "qemu-kvm"
-        && sev_snp.measurement_command == "igvmmeasure --check-kvm gateway.igvm measure"
-        && sev_snp.measurement_tool == "igvmmeasure"
-        && !sev_snp.measurement_tool_version.is_empty()
-        && sev_snp.measurement_tool_version.len() <= 100
-        && is_lower_hex(&sev_snp.measurement_tool_sha512, 64)
-        && is_lower_hex(&sev_snp.launch_measurement, 48)
-        && sev_snp.vcpu_count > 0
-        && sev_snp.vcpu_count <= 1024
+    is_lower_hex(&sev_snp.launch_measurement, 48)
+        && (1..=1024).contains(&sev_snp.vcpu_count)
         && sev_snp.memory_mib > 0
 }
 
 fn gateway_release_manifest_shape_is_valid(manifest: &GatewayReleaseManifest) -> bool {
-    let build = &manifest.build;
     manifest.schema == GATEWAY_RELEASE_SCHEMA
         && manifest.source.repository == GATEWAY_BUILDERS.repository
         && gateway_release_sequence(&manifest.source.tag) == Some(manifest.sequence)
@@ -313,76 +283,26 @@ fn gateway_release_manifest_shape_is_valid(manifest: &GatewayReleaseManifest) ->
         && is_lower_hex(&manifest.source.commit, 20)
         && is_lower_hex(&manifest.source.sha512, 64)
         && valid_artifact(&manifest.artifacts.gateway_igvm, 128 * 1024 * 1024)
-        && manifest.artifacts.others.iter().all(|(name, file)| {
-            sdk_release::valid_file(name, &file.sha256, &file.sha512, file.size_bytes)
-        })
+        && manifest
+            .artifacts
+            .others
+            .iter()
+            .all(|(name, file)| sdk_release::valid_file(name, &file.sha512, file.size_bytes))
         && manifest
             .platforms
             .sev_snp
             .as_ref()
             .is_none_or(sev_snp_launch_is_valid)
-        && build.environment.lc_all == "C"
-        && build.environment.source_date_epoch == "1"
-        && build.environment.tz == "UTC"
-        && build.environment.umask == "022"
-        && is_lower_hex(&build.guix_channel_commit, 20)
-        && !build.input_sha512.is_empty()
-        && build.input_sha512.len() <= 256
-        && !build.go_version.is_empty()
-        && build.go_version.len() <= 200
-        && !build.kernel_version.is_empty()
-        && build.kernel_version.len() <= 100
 }
 
-fn validate_gateway_release_build(build: &GatewayReleaseBuild) -> Result<(), Error> {
-    for path in [
-        "core/go.mod",
-        "core/go.sum",
-        "transports/go.mod",
-        "transports/go.sum",
-        "stogas/release/guix/cmdline.txt",
-        "stogas/release/guix/dsdt.asl",
-        "stogas/release/pins.lock.json",
-    ] {
-        if !build.input_sha512.contains_key(path) {
-            return Err(Error::InvalidEvidence(format!(
-                "gateway build input is absent: {path}"
-            )));
-        }
-    }
-
-    for digest in [
-        &build.go_vendor_tree_sha512,
-        &build.initramfs_sha512,
-        &build.kernel_config_sha512,
-        &build.linux_bz_image_sha512,
-    ] {
-        if !is_lower_hex(digest, 64) {
-            return Err(Error::InvalidEvidence(
-                "gateway release build digest is invalid".into(),
-            ));
-        }
-    }
-    if build
-        .input_sha512
-        .iter()
-        .any(|(name, digest)| name.is_empty() || name.len() > 256 || !is_lower_hex(digest, 64))
-    {
+fn validate_gateway_launch_policies(policies: &[AmdSevSnpLaunchPolicy]) -> Result<(), Error> {
+    if policies.is_empty() {
         return Err(Error::InvalidEvidence(
-            "gateway release build input is invalid".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_gateway_launch_policies(policies: &LaunchPolicies) -> Result<(), Error> {
-    if policies.schema != LAUNCH_POLICIES_SCHEMA || policies.policies.is_empty() {
-        return Err(Error::InvalidEvidence(
-            "invalid gateway launch policies".into(),
+            "the gateway release has no launch policy".into(),
         ));
     }
     let mut previous_product: Option<&str> = None;
-    for policy in &policies.policies {
+    for policy in policies {
         let product_name = policy.product_name.as_str();
         if previous_product.is_some_and(|previous| previous >= product_name) {
             return Err(Error::InvalidEvidence(
@@ -419,11 +339,10 @@ fn validate_gateway_launch_policy(launch: &LaunchValues) -> Result<(), Error> {
 /// Launch values depend on the processor generation, not on the individual chip, so a new host
 /// of an admitted generation needs only a hardware-policy change.
 fn compatible_launch_policy(
-    policies: &LaunchPolicies,
+    policies: &[AmdSevSnpLaunchPolicy],
     product: Product,
 ) -> Result<&LaunchValues, Error> {
     policies
-        .policies
         .iter()
         .find(|policy| policy.product_name == product.name())
         .map(|policy| &policy.launch)
@@ -496,7 +415,7 @@ fn is_prefixed_lower_hex(value: &str, bytes: usize) -> bool {
         .is_some_and(|hex| is_lower_hex(hex, bytes))
 }
 
-/// The release document's own file digest, which the build proof names.
+/// The SHA-256 of a release manifest's file, by which its build proofs name it.
 fn release_manifest_sha256(manifest: &impl serde::Serialize) -> Result<String, Error> {
     let value =
         serde_json::to_value(manifest).map_err(|error| Error::Release(error.to_string()))?;
@@ -511,10 +430,9 @@ fn verify_catalog_release(
 ) -> Result<VerifiedCatalogRelease, Error> {
     let manifest = &catalog.document;
     validate_catalog_shape(manifest)?;
-    let manifest_digest = release_manifest_sha256(manifest)?;
     let proofs = CATALOG_BUILDERS.verify(
         &manifest.source,
-        &catalog_release_subjects(manifest, &manifest_digest),
+        &release_manifest_sha256(manifest)?,
         &catalog.provenance,
         &catalog.gitlab_provenance,
         trust,
@@ -535,33 +453,15 @@ fn verify_catalog_release(
     })
 }
 
-/// The files that each build proof of a catalog release names.
-fn catalog_release_subjects<'a>(
-    manifest: &'a CatalogReleaseManifest,
-    manifest_sha256: &'a str,
-) -> [Subject<'a>; 2] {
-    [
-        Subject {
-            name: "catalog-release.json",
-            sha256: manifest_sha256,
-        },
-        Subject {
-            name: "catalog.json",
-            sha256: &manifest.artifacts.root.sha256,
-        },
-    ]
-}
-
 fn verify_gateway_release(
     release: &AllowedIgvm,
     trust: &TrustedRoot,
 ) -> Result<VerifiedRelease, Error> {
     let manifest = &release.document;
     validate_gateway_release_manifest(manifest)?;
-    let manifest_digest = release_manifest_sha256(manifest)?;
     let proofs = GATEWAY_BUILDERS.verify(
         &manifest.source,
-        &gateway_release_subjects(manifest, &manifest_digest),
+        &release_manifest_sha256(manifest)?,
         &release.provenance,
         &release.gitlab_provenance,
         trust,
@@ -582,35 +482,12 @@ fn verify_gateway_release(
     })
 }
 
-/// The files that each build proof of a gateway release names: the manifest and every file that
-/// it lists.
-fn gateway_release_subjects<'a>(
-    manifest: &'a GatewayReleaseManifest,
-    manifest_sha256: &'a str,
-) -> Vec<Subject<'a>> {
-    let artifacts = &manifest.artifacts;
-    [
-        Subject {
-            name: "release-manifest.json",
-            sha256: manifest_sha256,
-        },
-        Subject {
-            name: "gateway.igvm",
-            sha256: &artifacts.gateway_igvm.sha256,
-        },
-    ]
-    .into_iter()
-    .chain(artifacts.others.iter().map(|(name, file)| Subject {
-        name,
-        sha256: &file.sha256,
-    }))
-    .collect()
-}
-
 /// The two builders of a product's releases: a workflow in the product's GitHub repository, and the
 /// CI file of the GitLab project whose hosted runners rebuild each release.
 struct Builders {
     product: &'static str,
+    /// The name of the product's release manifest, as its build proofs give it.
+    manifest: &'static str,
     repository: &'static str,
     workflow: &'static str,
     gitlab_repository: &'static str,
@@ -618,12 +495,14 @@ struct Builders {
 
 const GATEWAY_BUILDERS: Builders = Builders {
     product: "gateway",
+    manifest: "release-manifest.json",
     repository: "https://github.com/StogasAI/gateway",
     workflow: ".github/workflows/gateway-igvm-release.yml",
     gitlab_repository: "https://gitlab.com/stogasai/gateway",
 };
 const CATALOG_BUILDERS: Builders = Builders {
     product: "catalog",
+    manifest: "catalog-release.json",
     repository: "https://github.com/StogasAI/catalog",
     workflow: ".github/workflows/catalog-release.yml",
     gitlab_repository: "https://gitlab.com/stogasai/catalog",
@@ -638,16 +517,26 @@ struct BuildProofs {
 }
 
 impl Builders {
-    /// Verify that both builders made exactly the named files from the release's tag and commit.
-    /// In staging, placeholders for the same files can stand in for both proofs.
+    /// The release manifest as a build proof names it. It names every other file by its SHA-512,
+    /// so this alone ties them all to the proof.
+    const fn subjects<'a>(&'a self, manifest_sha256: &'a str) -> [Subject<'a>; 1] {
+        [Subject {
+            name: self.manifest,
+            sha256: manifest_sha256,
+        }]
+    }
+
+    /// Verify that both builders made the release manifest from the release's tag and commit. In
+    /// staging, placeholders for the same manifest can stand in for both proofs.
     fn verify(
         &self,
         source: &ReleaseSource,
-        subjects: &[Subject<'_>],
+        manifest_sha256: &str,
         github: &Value,
         gitlab: &Value,
         trust: &TrustedRoot,
     ) -> Result<BuildProofs, Error> {
+        let subjects = &self.subjects(manifest_sha256);
         #[cfg(feature = "staging")]
         if let Some(placeholders) = read_staging_placeholders(subjects, github, gitlab)? {
             return Ok(placeholders);
@@ -665,7 +554,8 @@ impl Builders {
         let logged = verify_build_attestation(trust, &github, subjects, &policy)
             .map_err(|error| Error::Release(format!("{product} provenance: {error}")))?
             .integrated_time;
-        let gitlab_logged = self.verify_gitlab(source, subjects, &proof_bytes(gitlab)?, trust)?;
+        let gitlab_logged =
+            self.verify_gitlab(source, manifest_sha256, &proof_bytes(gitlab)?, trust)?;
         Ok(BuildProofs {
             github_logged_at_unix_ms: log_time_unix_ms(logged)?,
             gitlab_logged_at_unix_ms: log_time_unix_ms(gitlab_logged)?,
@@ -678,7 +568,7 @@ impl Builders {
     fn verify_gitlab(
         &self,
         source: &ReleaseSource,
-        subjects: &[Subject<'_>],
+        manifest_sha256: &str,
         proof: &[u8],
         trust: &TrustedRoot,
     ) -> Result<i64, Error> {
@@ -691,7 +581,7 @@ impl Builders {
             source_commit: source.commit.clone(),
             predicate_type: "https://slsa.dev/provenance/v1".into(),
         };
-        verify_gitlab_build(trust, proof, subjects, &policy)
+        verify_gitlab_build(trust, proof, &self.subjects(manifest_sha256), &policy)
             .map_err(|error| Error::Release(format!("{} GitLab provenance: {error}", self.product)))
     }
 }
@@ -730,7 +620,7 @@ fn log_time_unix_ms(seconds: i64) -> Result<i64, Error> {
 ///
 /// Each stands in one builder's place and has the form of its proof, so everything that reads
 /// proofs treats both alike. A throwaway key signs it where a builder has a certificate, so anyone
-/// can make one: it names the release's files and proves nothing.
+/// can make one: it names the release's manifest and proves nothing.
 #[cfg(feature = "staging")]
 fn read_staging_placeholders(
     subjects: &[Subject<'_>],
@@ -762,11 +652,11 @@ fn read_staging_placeholders(
 /// Verify GitLab's build proof of a gateway release.
 ///
 /// GitLab's hosted runners must have built the tag that the manifest names and written the same
-/// manifest and every file that it lists.
+/// manifest, which names every file of the release.
 ///
 /// # Errors
 /// Rejects an invalid or oversized input, and a proof from another builder, project, tag or
-/// commit, or for other files or bytes.
+/// commit, or of another manifest.
 pub fn verify_gateway_gitlab_build(
     manifest_bytes: &[u8],
     attestation: &[u8],
@@ -782,7 +672,7 @@ pub fn verify_gateway_gitlab_build(
     GATEWAY_BUILDERS
         .verify_gitlab(
             &manifest.source,
-            &gateway_release_subjects(&manifest, &hex::encode(Sha256::digest(manifest_bytes))),
+            &hex::encode(Sha256::digest(manifest_bytes)),
             attestation,
             trust,
         )
@@ -792,11 +682,11 @@ pub fn verify_gateway_gitlab_build(
 /// Verify GitLab's build proof of a catalog release.
 ///
 /// GitLab's hosted runners must have compiled the tag that the manifest names and written the
-/// same manifest and catalog root.
+/// same manifest, which names the catalog's root.
 ///
 /// # Errors
 /// Rejects an invalid or oversized input, and a proof from another builder, project, tag or
-/// commit, or for other bytes.
+/// commit, or of another manifest.
 pub fn verify_catalog_gitlab_build(
     manifest_bytes: &[u8],
     attestation: &[u8],
@@ -812,7 +702,7 @@ pub fn verify_catalog_gitlab_build(
     CATALOG_BUILDERS
         .verify_gitlab(
             &manifest.source,
-            &catalog_release_subjects(&manifest, &hex::encode(Sha256::digest(manifest_bytes))),
+            &hex::encode(Sha256::digest(manifest_bytes)),
             attestation,
             trust,
         )
@@ -1091,9 +981,9 @@ mod tests {
         format!("{label}.onion")
     }
 
-    /// How a release manifest lists a file of one byte, with digests made of the given byte.
+    /// How a release manifest lists a file of one byte, with a digest made of the given byte.
     fn file_fixture(byte: &str) -> Value {
-        serde_json::json!({ "sha256": byte.repeat(32), "sha512": byte.repeat(64), "size_bytes": 1 })
+        serde_json::json!({ "sha512": byte.repeat(64), "size_bytes": 1 })
     }
 
     pub fn release_fixture() -> AllowedIgvm {
@@ -1106,15 +996,6 @@ mod tests {
             "policy": "0x000000000213013a",
             "vmpl": 0
         });
-        let launch_policies = serde_json::json!({
-            "policies": [{
-                "launch": launch,
-                "product_name": "Milan"
-            }],
-            "schema": "stogas.snp-launch-policies.v1"
-        });
-        let launch_policies_bytes = canonical_json(&launch_policies).unwrap();
-        let launch_policies_sha512 = hex::encode(Sha512::digest(launch_policies_bytes.as_bytes()));
         serde_json::from_value(serde_json::json!({
             "provenance": {},
             "gitlab_provenance": {},
@@ -1124,27 +1005,6 @@ mod tests {
                     "gateway.igvm": file_fixture("11"),
                     "sbom.cdx.json": file_fixture("02")
                 },
-                "build": {
-                    "environment": { "lc_all": "C", "source_date_epoch": "1", "tz": "UTC", "umask": "022" },
-                    "go_vendor_tree_sha512": "17".repeat(64),
-                    "go_version": "go1.25.0",
-                    "guix_channel_commit": "19".repeat(20),
-                    "initramfs_sha512": "24".repeat(64),
-                    "input_sha512": {
-                        "stogas/release/guix/cmdline.txt": "12".repeat(64),
-                        "core/go.mod": "13".repeat(64),
-                        "core/go.sum": "14".repeat(64),
-                        "transports/go.mod": "15".repeat(64),
-                        "transports/go.sum": "16".repeat(64),
-                        "stogas/release/guix/dsdt.asl": "23".repeat(64),
-                        "stogas/release/pins.lock.json": "25".repeat(64),
-                        "source": "20".repeat(64),
-                        "stogas/release/snp-launch-policies.json": launch_policies_sha512
-                    },
-                    "kernel_config_sha512": "21".repeat(64),
-                    "kernel_version": "6.12.0",
-                    "linux_bz_image_sha512": "22".repeat(64)
-                },
                 "source": {
                     "commit": "33".repeat(20),
                     "repository": "https://github.com/StogasAI/gateway",
@@ -1153,16 +1013,10 @@ mod tests {
                 },
                 "minimum_catalog_sequence": 1,
                 "platforms": { "sev_snp": {
-                    "check_kvm": true,
                     "launch_measurement": "55".repeat(48),
-                    "launch_policies": launch_policies,
-                    "measurement_command": "igvmmeasure --check-kvm gateway.igvm measure",
-                    "measurement_tool": "igvmmeasure",
-                    "measurement_tool_sha512": "66".repeat(64),
-                    "measurement_tool_version": "0.3.1",
+                    "launch_policies": [{ "launch": launch, "product_name": "Milan" }],
                     "memory_mib": 16384,
-                    "vcpu_count": 4,
-                    "vmm": "qemu-kvm"
+                    "vcpu_count": 4
                 } },
                 "schema": "stogas.gateway.release.v1",
                 "sequence": 1
@@ -1198,39 +1052,17 @@ mod tests {
     }
 
     /// The statement of a builder's placeholder in a local staging build, which names the release
-    /// document, stored as `file`, and every file that it lists.
+    /// document, stored as `file`.
     fn placeholder_statement(document: &impl serde::Serialize, file: &str, builder: &str) -> Value {
-        let document = serde_json::to_value(document).unwrap();
-        let digest = hex::encode(Sha256::digest(canonical_json(&document).unwrap()));
-        let mut subject = vec![serde_json::json!({ "name": file, "digest": { "sha256": digest } })];
-        subject.extend(document["artifacts"].as_object().unwrap().iter().map(
-            |(name, file)| serde_json::json!({ "name": name, "digest": { "sha256": file["sha256"] } }),
-        ));
         serde_json::json!({
             "_type": "https://in-toto.io/Statement/v1",
             "predicateType": "https://stogas.ai/attestations/staging-development/v1",
             "predicate": { "environment": "staging", "builder": builder },
-            "subject": subject
+            "subject": [{
+                "name": file,
+                "digest": { "sha256": release_manifest_sha256(document).unwrap() }
+            }]
         })
-    }
-
-    #[cfg(feature = "staging")]
-    fn assert_exact_subjects(proof: &Value, accepts: impl Fn(Value) -> bool) {
-        assert!(accepts(proof.clone()));
-        for subject in 0..proof["subject"].as_array().unwrap().len() {
-            let mut changed = proof.clone();
-            changed["subject"][subject]["digest"]["sha256"] = "00".repeat(32).into();
-            assert!(!accepts(changed));
-            let mut missing = proof.clone();
-            missing["subject"].as_array_mut().unwrap().remove(subject);
-            assert!(!accepts(missing));
-        }
-        let mut extra = proof.clone();
-        extra["subject"]
-            .as_array_mut()
-            .unwrap()
-            .push(serde_json::json!({ "name": "extra", "digest": { "sha256": "00".repeat(32) } }));
-        assert!(!accepts(extra));
     }
 
     #[test]
@@ -1241,23 +1073,17 @@ mod tests {
 
     #[test]
     fn a_release_has_one_launch_policy_for_each_amd_product() {
-        let launch_policies = sev_snp(&mut release_fixture()).launch_policies.clone();
-        let milan = launch_policies.policies[0].clone();
-        let with = |policies: Vec<AmdSevSnpLaunchPolicy>| {
-            validate_gateway_launch_policies(&LaunchPolicies {
-                policies,
-                schema: launch_policies.schema.clone(),
-            })
-        };
+        let milan = sev_snp(&mut release_fixture()).launch_policies[0].clone();
         let product = |name: &str| {
             let mut entry = milan.clone();
             entry.product_name = name.into();
             entry
         };
 
-        with(vec![product("Genoa"), product("Milan"), product("Turin")]).unwrap();
+        validate_gateway_launch_policies(&[product("Genoa"), product("Milan"), product("Turin")])
+            .unwrap();
         for (policies, message) in [
-            (vec![], "invalid gateway launch policies"),
+            (vec![], "has no launch policy"),
             (vec![product("Venice")], "unsupported AMD product"),
             // Siena takes Genoa's certificates and launch values.
             (vec![product("Siena")], "unsupported AMD product"),
@@ -1267,7 +1093,9 @@ mod tests {
             ),
             (vec![product("Milan"), product("Milan")], "duplicated"),
         ] {
-            let error = with(policies).unwrap_err().to_string();
+            let error = validate_gateway_launch_policies(&policies)
+                .unwrap_err()
+                .to_string();
             assert!(error.contains(message), "{error}");
         }
     }
@@ -1275,9 +1103,7 @@ mod tests {
     #[test]
     fn release_manifest_rejects_nonzero_vmpl() {
         let mut release = release_fixture();
-        sev_snp(&mut release).launch_policies.policies[0]
-            .launch
-            .vmpl = 1;
+        sev_snp(&mut release).launch_policies[0].launch.vmpl = 1;
         let error = validate_gateway_release_manifest(&release.document).unwrap_err();
         assert!(error.to_string().contains("invalid gateway launch policy"));
     }
@@ -1302,18 +1128,10 @@ mod tests {
         assert!(!valid(
             &|manifest| manifest["platforms"]["sev_snp"]["memory_mib"] = 0.into()
         ));
+        // What this version does not know could change how the release launches.
         assert!(!valid(
-            &|manifest| manifest["build"]["initramfs_sha512"] = "24".repeat(32).into()
-        ));
-        assert!(!valid(&|manifest| {
-            manifest["build"]["input_sha512"]
-                .as_object_mut()
-                .unwrap()
-                .remove("stogas/release/guix/dsdt.asl");
-        }));
-        // A manifest of an image with firmware names digests that this format no longer has.
-        assert!(!valid(
-            &|manifest| manifest["build"]["ovmf_sha512"] = "24".repeat(64).into()
+            &|manifest| manifest["platforms"]["sev_snp"]["firmware_sha512"] =
+                "24".repeat(64).into()
         ));
     }
 
@@ -1348,15 +1166,15 @@ mod tests {
     }
 
     #[test]
-    fn release_manifest_lists_every_file_with_its_digests_and_size() {
+    fn release_manifest_lists_every_file_with_its_digest_and_size() {
         let document = serde_json::to_value(release_fixture().document).unwrap();
         let parse = |document: Value| {
             serde_json::from_value::<GatewayReleaseManifest>(document)
                 .ok()
                 .filter(|manifest| validate_gateway_release_manifest(manifest).is_ok())
         };
-        let (sha256, sha512) = ("ab".repeat(32), "ab".repeat(64));
-        let sized = |size: u64| serde_json::json!({ "sha256": sha256, "sha512": sha512, "size_bytes": size });
+        let sha512 = "ab".repeat(64);
+        let sized = |size: u64| serde_json::json!({ "sha512": sha512, "size_bytes": size });
         let with = |field: &str, value: Value| {
             let mut file = sized(1);
             file[field] = value;
@@ -1383,19 +1201,17 @@ mod tests {
             ("gitlab-attestation.jsonl", sized(1)),
             ("", sized(1)),
             ("../NOTICE", sized(1)),
-            ("NOTICE", with("sha256", "AB".repeat(32).into())),
-            ("NOTICE", with("sha256", "ab".repeat(31).into())),
             ("NOTICE", with("sha512", "AB".repeat(64).into())),
-            // A SHA-256 cannot stand in for the SHA-512.
-            ("NOTICE", with("sha512", sha256.clone().into())),
-            ("NOTICE", without("sha256")),
+            // A SHA-256 stands neither in place of the SHA-512 nor beside it.
+            ("NOTICE", with("sha512", "ab".repeat(32).into())),
+            ("NOTICE", with("sha256", "ab".repeat(32).into())),
             ("NOTICE", without("sha512")),
             ("NOTICE", without("size_bytes")),
             ("NOTICE", with("url", "".into())),
             ("NOTICE", sized(0)),
             ("NOTICE", sized(2 * 1024 * 1024 * 1024 + 1)),
             ("NOTICE", Value::Null),
-            ("gateway.igvm", with("sha512", sha256.clone().into())),
+            ("gateway.igvm", with("sha512", "ab".repeat(32).into())),
             ("gateway.igvm", sized(128 * 1024 * 1024 + 1)),
         ] {
             assert!(parse(list(name, file.clone())).is_none(), "{name} = {file}");
@@ -1451,12 +1267,11 @@ mod tests {
     }
 
     /// Catalog 78, which GitHub Actions and a GitLab.com hosted runner each built from its tag on
-    /// December 12, 2026. Its manifest predates the SHA-512 of each file, so only its source and
-    /// the names and digests of its two files come from it.
+    /// December 12, 2026. Its manifest names files by an earlier rule, so only its source and its
+    /// own digest come from it. Both proofs also name the catalog's root.
     struct BuiltCatalog {
         source: ReleaseSource,
         manifest_sha256: String,
-        root_sha256: String,
         github: Value,
         gitlab: Value,
     }
@@ -1479,7 +1294,6 @@ mod tests {
                     tag: text("/source/tag"),
                 },
                 manifest_sha256: hex::encode(Sha256::digest(bytes)),
-                root_sha256: text("/artifacts/catalog.json/sha256"),
                 github: json(include_bytes!(
                     "../../../tests/fixtures/catalog-v78-github-attestation.jsonl"
                 )),
@@ -1489,24 +1303,11 @@ mod tests {
             }
         }
 
-        fn files(&self) -> [Subject<'_>; 2] {
-            [
-                Subject {
-                    name: "catalog-release.json",
-                    sha256: &self.manifest_sha256,
-                },
-                Subject {
-                    name: "catalog.json",
-                    sha256: &self.root_sha256,
-                },
-            ]
-        }
-
         /// Both proofs, checked as those of the product that the builders make.
         fn verify(&self, builders: &Builders) -> Result<BuildProofs, Error> {
             builders.verify(
                 &self.source,
-                &self.files(),
+                &self.manifest_sha256,
                 &self.github,
                 &self.gitlab,
                 production(),
@@ -1515,7 +1316,7 @@ mod tests {
     }
 
     #[test]
-    fn a_release_that_github_built_needs_gitlabs_proof_of_the_same_files() {
+    fn a_release_that_github_built_needs_gitlabs_proof_of_the_same_manifest() {
         let proofs = BuiltCatalog::new().verify(&CATALOG_BUILDERS).unwrap();
         assert!(matches!(proofs.provenance, ReleaseProvenance::Builders));
         // Rekor v1 states the time of GitHub's entry, and a timestamp dates GitLab's in Rekor v2.
@@ -1544,7 +1345,7 @@ mod tests {
             |catalog| catalog.github = catalog.gitlab.clone(),
             "catalog provenance",
         );
-        // The proofs of another release, of other bytes and of another product.
+        // The proofs of another release, of another manifest and of another product.
         rejected(
             &CATALOG_BUILDERS,
             |catalog| catalog.source.tag = "catalog-v79".into(),
@@ -1552,28 +1353,27 @@ mod tests {
         );
         rejected(
             &CATALOG_BUILDERS,
-            |catalog| catalog.root_sha256 = "00".repeat(32),
+            |catalog| catalog.manifest_sha256 = "00".repeat(32),
             "catalog provenance",
         );
         rejected(&GATEWAY_BUILDERS, |_| {}, "gateway provenance");
     }
 
     #[test]
-    fn gitlabs_proof_names_every_file_of_the_release() {
+    fn gitlabs_proof_is_of_one_manifest_and_commit() {
         let catalog = BuiltCatalog::new();
         let proof = serde_json::to_vec(&catalog.gitlab).unwrap();
-        let verify = |source, files: &[_]| {
-            CATALOG_BUILDERS.verify_gitlab(source, files, &proof, production())
+        let verify = |source: &ReleaseSource, manifest_sha256: &str| {
+            CATALOG_BUILDERS.verify_gitlab(source, manifest_sha256, &proof, production())
         };
-        let files = catalog.files();
-        verify(&catalog.source, &files).unwrap();
+        verify(&catalog.source, &catalog.manifest_sha256).unwrap();
         let other_commit = ReleaseSource {
             commit: "33".repeat(20),
             ..catalog.source.clone()
         };
         for error in [
-            verify(&catalog.source, &files[1..]),
-            verify(&other_commit, &files),
+            verify(&catalog.source, &"00".repeat(32)),
+            verify(&other_commit, &catalog.manifest_sha256),
         ] {
             let error = error.unwrap_err().to_string();
             assert!(error.contains("catalog GitLab provenance"), "{error}");
@@ -1581,8 +1381,7 @@ mod tests {
     }
 
     /// The placeholders of a local staging build in GitHub's and in GitLab's place, which name the
-    /// release document, stored as `file`, and every file that it lists. The log entries are those
-    /// of catalog 78's proofs.
+    /// release document, stored as `file`. The log entries are those of catalog 78's proofs.
     pub fn placeholders(document: &impl serde::Serialize, file: &str) -> [Value; 2] {
         let catalog = BuiltCatalog::new();
         [("github", catalog.github), ("gitlab", catalog.gitlab)].map(|(builder, mut proof)| {
@@ -1659,7 +1458,7 @@ mod tests {
             let mut undated = gitlab.clone();
             undated["verificationMaterial"]["timestampVerificationData"] = serde_json::json!({});
             rejected(&github, &undated, "states no log time");
-            // Each names staging and exactly the release's files.
+            // Each names staging and the release's manifest.
             let mut production =
                 placeholder_statement(&catalog.document, "catalog-release.json", "github");
             production["predicate"]["environment"] = "production".into();
@@ -1671,11 +1470,29 @@ mod tests {
             for (place, builder) in ["github", "gitlab"].into_iter().enumerate() {
                 let statement =
                     placeholder_statement(&catalog.document, "catalog-release.json", builder);
-                assert_exact_subjects(&statement, |statement| {
+                let accepts = |change: fn(&mut Value)| {
+                    let mut statement = statement.clone();
+                    change(&mut statement);
                     let mut proofs = [github.clone(), gitlab.clone()];
                     proofs[place] = write_statement(proofs[place].clone(), &statement);
                     verify(&proofs[0], &proofs[1]).is_ok()
-                });
+                };
+                assert!(accepts(|_| {}));
+                assert!(!accepts(|statement| {
+                    statement["subject"][0]["digest"]["sha256"] = "00".repeat(32).into();
+                }));
+                assert!(!accepts(|statement| {
+                    statement["subject"][0]["name"] = "release-manifest.json".into();
+                }));
+                assert!(!accepts(|statement| {
+                    statement["subject"] = serde_json::json!([]);
+                }));
+                // GitHub's and GitLab's proofs name the release's other files too.
+                assert!(accepts(|statement| {
+                    statement["subject"].as_array_mut().unwrap().push(
+                        serde_json::json!({ "name": "catalog.json", "digest": { "sha256": "00".repeat(32) } }),
+                    );
+                }));
             }
         }
         // A gateway release takes them the same way.

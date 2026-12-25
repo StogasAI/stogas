@@ -47,7 +47,6 @@ def manifest(version=VERSION, platforms=PLATFORMS):
             (
                 {
                     "name": f"stogas-cli-v{version}-{platform}.{'zip' if platform.startswith('windows') else 'tar.gz'}",
-                    "sha256": hashlib.sha256(platform.encode()).hexdigest(),
                     "sha512": hashlib.sha512(platform.encode()).hexdigest(),
                     "size": 1,
                 }
@@ -56,6 +55,19 @@ def manifest(version=VERSION, platforms=PLATFORMS):
             key=lambda artifact: artifact["name"],
         ),
     }
+
+
+def homebrew(value):
+    """The formula of a manifest whose archives each hold their platform's name."""
+    for platform, file in archives(value):
+        file["sha256"] = hashlib.sha256(platform.encode()).hexdigest()
+    return channels.formula(value)
+
+
+def archives(value):
+    """The platform of each archive that a manifest names, and what the manifest says of it."""
+    for file in value["artifacts"]:
+        yield re.search(rf"-v{re.escape(value['version'])}-([^.]+)\.", file["name"])[1], file
 
 
 def release(tag, draft=False):
@@ -219,8 +231,7 @@ def rpmvercmp(a, b):
 
 class ManifestTests(unittest.TestCase):
     def test_homebrew_formula_names_each_archive_by_digest(self):
-        value = manifest()
-        formula = channels.formula(value)
+        formula = homebrew(manifest())
         for platform in ("darwin-amd64", "darwin-arm64", "linux-amd64", "linux-arm64"):
             name = f"stogas-cli-v{VERSION}-{platform}.tar.gz"
             self.assertIn(
@@ -238,7 +249,7 @@ class ManifestTests(unittest.TestCase):
         self.assertFalse(channels.DESCRIPTION.endswith("."))
         self.assertNotRegex(channels.DESCRIPTION, r"^(A|An|The|Stogas)\b")
         with self.assertRaisesRegex(ValueError, "darwin-arm64"):
-            channels.formula(manifest(platforms=[p for p in PLATFORMS if p != "darwin-arm64"]))
+            homebrew(manifest(platforms=[p for p in PLATFORMS if p != "darwin-arm64"]))
 
     def test_scoop_manifest(self):
         value = json.loads(channels.scoop(manifest()))
@@ -875,12 +886,12 @@ class PublisherTests(unittest.TestCase):
 
     def test_tap_commits_once_and_skips_older_releases(self):
         remote = self.bare("tap.git")
+        for platform, file in archives(manifest()):
+            (self.packages / file["name"]).write_text(platform)
         with self.quiet():
             publish.tap(self.packages, VERSION, remote)
             publish.tap(self.packages, VERSION, remote)
-        self.assertEqual(
-            self.show(remote, "main", "Formula/stogas.rb"), channels.formula(manifest())
-        )
+        self.assertEqual(self.show(remote, "main", "Formula/stogas.rb"), homebrew(manifest()))
         self.assertEqual(
             json.loads(self.show(remote, "main", "bucket/stogas.json"))["version"], VERSION
         )

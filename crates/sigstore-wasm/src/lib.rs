@@ -9,7 +9,7 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(typescript_custom_section)]
 const TYPES: &str = r#"
-/** A file that the attestation must name, with its lowercase SHA-256 digest. */
+/** A file that the attestation must name, with its lowercase SHA-256. It may name others too. */
 export interface Subject {
 	name: string;
 	sha256: string;

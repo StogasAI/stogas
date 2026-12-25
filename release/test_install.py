@@ -157,7 +157,6 @@ class Installs:
             artifacts.append(
                 {
                     "name": f"{archive}.{self.extension}",
-                    "sha256": hashlib.sha256(content).hexdigest(),
                     "sha512": hashlib.sha512(content).hexdigest(),
                     "size": len(content),
                 }

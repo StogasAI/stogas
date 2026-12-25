@@ -67,7 +67,7 @@ assert.throws(
 			trustedRootJson: trustedRoot,
 			verify_build_attestation
 		}),
-	/Sigstore policy mismatch: attestation contains missing or unexpected subjects/
+	/Sigstore policy mismatch: the attestation does not name app\.tar\.gz with the SHA-256/
 );
 
 const mutation = JSON.parse(attestation);

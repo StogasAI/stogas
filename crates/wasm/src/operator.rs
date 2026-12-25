@@ -20,30 +20,25 @@ pub fn verifier_supports_staging_provenance() -> bool {
 }
 
 /// Verify a production SDK release's build proofs from GitHub and GitLab and its root-authorized
-/// Stogas signature with Sigstore's keys from the given TUF files. Releases before GitLab rebuilt
-/// them have no GitLab proof.
+/// Stogas signature with Sigstore's keys from the given TUF files.
 ///
 /// # Errors
 /// Rejects invalid Sigstore files, release identity, build provenance, signing authority or
 /// publication time.
 #[wasm_bindgen]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "wasm-bindgen takes an optional byte array only by value"
-)]
 pub fn verify_sdk_release(
     manifest: &[u8],
     github_attestation: &[u8],
+    gitlab_attestation: &[u8],
     qualification: &[u8],
     signature: &[u8],
     sigstore_files_json: &str,
-    gitlab_attestation: Option<Vec<u8>>,
 ) -> Result<(), JsError> {
     let sigstore = verified_sigstore(sigstore_files_json)?;
     stogas_core::sdk_release::verify(
         manifest,
         github_attestation,
-        gitlab_attestation.as_deref(),
+        gitlab_attestation,
         qualification,
         signature,
         &sigstore,
@@ -58,22 +53,18 @@ pub fn verify_sdk_release(
 /// # Errors
 /// Rejects invalid Sigstore files, release identity or build provenance.
 #[wasm_bindgen]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "wasm-bindgen takes an optional byte array only by value"
-)]
 pub fn verify_sdk_builds(
     manifest: &[u8],
     github_attestation: &[u8],
+    gitlab_attestation: &[u8],
     qualification: &[u8],
     sigstore_files_json: &str,
-    gitlab_attestation: Option<Vec<u8>>,
 ) -> Result<(), JsError> {
     let sigstore = verified_sigstore(sigstore_files_json)?;
     stogas_core::sdk_release::verify_builds(
         manifest,
         github_attestation,
-        gitlab_attestation.as_deref(),
+        gitlab_attestation,
         qualification,
         &sigstore,
     )
@@ -81,12 +72,12 @@ pub fn verify_sdk_builds(
     .map_err(|error| JsError::new(&error.to_string()))
 }
 
-/// Verify GitLab's build proof of a gateway release's manifest and every file that it lists with
-/// Sigstore's keys from the given TUF files, as Stogas does before it publishes the release.
+/// Verify GitLab's build proof of a gateway release's manifest with Sigstore's keys from the given
+/// TUF files, as Stogas does before it publishes the release.
 ///
 /// # Errors
-/// Rejects invalid Sigstore files, an invalid manifest, or a proof that does not name its tag,
-/// commit and files.
+/// Rejects invalid Sigstore files, an invalid manifest, or a proof that does not name the manifest,
+/// its tag and its commit.
 #[wasm_bindgen]
 pub fn verify_gateway_gitlab_build(
     manifest: &[u8],
@@ -98,12 +89,12 @@ pub fn verify_gateway_gitlab_build(
         .map_err(|error| JsError::new(&error.to_string()))
 }
 
-/// Verify GitLab's build proof of a catalog release's manifest and root with Sigstore's keys from
-/// the given TUF files, as Stogas does before it lists the catalog in evidence.
+/// Verify GitLab's build proof of a catalog release's manifest with Sigstore's keys from the given
+/// TUF files, as Stogas does before it lists the catalog in evidence.
 ///
 /// # Errors
-/// Rejects invalid Sigstore files, an invalid manifest, or a proof that does not name its tag,
-/// commit and files.
+/// Rejects invalid Sigstore files, an invalid manifest, or a proof that does not name the manifest,
+/// its tag and its commit.
 #[wasm_bindgen]
 pub fn verify_catalog_gitlab_build(
     manifest: &[u8],

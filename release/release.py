@@ -505,7 +505,7 @@ if __name__ == "__main__":
         if combine_reports(
             args.paths,
             packages / "qualification.json",
-            digest(packages / "release-manifest.json"),
+            digest(packages / "release-manifest.json", "sha512"),
             targets,
             manifest["version"],
         ):

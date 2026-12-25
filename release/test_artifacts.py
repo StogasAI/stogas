@@ -259,16 +259,15 @@ class ArtifactsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 unpack(root / "input.zip", root / "output")
 
-    def test_a_file_is_listed_by_two_digests_and_its_size(self):
+    def test_a_file_is_listed_by_its_digest_and_size(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "sdk.zip"
             path.write_bytes(b"abc")
-            # The digests that FIPS 180-4's examples give for this message.
+            # The digest that FIPS 180-4's example gives for this message.
             self.assertEqual(
                 describe(path),
                 {
                     "name": "sdk.zip",
-                    "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
                     "sha512": "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
                     "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
                     "size": 3,
@@ -280,13 +279,13 @@ class ArtifactsTests(unittest.TestCase):
             root = Path(temporary)
             (root / "sdk.zip").write_bytes(b"sdk")
             manifest = {"artifacts": inventory(root, ["sdk.zip"])}
-            for field, value in {"sha256": "0" * 64, "sha512": "0" * 128, "size": 4}.items():
+            for field, value in {"sha512": "0" * 128, "size": 4}.items():
                 changed = {"artifacts": [{**manifest["artifacts"][0], field: value}]}
                 write_json(root / MANIFEST, changed)
                 with self.subTest(field), self.assertRaisesRegex(ValueError, "bytes differ"):
                     verify_inventory(root, changed)
             write_json(root / MANIFEST, manifest)
-            self.assertEqual(verify_inventory(root, manifest), digest(root / MANIFEST))
+            self.assertEqual(verify_inventory(root, manifest), digest(root / MANIFEST, "sha512"))
             (root / "extra").write_bytes(b"extra")
             with self.assertRaises(ValueError):
                 verify_inventory(root, manifest)

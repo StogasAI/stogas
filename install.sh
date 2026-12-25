@@ -133,7 +133,7 @@ main() {
 	else
 		download release-manifest.json
 		expected=$(sed -n \
-			"s/.*\"name\":\"$archive\",\"sha256\":\"[0-9a-f]*\",\"sha512\":\"\([0-9a-f]*\)\".*/\1/p" \
+			"s/.*\"name\":\"$archive\",\"sha512\":\"\([0-9a-f]*\)\".*/\1/p" \
 			"$work/release-manifest.json")
 	fi
 	[ -n "$expected" ] || fail "release v$version names no $platform archive with its SHA-512"

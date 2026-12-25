@@ -15,9 +15,9 @@ use stogas_sigstore::{DocumentEntry, TrustedRoot};
 use thiserror::Error;
 
 use crate::{
-    AllowedCatalog, AllowedIgvm, CATALOG_RELEASE_SCHEMA, GATEWAY_RELEASE_SCHEMA,
-    LAUNCH_POLICIES_SCHEMA, MAX_INPUT_BYTES, STOGAS_SIGNATURE_DOMAIN, StogasSignature,
-    VerifiedCatalogRelease, VerifiedRelease, canonical_json,
+    AllowedCatalog, AllowedIgvm, CATALOG_RELEASE_SCHEMA, GATEWAY_RELEASE_SCHEMA, MAX_INPUT_BYTES,
+    STOGAS_SIGNATURE_DOMAIN, StogasSignature, VerifiedCatalogRelease, VerifiedRelease,
+    canonical_json,
     format::{self, FormatError},
     platform::EvidencePlatforms,
     signing::PublicKey,
@@ -771,8 +771,6 @@ pub(crate) fn check_formats(document: &Value) -> Result<(), FormatError> {
     format::check(&document["keys"]["document"], KEY_MANIFEST_SCHEMA)?;
     for release in document["gateways"].as_array().into_iter().flatten() {
         format::check(&release["document"], GATEWAY_RELEASE_SCHEMA)?;
-        let policies = &release["document"]["platforms"]["sev_snp"]["launch_policies"];
-        format::check(policies, LAUNCH_POLICIES_SCHEMA)?;
     }
     for release in document["catalogs"].as_array().into_iter().flatten() {
         format::check(&release["document"], CATALOG_RELEASE_SCHEMA)?;

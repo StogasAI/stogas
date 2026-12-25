@@ -58,7 +58,7 @@ def full_report():
     return {
         "schema": "stogas.sdk-qualification.v1",
         "environment": "prod",
-        "manifest_sha256": "a" * 64,
+        "manifest_sha512": "a" * 128,
         "checks": [
             {
                 "platform": platform,
@@ -155,12 +155,12 @@ class QualificationTests(unittest.TestCase):
         self.report = full_report()
 
     def test_all_declared_checks_are_required(self):
-        self.assertFalse(check_qualification(self.report, "a" * 64, self.targets, "0.1.0"))
+        self.assertFalse(check_qualification(self.report, "a" * 128, self.targets, "0.1.0"))
         for index in range(len(self.report["checks"])):
             partial = copy.deepcopy(self.report)
             del partial["checks"][index]
             with self.subTest(missing=index), self.assertRaisesRegex(ValueError, "incomplete"):
-                check_qualification(partial, "a" * 64, self.targets, "0.1.0")
+                check_qualification(partial, "a" * 128, self.targets, "0.1.0")
 
     def preview(self):
         report = copy.deepcopy(self.report)
@@ -173,17 +173,17 @@ class QualificationTests(unittest.TestCase):
 
     def test_only_a_pre_release_may_be_a_preview_of_every_offline_check(self):
         self.assertTrue(
-            check_qualification(self.preview(), "a" * 64, self.targets, "0.1.0-alpha.1")
+            check_qualification(self.preview(), "a" * 128, self.targets, "0.1.0-alpha.1")
         )
         # A complete qualification of a pre-release is not a preview.
-        self.assertFalse(check_qualification(self.report, "a" * 64, self.targets, "0.1.0-rc.1"))
+        self.assertFalse(check_qualification(self.report, "a" * 128, self.targets, "0.1.0-rc.1"))
         with self.assertRaisesRegex(ValueError, "incomplete"):
-            check_qualification(self.preview(), "a" * 64, self.targets, "0.1.0")
+            check_qualification(self.preview(), "a" * 128, self.targets, "0.1.0")
         for index in range(len(self.preview()["checks"])):
             partial = self.preview()
             del partial["checks"][index]
             with self.subTest(missing=index), self.assertRaisesRegex(ValueError, "incomplete"):
-                check_qualification(partial, "a" * 64, self.targets, "0.1.0-alpha.1")
+                check_qualification(partial, "a" * 128, self.targets, "0.1.0-alpha.1")
         # Some live cases without the rest are neither complete nor a preview.
         mixed = self.preview()
         mixed["checks"].append(
@@ -196,12 +196,12 @@ class QualificationTests(unittest.TestCase):
             }
         )
         with self.assertRaisesRegex(ValueError, "incomplete"):
-            check_qualification(mixed, "a" * 64, self.targets, "0.1.0-alpha.1")
+            check_qualification(mixed, "a" * 128, self.targets, "0.1.0-alpha.1")
 
     def test_skip_duplicate_unreported_runtime_and_wrong_artifact_are_rejected(self):
         changes = [
             lambda r: r.update(environment="staging"),
-            lambda r: r.update(manifest_sha256="b" * 64),
+            lambda r: r.update(manifest_sha512="b" * 128),
             lambda r: r["checks"][0].update(outcome="skipped"),
             lambda r: r["checks"][0].update(runtime=""),
             lambda r: r["checks"].append(r["checks"][0].copy()),
@@ -214,7 +214,7 @@ class QualificationTests(unittest.TestCase):
             report = copy.deepcopy(self.report)
             change(report)
             with self.assertRaises(ValueError):
-                check_qualification(report, "a" * 64, self.targets, "0.1.0")
+                check_qualification(report, "a" * 128, self.targets, "0.1.0")
 
 
 class CombineReportsTests(unittest.TestCase):
@@ -238,7 +238,7 @@ class CombineReportsTests(unittest.TestCase):
         )
         self.assertFalse(
             combine_reports(
-                shards, self.directory / "qualification.json", "a" * 64, TARGETS, "0.1.0"
+                shards, self.directory / "qualification.json", "a" * 128, TARGETS, "0.1.0"
             )
         )
         combined = read_document(self.directory / "qualification.json")
@@ -259,7 +259,7 @@ class CombineReportsTests(unittest.TestCase):
                 "different artifacts",
                 [
                     {**self.report, "checks": checks[1::2]},
-                    {**self.report, "manifest_sha256": "b" * 64, "checks": checks[::2]},
+                    {**self.report, "manifest_sha512": "b" * 128, "checks": checks[::2]},
                 ],
             ),
             (
@@ -280,7 +280,7 @@ class CombineReportsTests(unittest.TestCase):
                 combine_reports(
                     self.shards(*parts),
                     self.directory / "qualification.json",
-                    "a" * 64,
+                    "a" * 128,
                     TARGETS,
                     "0.1.0",
                 )

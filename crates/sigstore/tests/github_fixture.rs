@@ -236,8 +236,15 @@ fn a_claimed_attestation_has_the_same_form_but_no_checked_signer() {
     without_entry["verificationMaterial"]["tlogEntries"] = Value::Array(vec![]);
     for (result, message) in [
         (
-            read(&fixture(), &subjects()[..1], &policy.predicate_type),
-            "missing or unexpected subjects",
+            read(
+                &fixture(),
+                &[Subject {
+                    name: "NOTICE",
+                    sha256: IGVM_DIGEST,
+                }],
+                &policy.predicate_type,
+            ),
+            "does not name NOTICE",
         ),
         (
             read(&fixture(), &subjects(), "https://slsa.dev/provenance/v0.2"),

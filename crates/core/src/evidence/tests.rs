@@ -385,11 +385,6 @@ pub(super) mod staging {
                 "newer_format",
             ),
             (
-                "/document/gateways/0/document/platforms/sev_snp/launch_policies/schema",
-                "stogas.snp-launch-policies.v2",
-                "newer_format",
-            ),
-            (
                 "/document/catalogs/1/document/schema",
                 "stogas.catalog.release.v2",
                 "newer_format",

@@ -2,7 +2,7 @@ use std::{fmt::Write as _, path::Path, sync::Arc, time::Duration};
 
 use crate::{files::read_bounded_file, verify::wall_clock_ms};
 use anyhow::{Context as _, Result, bail};
-use sha2::{Digest as _, Sha256, Sha512};
+use sha2::{Digest as _, Sha512};
 use stogas::network::Network;
 use stogas_core::{
     MAX_INPUT_BYTES,
@@ -46,17 +46,13 @@ pub async fn verify_directory(
         bail!("{}", preview_check(directory, &version));
     }
     let signature = read(directory, SIGNATURE).await?;
-    // Releases before GitLab rebuilt them have no GitLab proof, which the check then allows.
-    let gitlab_attestation = match std::fs::symlink_metadata(directory.join(GITLAB_ATTESTATION)) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        _ => Some(read(directory, GITLAB_ATTESTATION).await?),
-    };
+    let gitlab_attestation = read(directory, GITLAB_ATTESTATION).await?;
     // An incomplete release fails before any request.
     let sigstore = sigstore(evidence, network).await?;
     let manifest = sdk_release::verify(
         &manifest_bytes,
         &attestation,
-        gitlab_attestation.as_deref(),
+        &gitlab_attestation,
         &qualification,
         &signature,
         &sigstore,
@@ -64,13 +60,8 @@ pub async fn verify_directory(
     let mut verified = verify_artifacts(directory, &manifest).await?;
     verified.sort();
     out!(
-        "Verified SDK {} with {} and the Stogas signature: {} of {} artifacts",
+        "Verified SDK {} with build provenance from GitHub and GitLab and the Stogas signature: {} of {} artifacts",
         manifest.version,
-        if gitlab_attestation.is_some() {
-            "build provenance from GitHub and GitLab"
-        } else {
-            "GitHub provenance"
-        },
         verified.len(),
         manifest.artifacts.len()
     )?;
@@ -143,7 +134,7 @@ async fn verify_artifacts(
         if !metadata.is_file() || metadata.len() != artifact.size {
             bail!("SDK artifact type or size differs: {name}");
         }
-        if digests(&entry.path()).await? != [artifact.sha256.as_str(), artifact.sha512.as_str()] {
+        if sha512(&entry.path()).await? != artifact.sha512 {
             bail!("SDK artifact digest differs: {name}");
         }
         verified.push(name);
@@ -157,22 +148,17 @@ async fn verify_artifacts(
     Ok(verified)
 }
 
-/// The SHA-256 and SHA-512 of a file, read once.
-async fn digests(path: &Path) -> Result<[String; 2]> {
+async fn sha512(path: &Path) -> Result<String> {
     let unread = || format!("could not read {}", path.display());
     let mut file = tokio::fs::File::open(path).await.with_context(unread)?;
-    let (mut sha256, mut sha512) = (Sha256::new(), Sha512::new());
+    let mut digest = Sha512::new();
     let mut buffer = vec![0_u8; 64 * 1024];
     loop {
         let read = file.read(&mut buffer).await.with_context(unread)?;
         if read == 0 {
-            return Ok([
-                hex::encode(sha256.finalize()),
-                hex::encode(sha512.finalize()),
-            ]);
+            return Ok(hex::encode(digest.finalize()));
         }
-        sha256.update(&buffer[..read]);
-        sha512.update(&buffer[..read]);
+        digest.update(&buffer[..read]);
     }
 }
 
@@ -182,7 +168,7 @@ async fn read(directory: &Path, name: &str) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use sha2::{Digest as _, Sha256, Sha512};
+    use sha2::{Digest as _, Sha512};
     use stogas_core::sdk_release::{METADATA, Manifest};
 
     use super::{unsigned_preview, verify_artifacts};
@@ -240,7 +226,6 @@ mod tests {
         let artifact = |name: &str, bytes: &[u8]| {
             serde_json::json!({
                 "name": name,
-                "sha256": hex::encode(Sha256::digest(bytes)),
                 "sha512": hex::encode(Sha512::digest(bytes)),
                 "size": bytes.len(),
             })
@@ -274,18 +259,9 @@ mod tests {
             std::fs::remove_file(directory.join(name)).unwrap();
             std::fs::write(directory.join("stogas.whl"), b"wheel").unwrap();
         }
-        // Each of the two digests must match.
-        let listed = manifest.artifacts[1].clone();
-        for (sha256, sha512) in [
-            (&"0".repeat(64), &listed.sha512),
-            (&listed.sha256, &"0".repeat(128)),
-        ] {
-            manifest.artifacts[1].sha256.clone_from(sha256);
-            manifest.artifacts[1].sha512.clone_from(sha512);
-            assert!(verify_artifacts(&directory, &manifest).await.is_err());
-        }
-        manifest.artifacts[1] = listed;
         assert!(verify_artifacts(&directory, &manifest).await.is_ok());
+        manifest.artifacts[1].sha512 = "0".repeat(128);
+        assert!(verify_artifacts(&directory, &manifest).await.is_err());
         #[cfg(unix)]
         {
             let outside = directory.with_extension("npm");

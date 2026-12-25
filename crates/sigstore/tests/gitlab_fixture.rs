@@ -107,6 +107,10 @@ fn rejects_a_changed_timestamp_or_subject() {
     let bytes = serde_json::to_vec(&value).unwrap();
     assert!(verify_build_attestation(production(), &bytes, &subjects(), &policy()).is_err());
 
-    let [probe, _] = subjects();
-    assert!(verify_build_attestation(production(), BUNDLE, &[probe], &policy()).is_err());
+    let [probe, manifest] = subjects();
+    let changed = Subject {
+        name: probe.name,
+        ..manifest
+    };
+    assert!(verify_build_attestation(production(), BUNDLE, &[changed], &policy()).is_err());
 }

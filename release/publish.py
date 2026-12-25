@@ -771,6 +771,8 @@ def tap(packages, version, remote=TAP):
     if not offered_now(version, "Homebrew and Scoop"):
         return
     manifest = json.loads((packages / "release-manifest.json").read_text())
+    for file in manifest["artifacts"]:
+        file["sha256"] = digest(packages / file["name"])
     files = {
         "Formula/stogas.rb": channels.formula(manifest),
         "bucket/stogas.json": channels.scoop(manifest),

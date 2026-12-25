@@ -21,15 +21,13 @@ use const_oid::ObjectIdentifier;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sigstore::CertificatePolicy;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use thiserror::Error;
 
 /// Maximum accepted serialized Sigstore bundle size.
 pub const MAX_BUNDLE_BYTES: usize = 1_048_576;
 /// Maximum document bytes hashed by the public document-inclusion verifier.
 pub const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
-// GitHub's attestation action accepts at most 1,024 subjects per statement.
-const MAX_SUBJECTS: usize = 1024;
 const MAX_BUNDLES: usize = 16;
 const DSSE_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
 const SIGSTORE_BUNDLE_MEDIA_TYPE: &str = "application/vnd.dev.sigstore.bundle.v0.3+json";
@@ -85,7 +83,7 @@ pub struct IdentityPolicy {
     pub predicate_type: String,
 }
 
-/// A subject which must be bound by the attestation.
+/// A file that the attestation must name. It may name others too.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Subject<'a> {
@@ -240,8 +238,8 @@ pub enum Error {
 /// Verify one Sigstore v0.3 bundle without network access.
 ///
 /// Validates Fulcio, Rekor, SCT, inclusion material, authenticated signing time and the artifact
-/// signature, then requires the exact predicate type and artifact subjects. The repository, commit,
-/// ref and hosted runner come from the certificate, never from the job's predicate.
+/// signature, then requires the exact predicate type and each expected subject. The repository,
+/// commit, ref and hosted runner come from the certificate, never from the job's predicate.
 ///
 /// # Errors
 ///
@@ -264,7 +262,7 @@ pub fn verify_build_attestation(
     })
 }
 
-/// Verify the supported Sigstore v0.3 DSSE profile with exact identity and subjects.
+/// Verify the supported Sigstore v0.3 DSSE profile with an exact identity and each expected subject.
 ///
 /// It applies no policy to the predicate, which the result returns for the caller's. CI build
 /// claims belong in [`verify_build_attestation`], which reads them from the certificate.
@@ -285,14 +283,14 @@ pub fn verify_dsse_attestation(
 
 /// Read one Sigstore v0.3 bundle without checking who signed it or whether a log holds its entry.
 ///
-/// It must have the form, the predicate type and the exact subjects of a build attestation. Anyone
-/// can make such a bundle, so it proves nothing: it serves a caller that accepts stand-ins for
-/// build attestations outside production.
+/// It must have the form and the predicate type of a build attestation and name each expected
+/// subject. Anyone can make such a bundle, so it proves nothing: it serves a caller that accepts
+/// stand-ins for build attestations outside production.
 ///
 /// # Errors
 ///
-/// Returns an error for a malformed or unsupported bundle, another predicate type or other
-/// subjects.
+/// Returns an error for a malformed or unsupported bundle, another predicate type or a missing
+/// subject.
 pub fn read_claimed_attestation(
     bundle_bytes: &[u8],
     expected_subjects: &[Subject<'_>],
@@ -406,7 +404,7 @@ fn verify_statement(
 }
 
 /// The in-toto statement of a bundle with the supported form, which must have this predicate type
-/// and exactly these subjects. Nothing here checks who signed it.
+/// and name each of these subjects. Nothing here checks who signed it.
 fn read_statement(
     value: &Value,
     expected_subjects: &[Subject<'_>],
@@ -535,48 +533,20 @@ struct StatementDigest {
     sha256: String,
 }
 
-/// The statement must name each expected subject with its digest and no other subject.
+/// The statement must name each expected subject with its digest. It may name more, as one
+/// attestation of a whole release does for whoever holds one of its files.
 fn check_subjects(statement: &Statement, expected_subjects: &[Subject<'_>]) -> Result<(), Error> {
-    if expected_subjects.is_empty() || expected_subjects.len() > MAX_SUBJECTS {
-        return Err(Error::Policy(format!(
-            "expected subject count must be between 1 and {MAX_SUBJECTS}"
-        )));
-    }
-    if statement.subject.len() != expected_subjects.len() {
+    if expected_subjects.is_empty() {
         return Err(Error::Policy(
-            "attestation contains missing or unexpected subjects".into(),
+            "at least one subject must be expected".into(),
         ));
     }
-    let mut expected_names = HashSet::new();
-    for expected in expected_subjects {
-        if expected.name.is_empty()
-            || !expected_names.insert(expected.name)
-            || expected.sha256.len() != 64
-            || !expected
-                .sha256
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
-            return Err(Error::Policy(
-                "expected subjects require unique names and lowercase SHA-256 digests".into(),
-            ));
-        }
-    }
-    let actual: HashMap<_, _> = statement
-        .subject
-        .iter()
-        .map(|subject| (subject.name.as_str(), subject.digest.sha256.as_str()))
-        .collect();
-    if actual.len() != statement.subject.len() {
-        return Err(Error::Policy(
-            "attestation has duplicate subject names".into(),
-        ));
-    }
-    for expected in expected_subjects {
-        if actual.get(expected.name) != Some(&expected.sha256) {
+    for Subject { name, sha256 } in expected_subjects {
+        let named =
+            |subject: &StatementSubject| subject.name == *name && subject.digest.sha256 == *sha256;
+        if !statement.subject.iter().any(named) {
             return Err(Error::Policy(format!(
-                "expected exactly one subject {} with digest {}",
-                expected.name, expected.sha256
+                "the attestation does not name {name} with the SHA-256 {sha256}"
             )));
         }
     }
@@ -664,74 +634,45 @@ mod tests {
     }
 
     #[test]
-    fn rejects_missing_changed_extra_or_duplicate_subjects() {
-        const DIGEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        const OTHER: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
-        let expected = [Subject {
-            name: "gateway.igvm",
-            sha256: DIGEST,
-        }];
-        for (subjects, message) in [
-            (vec![], "missing or unexpected subjects"),
-            (vec![subject("NOTICE", DIGEST)], "exactly one subject"),
-            (vec![subject("gateway.igvm", OTHER)], "exactly one subject"),
-        ] {
-            assert!(matches!(
-                check_subjects(&statement(subjects), &expected),
-                Err(Error::Policy(error)) if error.contains(message)
-            ));
-        }
-        let extra = statement(vec![
-            subject("gateway.igvm", DIGEST),
-            subject("unexpected", DIGEST),
-        ]);
-        assert!(matches!(
-            check_subjects(&extra, &expected),
-            Err(Error::Policy(message)) if message.contains("unexpected subjects")
-        ));
-
-        let duplicate = statement(vec![
-            subject("gateway.igvm", DIGEST),
-            subject("gateway.igvm", DIGEST),
-        ]);
-        let duplicate_expected = [
-            Subject {
-                name: "gateway.igvm",
-                sha256: DIGEST,
-            },
-            Subject {
-                name: "gateway.igvm",
-                sha256: DIGEST,
-            },
-        ];
-        assert!(matches!(
-            check_subjects(&duplicate, &duplicate_expected),
-            Err(Error::Policy(message)) if message.contains("unique names")
-        ));
-    }
-
-    #[test]
-    fn accepts_only_the_exact_github_subject_set() {
+    fn requires_each_expected_subject_and_allows_more() {
         const IGVM: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         const MANIFEST: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-        let statement = statement(vec![
+        let igvm = Subject {
+            name: "gateway.igvm",
+            sha256: IGVM,
+        };
+        let manifest = Subject {
+            name: "release-manifest.json",
+            sha256: MANIFEST,
+        };
+        let release = statement(vec![
             subject("gateway.igvm", IGVM),
             subject("release-manifest.json", MANIFEST),
         ]);
-        check_subjects(
-            &statement,
-            &[
-                Subject {
-                    name: "gateway.igvm",
-                    sha256: IGVM,
-                },
-                Subject {
-                    name: "release-manifest.json",
-                    sha256: MANIFEST,
-                },
-            ],
-        )
-        .unwrap();
+        let refused = |statement: &Statement, expected: &[Subject<'_>], message: &str| {
+            let Err(Error::Policy(error)) = check_subjects(statement, expected) else {
+                panic!("the subjects were accepted");
+            };
+            assert!(error.contains(message), "{error}");
+        };
+        check_subjects(&release, &[igvm.clone(), manifest.clone()]).unwrap();
+        check_subjects(&release, std::slice::from_ref(&manifest)).unwrap();
+        refused(&release, &[], "at least one subject");
+        // Both the name and the digest have to be those of one subject.
+        for other in [
+            Subject {
+                name: "NOTICE",
+                sha256: IGVM,
+            },
+            Subject {
+                name: "gateway.igvm",
+                sha256: MANIFEST,
+            },
+        ] {
+            let message = format!("does not name {} with the SHA-256", other.name);
+            refused(&release, &[manifest.clone(), other], &message);
+        }
+        refused(&statement(vec![]), &[igvm], "does not name gateway.igvm");
     }
 
     #[test]

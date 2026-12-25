@@ -56,7 +56,7 @@ def qualify(packages, platform, output, requested=(), device=None, device_farm=N
     selected_cases = cases(preview)
 
     def verify_inputs():
-        manifest_sha256 = verify_inventory(
+        manifest_sha512 = verify_inventory(
             packages, manifest, METADATA & {path.name for path in packages.iterdir()}
         )
         verify_source(
@@ -65,9 +65,9 @@ def qualify(packages, platform, output, requested=(), device=None, device_farm=N
             manifest["source"]["sha512"],
             f"stogas-v{version}",
         )
-        return manifest_sha256
+        return manifest_sha512
 
-    manifest_sha256 = verify_inputs()
+    manifest_sha512 = verify_inputs()
     if platform not in manifest["targets"]:
         raise ValueError("Requested qualification platform was not built")
     if output.exists():
@@ -112,7 +112,7 @@ def qualify(packages, platform, output, requested=(), device=None, device_farm=N
         )
     else:
         checks = qualify_linux(ROOT, packages, version, platform, target, requested, selected_cases)
-    if verify_inputs() != manifest_sha256:
+    if verify_inputs() != manifest_sha512:
         raise ValueError("Packages changed during qualification")
     failed = [
         f"{check['package']}/{check['case']}" for check in checks if check["outcome"] != "passed"
@@ -124,7 +124,7 @@ def qualify(packages, platform, output, requested=(), device=None, device_farm=N
         {
             "schema": "stogas.sdk-qualification.v1",
             "environment": "prod",
-            "manifest_sha256": manifest_sha256,
+            "manifest_sha512": manifest_sha512,
             "checks": checks,
         },
     )

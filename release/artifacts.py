@@ -91,13 +91,11 @@ def digest(path, algorithm="sha256"):
 
 
 def describe(path):
-    """A file as build outputs and the release manifest list it. Build proofs and package registries
-    name it by its SHA-256. Its SHA-512 ties its bytes to the signature over the manifest, so that
-    the digest is as strong as the signature."""
+    """A file as build outputs and the release manifest list it. Its SHA-512 ties its bytes to the
+    signature over the manifest, so that the digest is as strong as the signature."""
     path = Path(path)
     return {
         "name": path.name,
-        "sha256": digest(path),
         "sha512": digest(path, "sha512"),
         "size": path.stat().st_size,
     }
@@ -447,7 +445,7 @@ def verify_inventory(directory, manifest, metadata=()):
         raise ValueError("Release artifact bytes differ from the manifest")
     if (Path(directory) / MANIFEST).read_bytes() != canonical(manifest) + b"\n":
         raise ValueError("Release manifest is not canonical")
-    return digest(Path(directory) / MANIFEST)
+    return digest(Path(directory) / MANIFEST, "sha512")
 
 
 if __name__ == "__main__":

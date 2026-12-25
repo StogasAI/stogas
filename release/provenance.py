@@ -16,15 +16,12 @@ from artifacts import MANIFEST, digest
 
 def statement(packages, apple, environment):
     manifest = json.loads((packages / MANIFEST).read_text())
+    files = [*(file["name"] for file in manifest["artifacts"]), MANIFEST]
     project, tag = environment["CI_PROJECT_URL"], environment["CI_COMMIT_TAG"]
     return {
         "_type": "https://in-toto.io/Statement/v1",
         "subject": [
-            *(
-                {"name": artifact["name"], "digest": {"sha256": artifact["sha256"]}}
-                for artifact in manifest["artifacts"]
-            ),
-            {"name": MANIFEST, "digest": {"sha256": digest(packages / MANIFEST)}},
+            {"name": name, "digest": {"sha256": digest(packages / name)}} for name in files
         ],
         "predicateType": "https://slsa.dev/provenance/v1",
         "predicate": {

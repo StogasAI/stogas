@@ -126,7 +126,8 @@ def install_script(text, manifest, extension):
 def formula(manifest):
     """Homebrew unpacks the archive into its single directory, where the CLI is, and reads the
     version from the archive's name. The macOS requirement stays inside `on_macos`: Homebrew on
-    Linux refuses a formula that names one anywhere else."""
+    Linux refuses a formula that names one anywhere else. It knows no digest but SHA-256, so the
+    caller adds that of each archive to the manifest."""
 
     def files(platform):
         url, file = archive(manifest, platform, "tar.gz")
