@@ -54,6 +54,9 @@ use stogas::Environment;
 /// alone.
 const GUIDE: &str = "Guide: https://stogas.ai/docs/cli";
 
+/// The heading of what `stogas serve` adds to each request.
+const WITH_EACH_REQUEST: &str = "With each request";
+
 #[derive(Parser)]
 #[command(name = "stogas", version, about)]
 struct Cli {
@@ -276,16 +279,26 @@ struct ServeArgs {
     /// Print the URLs as JSON.
     #[arg(long)]
     json: bool,
-    /// Send a saved encryption key with each request (repeatable).
-    #[arg(long, value_name = "LABEL", value_parser = encryption_key::parse_label)]
+    /// Send a saved encryption key (repeatable).
+    #[arg(
+        long,
+        help_heading = WITH_EACH_REQUEST,
+        value_name = "LABEL",
+        value_parser = encryption_key::parse_label
+    )]
     encryption_key: Vec<String>,
-    /// Send an encryption key from a file with each request (repeatable).
-    #[arg(long, value_name = "LABEL=FILE", value_parser = encryption_key::parse_label_file)]
+    /// Send an encryption key from a file (repeatable).
+    #[arg(
+        long,
+        help_heading = WITH_EACH_REQUEST,
+        value_name = "LABEL=FILE",
+        value_parser = encryption_key::parse_label_file
+    )]
     encryption_key_file: Vec<(String, PathBuf)>,
-    /// Send a proof key with each request.
-    #[arg(long, value_name = "FILE")]
+    /// Send a proof key.
+    #[arg(long, help_heading = WITH_EACH_REQUEST, value_name = "FILE")]
     proof_key_file: Option<PathBuf>,
-    #[command(flatten)]
+    #[command(flatten, next_help_heading = "Workload identity")]
     workload: workload::Options,
     #[command(flatten)]
     gateway: GatewayOptions,
