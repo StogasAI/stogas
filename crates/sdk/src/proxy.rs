@@ -15,6 +15,7 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     response::Response,
     routing::any,
+    serve::{Listener, ListenerExt as _},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{StreamExt as _, stream};
@@ -29,6 +30,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
+    net::{TcpListener, TcpStream},
     sync::oneshot,
     time::{Instant, timeout_at},
 };
@@ -244,13 +246,25 @@ pub async fn serve_embedded(
     )
     .await
 }
+
+/// Listens for applications. Each part of a reply goes to them at once. By default, the system holds
+/// a small part back until the application has acknowledged the one before, 40 ms later on Linux.
+async fn listen(
+    address: SocketAddr,
+) -> std::io::Result<impl Listener<Io = TcpStream, Addr = SocketAddr>> {
+    let listener = TcpListener::bind(address).await?;
+    Ok(listener.tap_io(|connection| {
+        let _ = connection.set_nodelay(true);
+    }))
+}
+
 async fn run(
     mut config: ServeConfig,
     shutdown: impl Future<Output = ()> + Send + 'static,
     ready: Option<SyncSender<Result<EmbeddedEndpoints>>>,
 ) -> Result<()> {
     let initialized = async {
-        let listener = tokio::net::TcpListener::bind(config.listen).await?;
+        let listener = listen(config.listen).await?;
         let address = listener.local_addr()?;
         config.listen = address;
         config.expected_host = address.to_string();

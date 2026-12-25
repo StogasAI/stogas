@@ -11,6 +11,15 @@ fn request(config: &ServeConfig, path: &str) -> Request {
         .unwrap()
 }
 
+#[tokio::test]
+async fn applications_get_each_part_of_a_reply_at_once() {
+    let mut listener = listen(([127, 0, 0, 1], 0).into()).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (_application, (connection, _)) =
+        tokio::join!(TcpStream::connect(address), listener.accept());
+    assert!(connection.nodelay().unwrap());
+}
+
 #[test]
 fn loopback_capability_host_origin_and_route_checks_run_before_any_network_io() {
     let config = config(Some("https://client.example"));
