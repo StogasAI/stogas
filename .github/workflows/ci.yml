@@ -447,9 +447,9 @@ jobs:
             # cgo links with MinGW, so Go takes the GNU build of the library.
             go-target: x86_64-pc-windows-gnu
     runs-on: ${{ matrix.os }}
-    # Without a cache the Intel Mac takes about an hour and then saves the cache for
-    # four minutes. A job that runs out of time saves none, so the next starts cold.
-    timeout-minutes: 90
+    # Without a cache the Intel Mac takes one to nearly two hours and then saves the cache
+    # for four minutes. A job that runs out of time saves none, so the next starts cold.
+    timeout-minutes: 150
     defaults:
       run:
         shell: bash
