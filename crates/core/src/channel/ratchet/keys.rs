@@ -13,7 +13,6 @@ use crate::{
     mlkem,
 };
 use p384::NonZeroScalar;
-use x448::StaticSecret as X448Secret;
 use zeroize::Zeroizing;
 
 /// The most that the secrets of one step take: those of ML-KEM-1024, X448 and sntrup1277.
@@ -107,7 +106,7 @@ impl PublicKeys {
 pub struct KeyPair {
     mlkem: mlkem::PrivateKey,
     p384: Option<Zeroizing<NonZeroScalar>>,
-    x448: Option<X448Secret>,
+    x448: Option<Zeroizing<[u8; X448_BYTES]>>,
     sntrup: Option<stogas_sntrup::PrivateKey>,
     pub public: PublicKeys,
 }
@@ -151,10 +150,8 @@ impl KeyPair {
                 p384 = Some(secret);
             }
             KeyExchange::MlKem1024X448Sntrup1277 => {
-                let mut bytes = Zeroizing::new([0; X448_BYTES]);
-                random(bytes.as_mut())?;
-                // RFC 7748 clamps the scalar when the secret is built.
-                let secret = X448Secret::from(*bytes);
+                let mut secret = Zeroizing::new([0; X448_BYTES]);
+                random(secret.as_mut())?;
                 public.extend_from_slice(&x448_public(&secret));
                 x448 = Some(secret);
                 let (secret, key) = stogas_sntrup::generate(random)?;
@@ -334,6 +331,30 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    // They are in one buffer that never moves, and in what each algorithm works with.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_step_leaves_none_of_its_secrets_in_memory() {
+        for exchange in KeyExchange::ALL {
+            std::thread::spawn(move || {
+                let step = |made: &mut dyn FnMut(&[u8])| {
+                    let receiver = KeyPair::generate(exchange, &mut stream(b"receiver")).unwrap();
+                    let fresh = Fresh::new(&receiver.public, &mut stream(b"sender")).unwrap();
+                    made(&fresh.secrets);
+                    let (sender, ciphertexts, sent) = fresh.send(None, b":Test");
+                    let step = receiver.receive(None, &sender.public, &ciphertexts, b":Test");
+                    assert!(step.unwrap().root == sent.root);
+                };
+                let mut secrets = Vec::new();
+                step(&mut |bytes| secrets.extend_from_slice(bytes.as_chunks().0));
+                let ((), memory) = stogas_alloc_probe::keep(|| step(&mut |_| ()));
+                assert!(!memory.holds_any(&secrets), "{exchange:?}");
+            })
+            .join()
+            .unwrap();
         }
     }
 }

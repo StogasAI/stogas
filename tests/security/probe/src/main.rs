@@ -26,6 +26,8 @@ mod kem;
 mod mlkem;
 mod records;
 mod setup;
+#[path = "../../../../crates/core/src/x448.rs"]
+mod x448;
 
 unsafe extern "C" {
     fn stogas_taint(bytes: *mut u8, length: usize);
@@ -137,16 +139,16 @@ fn main() {
         "x448" => {
             // Both sides of a step make a public key from a fresh secret and multiply the peer's key
             // by it.
-            let mut bytes = [42; 56];
-            secret(&mut bytes);
-            let key = x448::StaticSecret::from(bytes);
-            let mut own = *x448::PublicKey::from(&key).as_bytes();
-            public(&mut own);
-            black_box(own);
-            let peer = x448::PublicKey::from(&x448::StaticSecret::from([7; 56]));
-            let mut shared = *key.diffie_hellman(&peer).as_bytes();
-            public(&mut shared);
-            black_box(shared);
+            let peer = curves::x448_public(&[7; 56]);
+            for byte in [0, 42, 255] {
+                let mut key = [byte; 56];
+                secret(&mut key);
+                let mut own = curves::x448_public(&key);
+                public(&mut own);
+                let mut shared = x448::multiply(&key, &peer);
+                public(shared.as_mut());
+                black_box((own, shared));
+            }
         }
         "ed448" => {
             // The scalar and each signature's secret number come from the seed.

@@ -75,7 +75,11 @@ def build(platform, output, epoch, tools):
         for key, value in os.environ.items()
         if not key.startswith(compiler_options) and key not in sdk_options
     }
-    flags = f"--remap-path-prefix={ROOT}=/stogas -C debuginfo=line-tables-only"
+    # The configuration flag is the one that .cargo/config.toml gives to every other build.
+    flags = (
+        f"--remap-path-prefix={ROOT}=/stogas -C debuginfo=line-tables-only"
+        ' --cfg p384_backend="fiat"'
+    )
     env.update(
         {
             "CARGO_INCREMENTAL": "0",

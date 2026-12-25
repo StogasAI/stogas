@@ -10,7 +10,8 @@
     "mldsa_87_verify_test.json": "e9e04216d4217265a5affba2568476d35742dbd8ffc9d4c23b3441334a08a224",
     "mlkem_1024_encaps_test.json": "da41e8daf57e40a6b334a722e3f56067817352f5583fdb2434da1a2cd611358e",
     "mlkem_1024_keygen_seed_test.json": "cd9241bf5d65a78e005866ea2c660615c17f50caa9afc2b96fd1573cc65617b5",
-    "mlkem_1024_test.json": "17c5b764d78c05522f1980fcb41d82add573f11de5d13004ae0b83bf46d9c43a"
+    "mlkem_1024_test.json": "17c5b764d78c05522f1980fcb41d82add573f11de5d13004ae0b83bf46d9c43a",
+    "x448_test.json": "0f8f7199dbd47d1805cb9b13dfb29c207406bc786827bfd9ba7b73374b830fe5"
   },
-  "scope": "Complete ML-KEM-1024 seed generation, encapsulation and decapsulation suites. Expanded private-key import is not exposed by this protocol. Raw P-384 ECDH vectors exercise ratchet agreement and the point checks of setup, including points off the curve and the compressed and infinity encodings. Complete ML-DSA-87 verification suite, and its seeded signing suite for every case with a message. Complete ECDSA P-384 with SHA-384 suite in DER, where the higher of the two s values is refused as well. Complete Ed448 suite, including the encodings of points that RFC 8032 forbids."
+  "scope": "Complete ML-KEM-1024 seed generation, encapsulation and decapsulation suites. Expanded private-key import is not exposed by this protocol. Raw P-384 ECDH vectors exercise ratchet agreement and the point checks of setup, including points off the curve and the compressed and infinity encodings. Complete ML-DSA-87 verification suite, and its seeded signing suite for every case with a message. Complete ECDSA P-384 with SHA-384 suite in DER, where the higher of the two s values is refused as well. Complete Ed448 suite, including the encodings of points that RFC 8032 forbids. Complete X448 suite, including points on the twist, of small order and in an encoding that is not the shortest."
 }

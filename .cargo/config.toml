@@ -1,7 +1,13 @@
+# RUSTFLAGS replaces every flag in this file, so builds that set it name these too.
+
+[target.'cfg(all())']
+# P-384 on fiat-crypto's field arithmetic, which is proven correct and takes 30% less time than the
+# crate's own.
+rustflags = ["--cfg", 'p384_backend="fiat"']
+
 [target.wasm32-unknown-unknown]
 # `cargo test --target wasm32-unknown-unknown` runs the tests in Node.
 runner = "wasm-bindgen-test-runner"
 # One turn of an encrypted session takes seven times as long without vector instructions. Every
-# browser has had them since Safari 16.4 of March 2023. RUSTFLAGS replaces this line, so builds
-# that set it name the feature too.
+# browser has had them since Safari 16.4 of March 2023.
 rustflags = ["-C", "target-feature=+simd128"]
