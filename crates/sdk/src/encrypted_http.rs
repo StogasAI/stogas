@@ -180,7 +180,7 @@ pub async fn send(
         completion: None,
         body_allowed: false,
         deadline,
-        _upload: guard,
+        upload: guard,
         _held: held,
     };
     while state.metadata.is_none() && state.decoder.is_some() {
@@ -327,9 +327,14 @@ fn append(piece: &mut Vec<u8>, records: Vec<u8>) {
     }
 }
 struct CancelUpload(Arc<AtomicBool>);
+impl CancelUpload {
+    fn cancel(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
 impl Drop for CancelUpload {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
+        self.cancel();
     }
 }
 
@@ -342,7 +347,7 @@ struct Incoming {
     completion: Option<stogas_core::receipt::StreamCompletion>,
     body_allowed: bool,
     deadline: Instant,
-    _upload: CancelUpload,
+    upload: CancelUpload,
     /// Counts this request on the connection that carries it.
     _held: Arc<()>,
 }
@@ -415,7 +420,9 @@ impl Incoming {
                             self.pending.push_back(Bytes::copy_from_slice(bytes));
                         }
                     }
-                    Kind::Finished | Kind::Padding => {}
+                    // The gateway needs no more of the request, and ends the response only after it.
+                    Kind::Finished => self.upload.cancel(),
+                    Kind::Padding => {}
                 }
                 Ok(())
             })

@@ -579,6 +579,70 @@ async fn an_http1_server_gets_a_connection_for_each_request_from_one_client() {
     assert_eq!(held.finish(running).await, Version::HTTP_11);
 }
 
+/// Over HTTP/1.1 the gateway ends a response only after the request, because the load balancer may
+/// then send another client's request on the connection.
+#[tokio::test]
+async fn a_complete_reply_ends_the_rest_of_its_upload() {
+    use futures_util::StreamExt as _;
+    const UPLOAD: usize = 32 << 20;
+    let (session, server) = session();
+    let server = shared(server);
+    let received = Arc::new(AtomicUsize::new(0));
+    let total = Arc::clone(&received);
+    let server = Server::new(Router::new().route(
+        "/v1/session",
+        post(move |request: Request<Body>| async move {
+            let mut upload = request.into_body().into_data_stream();
+            let mut start = Vec::new();
+            while start.len() < 50
+                || start.len() < 46 + channel::record_size(&start[46..50]).unwrap()
+            {
+                start.extend(upload.next().await.unwrap().unwrap());
+            }
+            let mut records = Records::from_request(&server, &start);
+            let reply = [
+                records.seal(Kind::Metadata, br#"{"status":429,"headers":{}}"#),
+                records.seal(Kind::Data, b"refused"),
+                records.seal(Kind::Finished, &[]),
+            ]
+            .concat();
+            let end = async move {
+                let mut bytes = start.len();
+                while let Some(piece) = upload.next().await {
+                    bytes += piece.expect("the client broke its upload off").len();
+                }
+                total.store(bytes, Ordering::SeqCst);
+                Ok::<_, std::io::Error>(Bytes::new())
+            };
+            Response::builder()
+                .header(header::CONTENT_TYPE, CONTENT_TYPE)
+                .body(Body::from_stream(
+                    stream::once(async { Ok(Bytes::from(reply)) }).chain(stream::once(end)),
+                ))
+                .unwrap()
+        }),
+    ))
+    .await;
+    let request = Request::post("/v1/responses")
+        .body(Bytes::from(vec![0; UPLOAD]))
+        .unwrap();
+    let exchange = session.request().unwrap();
+    let endpoint = server.endpoint.clone();
+    let response = send(&http(), endpoint, "owner", exchange, request, deadline())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 429);
+    assert_eq!(
+        to_bytes(response.into_body(), 1024).await.unwrap(),
+        "refused"
+    );
+    let received = received.load(Ordering::SeqCst);
+    assert!(
+        0 < received && received < UPLOAD,
+        "{received} bytes arrived"
+    );
+}
+
 #[tokio::test]
 async fn failures_never_return_successful_eof_or_repeat_submission() {
     for case in [
