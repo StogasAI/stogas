@@ -464,13 +464,18 @@ impl Held {
         for _ in 0..count {
             running.spawn(request());
         }
-        tokio::time::timeout(Duration::from_secs(20), async {
-            while self.requests.load(Ordering::SeqCst) != before + count + 1 {
+        let arrived = || self.requests.load(Ordering::SeqCst) - before - 1;
+        let waited = tokio::time::timeout(Duration::from_secs(20), async {
+            while arrived() < count {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
-        })
-        .await
-        .expect("a request waited for another one to end");
+        });
+        assert!(
+            waited.await.is_ok() && arrived() == count,
+            "{} of {count} requests arrived at once, over {} connections",
+            arrived(),
+            self.connections.load(Ordering::SeqCst)
+        );
         running
     }
     /// Lets `running` finish and returns the one HTTP version that they used.
