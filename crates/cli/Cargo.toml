@@ -36,7 +36,6 @@ qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
 rpassword = "7.5.4"
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
-serde_json_canonicalizer.workspace = true
 sha2.workspace = true
 stogas.workspace = true
 stogas-core.workspace = true

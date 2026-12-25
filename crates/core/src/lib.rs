@@ -1,10 +1,16 @@
 #![doc = include_str!("../README.md")]
+// The keys of a session are values of ordinary types, which could be printed by mistake.
+#![cfg_attr(
+    not(test),
+    deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)
+)]
 
-pub(crate) use stogas_sigstore::{rfc3339, strict_json};
+pub(crate) use stogas_sigstore::{canonical_json, rfc3339, strict_json};
 mod curves;
 mod kem;
 mod mlkem;
 mod types;
+mod x448;
 
 pub mod attestation;
 pub mod authority;
@@ -814,7 +820,7 @@ pub fn verify_catalog_gitlab_build(
 }
 
 fn canonical_json(value: &Value) -> Result<String, Error> {
-    let mut output = serde_json_canonicalizer::to_string(value)
+    let mut output = canonical_json::to_string(value)
         .map_err(|error| Error::InvalidEvidence(format!("canonical JSON: {error}")))?;
     output.push('\n');
     Ok(output)

@@ -25,9 +25,9 @@ pem = "4.0.1"
 rsa = { version = "0.10.0", default-features = false, features = ["encoding", "pkcs1v15"] }
 rustls-pki-types = { version = "1.15.0", default-features = false, features = ["alloc"] }
 rustls-webpki = { version = "0.103.13", default-features = false, features = ["alloc", "std"] }
+ryu-js = "1.0.4"
 serde.workspace = true
 serde_json = { workspace = true, features = ["unbounded_depth"] }
-serde_json_canonicalizer.workspace = true
 # RFC 2634 timestamps name their signing certificate by its SHA-1 digest.
 sha1 = { version = "0.11.0", default-features = false }
 sha2.workspace = true

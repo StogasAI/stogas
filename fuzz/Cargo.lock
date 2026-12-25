@@ -2286,17 +2286,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "serde_json_canonicalizer"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87f7bb64f8c7e9f783fdfe883b5fe93a90bee1597c63705baa91842c5f698620"
-dependencies = [
- "ryu-js",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "serde_path_to_error"
 version = "0.1.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2554,6 +2543,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "socket2",
  "stogas-core",
  "thiserror",
  "tokio",
@@ -2574,6 +2564,7 @@ dependencies = [
  "const-oid 0.10.3",
  "der 0.8.3",
  "ed448-goldilocks",
+ "fiat-crypto",
  "getrandom 0.4.4",
  "ghash",
  "hex",
@@ -2584,10 +2575,10 @@ dependencies = [
  "libcrux-ml-dsa",
  "libcrux-ml-kem",
  "libcrux-sha3",
+ "memchr",
  "p384 0.14.0",
  "serde",
  "serde_json",
- "serde_json_canonicalizer",
  "sha2 0.11.3",
  "slh-dsa",
  "stogas-sev-snp",
@@ -2595,7 +2586,6 @@ dependencies = [
  "stogas-sntrup",
  "subtle",
  "thiserror",
- "x448",
  "x509-cert 0.3.2",
  "zeroize",
 ]
@@ -2658,9 +2648,9 @@ dependencies = [
  "rsa 0.10.0",
  "rustls-pki-types",
  "rustls-webpki",
+ "ryu-js",
  "serde",
  "serde_json",
- "serde_json_canonicalizer",
  "sha1",
  "sha2 0.11.3",
  "signature 3.0.0",
@@ -3149,16 +3139,6 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
-
-[[package]]
-name = "x448"
-version = "0.14.0-pre.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c166d06b9fa4328c890d46bda797269fb6aeca96393aeaad0e74b4b11550e06"
-dependencies = [
- "ed448-goldilocks",
- "zeroize",
-]
 
 [[package]]
 name = "x509-cert"

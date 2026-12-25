@@ -2,13 +2,15 @@
 //! RFC 6962 inclusion proof under a checkpoint that the log signed.
 
 use crate::{
+    canonical_json,
     crypto::verify_spki_auto,
     note,
     sigstore::{DsseEnvelope, TransparencyLogEntry},
     trust_root::{LogKey, TrustedRoot},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
 const MAX_PROOF_HASHES: usize = 64;
@@ -95,17 +97,6 @@ fn integrated_time(entry: &TransparencyLogEntry) -> Result<i64, String> {
     )
 }
 
-#[derive(Serialize)]
-struct RekorSetPayload<'a> {
-    body: &'a str,
-    #[serde(rename = "integratedTime")]
-    integrated_time: i64,
-    #[serde(rename = "logIndex")]
-    log_index: i64,
-    #[serde(rename = "logID")]
-    log_id: String,
-}
-
 fn verify_set(entry: &TransparencyLogEntry, log_id: &[u8; 32], key: &[u8]) -> Result<(), String> {
     let promise = entry
         .inclusion_promise
@@ -114,13 +105,13 @@ fn verify_set(entry: &TransparencyLogEntry, log_id: &[u8; 32], key: &[u8]) -> Re
     let signature = STANDARD
         .decode(&promise.signed_entry_timestamp)
         .map_err(|error| format!("invalid Rekor SET encoding: {error}"))?;
-    let payload = RekorSetPayload {
-        body: &entry.canonicalized_body,
-        integrated_time: integrated_time(entry)?,
-        log_index: parse_i64(&entry.log_index, "log index")?,
-        log_id: hex::encode(log_id),
-    };
-    let canonical = serde_json_canonicalizer::to_vec(&payload)
+    let payload = json!({
+        "body": entry.canonicalized_body,
+        "integratedTime": integrated_time(entry)?,
+        "logIndex": parse_i64(&entry.log_index, "log index")?,
+        "logID": hex::encode(log_id),
+    });
+    let canonical = canonical_json::to_vec(&payload)
         .map_err(|error| format!("could not canonicalize Rekor SET: {error}"))?;
     verify_spki_auto(key, &canonical, &signature)
         .map_err(|error| format!("Rekor SET verification failed: {error}"))

@@ -9,9 +9,13 @@
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hkdf::Hkdf;
+use memchr::memchr2;
 use serde_json::Value;
 use sha2::{Digest as _, Sha512};
+use std::io::{self, BufWriter, IntoInnerError, Write};
 use zeroize::Zeroizing;
+
+use crate::canonical_json;
 
 /// SHA-512, because the client chooses what is hashed: a collision would let it claim either
 /// of two contents, and SHA-512 keeps collisions out of reach where SHA-256 offers half as much.
@@ -93,8 +97,26 @@ pub fn response_digest(body: &[u8]) -> Result<ContentDigest, CanonicalError> {
 /// # Errors
 /// Rejects numbers that RFC 8785 cannot write, which a parsed value can still hold.
 pub fn digest(value: &Value) -> Result<ContentDigest, CanonicalError> {
-    let canonical = serde_json_canonicalizer::to_vec(value).map_err(|_| CanonicalError::Json)?;
-    Ok(Sha512::digest(canonical).into())
+    hash(Sha512::new(), value).map_err(|_| CanonicalError::Json)
+}
+
+/// Continues a hash with a value's canonical form. The text goes straight into the hash, because
+/// a second copy of a long conversation would double what its receipt needs of memory.
+pub(crate) fn hash(start: Sha512, value: &Value) -> io::Result<[u8; DIGEST_BYTES]> {
+    struct Hashing(Sha512);
+    impl Write for Hashing {
+        fn write(&mut self, text: &[u8]) -> io::Result<usize> {
+            self.0.update(text);
+            Ok(text.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut output = BufWriter::new(Hashing(start));
+    canonical_json::write(&mut output, value)?;
+    let Hashing(hash) = output.into_inner().map_err(IntoInnerError::into_error)?;
+    Ok(hash.finalize().into())
 }
 
 /// The value that a receipt signs for one side. Its salt makes it reveal nothing about the
@@ -219,9 +241,10 @@ fn check_integers(bytes: &[u8]) -> Result<(), CanonicalError> {
         match byte {
             b'"' => {
                 index += 1;
-                while let Some(&byte) = bytes.get(index) {
-                    index += if byte == b'\\' { 2 } else { 1 };
-                    if byte == b'"' {
+                while let Some(ahead) = memchr2(b'"', b'\\', &bytes[index..]) {
+                    let escape = bytes[index + ahead] == b'\\';
+                    index += ahead + 1 + usize::from(escape);
+                    if !escape {
                         break;
                     }
                 }

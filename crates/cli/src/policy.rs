@@ -26,6 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 use stogas::Environment;
+use stogas_sigstore::canonical_json;
 
 /// What can hold a policy, as the dashboard API names it.
 const SCOPES: [&str; 6] = [
@@ -202,9 +203,8 @@ fn content_sha512(document: &Value) -> Result<String> {
         marked.is_empty(),
         "this policy marks values to encrypt, and each save encrypts them differently; hash what `stogas policy get` prints without a key"
     );
-    let canonical =
-        serde_json_canonicalizer::to_string(&policy).context("the policy has no canonical form")?;
-    Ok(hex::encode(Sha512::digest(canonical.as_bytes())))
+    let canonical = canonical_json::to_vec(&policy).context("the policy has no canonical form")?;
+    Ok(hex::encode(Sha512::digest(canonical)))
 }
 
 /// The policy to save, from its file or from what is piped in.

@@ -6,6 +6,7 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
 use crate::{
+    canonical_json,
     sigstore::{TimestampVerificationData, TransparencyLogEntry},
     tlog,
     trust_root::TrustedRoot,
@@ -157,7 +158,7 @@ pub fn submission(artifact: &[u8], submitter: &[u8], signature: &[u8]) -> Result
         .normalize_s();
     key.verify_prehash(&digest, &signature)
         .map_err(|_| "invalid Rekor ECDSA submission signature")?;
-    serde_json_canonicalizer::to_string(&serde_json::json!({
+    canonical_json::to_string(&serde_json::json!({
         "hashedRekordRequestV002": {
             "digest": STANDARD.encode(digest),
             "signature": {
@@ -183,7 +184,7 @@ pub fn v2_body(
 ) -> Result<Vec<u8>, String> {
     let mut verifier = verifier.clone();
     verifier["keyDetails"] = key_details.into();
-    serde_json_canonicalizer::to_vec(&serde_json::json!({
+    canonical_json::to_vec(&serde_json::json!({
         "apiVersion": "0.0.2",
         "kind": "hashedrekord",
         "spec": {"hashedRekordV002": {

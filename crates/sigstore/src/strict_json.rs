@@ -1,66 +1,49 @@
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
-use serde_json::{Map, Number, Value};
-use std::{collections::HashSet, fmt};
+use serde_json::{Map, Number, Value, map::Entry};
+use std::fmt;
+
+/// As deep as `serde_json` reads by itself.
+const DEFAULT_DEPTH: usize = 127;
 
 /// Parses one complete JSON value and rejects duplicate object keys.
 ///
 /// # Errors
 ///
-/// Returns an error for invalid JSON, trailing data, or a duplicate object key.
+/// Returns an error for invalid JSON, trailing data, a duplicate object key, or more than 127
+/// nested arrays and objects.
 pub fn from_slice(input: &[u8]) -> Result<Value, serde_json::Error> {
-    let mut deserializer = serde_json::Deserializer::from_slice(input);
-    let value = StrictValue.deserialize(&mut deserializer)?;
-    deserializer.end()?;
-    Ok(value)
+    from_slice_nested(input, DEFAULT_DEPTH)
 }
 
-/// Parses like [`from_slice`], with up to `depth` nested arrays and objects where `serde_json`
-/// alone stops at 127.
+/// Parses like [`from_slice`], with up to `depth` nested arrays and objects.
 ///
 /// # Errors
 ///
 /// Returns an error for invalid JSON, trailing data, a duplicate object key or deeper nesting.
 pub fn from_slice_nested(input: &[u8], depth: usize) -> Result<Value, serde_json::Error> {
-    if nesting(input) > depth {
-        return Err(de::Error::custom("JSON nests too deeply"));
-    }
     let mut deserializer = serde_json::Deserializer::from_slice(input);
-    // The nesting was counted the way the parser will meet it: brackets outside strings.
+    // `StrictValue` counts the nesting, so the parser never goes deeper than it allows.
     deserializer.disable_recursion_limit();
-    let value = StrictValue.deserialize(&mut deserializer)?;
+    let value = StrictValue { depth }.deserialize(&mut deserializer)?;
     deserializer.end()?;
     Ok(value)
 }
 
-/// The deepest nesting of arrays and objects. Brackets in strings do not count, and a string
-/// that never ends hides the rest, as it does from the parser.
-fn nesting(input: &[u8]) -> usize {
-    let (mut depth, mut deepest) = (0_usize, 0);
-    let (mut string, mut escaped) = (false, false);
-    for &byte in input {
-        if string {
-            match (escaped, byte) {
-                (true, _) => escaped = false,
-                (false, b'\\') => escaped = true,
-                (false, b'"') => string = false,
-                _ => {}
-            }
-            continue;
-        }
-        match byte {
-            b'"' => string = true,
-            b'[' | b'{' => {
-                depth += 1;
-                deepest = deepest.max(depth);
-            }
-            b']' | b'}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    deepest
+/// One value, which may hold `depth` nested arrays and objects.
+#[derive(Clone, Copy)]
+struct StrictValue {
+    depth: usize,
 }
 
-struct StrictValue;
+impl StrictValue {
+    /// What an element of this array or object may hold.
+    fn element<E: de::Error>(self) -> Result<Self, E> {
+        let depth = self.depth.checked_sub(1);
+        depth
+            .map(|depth| Self { depth })
+            .ok_or_else(|| E::custom("JSON nests too deeply"))
+    }
+}
 
 impl<'de> DeserializeSeed<'de> for StrictValue {
     type Value = Value;
@@ -69,13 +52,11 @@ impl<'de> DeserializeSeed<'de> for StrictValue {
     where
         D: serde::Deserializer<'de>,
     {
-        deserializer.deserialize_any(StrictVisitor)
+        deserializer.deserialize_any(self)
     }
 }
 
-struct StrictVisitor;
-
-impl<'de> Visitor<'de> for StrictVisitor {
+impl<'de> Visitor<'de> for StrictValue {
     type Value = Value;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -123,8 +104,9 @@ impl<'de> Visitor<'de> for StrictVisitor {
     where
         A: SeqAccess<'de>,
     {
+        let element = self.element()?;
         let mut output = Vec::with_capacity(sequence.size_hint().unwrap_or(0).min(1024));
-        while let Some(value) = sequence.next_element_seed(StrictValue)? {
+        while let Some(value) = sequence.next_element_seed(element)? {
             output.push(value);
         }
         Ok(Value::Array(output))
@@ -134,14 +116,59 @@ impl<'de> Visitor<'de> for StrictVisitor {
     where
         A: MapAccess<'de>,
     {
+        let element = self.element()?;
         let mut output = Map::new();
-        let mut keys = HashSet::new();
         while let Some(key) = object.next_key::<String>()? {
-            if !keys.insert(key.clone()) {
-                return Err(de::Error::custom(format!("duplicate JSON key: {key}")));
+            match output.entry(key) {
+                Entry::Occupied(entry) => {
+                    let key = entry.key();
+                    return Err(de::Error::custom(format!("duplicate JSON key: {key}")));
+                }
+                Entry::Vacant(entry) => {
+                    entry.insert(object.next_value_seed(element)?);
+                }
             }
-            output.insert(key, object.next_value_seed(StrictValue)?);
         }
         Ok(Value::Object(output))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nests_as_deep_as_serde_json_or_as_the_caller_says() {
+        let arrays = |depth: usize| format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+        let objects = |depth: usize| format!("{}1{}", "{\"a\":".repeat(depth), "}".repeat(depth));
+        for nested in [arrays, objects] {
+            for (depth, fits) in [(1, true), (127, true), (128, false), (100_000, false)] {
+                let text = nested(depth);
+                assert_eq!(from_slice(text.as_bytes()).is_ok(), fits, "{depth}");
+                assert_eq!(serde_json::from_str::<Value>(&text).is_ok(), fits);
+            }
+            assert!(from_slice_nested(nested(300).as_bytes(), 300).is_ok());
+            assert!(from_slice_nested(nested(301).as_bytes(), 300).is_err());
+        }
+        assert!(from_slice_nested(b"1", 0).is_ok());
+        assert!(from_slice_nested(b"[]", 0).is_err());
+    }
+
+    #[test]
+    fn refuses_a_repeated_key_at_any_depth_and_whatever_follows_the_value() {
+        for (text, reason) in [
+            (r#"{"a":1,"b":2,"a":3}"#, "duplicate JSON key: a"),
+            (r#"{"a":1,"\u0061":1}"#, "duplicate JSON key: a"),
+            (r#"[{"b":[{"é":{},"é":null}]}]"#, "duplicate JSON key: é"),
+            (r#"{"a":1} {}"#, "trailing characters"),
+            (r#"{"a":1"#, "EOF while parsing"),
+        ] {
+            let error = from_slice(text.as_bytes()).unwrap_err().to_string();
+            assert!(error.contains(reason), "{text}: {error}");
+        }
+        assert_eq!(
+            from_slice(br#"{"a":{"a":1},"b":{"a":1}}"#).unwrap(),
+            serde_json::json!({"a": {"a": 1}, "b": {"a": 1}})
+        );
     }
 }

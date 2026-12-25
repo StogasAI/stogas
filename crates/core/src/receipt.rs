@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::canonical_json;
 use crate::evidence::boot::VerifiedBoot;
 use crate::format::FormatError;
 use crate::signing::{PublicKey, Signature};
@@ -425,10 +426,11 @@ pub fn verify_metadata(
 /// hashes, comes from what customers wrote, so its hash resists collisions at ML-DSA-87's level.
 pub(crate) fn metadata_digest(metadata: &serde_json::Value) -> Result<[u8; 64], Error> {
     use sha2::{Digest as _, Sha512};
-    let mut object = metadata.as_object().ok_or(Error::Invalid)?.clone();
+    let mut metadata = metadata.clone();
+    let object = metadata.as_object_mut().ok_or(Error::Invalid)?;
     object.remove("receipt");
     object.remove("salts");
-    let canonical = serde_json_canonicalizer::to_vec(&object).map_err(|_| Error::Invalid)?;
+    let canonical = canonical_json::to_vec(&metadata).map_err(|_| Error::Invalid)?;
     if canonical.len() > MAX_METADATA_BYTES {
         return Err(Error::Invalid);
     }

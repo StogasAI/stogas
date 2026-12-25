@@ -1,4 +1,5 @@
 use super::*;
+use stogas_sigstore::canonical_json;
 
 // The index is the ledger's published split of the hardware session evidence.
 const INDEX: &[u8] = include_bytes!("../../../../tests/fixtures/evidence-archive-v1.json");
@@ -42,12 +43,7 @@ fn rebuilds_the_published_evidence() {
     }
     assert!(references.len() > 8);
     for (hash, size) in &references {
-        assert_eq!(
-            serde_json_canonicalizer::to_vec(&objects[hash])
-                .unwrap()
-                .len(),
-            *size
-        );
+        assert_eq!(canonical_json::to_vec(&objects[hash]).unwrap().len(), *size);
     }
     let rebuilt = index.assemble(&objects, &expected).unwrap();
     assert_eq!(serde_json::from_slice::<Value>(&rebuilt).unwrap(), evidence);

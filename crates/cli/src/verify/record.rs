@@ -21,6 +21,7 @@ use stogas_core::{
     log_batch,
     receipt::{self, canonical},
 };
+use stogas_sigstore::canonical_json;
 
 #[derive(clap::Args)]
 #[command(group(clap::ArgGroup::new("content").args(["request", "response"]).multiple(true)))]
@@ -336,9 +337,9 @@ pub(super) async fn named_policies(files: &[PathBuf], row: &Value) -> Result<Vec
             Value::Null => serde_json::json!({}),
             policy => policy,
         };
-        let canonical = serde_json_canonicalizer::to_string(&policy)
+        let canonical = canonical_json::to_vec(&policy)
             .with_context(|| format!("{} has no canonical JSON form", path.display()))?;
-        let sha512 = hex::encode(Sha512::digest(canonical.as_bytes()));
+        let sha512 = hex::encode(Sha512::digest(canonical));
         let found = named.len();
         for version in versions {
             if version["sha512"].as_str() != Some(&sha512) {

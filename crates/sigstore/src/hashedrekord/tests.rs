@@ -125,7 +125,7 @@ fn prepares_the_low_s_request_whose_rekor_v2_entry_verifies() {
             crate::prepare_document_submission(ARTIFACT, &submitter(9), &der(&signed)).unwrap();
         let parsed: Value = serde_json::from_str(&submission).unwrap();
         assert_eq!(
-            serde_json_canonicalizer::to_string(&parsed).unwrap(),
+            crate::canonical_json::to_string(&parsed).unwrap(),
             submission
         );
         let request = &parsed["hashedRekordRequestV002"];

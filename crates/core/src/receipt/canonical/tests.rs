@@ -2,7 +2,7 @@ use super::*;
 use serde_json::json;
 
 fn canonical(value: &Value) -> String {
-    String::from_utf8(serde_json_canonicalizer::to_vec(value).unwrap()).unwrap()
+    canonical_json::to_string(value).unwrap()
 }
 
 /// The RFC 8785 authors' test data (github.com/cyberphone/json-canonicalization, Apache-2.0).

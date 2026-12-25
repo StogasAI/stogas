@@ -218,13 +218,8 @@ pub fn leaf(row: &Value) -> Result<Hash, Error> {
     if !row.is_object() {
         return Err(Error::Row);
     }
-    let canonical = serde_json_canonicalizer::to_vec(row).map_err(|_| Error::Row)?;
-    Ok(Sha512::new()
-        .chain_update([0])
-        .chain_update(LEAF_DOMAIN)
-        .chain_update(canonical)
-        .finalize()
-        .into())
+    let start = Sha512::new().chain_update([0]).chain_update(LEAF_DOMAIN);
+    canonical::hash(start, row).map_err(|_| Error::Row)
 }
 
 /// The RFC 9162 tree hash of one or more leaves.
