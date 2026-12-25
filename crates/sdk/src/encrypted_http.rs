@@ -420,7 +420,8 @@ impl Incoming {
                             self.pending.push_back(Bytes::copy_from_slice(bytes));
                         }
                     }
-                    // The gateway needs no more of the request, and ends the response only after it.
+                    // The gateway needs no more of the request, and an HTTP/1.1 connection carries
+                    // the next one only after its end.
                     Kind::Finished => self.upload.cancel(),
                     Kind::Padding => {}
                 }

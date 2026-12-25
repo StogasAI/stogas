@@ -579,8 +579,8 @@ async fn an_http1_server_gets_a_connection_for_each_request_from_one_client() {
     assert_eq!(held.finish(running).await, Version::HTTP_11);
 }
 
-/// Over HTTP/1.1 the gateway ends a response only after the request, because the load balancer may
-/// then send another client's request on the connection.
+/// An HTTP/1.1 connection carries the next request only after the end of this one, so the rest of a
+/// refused upload would hold it for nothing.
 #[tokio::test]
 async fn a_complete_reply_ends_the_rest_of_its_upload() {
     use futures_util::StreamExt as _;
