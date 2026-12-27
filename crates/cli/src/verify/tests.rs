@@ -303,6 +303,44 @@ async fn offline_files_verify_buffered_streamed_and_detached_content_by_meaning(
     }
 }
 
+/// `stogas download-evidence` takes every file whose verification needs a boot's evidence.
+#[tokio::test]
+async fn a_file_names_the_boot_that_signed_it() {
+    let files = Files::new();
+    let (_, node) = sample_boot(&files);
+    let bag = files.bag(&json!({"choices": []}));
+    let row = json!({"node_id": node, "log_batch": {"sequence": 4, "index": 1}});
+    let proof = batch_proof(&files, &node, &[row.clone(), row.clone()])(&row);
+    let last = json!({"object": "chat.completion.chunk", "choices": [], "stogas": bag});
+    let stream = format!("data: {last}\n\ndata: [DONE]\n\n");
+    for (held, bytes) in [
+        ("response", format!(r#"{{"choices":[],"stogas":{bag}}}"#)),
+        ("stream", stream.clone()),
+        ("`stogas` object", format!("\u{feff}{bag}")),
+        ("record's proof", proof.to_string()),
+    ] {
+        files.write_response(bytes);
+        let boot = signing_boot(&files.path("response")).await.unwrap();
+        assert_eq!(boot, files.boot_hash, "{held}");
+    }
+    for bytes in [
+        "",
+        "{}",
+        r#"{"choices":[]}"#,
+        r#"{"receipt":{"boot_sha512":1}}"#,
+        &stream[..stream.len() - 1],
+    ] {
+        files.write_response(bytes);
+        let error = signing_boot(&files.path("response")).await.unwrap_err();
+        assert_eq!(error.to_string(), NOT_SIGNED, "{bytes}");
+    }
+    let missing = signing_boot(&files.path("missing")).await.unwrap_err();
+    assert!(
+        missing.to_string().starts_with("could not read"),
+        "{missing}"
+    );
+}
+
 #[tokio::test]
 async fn a_shared_proof_reveals_only_the_sides_it_keeps() {
     let files = Files::new();

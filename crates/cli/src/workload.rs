@@ -24,7 +24,7 @@ pub struct Options {
         value_name = "ID"
     )]
     pub api_key_id: Option<String>,
-    /// The file with the platform's token.
+    /// The file with the token that the workload's platform issued.
     #[arg(
         long,
         env = "STOGAS_IDENTITY_TOKEN_FILE",

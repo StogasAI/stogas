@@ -26,7 +26,7 @@ from artifacts import LICENSES, REPOSITORY, digest, write_json
 
 HOMEPAGE = "https://stogas.ai"
 # Homebrew's limit is 80 characters, with no leading article and no final period.
-DESCRIPTION = "Verified local endpoint, sign-up and offline checks for the Stogas AI gateway"
+DESCRIPTION = "Verify Stogas gateways, send AI requests to them and manage your account"
 IMAGE = "ghcr.io/stogasai/stogas"
 VERSION = re.compile(
     r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?\Z"
@@ -162,6 +162,7 @@ def formula(manifest):
         "\n"
         "  def install\n"
         '    bin.install "stogas"\n'
+        '    generate_completions_from_executable(bin/"stogas", "completion")\n'
         "  end\n"
         "\n"
         "  test do\n"
@@ -197,6 +198,13 @@ def scoop(manifest):
         + "\n"
     )
 
+
+# Where Arch Linux keeps the completion scripts of each shell.
+COMPLETIONS = {
+    "bash": "bash-completion/completions/stogas",
+    "fish": "fish/vendor_completions.d/stogas.fish",
+    "zsh": "zsh/site-functions/_stogas",
+}
 
 # The release forms whose pkgver pacman orders as Semantic Versioning does. vercmp ranks a version
 # followed by letters below the bare version (0.1.0alpha.1 < 0.1.0), but one followed by "_", "."
@@ -241,6 +249,10 @@ def pkgbuild(manifest, pkgrel=1):
         + "\n"
         "package() {\n"
         '\tinstall -Dm755 stogas-cli-v*/stogas "$pkgdir/usr/bin/stogas"\n'
+        + "".join(
+            f'\tinstall -Dm644 <(stogas-cli-v*/stogas completion {shell}) "$pkgdir/usr/share/{path}"\n'
+            for shell, path in COMPLETIONS.items()
+        )
         + "".join(
             f'\tinstall -Dm644 stogas-cli-v*/{name} "$pkgdir/usr/share/licenses/$pkgname/{name}"\n'
             for name in LICENSES

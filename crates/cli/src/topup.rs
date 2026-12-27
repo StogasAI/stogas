@@ -39,7 +39,7 @@ pub struct Args {
     amount: String,
     /// card, or a cryptocurrency such as BTC or USDT.
     currency: String,
-    /// The network of a token that has several, such as ETH.
+    /// The token's network, if it has several, such as ETH.
     #[arg(long, value_name = "NAME")]
     network: Option<String>,
     /// Pay with a saved card, by its last four digits or ID.

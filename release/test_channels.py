@@ -245,6 +245,8 @@ class ManifestTests(unittest.TestCase):
         macos = formula[formula.index("  on_macos do\n") : formula.index("  on_linux do\n")]
         self.assertEqual(formula.count("depends_on"), 1)
         self.assertIn(f"    depends_on macos: :{channels.MACOS}\n", macos)
+        install = formula[formula.index("  def install\n") : formula.index("  test do\n")]
+        self.assertIn('generate_completions_from_executable(bin/"stogas", "completion")', install)
         self.assertLessEqual(len(channels.DESCRIPTION), 80)
         self.assertFalse(channels.DESCRIPTION.endswith("."))
         self.assertNotRegex(channels.DESCRIPTION, r"^(A|An|The|Stogas)\b")
@@ -277,6 +279,32 @@ class ManifestTests(unittest.TestCase):
             self.assertIn(f"source_{arch}=('{url}')\nsha512sums_{arch}=('{sha512}')\n", pkgbuild)
             self.assertIn(f"\tsource_{arch} = {url}\n\tsha512sums_{arch} = {sha512}\n", srcinfo)
         self.assertTrue(srcinfo.endswith("\npkgname = stogas-bin\n"))
+
+    @unittest.skipUnless(shutil.which("bash"), "bash runs a PKGBUILD")
+    def test_aur_package_installs_the_cli_its_completions_and_licenses(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            unpacked = root / f"stogas-cli-v{VERSION}-linux-amd64"
+            unpacked.mkdir()
+            for name in channels.LICENSES:
+                (unpacked / name).write_text(name)
+            cli = unpacked / "stogas"
+            cli.write_text('#!/bin/sh\necho "$@"\n')
+            cli.chmod(0o755)
+            (root / "PKGBUILD").write_text(channels.pkgbuild(manifest()))
+            subprocess.run(
+                ["bash", "-euc", 'source ./PKGBUILD; pkgdir="$PWD/pkg"; package'],
+                cwd=root,
+                check=True,
+            )
+            package = root / "pkg/usr"
+            self.assertEqual((package / "bin/stogas").read_bytes(), cli.read_bytes())
+            for shell, path in channels.COMPLETIONS.items():
+                self.assertEqual(
+                    (package / "share" / path).read_text(), f"completion {shell}\n", shell
+                )
+            for name in channels.LICENSES:
+                self.assertEqual((package / "share/licenses/stogas-bin" / name).read_text(), name)
 
     def test_pkgrel_changes_only_with_the_package(self):
         value = manifest()

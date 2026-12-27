@@ -24,7 +24,7 @@ use stogas::{Environment, network::Network};
 use stogas_core::{
     MAX_INPUT_BYTES,
     evidence::{Snapshot, Verifier, boot::VerifiedBoot},
-    receipt::{MAX_BUFFERED_BYTES, canonical, stream_content},
+    receipt::{MAX_BUFFERED_BYTES, canonical, stream_content, stream_response},
 };
 
 #[derive(clap::Subcommand)]
@@ -91,7 +91,7 @@ struct Evidence {
 /// What a proof for others holds.
 #[derive(clap::Args)]
 struct Share {
-    /// Write a proof that anyone can verify into this directory
+    /// The directory to write a proof in that others can verify
     #[arg(id = "share", long, value_name = "DIR")]
     directory: Option<PathBuf>,
     /// Leave this side out of the shared proof
@@ -213,6 +213,25 @@ fn parse_response(bytes: &[u8]) -> Result<Value> {
 }
 
 const NOT_A_RESPONSE: &str = "the response is neither JSON nor a complete saved stream";
+
+/// The boot that signed the receipt or the record's proof in `file`, by the hash that names its
+/// evidence. Nothing is verified yet.
+pub async fn signing_boot(file: &Path) -> Result<String> {
+    let bytes = read_bounded_file(file, MAX_BUFFERED_BYTES, "file").await?;
+    let object = if is_stream(&bytes) {
+        let (_, metadata) = stream_response(&bytes).context(NOT_SIGNED)?;
+        serde_json::from_slice(&metadata)?
+    } else {
+        canonical::parse_object(json_text(&bytes)).context(NOT_SIGNED)?
+    };
+    ["/stogas/receipt", "/receipt", "/batch"]
+        .iter()
+        .find_map(|signed| object.pointer(signed)?["boot_sha512"].as_str())
+        .map(str::to_owned)
+        .context(NOT_SIGNED)
+}
+
+const NOT_SIGNED: &str = "the file holds neither a receipt nor a record's proof";
 
 /// Whether a saved response is a stream: a JSON body starts with its object, and no event of a
 /// stream does.

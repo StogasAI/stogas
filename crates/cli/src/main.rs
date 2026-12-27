@@ -37,6 +37,7 @@ mod sdk_release;
 mod sign_in;
 mod topup;
 mod verify;
+mod whoami;
 mod workload;
 
 use anyhow::{Result, bail};
@@ -102,9 +103,16 @@ struct Cli {
 /// The command line, with the guide's address at the end of each command's help.
 fn cli() -> clap::Command {
     fn with_guide(command: clap::Command) -> clap::Command {
+        let command = match command.get_name() {
+            "help" => command.about("Print a command's help"),
+            _ => command,
+        };
         command.after_help(GUIDE).mut_subcommands(with_guide)
     }
-    with_guide(Cli::command())
+    // clap adds its `help` commands when it builds the command line.
+    let mut command = Cli::command();
+    command.build();
+    with_guide(command)
 }
 
 /// The options that say how a command reaches a gateway and what it requires of one.
@@ -137,6 +145,26 @@ fn parse_environment(value: &str) -> Result<Environment, String> {
         .map_err(|_| "environment is unsupported by this build".into())
 }
 
+/// A time limit with its unit, because a bare number means seconds in one tool and milliseconds
+/// in another.
+fn parse_timeout(value: &str) -> Result<Duration, String> {
+    let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+    let (count, unit) = value.split_at(digits);
+    let milliseconds = match unit {
+        "ms" => Some(1),
+        "s" => Some(1_000),
+        "m" => Some(60_000),
+        _ => None,
+    };
+    count
+        .parse::<u32>()
+        .ok()
+        .filter(|count| *count > 0)
+        .zip(milliseconds)
+        .map(|(count, milliseconds)| Duration::from_millis(u64::from(count) * milliseconds))
+        .ok_or_else(|| "give milliseconds, seconds or minutes, such as 500ms, 8s or 1m".to_owned())
+}
+
 fn method_parser() -> impl TypedValueParser<Value = Method> {
     PossibleValuesParser::new(["GET", "POST", "PUT", "PATCH", "DELETE"]).map(|value| {
         match value.to_ascii_uppercase().as_str() {
@@ -161,6 +189,8 @@ enum Command {
     Login(account::Login),
     /// Sign out and delete this machine's access token.
     Logout,
+    /// Show your account, access token and organization.
+    Whoami(whoami::Args),
     /// List your organizations.
     Organizations(organizations::Args),
     /// Print an access token for a workload.
@@ -187,16 +217,16 @@ enum Command {
         #[command(subcommand)]
         command: encryption_key::Command,
     },
-    /// Encrypt parts of a policy or a provider credential.
+    /// Encrypt a provider credential or parts of a policy.
     Encrypt(encryption_key::EncryptArgs),
     /// Verify a receipt, a request record, evidence or an SDK release.
     Verify {
         #[command(subcommand)]
         command: verify::Command,
     },
-    /// Save the evidence that a receipt names.
+    /// Save the evidence to verify a receipt or record offline.
     DownloadEvidence(DownloadEvidenceArgs),
-    /// Create a key that proves requests without receipts.
+    /// Create a key to prove requests without their receipts.
     ProofKey {
         #[command(subcommand)]
         command: proof_key::Command,
@@ -225,21 +255,20 @@ struct ProbeArgs {
     )]
     #[cfg_attr(not(feature = "staging"), arg(skip = Environment::Production))]
     environment: Environment,
-    /// Another HTTPS origin of the gateway.
+    /// The gateway's HTTPS origin, if not the default.
     #[arg(long, value_name = "URL")]
     upstream: Option<String>,
-    /// The time limit in milliseconds [default: 8000, or 32000 with a proxy].
-    #[arg(long, value_name = "MS")]
-    timeout_ms: Option<u32>,
+    /// The time limit, such as 500ms, 8s or 1m [default: 8s, or 32s with a proxy].
+    #[arg(long, value_name = "TIME", value_parser = parse_timeout)]
+    timeout: Option<Duration>,
     #[command(flatten)]
     gateway: GatewayOptions,
 }
 
 #[derive(Args)]
 struct DownloadEvidenceArgs {
-    /// The receipt's `boot_sha512`.
-    #[arg(long, value_name = "HASH")]
-    boot: String,
+    /// The saved response, its `stogas` object or the record's proof.
+    file: PathBuf,
     /// The Stogas environment to trust.
     #[cfg_attr(
         feature = "staging",
@@ -261,7 +290,7 @@ struct ServeArgs {
     )]
     #[cfg_attr(not(feature = "staging"), arg(skip = Environment::Production))]
     environment: Environment,
-    /// Another HTTPS origin of the gateway.
+    /// The gateway's HTTPS origin, if not the default.
     #[arg(long, value_name = "URL")]
     upstream: Option<String>,
     /// The loopback address and port.
@@ -317,14 +346,9 @@ fn main() -> Result<()> {
     match result {
         Err(error) if reader_stopped(&error) => Ok(()),
         Err(error) => match error.downcast::<Usage>() {
-            Ok(Usage(message)) => {
-                let mut cli = cli();
-                cli.build();
-                let mut command = used(&cli, &matches);
-                clap::Error::raw(ErrorKind::ArgumentConflict, message)
-                    .format(&mut command)
-                    .exit()
-            }
+            Ok(Usage(message)) => clap::Error::raw(ErrorKind::ArgumentConflict, message)
+                .format(&mut used(&cli(), &matches))
+                .exit(),
             Err(error) => bail!(explain(&error)),
         },
         result => result,
@@ -423,6 +447,7 @@ async fn run(matches: &clap::ArgMatches) -> Result<()> {
         Command::Register => account::register_account(&dashboard()?).await?,
         Command::Login(args) => account::login(args, &dashboard()?, route.onion).await?,
         Command::Logout => account::logout(&dashboard()?).await?,
+        Command::Whoami(args) => whoami::run(&args, &dashboard()?).await?,
         Command::Organizations(args) => organizations::run(&args, &dashboard()?).await?,
         Command::Token(args) => workload::run(args, dashboard()?).await?,
         Command::Topup(args) => topup::run(args, &dashboard()?, route.onion).await?,
@@ -435,8 +460,9 @@ async fn run(matches: &clap::ArgMatches) -> Result<()> {
         Command::Encrypt(args) => encryption_key::encrypt(args, &route).await?,
         Command::Verify { command } => verify::run(command, &route).await?,
         Command::DownloadEvidence(args) => {
+            let boot = verify::signing_boot(&args.file).await?;
             let network = route.network(args.environment)?;
-            evidence_archive::download(args.environment, network, &args.boot)
+            evidence_archive::download(args.environment, network, &boot)
                 .await?
                 .save(&args.output)
                 .await?;
@@ -453,8 +479,8 @@ async fn run(matches: &clap::ArgMatches) -> Result<()> {
 }
 
 async fn run_probe(args: ProbeArgs, route: &Route) -> Result<()> {
-    let timeout = match args.timeout_ms {
-        Some(milliseconds) => Duration::from_millis(u64::from(milliseconds)),
+    let timeout = match args.timeout {
+        Some(timeout) => timeout,
         None => route
             .network(args.environment)?
             .patient(Duration::from_secs(8)),
@@ -739,6 +765,20 @@ mod tests {
     }
 
     #[test]
+    fn a_time_limit_names_its_unit() {
+        for (value, milliseconds) in [("1ms", 1), ("500ms", 500), ("8s", 8_000), ("2m", 120_000)] {
+            assert_eq!(
+                parse_timeout(value),
+                Ok(Duration::from_millis(milliseconds)),
+                "{value}"
+            );
+        }
+        for value in ",s,8,0s,-8s,+8s,8 s,8S,1.5s,1h,4294967296s,8é".split(',') {
+            assert!(parse_timeout(value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
     fn tor_is_a_flag_with_an_optional_port() {
         // STOGAS_TOR from the test's environment would change every case.
         if std::env::var_os("STOGAS_TOR").is_some() {
@@ -831,6 +871,7 @@ mod tests {
     fn offline_commands_never_choose_a_route() {
         for (arguments, connects) in [
             (&["stogas", "register"][..], true),
+            (&["stogas", "whoami"], true),
             (&["stogas", "probe"], true),
             (&["stogas", "serve"], true),
             (&["stogas", "verify", "evidence", "evidence.json"], false),

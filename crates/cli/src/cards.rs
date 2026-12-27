@@ -20,7 +20,7 @@ use stogas_sigstore::rfc3339;
 
 #[derive(clap::Subcommand)]
 pub enum Command {
-    /// List the saved cards and automatic reload.
+    /// List the saved cards and the automatic reload settings.
     List {
         /// Print JSON.
         #[arg(long)]

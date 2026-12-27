@@ -38,15 +38,29 @@ pub async fn default_organization(dashboard: &Dashboard) -> Result<String> {
 
 async fn selected(dashboard: &Dashboard) -> Result<Option<String>> {
     #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Selection {
-        selected_organization_id: Option<String>,
+    struct Current {
+        organization: Option<Organization>,
     }
-    if let Some(named) = named(std::env::var("STOGAS_ORG").ok().as_deref())? {
+    if let Some(named) = named_by_environment()? {
         return Ok(Some(named));
     }
-    let selection: Selection = dashboard.get("/api/organizations/selection").await?;
-    Ok(selection.selected_organization_id.as_deref().and_then(uuid))
+    let current: Current = dashboard.get(CURRENT_TOKEN).await?;
+    Ok(current
+        .organization
+        .and_then(|organization| uuid(&organization.id)))
+}
+
+/// Where the dashboard says what the access token is, whom it acts as and its default
+/// organization, whatever the token's permissions are.
+pub const CURRENT_TOKEN: &str = "/api/account/tokens/current";
+
+/// Where the dashboard says whether the access token works in the organization with this ID.
+pub fn token_in(organization: &str) -> String {
+    format!("{CURRENT_TOKEN}/organizations/{organization}")
+}
+
+pub fn named_by_environment() -> Result<Option<String>> {
+    named(std::env::var("STOGAS_ORG").ok().as_deref())
 }
 
 /// The organization that `STOGAS_ORG` names; none when it is unset or empty.
@@ -75,6 +89,15 @@ pub struct Organization {
 impl Organization {
     fn name(&self) -> String {
         printable(&self.name)
+    }
+
+    /// The name and the ID, and what keeps the access token out.
+    pub fn with_id(&self) -> String {
+        let named = format!("{} ({})", self.name(), printable(&self.id));
+        match self.refusal() {
+            Some(refusal) => format!("{named}, {refusal}"),
+            None => named,
+        }
     }
 
     /// Whether single sign-on is what lets the access token in.
@@ -129,11 +152,7 @@ pub struct Access {
 impl Access {
     /// The access token that `dashboard` holds in the organization with this ID.
     pub async fn read(dashboard: &Dashboard, organization: &str) -> Result<Self> {
-        dashboard
-            .get(&format!(
-                "/api/account/tokens/current/organizations/{organization}"
-            ))
-            .await
+        dashboard.get(&token_in(organization)).await
     }
 
     /// What the organization says of an access token that is too old for it, which only a new
@@ -622,7 +641,7 @@ mod tests {
         let (dashboard, asked) = answering(vec![
             Some((
                 200,
-                json!({ "selectedOrganizationId": "018f6f6e-0000-7000-8000-000000000002" }),
+                json!({ "account": null, "token": {}, "organization": organization(2, None, false) }),
             )),
             Some((
                 200,
@@ -663,7 +682,7 @@ mod tests {
         assert_eq!(
             paths,
             [
-                "GET /api/organizations/selection",
+                "GET /api/account/tokens/current",
                 "GET /api/organizations?limit=100&search=team+%26+co",
                 "GET /api/organizations?limit=100&search=team+%26+co&cursor=a%2Bb%2Fc%3D",
             ]

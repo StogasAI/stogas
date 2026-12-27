@@ -30,7 +30,7 @@ pub struct Args {
     /// The request's ID, or a file with its record's proof
     #[arg(value_parser = OsStringValueParser::new().map(Source::from))]
     pub(super) record: Source,
-    /// The organization that the request's ID belongs to
+    /// The organization that sent the request
     #[arg(long, value_name = "ID", value_parser = topup::parse_organization)]
     pub(super) organization: Option<String>,
     /// The request body to verify
@@ -45,7 +45,7 @@ pub struct Args {
     /// The salts of a shared proof
     #[arg(long, value_name = "FILE", requires = "content")]
     pub(super) salts: Option<PathBuf>,
-    /// A policy that the request must have applied (repeatable)
+    /// Require that this policy applied to the request (repeatable)
     #[arg(long, value_name = "FILE")]
     pub(super) policy: Vec<PathBuf>,
     #[command(flatten)]

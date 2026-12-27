@@ -1,6 +1,6 @@
 [package]
 name = "stogas-cli"
-description = "Stogas command line: a verified local endpoint, sign-up and offline checks"
+description = "Verify Stogas gateways, send AI requests to them and manage your account"
 readme = "../../README.md"
 documentation = "https://stogas.ai/docs/cli"
 keywords = ["attestation", "sev-snp", "openai", "e2ee", "cli"]

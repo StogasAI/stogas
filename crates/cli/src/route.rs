@@ -31,7 +31,7 @@ pub const CONNECTION: &str = "Connection";
 /// How a command reaches a gateway, and what it requires of one.
 #[derive(clap::Args)]
 pub struct GatewayOptions {
-    /// How to reach the gateway.
+    /// The connection mode.
     #[arg(
         long,
         help_heading = CONNECTION,
