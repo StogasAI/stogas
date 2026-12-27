@@ -22,7 +22,7 @@ zeroize = { version = "1.9.1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 # Another implementation, which must accept what this one signs.
-hbs-lms = "=0.2.0-alpha.1"
+hbs-lms = "0.1.1"
 hex.workspace = true
 serde_json.workspace = true
 

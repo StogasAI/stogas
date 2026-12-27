@@ -23,8 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 GO = (
     "golang:1.26.5-bookworm@sha256:53eeac89074db483fdf0ab3be1df32bf6e47562263d2d0d6baa7f26acb4957dd"
 )
-PYTHON = "quay.io/pypa/manylinux2014_x86_64@sha256:f3ba30ce0e39cd5ace96fe94e47cb9c4218e99eb1bb51610ae7a13554759d6cd"
-SWIFT = "swift@sha256:59c13ac6d7906b5e6ce9a8c2173c561ff8e21b9a0da3273a4953d880b3c89b1e"
+PYTHON = "quay.io/pypa/manylinux2014_x86_64:2026.12.24-1@sha256:f3ba30ce0e39cd5ace96fe94e47cb9c4218e99eb1bb51610ae7a13554759d6cd"
+SWIFT = "swift:6.4.4@sha256:59c13ac6d7906b5e6ce9a8c2173c561ff8e21b9a0da3273a4953d880b3c89b1e"
 GO_MUSL = "golang:1.26.5-alpine3.23@sha256:622e56dbc11a8cfe87cafa2331e9a201877271cbff918af53d3be315f3da88cc"
 MAVEN_MUSL = "maven:3.10.3-amazoncorretto-17-alpine@sha256:25582dd4e8bc3f2383d24507106c030ec6b746215180db1e3de1ce6db14bcab2"
 DOTNET_MUSL = "mcr.microsoft.com/dotnet/sdk:10.0-alpine3.23@sha256:3f9c03432d664163a90d20e3ed0a3784d0aa82c1b9cbd1a7dd4609fede95669e"
@@ -36,15 +36,15 @@ PYTHON_IMAGES = {
     (
         "glibc",
         "arm64",
-    ): "quay.io/pypa/manylinux2014_aarch64@sha256:9ca301a3e225feaec0fb59af402586a512dbf89d1c0db74984a7c9b60d20d1a0",
+    ): "quay.io/pypa/manylinux2014_aarch64:2026.12.24-1@sha256:9ca301a3e225feaec0fb59af402586a512dbf89d1c0db74984a7c9b60d20d1a0",
     (
         "musl",
         "amd64",
-    ): "quay.io/pypa/musllinux_1_2_x86_64@sha256:a62adf52e11a6fe6ae5e89dab77a417eab03c015f2cc78367b88ae5757f26ec9",
+    ): "quay.io/pypa/musllinux_1_2_x86_64:2026.12.19-1@sha256:a62adf52e11a6fe6ae5e89dab77a417eab03c015f2cc78367b88ae5757f26ec9",
     (
         "musl",
         "arm64",
-    ): "quay.io/pypa/musllinux_1_2_aarch64@sha256:8f1ab723cbb01b40f4be5573a9d27fb342a8f320b8321125d4f55c6c16e33673",
+    ): "quay.io/pypa/musllinux_1_2_aarch64:2026.12.19-1@sha256:8f1ab723cbb01b40f4be5573a9d27fb342a8f320b8321125d4f55c6c16e33673",
 }
 
 
