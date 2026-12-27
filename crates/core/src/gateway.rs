@@ -189,7 +189,7 @@ impl NodeKeys {
             receipt::metadata_digest(&metadata).map_err(|_| Error::Input("receipt metadata"))?;
         let request_commitment = canonical::commitment(Side::Request, request_salt, request);
         let response_commitment = canonical::commitment(Side::Response, response_salt, response);
-        let signature = self.signing.sign(&receipt::message(
+        let signature = self.signing.sign_lasting(&receipt::message(
             &request_commitment,
             &response_commitment,
             &digest,
@@ -211,7 +211,6 @@ impl NodeKeys {
 
     /// Seal one batch of request records: the root of their leaves, signed with this boot's
     /// key together with the batch's number, the times it opened and was sealed, and its size.
-    /// The signature of a finished batch is a `lasting` one, which holds the SLH-DSA part.
     ///
     /// # Errors
     /// Rejects an empty or oversized batch, batch number zero, a node ID that is not one, times
@@ -223,7 +222,6 @@ impl NodeKeys {
         sequence: u32,
         [opened_at_ms, sealed_at_ms]: [i64; 2],
         leaves: &[log_batch::Hash],
-        lasting: bool,
     ) -> Result<Batch, Error> {
         let leaf_count = u32::try_from(leaves.len())
             .ok()
@@ -254,11 +252,7 @@ impl NodeKeys {
             leaf_count,
             &root,
         );
-        let signature = if lasting {
-            self.signing.sign_lasting(&message)?
-        } else {
-            self.signing.sign(&message)?
-        };
+        let signature = self.signing.sign_lasting(&message)?;
         Ok(Batch {
             schema: log_batch::SCHEMA.into(),
             node_id: node_id.into(),

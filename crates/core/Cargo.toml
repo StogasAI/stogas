@@ -14,7 +14,7 @@ repository.workspace = true
 [features]
 staging = []
 # Gateway-side producers; only the gateway's native build enables them.
-gateway = []
+gateway = ["stogas-lms/signing"]
 
 [dependencies]
 # These existing transitive dependencies do not inherit aes-gcm/hpke erasure features.
@@ -45,6 +45,7 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true, features = ["zeroize"] }
 slh-dsa = { version = "0.2.0", default-features = false, features = ["zeroize"] }
+stogas-lms.workspace = true
 stogas-sev-snp = { workspace = true, features = ["serde"] }
 stogas-sigstore.workspace = true
 stogas-sntrup.workspace = true
@@ -60,6 +61,7 @@ ml-kem = { version = "=0.3.8", default-features = false, features = ["zeroize"] 
 # Signs as the Rekor submitter in tests; the Sigstore crate verifies that key.
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
 stogas-alloc-probe = { path = "../alloc-probe" }
+stogas-lms = { workspace = true, features = ["signing"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 getrandom = { workspace = true, features = ["wasm_js"] }

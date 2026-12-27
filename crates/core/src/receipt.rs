@@ -24,7 +24,7 @@ pub use canonical::{
 pub use events::StreamContent;
 
 pub const SCHEMA: &str = "stogas.receipt.v1";
-pub const MAX_BYTES: usize = 7 * 1024;
+pub const MAX_BYTES: usize = 15 * 1024;
 // The largest `stogas` object that a gateway can write: the caller's part of the largest request
 // record, with its receipt and salts.
 pub const MAX_METADATA_BYTES: usize = 80 * 1024;
@@ -184,7 +184,7 @@ impl Receipt {
             }
         }
         public_key
-            .verify(
+            .verify_lasting(
                 &message(&commitments[0], &commitments[1], metadata),
                 &self.signature,
             )

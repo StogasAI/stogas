@@ -185,8 +185,6 @@ test('browser boot history remains offline and separate from current evidence', 
 		leaf_count: 3,
 		opened_at: proof.batch.opened_at,
 		sealed_at: proof.batch.sealed_at,
-		// The sample's batch was still open, so SLH-DSA had not signed it yet.
-		signature_algorithms: ['ML-DSA-87', 'ECDSA P-384', 'Ed448'],
 		receipt_commitments: proof.row.receipt_commitments
 	};
 	expect(result).toEqual({

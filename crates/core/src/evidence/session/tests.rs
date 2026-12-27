@@ -540,7 +540,9 @@ fn learned_release_withdrawal_blocks_warm_reappraisal_but_keeps_owned_request_ev
         boot_sha512: hex::encode(session.boot().document_sha512()),
         request_commitment: hex::encode(commitments[0]),
         response_commitment: hex::encode(commitments[1]),
-        signature: crate::signing::tests::signer(42).sign(&message).unwrap(),
+        signature: crate::signing::tests::signer(42)
+            .sign_lasting(&message)
+            .unwrap(),
     };
     receipt
         .verify(

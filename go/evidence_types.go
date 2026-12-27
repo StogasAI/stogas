@@ -19,8 +19,10 @@ type PublicKey struct {
 	MLDSA87   string `json:"mldsa87"`
 	ECDSAP384 string `json:"ecdsa_p384"`
 	Ed448     string `json:"ed448"`
-	// SLHDSASHA2256s is the key of SLH-DSA-SHA2-256s.
-	SLHDSASHA2256s string `json:"slhdsa_sha2_256s"`
+	// SLHDSASHA2256s is the key of SLH-DSA-SHA2-256s, which only a root has.
+	SLHDSASHA2256s string `json:"slhdsa_sha2_256s,omitempty"`
+	// HSSLMS is the key of HSS/LMS, which only a gateway's boot has.
+	HSSLMS string `json:"hss_lms,omitempty"`
 }
 
 // TrustRoot is a local offline trust seed. Never construct it from downloaded evidence.

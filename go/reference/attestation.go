@@ -155,7 +155,7 @@ func VerifyBatchSignature(bootPublicKey PublicKey, reportData [64]byte, signatur
 
 // SignBatch signs a batch's report data as a boot does.
 func (s *Signer) SignBatch(reportData [64]byte) []byte {
-	return s.Sign(append([]byte(batchSignatureDomain), reportData[:]...), false).Bytes()
+	return s.Sign(append([]byte(batchSignatureDomain), reportData[:]...)).Bytes()
 }
 
 // ParseCertificateExtension decodes the CMW record carried in a native certificate.

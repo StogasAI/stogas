@@ -13,19 +13,18 @@ import (
 	"math/big"
 
 	"github.com/cloudflare/circl/sign/ed448"
-	"github.com/cloudflare/circl/sign/slhdsa"
 )
 
-// The signatures of every key that Stogas controls: ML-DSA-87, ECDSA P-384 with SHA-384 and Ed448
-// over the whole message, and SLH-DSA-SHA2-256s on records that have to stay valid for decades. The
-// first two come from Go's standard library, and the others from CIRCL.
+// The signatures of a gateway's boot key: ML-DSA-87, ECDSA P-384 with SHA-384 and Ed448 over the
+// whole message, and HSS/LMS on what someone may check years later. The first two come from Go's
+// standard library, Ed448 from CIRCL, and HSS/LMS from hss.go.
 
 const (
 	mldsaSignatureBytes = 4627
 	ecdsaSignatureBytes = 96
-	// SecretBytes holds the ML-DSA-87 seed, the P-384 scalar, the Ed448 private key and the three
-	// seeds of SLH-DSA.
-	SecretBytes = 32 + 48 + ed448.SeedSize + 96
+	// SecretBytes holds the ML-DSA-87 seed, the P-384 scalar, the Ed448 private key and the secret
+	// that HSS/LMS starts from.
+	SecretBytes = 32 + 48 + ed448.SeedSize + hssSecretBytes
 	// SignatureBytes is the length of the three parts that every signature holds, as session
 	// evidence frames them.
 	SignatureBytes = mldsaSignatureBytes + ecdsaSignatureBytes + ed448.SignatureSize
@@ -34,34 +33,35 @@ const (
 var (
 	oidMLDSA87 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 19}
 	oidEd448   = asn1.ObjectIdentifier{1, 3, 101, 113}
-	oidSLHDSA  = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 24}
+	oidHSS     = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 3, 17}
 	oidECKey   = asn1.ObjectIdentifier{1, 2, 840, 10045, 2, 1}
 	oidP384    = asn1.ObjectIdentifier{1, 3, 132, 0, 34}
 )
 
-// PublicKey holds a signer's keys, each as DER SubjectPublicKeyInfo.
+// PublicKey holds a signer's keys, each as DER SubjectPublicKeyInfo. The fields of both types are in
+// the order that RFC 8785 gives their names, as every document's bytes need them.
 type PublicKey struct {
 	ECDSAP384 []byte `json:"ecdsa_p384"`
 	Ed448     []byte `json:"ed448"`
+	HSS       []byte `json:"hss_lms"`
 	MLDSA87   []byte `json:"mldsa87"`
-	SLHDSA    []byte `json:"slhdsa_sha2_256s"`
 }
 
 // Signature holds the parts of one signature. ECDSA is DER.
 type Signature struct {
 	ECDSAP384 []byte `json:"ecdsa_p384"`
 	Ed448     []byte `json:"ed448"`
+	HSS       []byte `json:"hss_lms,omitempty"`
 	MLDSA87   []byte `json:"mldsa87"`
-	SLHDSA    []byte `json:"slhdsa_sha2_256s,omitempty"`
 }
 
-// Signer holds the private keys of one signer.
+// Signer holds the private keys of one boot. It signs only what is checked at once, without
+// HSS/LMS.
 type Signer struct {
 	Public PublicKey
 	mldsa  *mldsa.PrivateKey
 	ecdsa  *ecdsa.PrivateKey
 	ed448  ed448.PrivateKey
-	slhdsa slhdsa.PrivateKey
 }
 
 // NewSigner derives the four keys from their secrets.
@@ -82,14 +82,6 @@ func NewSigner(secrets []byte) *Signer {
 		panic(err)
 	}
 	edwards := ed448.NewKeyFromSeed(secrets[80:137])
-	public, hashes, err := slhdsa.GenerateKey(bytes.NewReader(secrets[137:]), slhdsa.SHA2_256s)
-	if err != nil {
-		panic(err)
-	}
-	raw, err := public.MarshalBinary()
-	if err != nil {
-		panic(err)
-	}
 	parameters, err := asn1.Marshal(oidP384)
 	if err != nil {
 		panic(err)
@@ -99,15 +91,15 @@ func NewSigner(secrets []byte) *Signer {
 			MLDSA87:   spki(oidMLDSA87, nil, lattice.PublicKey().Bytes()),
 			ECDSAP384: spki(oidECKey, parameters, point),
 			Ed448:     spki(oidEd448, nil, edwards.Public().(ed448.PublicKey)),
-			SLHDSA:    spki(oidSLHDSA, nil, raw),
+			HSS:       spki(oidHSS, nil, hssPublicKey(secrets[137:])),
 		},
-		mldsa: lattice, ecdsa: curve, ed448: edwards, slhdsa: hashes,
+		mldsa: lattice, ecdsa: curve, ed448: edwards,
 	}
 }
 
-// Sign makes the three parts that every signature holds, and SLH-DSA for a lasting record. Every
-// part is deterministic, so the same message gives the same signature.
-func (s *Signer) Sign(message []byte, lasting bool) Signature {
+// Sign makes the three parts that every signature holds. Every part is deterministic, so the same
+// message gives the same signature.
+func (s *Signer) Sign(message []byte) Signature {
 	lattice, err := s.mldsa.SignDeterministic(message, nil)
 	if err != nil {
 		panic(err)
@@ -124,13 +116,7 @@ func (s *Signer) Sign(message []byte, lasting bool) Signature {
 	if curve, err = asn1.Marshal(struct{ R, S *big.Int }{r, value}); err != nil {
 		panic(err)
 	}
-	signature := Signature{MLDSA87: lattice, ECDSAP384: curve, Ed448: ed448.Sign(s.ed448, message, "")}
-	if lasting {
-		if signature.SLHDSA, err = slhdsa.SignDeterministic(&s.slhdsa, slhdsa.NewMessage(message), nil); err != nil {
-			panic(err)
-		}
-	}
-	return signature
+	return Signature{MLDSA87: lattice, ECDSAP384: curve, Ed448: ed448.Sign(s.ed448, message, "")}
 }
 
 // Bytes frames the three parts that every signature holds: ML-DSA-87, r and s of ECDSA, and Ed448.
@@ -193,20 +179,21 @@ func (k PublicKey) Verify(message []byte, signature Signature) error {
 	if len(raw) != ed448.PublicKeySize || !ed448.Verify(raw, message, signature.Ed448, "") {
 		return errors.New("invalid Ed448 signature")
 	}
-	if signature.SLHDSA == nil {
+	if signature.HSS == nil {
 		return nil
 	}
-	if raw, err = publicKey(k.SLHDSA, oidSLHDSA); err != nil {
+	if raw, err = publicKey(k.HSS, oidHSS); err != nil {
 		return err
 	}
-	hashes := slhdsa.PublicKey{ID: slhdsa.SHA2_256s}
-	if err := hashes.UnmarshalBinary(raw); err != nil {
-		return err
+	return verifyHSS(raw, message, signature.HSS)
+}
+
+// VerifyLasting verifies what someone may check years later, which holds all four parts.
+func (k PublicKey) VerifyLasting(message []byte, signature Signature) error {
+	if signature.HSS == nil {
+		return errors.New("the signature has no HSS part")
 	}
-	if !slhdsa.Verify(&hashes, slhdsa.NewMessage(message), signature.SLHDSA, nil) {
-		return errors.New("invalid SLH-DSA signature")
-	}
-	return nil
+	return k.Verify(message, signature)
 }
 
 type publicKeyInfo struct {

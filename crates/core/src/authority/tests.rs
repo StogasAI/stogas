@@ -1,5 +1,5 @@
 use super::*;
-use crate::signing::{Signature, tests::signer};
+use crate::signing::{Signature, tests::stored};
 use serde_json::json;
 use stogas_sigstore::LogPosition;
 
@@ -8,7 +8,7 @@ const NOW: i64 = 1_789_900_000_000;
 fn key(seed: u8) -> OnlineKey {
     OnlineKey {
         key_id: format!("key-{seed}"),
-        public_key: signer(seed).public_key().clone(),
+        public_key: stored(seed).public_key().clone(),
         rekor_public_key: STANDARD.encode(rekor_key(seed)),
     }
 }
@@ -99,14 +99,14 @@ fn signed_by(seed: u8, signature: Signature) -> StogasSignature {
     }
 }
 
-/// A signature without the SLH-DSA part, which takes half a second to make.
+/// A signature without the fourth part, which takes half a second to make.
 fn sign(document: &Value, seed: u8) -> StogasSignature {
-    signed_by(seed, signer(seed).sign(&message(document)).unwrap())
+    signed_by(seed, stored(seed).sign(&message(document)))
 }
 
 /// The signature that evidence and key manifests need.
 fn sign_lasting(document: &Value, seed: u8) -> StogasSignature {
-    signed_by(seed, signer(seed).sign_lasting(&message(document)).unwrap())
+    signed_by(seed, stored(seed).sign_lasting(&message(document)))
 }
 
 fn verified_keys(keys: &KeyManifest) -> VerifiedKeys {
@@ -355,7 +355,7 @@ fn roots_name_rekor_v2_scopes_exactly() {
             "{origin}"
         );
     }
-    let public_key = serde_json::to_value(signer(1).public_key()).unwrap();
+    let public_key = serde_json::to_value(stored(1).public_key()).unwrap();
     let scoped: RootKey = serde_json::from_value(serde_json::json!({
         "key_id": "k", "public_key": public_key, "rekor_public_key": "r",
         "rekor_v2": {"first_indexes": {V2_LOG: 5}, "opened_from": "2026-10-31T00:00:00Z"}
@@ -609,10 +609,10 @@ fn signatures_are_bound_to_the_active_key_document_and_purpose() {
     }
     let other_signer = signed_by(3, sign_lasting(&value, 4).signature);
     let payload = canonical_payload(&value).unwrap();
-    let without_domain = signed_by(3, signer(3).sign_lasting(&payload).unwrap());
+    let without_domain = signed_by(3, stored(3).sign_lasting(&payload));
     // Evidence has to stay verifiable for decades, so its signature holds all four parts.
-    let without_slhdsa = signed_by(3, signed.signature.without_slhdsa());
-    for refused in [other_signer, without_domain, without_slhdsa] {
+    let short = signed_by(3, signed.signature.without_hashes());
+    for refused in [other_signer, without_domain, short] {
         assert_eq!(
             verify(original.clone(), refused).unwrap_err(),
             Error::Signature
@@ -781,7 +781,7 @@ fn root_inclusion_is_mandatory_and_failure_never_advances_state() {
             .unwrap_err()
     };
     assert!(matches!(observe(&keys), Error::Transparency(_)));
-    keys.signature.signature = keys.signature.signature.without_slhdsa();
+    keys.signature.signature = keys.signature.signature.without_hashes();
     assert_eq!(observe(&keys), Error::Signature);
     assert_eq!(authority.accepted().unwrap().keys().generation, 1);
 }

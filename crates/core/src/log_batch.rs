@@ -4,11 +4,10 @@
 //! an RFC 9162 Merkle tree over SHA-512, with one leaf per row, and the boot's key signs its
 //! root together with the batch's number, when it opened, when it was signed and its size. A
 //! gateway signs a batch each time it stores rows, so a signed batch covers the rows up to its
-//! leaf count, and a later signature of the same batch covers more. The last signature covers the
-//! finished batch and adds an SLH-DSA part, so that its rows stay provable for decades. Each row
-//! names its batch and leaf in `log_batch`, so the row hashes with its own place in the tree. A
-//! proof carries the row as analytics returns it, the signed batch, and the hashes on the row's
-//! path to the root; it shows that the attested gateway wrote exactly this row, unchanged since.
+//! leaf count, and a later signature of the same batch covers more. Each row names its batch and
+//! leaf in `log_batch`, so the row hashes with its own place in the tree. A proof carries the row
+//! as analytics returns it, the signed batch, and the hashes on the row's path to the root; it
+//! shows that the attested gateway wrote exactly this row, unchanged since.
 //!
 //! A row's leaf is SHA-512 of a zero byte, `stogas.log-row.v1`, a zero byte and the row's RFC
 //! 8785 form, so whitespace and key order never matter. An inner node is SHA-512 of a one byte
@@ -124,9 +123,6 @@ pub struct VerifiedRow {
     pub leaf_count: u32,
     pub opened_at: String,
     pub sealed_at: String,
-    /// The algorithms of the batch's signature, which all verified. A finished batch adds SLH-DSA
-    /// to those that every batch has.
-    pub signature_algorithms: &'static [&'static str],
     /// The commitments of the receipt that answered this request, which match the
     /// `request_commitment` and `response_commitment` in the response's Stogas metadata.
     pub receipt_commitments: Option<ReceiptCommitments>,
@@ -369,10 +365,10 @@ impl Batch {
     /// Check the signature under a boot's public key.
     ///
     /// # Errors
-    /// Rejects malformed batches and signatures that do not verify.
+    /// Rejects malformed batches, and signatures that lack a part or do not verify.
     pub fn verify_key(&self, public_key: &PublicKey) -> Result<(), Error> {
         public_key
-            .verify(&self.message()?, &self.signature)
+            .verify_lasting(&self.message()?, &self.signature)
             .map_err(|_| Error::Signature)
     }
 }
@@ -459,7 +455,6 @@ impl Proof {
             leaf_count: self.batch.leaf_count,
             opened_at: self.batch.opened_at.clone(),
             sealed_at: self.batch.sealed_at.clone(),
-            signature_algorithms: self.batch.signature.algorithms(),
             receipt_commitments: self.receipt_commitments(),
         })
     }

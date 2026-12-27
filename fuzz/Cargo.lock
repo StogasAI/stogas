@@ -2581,6 +2581,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "slh-dsa",
+ "stogas-lms",
  "stogas-sev-snp",
  "stogas-sigstore",
  "stogas-sntrup",
@@ -2606,6 +2607,7 @@ name = "stogas-fuzz"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "hex",
  "libfuzzer-sys",
  "rand_core 0.10.1",
  "serde_json",
@@ -2617,6 +2619,14 @@ dependencies = [
  "stogas-sev-snp",
  "stogas-sigstore",
  "stogas-sntrup",
+]
+
+[[package]]
+name = "stogas-lms"
+version = "0.1.0-alpha.18"
+dependencies = [
+ "sha2 0.11.3",
+ "zeroize",
 ]
 
 [[package]]

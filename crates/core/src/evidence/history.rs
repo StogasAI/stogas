@@ -190,7 +190,7 @@ mod tests {
             .verify_boot_archive(&bytes(&session), &bytes(&evidence), now)
             .unwrap_err();
         assert!(
-            error.to_string().contains("no SLH-DSA signature"),
+            error.to_string().contains("lacks its fourth signature"),
             "{error}"
         );
         for malformed in [
@@ -299,7 +299,7 @@ impl Verifier {
         }
         // An archived boot has to stay verifiable for as long as the records that its key signed.
         if !archive.signature.signature.is_lasting() {
-            return Err(super::invalid("boot archive has no SLH-DSA signature"));
+            return Err(super::invalid("boot archive lacks its fourth signature"));
         }
         let document = crate::canonical_json(
             &serde_json::to_value(&archive.document.boot).map_err(super::invalid)?,

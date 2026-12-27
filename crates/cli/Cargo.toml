@@ -45,6 +45,8 @@ url.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+# Tests sign as the boot of the recorded samples.
+stogas-core = { workspace = true, features = ["gateway"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 # The system keychain on each platform that ships the CLI.

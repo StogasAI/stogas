@@ -55,6 +55,8 @@ brotli = "9"
 hyper-util = { version = "0.1.20", features = ["server-auto"] }
 rcgen = "0.14.4"
 reqwest.workspace = true
+# Tests sign as the boot of the recorded samples.
+stogas-core = { workspace = true, features = ["gateway"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

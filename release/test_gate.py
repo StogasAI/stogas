@@ -315,6 +315,7 @@ class ArtifactFamilyTests(unittest.TestCase):
             "stogas-sev-snp-1.2.3-rc.1.crate",
             "stogas-sigstore-1.2.3-rc.1.crate",
             "stogas-sntrup-1.2.3-rc.1.crate",
+            "stogas-lms-1.2.3-rc.1.crate",
             "stogas-core-1.2.3-rc.1.crate",
             "stogas-1.2.3-rc.1.crate",
             "stogas-cli-1.2.3-rc.1.crate",

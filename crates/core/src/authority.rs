@@ -881,7 +881,7 @@ fn validate_keys(
     Ok(())
 }
 
-/// Verify a document's signature, whose SLH-DSA part may be absent.
+/// Verify a document's signature, whose fourth part may be absent.
 pub(crate) fn verify_signature(
     document: &Value,
     signature: &StogasSignature,
@@ -894,7 +894,7 @@ pub(crate) fn verify_signature(
         .map_err(|_| Error::Signature)
 }
 
-/// Verify the signature of a document that has to stay valid for decades, which holds all four
+/// Verify the signature of a document that someone may check years later, which holds all four
 /// parts.
 pub(crate) fn verify_lasting_signature(
     document: &Value,
@@ -921,8 +921,7 @@ fn signed_message(
 
 /// Verify that `submitter`, a Rekor key from validated authorization, logged this signed
 /// document where the root's Rekor scope lets it count, and return the log time in Unix
-/// milliseconds. The entry covers the signature without its SLH-DSA part, which sessions do not
-/// carry.
+/// milliseconds. The entry covers the three parts of the signature that sessions carry.
 pub(crate) fn verify_document_inclusion(
     document: &Value,
     signature: &StogasSignature,
@@ -933,7 +932,7 @@ pub(crate) fn verify_document_inclusion(
 ) -> Result<i64, Error> {
     let signature = StogasSignature {
         key_id: signature.key_id.clone(),
-        signature: signature.signature.without_slhdsa(),
+        signature: signature.signature.without_hashes(),
     };
     let artifact = canonical_json(&serde_json::json!({"document":document, "signature":signature}))
         .map_err(invalid)?;

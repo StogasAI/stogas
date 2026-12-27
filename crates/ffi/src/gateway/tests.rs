@@ -99,10 +99,18 @@ fn boot() -> Boot {
     }
 }
 
+// One test, because Valgrind takes minutes to make a boot's keys.
 #[test]
 #[cfg_attr(miri, ignore = "too slow under Miri; CI runs it under Valgrind")]
-fn boot_requests_and_receipts_sign_under_the_logged_boot_key() {
+fn a_boots_keys_sign_and_open_what_belongs_to_it() {
     let boot = boot();
+    signs_requests_and_receipts(&boot);
+    seals_the_shared_log_vectors(&boot);
+    opens_its_provisioning_into_an_erasable_buffer(&boot);
+    signs_quote_batches(&boot);
+}
+
+fn signs_requests_and_receipts(boot: &Boot) {
     let node = b"amber-anchor-00";
     let metadata = br#"{"node_id":"amber-anchor-00"}"#;
     let mut signature = StogasBuffer::EMPTY;
@@ -161,10 +169,7 @@ fn boot_requests_and_receipts_sign_under_the_logged_boot_key() {
 }
 
 // The shared vectors' rows hash to their leaves, and their batch signs under this boot's key.
-#[test]
-#[cfg_attr(miri, ignore = "too slow under Miri; CI runs it under Valgrind")]
-fn log_batches_seal_the_shared_vectors_under_the_boot_key() {
-    let boot = boot();
+fn seals_the_shared_log_vectors(boot: &Boot) {
     let vectors: serde_json::Value =
         serde_json::from_str(include_str!("../../../../tests/fixtures/log-batch-v1.json")).unwrap();
     let expected: log_batch::Batch = serde_json::from_value(vectors["batch"].clone()).unwrap();
@@ -189,7 +194,7 @@ fn log_batches_seal_the_shared_vectors_under_the_boot_key() {
         .unwrap()
         .try_into()
         .unwrap();
-    let sign = |node: &[u8], sequence, [opened, sealed]: [i64; 2], count, lasting| {
+    let sign = |node: &[u8], sequence, [opened, sealed]: [i64; 2], count| {
         let mut batch = StogasBuffer::EMPTY;
         // SAFETY: inputs address their declared lengths and the output is writable.
         let status = unsafe {
@@ -203,7 +208,6 @@ fn log_batches_seal_the_shared_vectors_under_the_boot_key() {
                 sealed,
                 leaves.as_flattened().as_ptr(),
                 count,
-                lasting,
                 &raw mut batch,
             )
         };
@@ -211,28 +215,24 @@ fn log_batches_seal_the_shared_vectors_under_the_boot_key() {
     };
     let times = [1_793_694_840_000, 1_793_694_900_004];
     let node = expected.node_id.as_bytes();
-    for lasting in [0, 1] {
-        let (status, batch) = sign(node, 12, times, leaves.len(), lasting);
-        assert_eq!(status, 0);
-        let signed: log_batch::Batch = serde_json::from_slice(&batch.unwrap()).unwrap();
-        assert_eq!(
-            log_batch::Batch {
-                signature: expected.signature.clone(),
-                ..signed.clone()
-            },
-            expected
-        );
-        assert_eq!(signed.signature.is_lasting(), lasting == 1);
-        signed.verify_key(&boot.signing_key()).unwrap();
-    }
+    let (status, batch) = sign(node, 12, times, leaves.len());
+    assert_eq!(status, 0);
+    let signed: log_batch::Batch = serde_json::from_slice(&batch.unwrap()).unwrap();
+    assert_eq!(
+        log_batch::Batch {
+            signature: expected.signature.clone(),
+            ..signed.clone()
+        },
+        expected
+    );
+    signed.verify_key(&boot.signing_key()).unwrap();
     for (case, (status, _)) in [
-        ("empty", sign(node, 12, times, 0, 0)),
-        ("unnumbered", sign(node, 0, times, 5, 0)),
-        ("reversed", sign(node, 12, [times[1], times[0]], 5, 0)),
-        ("unnamed", sign(b"", 12, times, 5, 0)),
-        ("uppercase", sign(b"Quiet-harbor", 12, times, 5, 0)),
-        ("too large", sign(node, 12, times, 8_193, 0)),
-        ("unknown lasting flag", sign(node, 12, times, 5, 2)),
+        ("empty", sign(node, 12, times, 0)),
+        ("unnumbered", sign(node, 0, times, 5)),
+        ("reversed", sign(node, 12, [times[1], times[0]], 5)),
+        ("unnamed", sign(b"", 12, times, 5)),
+        ("uppercase", sign(b"Quiet-harbor", 12, times, 5)),
+        ("too large", sign(node, 12, times, 8_193)),
     ] {
         assert_eq!(status, 1, "{case}");
     }
@@ -249,10 +249,7 @@ fn log_batches_seal_the_shared_vectors_under_the_boot_key() {
     }
 }
 
-#[test]
-#[cfg_attr(miri, ignore = "too slow under Miri; CI runs it under Valgrind")]
-fn provisioning_opens_once_into_an_erasable_buffer_for_its_boot() {
-    let boot = boot();
+fn opens_its_provisioning_into_an_erasable_buffer(boot: &Boot) {
     let recipient = URL_SAFE_NO_PAD
         .decode(boot.report_data["hpke_public_key"].as_str().unwrap())
         .unwrap();
@@ -366,10 +363,7 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
     assert!(output.data.is_null());
 }
 
-#[test]
-#[cfg_attr(miri, ignore = "too slow under Miri; CI runs it under Valgrind")]
-fn quote_batches_sign_under_the_boot_key() {
-    let boot = boot();
+fn signs_quote_batches(boot: &Boot) {
     let report_data = [6; 64];
     let mut signature = [0; SIGNATURE_BYTES];
     // SAFETY: the keys are live, report data addresses 64 bytes and the output 4,837.

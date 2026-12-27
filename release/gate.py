@@ -41,6 +41,7 @@ CRATES = (
     "stogas-sev-snp",
     "stogas-sigstore",
     "stogas-sntrup",
+    "stogas-lms",
     "stogas-core",
     "stogas",
     "stogas-cli",

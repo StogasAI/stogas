@@ -39,9 +39,8 @@ const (
 	// QuoteSignatureBytes is the size of the signature over a quote batch: ML-DSA-87, then r and
 	// s of ECDSA P-384, then Ed448.
 	QuoteSignatureBytes = 4627 + 96 + 114
-	// The secrets of a boot's four signing keys: ML-DSA-87, ECDSA P-384, Ed448 and
-	// SLH-DSA-SHA2-256s.
-	signingSecretBytes = 32 + 48 + 57 + 96
+	// The secrets of a boot's four signing keys: ML-DSA-87, ECDSA P-384, Ed448 and HSS/LMS.
+	signingSecretBytes = 32 + 48 + 57 + 32
 	// ML-DSA-87 alone signs with the per-connection TLS keys.
 	tlsPublicKeyBytes = 2592
 	tlsSignatureBytes = 4627
@@ -86,9 +85,10 @@ type NodeKeys struct {
 	handle *C.StogasNodeKeys
 }
 
-// GenerateNodeKeys derives one boot's keys from 265 bytes of random, which defaults
-// to crypto/rand: 233 for the four signing keys and 32 for provisioning. Rust
-// erases the seeds after deriving the keys.
+// GenerateNodeKeys derives one boot's keys from 201 bytes of random, which defaults
+// to crypto/rand: 169 for the four signing keys and 32 for provisioning. Rust
+// erases the seeds after deriving the keys, which takes two to three seconds of one processor,
+// spread over all of them.
 func GenerateNodeKeys(random io.Reader) (*NodeKeys, error) {
 	if err := checkNativeABI(); err != nil {
 		return nil, err

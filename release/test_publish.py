@@ -122,6 +122,7 @@ class CrateManifestTests(unittest.TestCase):
             "stogas-sev-snp",
             "stogas-sigstore",
             "stogas-sntrup",
+            "stogas-lms",
             "serde_json_canonicalizer",
         }
         for path, name, requirement, _ in published_dependencies():
@@ -853,7 +854,14 @@ class CratesOwnerTests(unittest.TestCase):
         created = [body["github_config"]["crate"] for method, _, body in calls if method == "POST"]
         self.assertEqual(
             created,
-            ["stogas-sev-snp", "stogas-sigstore", "stogas-sntrup", "stogas", "stogas-cli"],
+            [
+                "stogas-sev-snp",
+                "stogas-sigstore",
+                "stogas-sntrup",
+                "stogas-lms",
+                "stogas",
+                "stogas-cli",
+            ],
         )
         updated = [(path, body) for method, path, body in calls if method == "PATCH"]
         self.assertEqual(

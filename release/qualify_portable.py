@@ -221,7 +221,14 @@ def qualify(source, packages, version, requested, cases):
                 for runtime in BROWSERS:
                     record("npm", f"{runtime}-{case}", PLAYWRIGHT, outcomes[runtime])
         if "rust" in selected:
-            crates = ("stogas-sev-snp", "stogas-sigstore", "stogas-sntrup", "stogas-core", "stogas")
+            crates = (
+                "stogas-sev-snp",
+                "stogas-sigstore",
+                "stogas-sntrup",
+                "stogas-lms",
+                "stogas-core",
+                "stogas",
+            )
             for name in crates:
                 unpack(packages / f"{name}-{version}.crate", work / name)
             (work / "src").mkdir()

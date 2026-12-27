@@ -237,6 +237,18 @@ fn the_receipt_sample_binds_its_metadata_boot_and_key() {
             "{field}"
         );
     }
+    // A receipt holds all four parts, and the first three alone do not make one.
+    let mut short = sample.vector["receipt"].clone();
+    short["signature"]
+        .as_object_mut()
+        .unwrap()
+        .remove("hss_lms")
+        .unwrap();
+    let short = Receipt::parse(&serde_json::to_vec(&short).unwrap()).unwrap();
+    assert!(matches!(
+        check(&short, &sample.key, &sample.boot, &sample.metadata),
+        Err(Error::Signature)
+    ));
     let mut changed = sample.vector["receipt"].clone();
     changed["signature"] = json!("invalid");
     assert!(Receipt::parse(&serde_json::to_vec(&changed).unwrap()).is_err());
@@ -311,7 +323,7 @@ mod hardware {
                 "boot_sha512": hex::encode(boot.document_sha512()),
                 "request_commitment": hex::encode(commitments[0]),
                 "response_commitment": hex::encode(commitments[1]),
-                "signature": key.sign(&message).unwrap(),
+                "signature": key.sign_lasting(&message).unwrap(),
             },
             "salts": {"request": hex::encode(SALTS[0]), "response": hex::encode(SALTS[1])},
         })

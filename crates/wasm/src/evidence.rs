@@ -27,8 +27,8 @@ pub fn transport_configuration(environment: &str) -> Result<JsValue, JsError> {
 #[wasm_bindgen(typescript_custom_section)]
 const ROOT_KEY: &str = r#"
 /**
- * A signer's public key of each algorithm: the standard base64 of its DER `SubjectPublicKeyInfo`,
- * which is the text inside a PEM file.
+ * The public key of each algorithm that a root signs with: the standard base64 of its DER
+ * `SubjectPublicKeyInfo`, which is the text inside a PEM file.
  */
 export interface PublicKey {
     mldsa87: string;
@@ -480,6 +480,18 @@ impl EvidenceSnapshot {
     }
 }
 
+#[cfg(feature = "operator")]
+#[wasm_bindgen(typescript_custom_section)]
+const BOOT_KEY: &str = r"
+/** The keys of one boot of a gateway, as `PublicKey` has them, with HSS/LMS in place of SLH-DSA. */
+export interface BootPublicKey {
+    mldsa87: string;
+    ecdsa_p384: string;
+    ed448: string;
+    hss_lms: string;
+}
+";
+
 /// Authenticate a request with the key from already verified boot evidence.
 ///
 /// # Errors
@@ -489,7 +501,7 @@ impl EvidenceSnapshot {
 pub fn verify_boot_request(
     request: &[u8],
     node_id: &str,
-    #[wasm_bindgen(unchecked_param_type = "PublicKey")] public_key: &JsValue,
+    #[wasm_bindgen(unchecked_param_type = "BootPublicKey")] public_key: &JsValue,
     purpose: &str,
 ) -> Result<(), JsValue> {
     let public_key = super::from_js_value(public_key, "public key")?;

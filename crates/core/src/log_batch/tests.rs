@@ -233,15 +233,17 @@ fn shared_vectors_hold() {
         vectors.message,
         hex::encode(vectors.batch.message().unwrap())
     );
-    // The sample is a finished batch, whose signature holds all four parts.
-    assert!(vectors.batch.signature.is_lasting());
     vectors.batch.verify_key(&vectors.public_key).unwrap();
+    let mut short = vectors.batch.clone();
+    short.signature = short.signature.without_hashes();
     let mut other = vectors.batch;
     other.sequence += 1;
-    assert!(matches!(
-        other.verify_key(&vectors.public_key),
-        Err(Error::Signature)
-    ));
+    for refused in [short, other] {
+        assert!(matches!(
+            refused.verify_key(&vectors.public_key),
+            Err(Error::Signature)
+        ));
+    }
 }
 
 /// Writes the vectors' derived fields from their rows. Run it after changing the rows:
@@ -272,7 +274,6 @@ fn write_vectors() {
             vectors.batch.sequence,
             [opened, sealed],
             &leaves,
-            true,
         )
         .unwrap();
     vectors.public_key = signer(7).public_key().clone();
@@ -398,7 +399,7 @@ fn with_sample_boot<T>(check: impl FnOnce(&VerifiedBoot) -> T) -> T {
 /// The signature of the guest that produced the hardware samples, whose secrets are public.
 #[cfg(feature = "staging")]
 fn sign_sample(batch: &Batch) -> Signature {
-    signer(42).sign(&batch.message().unwrap()).unwrap()
+    signer(42).sign_lasting(&batch.message().unwrap()).unwrap()
 }
 
 /// Three rows of the sample boot's node, their leaves and the batch that signs them. The last
@@ -449,10 +450,6 @@ fn a_proof_verifies_under_the_boot_that_signed_its_batch() {
         };
         let row = proof(&batch).verify(boot).unwrap();
         assert_eq!((row.sequence, row.index, row.leaf_count), (4, 2, 3));
-        assert_eq!(
-            row.signature_algorithms,
-            ["ML-DSA-87", "ECDSA P-384", "Ed448"]
-        );
         assert_eq!(row.node_id, boot.hardware().node_id());
         assert_eq!(
             row.request_id.as_deref(),
@@ -475,16 +472,9 @@ fn a_proof_verifies_under_the_boot_that_signed_its_batch() {
         let mut later = batch.clone();
         later.sealed_at = "2026-11-03T08:36:00.005Z".into();
         assert!(matches!(proof(&later).verify(boot), Err(Error::Signature)));
-        // The signature of a finished batch also holds SLH-DSA, which the result states.
-        let mut finished = batch;
-        let message = finished.message().unwrap();
-        finished.signature = signer(42).sign_lasting(&message).unwrap();
-        assert_eq!(
-            proof(&finished).verify(boot).unwrap().signature_algorithms,
-            ["ML-DSA-87", "ECDSA P-384", "Ed448", "SLH-DSA-SHA2-256s"]
-        );
-        let mut other_key = finished;
-        other_key.signature = signer(43).sign(&message).unwrap();
+        let mut other_key = batch;
+        let message = other_key.message().unwrap();
+        other_key.signature = signer(43).sign_lasting(&message).unwrap();
         assert!(matches!(
             proof(&other_key).verify(boot),
             Err(Error::Signature)
@@ -546,7 +536,6 @@ fn a_record_proves_content_under_the_salts_of_its_commitments() {
         leaf_count: 1,
         opened_at: "2026-11-03T08:35:00.000Z".into(),
         sealed_at: "2026-11-03T08:36:00.000Z".into(),
-        signature_algorithms: &[],
         receipt_commitments,
     };
     let held = row(Some(ReceiptCommitments {

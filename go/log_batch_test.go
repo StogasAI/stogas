@@ -46,7 +46,7 @@ func TestLogBatchesSealTheSharedVectors(t *testing.T) {
 		}
 	}
 
-	keys, err := GenerateNodeKeys(bytes.NewReader(bytes.Repeat([]byte{7}, 265)))
+	keys, err := GenerateNodeKeys(bytes.NewReader(bytes.Repeat([]byte{7}, 201)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,46 +57,41 @@ func TestLogBatchesSealTheSharedVectors(t *testing.T) {
 	}
 	node := vectors.Batch["node_id"].(string)
 	opened, sealed := time.UnixMilli(1_793_694_840_000), time.UnixMilli(1_793_694_900_004)
-	for _, lasting := range []bool{false, true} {
-		signed, err := keys.SignLogBatch(boot, node, 12, opened, sealed, leaves, lasting)
-		if err != nil {
-			t.Fatal(err)
+	signed, err := keys.SignLogBatch(boot, node, 12, opened, sealed, leaves)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batch map[string]any
+	if err := json.Unmarshal(signed, &batch); err != nil {
+		t.Fatal(err)
+	}
+	signature, _ := batch["signature"].(map[string]any)
+	for _, part := range []string{"mldsa87", "ecdsa_p384", "ed448", "hss_lms"} {
+		if signature[part] == nil {
+			t.Fatalf("signature lacks %s", part)
 		}
-		var batch map[string]any
-		if err := json.Unmarshal(signed, &batch); err != nil {
-			t.Fatal(err)
-		}
-		signature, _ := batch["signature"].(map[string]any)
-		for _, part := range []string{"mldsa87", "ecdsa_p384", "ed448"} {
-			if signature[part] == nil {
-				t.Fatalf("signature lacks %s", part)
-			}
-		}
-		if (signature["slhdsa_sha2_256s"] != nil) != lasting {
-			t.Fatalf("lasting %v: SLH-DSA part %v", lasting, signature["slhdsa_sha2_256s"] != nil)
-		}
-		// Signatures are randomized.
-		batch["signature"] = vectors.Batch["signature"]
-		if got, want := mustJSON(t, batch), mustJSON(t, vectors.Batch); got != want {
-			t.Fatalf("batch = %s, want %s", got, want)
-		}
+	}
+	// Signatures are randomized.
+	batch["signature"] = vectors.Batch["signature"]
+	if got, want := mustJSON(t, batch), mustJSON(t, vectors.Batch); got != want {
+		t.Fatalf("batch = %s, want %s", got, want)
 	}
 
 	for name, sign := range map[string]func() ([]byte, error){
-		"empty": func() ([]byte, error) { return keys.SignLogBatch(boot, node, 12, opened, sealed, nil, false) },
+		"empty": func() ([]byte, error) { return keys.SignLogBatch(boot, node, 12, opened, sealed, nil) },
 		"too large": func() ([]byte, error) {
-			return keys.SignLogBatch(boot, node, 12, opened, sealed, make([]LogLeaf, MaxLogBatchLeaves+1), false)
+			return keys.SignLogBatch(boot, node, 12, opened, sealed, make([]LogLeaf, MaxLogBatchLeaves+1))
 		},
-		"unnumbered": func() ([]byte, error) { return keys.SignLogBatch(boot, node, 0, opened, sealed, leaves, false) },
-		"reversed":   func() ([]byte, error) { return keys.SignLogBatch(boot, node, 12, sealed, opened, leaves, false) },
-		"unnamed":    func() ([]byte, error) { return keys.SignLogBatch(boot, "", 12, opened, sealed, leaves, false) },
+		"unnumbered": func() ([]byte, error) { return keys.SignLogBatch(boot, node, 0, opened, sealed, leaves) },
+		"reversed":   func() ([]byte, error) { return keys.SignLogBatch(boot, node, 12, sealed, opened, leaves) },
+		"unnamed":    func() ([]byte, error) { return keys.SignLogBatch(boot, "", 12, opened, sealed, leaves) },
 	} {
 		if _, err := sign(); !errors.Is(err, ErrGatewayInput) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
 	keys.Close()
-	if _, err := keys.SignLogBatch(boot, node, 12, opened, sealed, leaves, false); !errors.Is(err, ErrClosed) {
+	if _, err := keys.SignLogBatch(boot, node, 12, opened, sealed, leaves); !errors.Is(err, ErrClosed) {
 		t.Fatalf("closed keys: %v", err)
 	}
 }

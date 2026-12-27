@@ -148,7 +148,7 @@ impl Files {
                 "boot_sha512": self.boot_hash,
                 "request_commitment": hex::encode(commitments[0]),
                 "response_commitment": hex::encode(commitments[1]),
-                "signature": BOOT_KEY.sign(&message).unwrap(),
+                "signature": BOOT_KEY.sign_lasting(&message).unwrap(),
             },
             "salts": {"request": hex::encode(SALTS[0]), "response": hex::encode(SALTS[1])},
             "request_id": RECORDED_REQUEST,
@@ -493,9 +493,9 @@ fn batch_proof(files: &Files, node: &str, rows: &[Value]) -> impl Fn(&Value) -> 
         sealed_at: "2026-11-03T08:36:00.004Z".into(),
         leaf_count: u32::try_from(rows.len()).unwrap(),
         root: hex::encode(log_batch::root(&leaves)),
-        signature: BOOT_KEY.sign(b"").unwrap(),
+        signature: BOOT_KEY.sign_lasting(b"").unwrap(),
     };
-    batch.signature = BOOT_KEY.sign(&batch.message().unwrap()).unwrap();
+    batch.signature = BOOT_KEY.sign_lasting(&batch.message().unwrap()).unwrap();
     move |row| {
         json!({
             "schema": log_batch::PROOF_SCHEMA,

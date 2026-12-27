@@ -6,7 +6,13 @@ use serde_json::Value;
 use std::sync::OnceLock;
 use stogas_core::signing::{PublicKey, SIGNATURE_BYTES, Signature};
 
-const PARTS: [&str; 4] = ["mldsa87", "ecdsa_p384", "ed448", "slhdsa_sha2_256s"];
+/// A key, its signature of a message, and that message.
+struct Signed {
+    key: Value,
+    signature: Value,
+    message: Vec<u8>,
+    parts: [&'static str; 4],
+}
 
 fuzz_target!(|data: &[u8]| {
     // Keys and signatures as documents and session evidence hold them.
@@ -18,23 +24,36 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(&signature.to_bytes(), bytes);
     }
 
-    // The first byte chooses a part of a valid key or signature, or the message, and every three
-    // bytes after it change one byte of it.
+    // The first byte chooses a stored key's signature or a gateway's, and a part of it or of its
+    // key, or the message. Every three bytes after it change one byte of that.
     let Some((&choice, changes)) = data.split_first() else {
         return;
     };
-    static VALID: OnceLock<Value> = OnceLock::new();
-    let valid = VALID.get_or_init(|| {
-        serde_json::from_str(include_str!(
-            "../../tests/fixtures/signature-openssl-v1.json"
-        ))
-        .unwrap()
-    });
-    let mut keys = valid["public_key"].clone();
-    let mut parts = valid["signature"].clone();
-    let mut message = valid["message"].as_str().unwrap().as_bytes().to_vec();
-    let part = PARTS[usize::from(choice) % PARTS.len()];
-    let (original, changed) = match choice >> 2 {
+    static VALID: OnceLock<[Signed; 2]> = OnceLock::new();
+    let valid = &VALID.get_or_init(|| {
+        let read = |text| serde_json::from_str::<Value>(text).unwrap();
+        let stored = read(include_str!("../../tests/fixtures/signature-openssl-v1.json"));
+        let gateway = read(include_str!("../../tests/fixtures/log-batch-v1.json"));
+        [
+            Signed {
+                key: stored["public_key"].clone(),
+                signature: stored["signature"].clone(),
+                message: stored["message"].as_str().unwrap().into(),
+                parts: ["mldsa87", "ecdsa_p384", "ed448", "slhdsa_sha2_256s"],
+            },
+            Signed {
+                key: gateway["public_key"].clone(),
+                signature: gateway["batch"]["signature"].clone(),
+                message: hex::decode(gateway["message"].as_str().unwrap()).unwrap(),
+                parts: ["mldsa87", "ecdsa_p384", "ed448", "hss_lms"],
+            },
+        ]
+    })[usize::from(choice >> 7)];
+    let mut keys = valid.key.clone();
+    let mut parts = valid.signature.clone();
+    let mut message = valid.message.clone();
+    let part = valid.parts[usize::from(choice & 3)];
+    let (original, changed) = match choice >> 2 & 31 {
         0 => edit(&mut keys[part], changes),
         1 => edit(&mut parts[part], changes),
         _ => {

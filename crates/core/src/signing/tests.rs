@@ -14,12 +14,83 @@ fn field(value: &Value, name: &str) -> Vec<u8> {
         .map_or_else(Vec::new, |text| hex::decode(text).unwrap())
 }
 
-/// A signer whose secrets are all bytes of `seed`. The guest that produced the recorded samples
-/// used 42.
+/// A gateway's signer whose secrets are all bytes of `seed`. The guest that produced the recorded
+/// samples used 42.
 pub fn signer(seed: u8) -> &'static SigningKey {
     static SIGNERS: [OnceLock<SigningKey>; 256] = [const { OnceLock::new() }; 256];
     SIGNERS[usize::from(seed)]
         .get_or_init(|| SigningKey::from_secrets(&[seed; SECRET_BYTES]).unwrap())
+}
+
+/// A signer like the root and online keys, whose fourth part is SLH-DSA. Their own signer is
+/// outside this repository.
+pub struct StoredKey {
+    first: FirstKeys,
+    slhdsa_sha2_256s: slh_dsa::SigningKey<Sha2_256s>,
+    public: PublicKey,
+}
+
+/// The secrets of the first three keys, then SLH-DSA's two secret seeds and its public one.
+const STORED_SECRET_BYTES: usize = FIRST_SECRET_BYTES + 96;
+
+impl StoredKey {
+    fn from_secrets(secrets: &[u8; STORED_SECRET_BYTES]) -> Self {
+        let (first, seeds) = secrets.split_at(FIRST_SECRET_BYTES);
+        let first = FirstKeys::from_secrets(first.try_into().unwrap()).unwrap();
+        let slhdsa_sha2_256s: slh_dsa::SigningKey<Sha2_256s> =
+            slh_dsa::SigningKey::slh_keygen_internal(&seeds[..32], &seeds[32..64], &seeds[64..]);
+        let key = HashKey::SlhDsa(slhdsa_sha2_256s.as_ref().to_bytes().into());
+        Self {
+            public: first.public_key(key),
+            first,
+            slhdsa_sha2_256s,
+        }
+    }
+
+    pub const fn public_key(&self) -> &PublicKey {
+        &self.public
+    }
+
+    pub fn sign(&self, message: &[u8]) -> Signature {
+        self.first.sign(message).unwrap()
+    }
+
+    pub fn sign_lasting(&self, message: &[u8]) -> Signature {
+        let part = self
+            .slhdsa_sha2_256s
+            .try_sign_with_context(message, &[], None)
+            .unwrap();
+        Signature {
+            hashes: Some(HashSignature::SlhDsa(boxed(&part.to_bytes()).unwrap())),
+            ..self.sign(message)
+        }
+    }
+}
+
+/// A stored signer whose secrets are all bytes of `seed`.
+pub fn stored(seed: u8) -> &'static StoredKey {
+    static SIGNERS: [OnceLock<StoredKey>; 256] = [const { OnceLock::new() }; 256];
+    SIGNERS[usize::from(seed)].get_or_init(|| StoredKey::from_secrets(&[seed; STORED_SECRET_BYTES]))
+}
+
+type Sign = Box<dyn Fn(&[u8]) -> Signature>;
+
+/// A gateway's signer and a stored one, which share the first three keys: the name of the fourth
+/// part, the public key, and what signs with all four.
+fn signers(seed: u8) -> [(&'static str, &'static PublicKey, Sign); 2] {
+    let (gateway, stored) = (signer(seed), stored(seed));
+    [
+        (
+            "hss_lms",
+            gateway.public_key(),
+            Box::new(|message| gateway.sign_lasting(message).unwrap()),
+        ),
+        (
+            "slhdsa_sha2_256s",
+            stored.public_key(),
+            Box::new(|message| stored.sign_lasting(message)),
+        ),
+    ]
 }
 
 /// Every case of a test suite, with its group.
@@ -193,7 +264,7 @@ fn slhdsa_matches_the_vectors_of_nist() {
 #[test]
 fn openssl_makes_the_same_keys_and_signatures() {
     let vector = fixture("signature-openssl-v1.json");
-    let key = SigningKey::from_secrets(&field(&vector, "secrets").try_into().unwrap()).unwrap();
+    let key = StoredKey::from_secrets(&field(&vector, "secrets").try_into().unwrap());
     assert_eq!(json!(key.public_key()), vector["public_key"]);
     let signature = Signature::deserialize(&vector["signature"]).unwrap();
     assert_eq!(json!(signature), vector["signature"]);
@@ -205,72 +276,131 @@ fn openssl_makes_the_same_keys_and_signatures() {
 
 #[test]
 fn every_part_must_verify_under_its_own_key() {
-    let (key, other) = (signer(7), signer(8));
-    let public = key.public_key();
     let message = b"document";
-    let signature = key.sign_lasting(message).unwrap();
-    public.verify_lasting(message, &signature).unwrap();
-    assert!(public.verify(b"another document", &signature).is_err());
-    assert!(!public.overlaps(other.public_key()) && public.overlaps(public));
-    // Without its SLH-DSA part it still verifies, but not as a lasting record.
-    let short = signature.without_slhdsa();
-    assert!(signature.is_lasting() && !short.is_lasting());
-    public.verify(message, &short).unwrap();
-    assert!(matches!(
-        public.verify_lasting(message, &short),
-        Err(Error::Verification)
-    ));
-    // Each part replaced by the other signer's, whose own key accepts it.
-    let foreign = other.sign_lasting(message).unwrap();
-    for part in ["mldsa87", "ecdsa_p384", "ed448", "slhdsa_sha2_256s"] {
-        let mut mixed = json!(signature);
-        mixed[part] = json!(foreign)[part].clone();
-        let mixed = Signature::deserialize(mixed).unwrap();
-        assert!(
-            matches!(public.verify(message, &mixed), Err(Error::Verification)),
-            "{part}"
-        );
-        let mut keys = json!(public);
-        keys[part] = json!(other.public_key())[part].clone();
-        let keys = PublicKey::deserialize(keys).unwrap();
-        assert!(keys.verify(message, &signature).is_err(), "{part}");
-        assert!(keys.verify(message, &mixed).is_ok(), "{part}");
-        assert!(keys.overlaps(public) && keys.overlaps(other.public_key()));
+    for ((last, public, sign), (_, other, sign_other)) in signers(7).into_iter().zip(signers(8)) {
+        let signature = sign(message);
+        public.verify_lasting(message, &signature).unwrap();
+        assert!(public.verify(b"another document", &signature).is_err());
+        assert!(!public.overlaps(other) && public.overlaps(public));
+        // Without its fourth part it still verifies, but not as a lasting record.
+        let short = signature.without_hashes();
+        assert!(signature.is_lasting() && !short.is_lasting());
+        public.verify(message, &short).unwrap();
+        assert!(matches!(
+            public.verify_lasting(message, &short),
+            Err(Error::Verification)
+        ));
+        // Each part replaced by the other signer's, whose own key accepts it.
+        let foreign = sign_other(message);
+        for part in ["mldsa87", "ecdsa_p384", "ed448", last] {
+            let mut mixed = json!(signature);
+            mixed[part] = json!(foreign)[part].clone();
+            let mixed = Signature::deserialize(mixed).unwrap();
+            assert!(
+                matches!(public.verify(message, &mixed), Err(Error::Verification)),
+                "{part}"
+            );
+            let mut keys = json!(public);
+            keys[part] = json!(other)[part].clone();
+            let keys = PublicKey::deserialize(keys).unwrap();
+            assert!(keys.verify(message, &signature).is_err(), "{part}");
+            assert!(keys.verify(message, &mixed).is_ok(), "{part}");
+            assert!(keys.overlaps(public) && keys.overlaps(other));
+        }
+        // A bit of each region of the first three parts.
+        let mut bytes = signature.to_bytes();
+        for offset in [0, 100, 3000, 4626, 4627, 4675, 4722, 4723, 4779, 4780, 4835] {
+            bytes[offset] ^= 1;
+            assert!(
+                Signature::from_bytes(&bytes)
+                    .and_then(|changed| public.verify(message, &changed))
+                    .is_err(),
+                "{offset}"
+            );
+            bytes[offset] ^= 1;
+        }
+        assert_eq!(Signature::from_bytes(&bytes).unwrap(), short);
+        // And of the fourth: SLH-DSA's randomizer, few-time trees and layers, and each of the
+        // three trees of HSS/LMS.
+        let part = STANDARD
+            .decode(json!(signature)[last].as_str().unwrap())
+            .unwrap();
+        for tenth in 0..=10 {
+            let mut changed = part.clone();
+            changed[tenth * (part.len() - 1) / 10] ^= 1;
+            let mut document = json!(signature);
+            document[last] = json!(STANDARD.encode(changed));
+            let changed = Signature::deserialize(document).unwrap();
+            assert!(public.verify(message, &changed).is_err(), "{last} {tenth}");
+        }
     }
-    // A bit of each region of each part.
-    let mut bytes = signature.to_bytes();
-    for offset in [0, 100, 3000, 4626, 4627, 4675, 4722, 4723, 4779, 4780, 4835] {
-        bytes[offset] ^= 1;
-        assert!(
-            Signature::from_bytes(&bytes)
-                .and_then(|changed| public.verify(message, &changed))
-                .is_err(),
-            "{offset}"
-        );
-        bytes[offset] ^= 1;
+}
+
+#[test]
+fn the_fourth_part_has_the_kind_of_its_key() {
+    let message = b"document";
+    let [(_, gateway, sign), (_, stored, sign_stored)] = signers(7);
+    let (counted, stateless) = (sign(message), sign_stored(message));
+    // Both signers hold the same first three keys, so only the kind differs.
+    gateway
+        .verify(message, &stateless.without_hashes())
+        .unwrap();
+    stored.verify(message, &counted.without_hashes()).unwrap();
+    for (key, signature) in [(gateway, &stateless), (stored, &counted)] {
+        assert!(matches!(
+            key.verify(message, signature),
+            Err(Error::Verification)
+        ));
+        assert!(matches!(
+            key.verify_lasting(message, signature),
+            Err(Error::Verification)
+        ));
     }
-    assert_eq!(Signature::from_bytes(&bytes).unwrap(), short);
-    // The randomizer, the few-time trees and the layers of the hypertree.
-    for offset in [0, 32, 11_300, 11_328, 20_000, SLHDSA_SIGNATURE_BYTES - 1] {
-        let mut changed = signature.clone();
-        changed.slhdsa_sha2_256s.as_mut().unwrap()[offset] ^= 1;
-        assert!(public.verify(message, &changed).is_err(), "{offset}");
-    }
+    // A key has one kind, and a signature at most one.
+    let mut key = json!(gateway);
+    key["slhdsa_sha2_256s"] = json!(stored)["slhdsa_sha2_256s"].clone();
+    assert!(PublicKey::deserialize(&key).is_err());
+    let mut signature = json!(counted);
+    signature["slhdsa_sha2_256s"] = json!(stateless)["slhdsa_sha2_256s"].clone();
+    assert!(Signature::deserialize(&signature).is_err());
+}
+
+#[test]
+fn concurrent_signatures_use_different_one_time_keys() {
+    let key = &SigningKey::from_secrets(&[11; SECRET_BYTES]).unwrap();
+    let used = &std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for thread in 0..8_u8 {
+            scope.spawn(move || {
+                for number in 0..25 {
+                    let message = [thread, number];
+                    let signature = key.sign_lasting(&message).unwrap();
+                    key.public_key()
+                        .verify_lasting(&message, &signature)
+                        .unwrap();
+                    let Some(HashSignature::HssLms(part)) = signature.hashes else {
+                        panic!("a gateway signs with HSS/LMS");
+                    };
+                    // The signature of the lowest tree comes last and starts with its leaf.
+                    let lowest = 4 + 4 + (1 + 67 + 15) * 32 + 4;
+                    let leaf: [u8; 4] = part[part.len() - lowest..][..4].try_into().unwrap();
+                    used.lock().unwrap().push(leaf);
+                }
+            });
+        }
+    });
+    let mut leaves = used.lock().unwrap().clone();
+    leaves.sort_unstable();
+    assert_eq!(
+        leaves,
+        (0..200_u32).map(u32::to_be_bytes).collect::<Vec<_>>()
+    );
 }
 
 type Edit = fn(&str) -> Value;
 
 #[test]
 fn json_has_one_encoding() {
-    let key = signer(9);
-    let signature = json!(key.sign_lasting(b"document").unwrap());
-    let public = json!(key.public_key());
-    assert_eq!(
-        json!(Signature::deserialize(&signature).unwrap()),
-        signature
-    );
-    assert_eq!(json!(PublicKey::deserialize(&public).unwrap()), public);
-    let parts = ["mldsa87", "ecdsa_p384", "ed448", "slhdsa_sha2_256s"];
     let edits: [(&str, Edit); 7] = [
         ("another alphabet", |text| {
             json!(text.replace(['+', '/'], "-").replace("==", "="))
@@ -290,48 +420,54 @@ fn json_has_one_encoding() {
         ("null", |_| Value::Null),
         ("a number", |_| json!(1)),
     ];
-    for part in parts {
-        for (name, edit) in edits {
-            // The SLH-DSA part may be absent, and null says the same.
-            let absent = part == "slhdsa_sha2_256s" && name == "null";
-            let mut changed = signature.clone();
-            changed[part] = edit(signature[part].as_str().unwrap());
-            // The edit may leave text without the replaced characters as it was.
-            let refused = changed[part] != signature[part] && !absent;
-            assert_eq!(
-                Signature::deserialize(&changed).is_err(),
-                refused,
-                "{name} in the signature's {part}"
-            );
-            let mut changed = public.clone();
-            changed[part] = edit(public[part].as_str().unwrap());
-            assert_eq!(
-                PublicKey::deserialize(&changed).is_err(),
-                changed[part] != public[part],
-                "{name} in the key's {part}"
-            );
-        }
-        let mut without = public.clone();
-        without.as_object_mut().unwrap().remove(part);
-        assert!(PublicKey::deserialize(&without).is_err());
-        let mut without = signature.clone();
-        without.as_object_mut().unwrap().remove(part);
+    for (last, public, sign) in signers(9) {
+        let signature = json!(sign(b"document"));
+        let public = json!(public);
         assert_eq!(
-            Signature::deserialize(&without).is_err(),
-            part != "slhdsa_sha2_256s"
+            json!(Signature::deserialize(&signature).unwrap()),
+            signature
         );
-        // A key of another algorithm.
-        let mut swapped = public.clone();
-        swapped[part] = public[if part == "ed448" { "mldsa87" } else { "ed448" }].clone();
-        assert!(PublicKey::deserialize(&swapped).is_err());
-    }
-    for extra in ["key_id", "ecdsa_p521"] {
-        let mut changed = signature.clone();
-        changed[extra] = json!("name");
-        assert!(Signature::deserialize(&changed).is_err(), "{extra}");
-        let mut changed = public.clone();
-        changed[extra] = json!("name");
-        assert!(PublicKey::deserialize(&changed).is_err(), "{extra}");
+        assert_eq!(json!(PublicKey::deserialize(&public).unwrap()), public);
+        for part in ["mldsa87", "ecdsa_p384", "ed448", last] {
+            for (name, edit) in edits {
+                // A signature's fourth part may be absent, and null says the same.
+                let absent = part == last && name == "null";
+                let mut changed = signature.clone();
+                changed[part] = edit(signature[part].as_str().unwrap());
+                // The edit may leave text without the replaced characters as it was.
+                let refused = changed[part] != signature[part] && !absent;
+                assert_eq!(
+                    Signature::deserialize(&changed).is_err(),
+                    refused,
+                    "{name} in the signature's {part}"
+                );
+                let mut changed = public.clone();
+                changed[part] = edit(public[part].as_str().unwrap());
+                assert_eq!(
+                    PublicKey::deserialize(&changed).is_err(),
+                    changed[part] != public[part],
+                    "{name} in the key's {part}"
+                );
+            }
+            let mut without = public.clone();
+            without.as_object_mut().unwrap().remove(part);
+            assert!(PublicKey::deserialize(&without).is_err());
+            let mut without = signature.clone();
+            without.as_object_mut().unwrap().remove(part);
+            assert_eq!(Signature::deserialize(&without).is_err(), part != last);
+            // A key of another algorithm.
+            let mut swapped = public.clone();
+            swapped[part] = public[if part == "ed448" { "mldsa87" } else { "ed448" }].clone();
+            assert!(PublicKey::deserialize(&swapped).is_err());
+        }
+        for extra in ["key_id", "ecdsa_p521"] {
+            let mut changed = signature.clone();
+            changed[extra] = json!("name");
+            assert!(Signature::deserialize(&changed).is_err(), "{extra}");
+            let mut changed = public.clone();
+            changed[extra] = json!("name");
+            assert!(PublicKey::deserialize(&changed).is_err(), "{extra}");
+        }
     }
 }
 
@@ -391,7 +527,8 @@ fn signatures_take_fresh_randomness() {
     );
     assert_ne!(first.mldsa87, second.mldsa87);
     assert_ne!(first.ecdsa_p384, second.ecdsa_p384);
-    assert_ne!(first.slhdsa_sha2_256s, second.slhdsa_sha2_256s);
+    // Each takes a one-time key of its own.
+    assert_ne!(first.hashes, second.hashes);
     // RFC 8032 derives everything from the key and the message.
     assert_eq!(first.ed448, second.ed448);
     key.public_key().verify_lasting(b"", &first).unwrap();
@@ -426,6 +563,7 @@ fn a_stuck_random_source_repeats_no_secret_number() {
     // Two signatures with the same `r` come from the same secret number and reveal the key.
     let r = |message: &[u8]| {
         let signature: ecdsa::Signature = key
+            .first
             .ecdsa_p384
             .sign_prehash_with_rng(&mut Stuck, &Sha384::digest(message))
             .unwrap();
@@ -437,45 +575,26 @@ fn a_stuck_random_source_repeats_no_secret_number() {
     };
     assert_ne!(r(b"first"), r(b"second"));
     // Ed448 encodes its point first, from the key and the message alone.
-    let point = |message: &[u8]| *key.ed448.sign_raw(message).r_bytes();
+    let point = |message: &[u8]| *key.first.ed448.sign_raw(message).r_bytes();
     assert_ne!(point(b"first"), point(b"second"));
 }
 
 #[test]
-fn a_faulty_signer_gives_no_lasting_signature() {
-    let secrets = [7; SECRET_BYTES];
-    let faults: [fn(&mut SigningKey, SigningKey); 4] = [
-        |key, other| key.mldsa87 = other.mldsa87,
-        |key, other| key.ecdsa_p384 = other.ecdsa_p384,
-        |key, other| key.ed448 = other.ed448,
-        |key, other| key.slhdsa_sha2_256s = other.slhdsa_sha2_256s,
-    ];
-    for (part, fault) in faults.into_iter().enumerate() {
-        let mut key = SigningKey::from_secrets(&secrets).unwrap();
-        let mut changed = secrets;
-        // The first byte of each algorithm's secret.
-        changed[[0, 32, 80, 137][part]] ^= 1;
-        fault(&mut key, SigningKey::from_secrets(&changed).unwrap());
-        assert!(
-            matches!(key.sign_lasting(b"document"), Err(Error::Verification)),
-            "{part}"
-        );
-    }
-}
-
-#[test]
 fn joins_the_parts_of_remote_signers() {
-    let key = signer(7);
+    let key = stored(7);
     let public = key.public_key();
     let message = b"document";
-    let signature = key.sign_lasting(message).unwrap();
+    let signature = key.sign_lasting(message);
+    let Some(HashSignature::SlhDsa(slhdsa)) = &signature.hashes else {
+        panic!("a stored key signs with SLH-DSA");
+    };
     let join = |ecdsa: &ecdsa::Signature, message: &[u8]| {
         public.join(
             message,
             signature.mldsa87.as_slice(),
             ecdsa.to_der().as_bytes(),
             &signature.ed448.to_bytes(),
-            signature.slhdsa_sha2_256s.as_ref().unwrap().as_slice(),
+            slhdsa.as_slice(),
         )
     };
     // A remote signer returns either s, and the joined signature holds the lower one.
@@ -495,7 +614,7 @@ fn joins_the_parts_of_remote_signers() {
                 &signature.mldsa87[..lengths[0]],
                 signature.ecdsa_p384.to_der().as_bytes(),
                 &signature.ed448.to_bytes()[..lengths[1]],
-                &signature.slhdsa_sha2_256s.as_ref().unwrap()[..lengths[2]],
+                &slhdsa[..lengths[2]],
             ),
             Err(Error::Encoding)
         ));

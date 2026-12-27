@@ -398,7 +398,6 @@ fn print(record: &Record, shared: Option<&str>, json: bool) -> Result<()> {
     )?;
     out!("  opened: {}", row.opened_at)?;
     out!("  signed: {}", row.sealed_at)?;
-    out!("  signatures: {}", row.signature_algorithms.join(", "))?;
     if let Some(commitments) = &row.receipt_commitments {
         out!("  request commitment: {}", printable(&commitments.request))?;
         out!(

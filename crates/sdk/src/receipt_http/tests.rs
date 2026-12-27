@@ -4,7 +4,7 @@ use futures_util::stream;
 use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha512};
-use std::time::Duration;
+use std::{sync::LazyLock, time::Duration};
 use stogas_core::receipt::{
     ContentDigest,
     canonical::{self, Side},
@@ -45,7 +45,8 @@ const SALTS: [canonical::Salt; 2] = [[0x11; 32], [0x22; 32]];
 
 /// The bag that the hardware sample's boot key signs for this content, with no other metadata.
 fn metadata(peer: &VerifiedSession, request: &ContentDigest, response: &ContentDigest) -> Vec<u8> {
-    let key = SigningKey::from_secrets(&[42; SECRET_BYTES]).unwrap();
+    static KEY: LazyLock<SigningKey> =
+        LazyLock::new(|| SigningKey::from_secrets(&[42; SECRET_BYTES]).unwrap());
     let commitments = [
         canonical::commitment(Side::Request, &SALTS[0], request),
         canonical::commitment(Side::Response, &SALTS[1], response),
@@ -65,7 +66,7 @@ fn metadata(peer: &VerifiedSession, request: &ContentDigest, response: &ContentD
             "boot_sha512": hex::encode(peer.boot().document_sha512()),
             "request_commitment": hex::encode(commitments[0]),
             "response_commitment": hex::encode(commitments[1]),
-            "signature": key.sign(&message).unwrap(),
+            "signature": KEY.sign_lasting(&message).unwrap(),
         },
         "salts": {"request": hex::encode(SALTS[0]), "response": hex::encode(SALTS[1])},
     }))

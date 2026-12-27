@@ -132,6 +132,8 @@ def build(output, epoch):
         "-p",
         "stogas-sntrup",
         "-p",
+        "stogas-lms",
+        "-p",
         "stogas-core",
         "-p",
         "stogas",

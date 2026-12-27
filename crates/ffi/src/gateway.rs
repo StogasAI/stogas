@@ -131,11 +131,12 @@ unsafe fn array<'a, const N: usize>(data: *const u8) -> Result<&'a [u8; N], Stat
     unsafe { data.cast::<[u8; N]>().as_ref() }.ok_or(Status::Input)
 }
 
-/// Derive one boot's keys from independent random bytes, erasing them: 233 bytes for the four
-/// signing keys and 32 for provisioning.
+/// Derive one boot's keys from fresh independent random bytes, erasing them: 169 bytes for the four
+/// signing keys and 32 for provisioning. This keeps all processors busy, for two to three seconds
+/// of one.
 ///
 /// # Safety
-/// The signing secrets address 233 writable bytes and the provisioning seed 32; the
+/// The signing secrets address 169 writable bytes and the provisioning seed 32; the
 /// output pointer is writable and receives one owner to free exactly once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_node_keys_new(
@@ -323,8 +324,7 @@ pub unsafe extern "C" fn stogas_node_sign_receipt(
 
 /// Seal one batch of request records and return the signed batch as JSON.
 ///
-/// `stogas_log_row_leaf` computes the leaves. Times are Unix milliseconds. Lasting 1 adds the
-/// SLH-DSA part, which takes about half a second; 0 leaves it out.
+/// `stogas_log_row_leaf` computes the leaves. Times are Unix milliseconds.
 ///
 /// # Safety
 /// Keys are live; the boot digest addresses 64 bytes; the node ID addresses its readable length;
@@ -340,16 +340,10 @@ pub unsafe extern "C" fn stogas_node_sign_log_batch(
     sealed_at_ms: i64,
     leaves: *const u8,
     count: usize,
-    lasting: u8,
     batch: *mut StogasBuffer,
 ) -> u32 {
     status(|| {
-        if batch.is_null()
-            || leaves.is_null()
-            || count == 0
-            || count > MAX_LOG_BATCH_LEAVES
-            || lasting > 1
-        {
+        if batch.is_null() || leaves.is_null() || count == 0 || count > MAX_LOG_BATCH_LEAVES {
             return Err(Status::Input);
         }
         // SAFETY: the output is writable.
@@ -370,7 +364,6 @@ pub unsafe extern "C" fn stogas_node_sign_log_batch(
                 sequence,
                 [opened_at_ms, sealed_at_ms],
                 leaves,
-                lasting == 1,
             )?
         };
         let bytes = serde_json::to_vec(&signed).map_err(|_| Status::Input)?;

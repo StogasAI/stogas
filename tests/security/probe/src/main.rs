@@ -56,7 +56,7 @@ fn main() {
     );
     let case = std::env::args()
         .nth(1)
-        .expect("aes|hkdf|records|mlkem|sntrup|x448|hybrid|p384|ed448|control");
+        .expect("aes|hkdf|sha256|records|mlkem|sntrup|x448|hybrid|p384|ed448|control");
     match case.as_str() {
         "aes" => {
             let mut key = [42; 32];
@@ -90,6 +90,16 @@ fn main() {
             public(&mut output);
             public(&mut key);
             black_box(output);
+        }
+        "sha256" => {
+            // The secrets of HSS/LMS enter this function and nothing else.
+            let mut blocks = [[42; 64]; 3];
+            secret(blocks.as_flattened_mut());
+            let mut state = [7; 8];
+            sha2::block_api::compress256(&mut state, &blocks);
+            public(bytes_of(&mut state));
+            public(blocks.as_flattened_mut());
+            black_box(state);
         }
         "mlkem" => {
             let pair = mlkem1024::generate_key_pair([3; 64]);
