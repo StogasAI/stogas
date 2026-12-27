@@ -304,8 +304,11 @@ jobs:
         if: steps.proverif.outputs.cache-hit != 'true'
         run: |
           scripts/apt-install.sh ocaml
-          curl --fail --location --retry 5 --retry-all-errors "https://bblanche.gitlabpages.inria.fr/proverif/proverif$PROVERIF.tar.gz" -o "$RUNNER_TEMP/proverif.tar.gz"
-          echo "4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4  $RUNNER_TEMP/proverif.tar.gz" | sha256sum --check
+          # The project's own site did not answer on December 27, 2026. OCaml's package manager
+          # keeps the archive of each release by its digest.
+          digest=4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4
+          curl --fail --location --retry 5 --retry-all-errors "https://opam.ocaml.org/cache/sha256/${digest:0:2}/$digest" -o "$RUNNER_TEMP/proverif.tar.gz"
+          echo "$digest  $RUNNER_TEMP/proverif.tar.gz" | sha256sum --check
           mkdir "$RUNNER_TEMP/proverif"
           tar -xzf "$RUNNER_TEMP/proverif.tar.gz" -C "$RUNNER_TEMP/proverif" --strip-components=1
           (cd "$RUNNER_TEMP/proverif" && ./build -nointeract)
