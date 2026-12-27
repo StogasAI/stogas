@@ -22,10 +22,8 @@ from artifacts import (
 )
 
 MAVEN = "maven:3.10.3-eclipse-temurin-17@sha256:82f665df438fc87e2e50e7d04c347f3574125fceb384b7864942ecfffd3113d1"
-DOTNET = "mcr.microsoft.com/dotnet/sdk:10.0@sha256:75e4e163eab3277548a21815b44d3ac4aef3ecfd86150ab7543ba9074555dc2e"
-RUBY = (
-    "ruby:4.0.10-bookworm@sha256:24aa2a6ced93ea15c4aa8ac5b3da69b1858a89fddc8449c4e7e3c229e373aeae"
-)
+DOTNET = "mcr.microsoft.com/dotnet/sdk:10.0@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60"
+RUBY = "ruby:4.1.0-bookworm@sha256:effdf217300f6c0425982d51ec3ff2c531f26c24904a6a28f0dc0d7eed03b697"
 PACKER = (
     "rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f"
 )

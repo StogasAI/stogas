@@ -8,9 +8,9 @@ ADD --checksum=sha256:fb53604bb3adb21bf08e2ba8277a9b6aa33e3d67345adf53f9889a71b3
 RUN mkdir /tmp/cargo-auditable && tar -xzf /tmp/cargo-auditable.crate --strip-components=1 -C /tmp/cargo-auditable && \
     cargo install --locked --path /tmp/cargo-auditable && rm -rf /tmp/cargo-auditable /tmp/cargo-auditable.crate
 RUN curl --fail --location --silent --show-error --retry 5 --retry-all-errors \
-    https://files.pythonhosted.org/packages/ae/83/053f3eece3143fa1cea89f237570664875fc57f6d5627f5810bce95856f3/maturin-1.17.0-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.musllinux_1_1_x86_64.whl \
+    https://files.pythonhosted.org/packages/17/bb/4b1d6e5ea9ffa3e515204584841b08ee05cbb505503a10d6ecdb871f2ec5/maturin-1.17.1-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.musllinux_1_1_x86_64.whl \
     --output /tmp/maturin.whl && \
-    echo 'cb2693312e57dd97d291f8c6bad9527959ae887aeb121432367be487d45c0f07  /tmp/maturin.whl' | sha256sum --check && \
+    echo '74eaa23a15afa1d59c19f47edddc0717dea240ce64b0db1af039fa55df4232bc  /tmp/maturin.whl' | sha256sum --check && \
     python3 -c 'import zipfile; z=zipfile.ZipFile("/tmp/maturin.whl"); p=next(p for p in z.namelist() if p.endswith(".data/scripts/maturin")); open("/usr/local/bin/maturin", "wb").write(z.read(p))' && \
     chmod 755 /usr/local/bin/maturin && rm /tmp/maturin.whl
 ENV TZ=UTC LC_ALL=C.UTF-8 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=4
@@ -48,7 +48,7 @@ ENV ANDROID_NDK_HOME=/opt/android-ndk-r30
 FROM common AS portable
 COPY --from=node /usr/local/ /usr/local/
 RUN rustup target add wasm32-unknown-unknown
-ADD --checksum=sha256:c37f6904387d19a319525c74af274c73912f3871c35555aa49f3ea64ebb2fc7a https://static.crates.io/crates/wasm-bindgen-cli/wasm-bindgen-cli-0.2.130.crate /tmp/wasm-bindgen-cli.crate
+ADD --checksum=sha256:cc6df67c66b7f5a9a0194f1568fae92b9f74c6e405e2da12c083616d4f13a6fc https://static.crates.io/crates/wasm-bindgen-cli/wasm-bindgen-cli-0.2.131.crate /tmp/wasm-bindgen-cli.crate
 RUN mkdir /tmp/wasm-bindgen-cli && tar -xzf /tmp/wasm-bindgen-cli.crate --strip-components=1 -C /tmp/wasm-bindgen-cli && \
     cargo install --locked --path /tmp/wasm-bindgen-cli && rm -rf /tmp/wasm-bindgen-cli /tmp/wasm-bindgen-cli.crate
 ENTRYPOINT ["python3", "release/build_portable.py"]

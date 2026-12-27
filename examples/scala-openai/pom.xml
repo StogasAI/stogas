@@ -5,10 +5,10 @@
   <dependencies>
     <dependency><groupId>org.scala-lang</groupId><artifactId>scala3-library_3</artifactId><version>${scala.version}</version></dependency>
     <dependency><groupId>ai.stogas</groupId><artifactId>stogas</artifactId><version>0.1.0-alpha.18</version></dependency>
-    <dependency><groupId>com.openai</groupId><artifactId>openai-java</artifactId><version>5.10.0</version></dependency>
+    <dependency><groupId>com.openai</groupId><artifactId>openai-java</artifactId><version>5.12.1</version></dependency>
   </dependencies>
   <build><plugins>
-    <plugin><groupId>net.alchim31.maven</groupId><artifactId>scala-maven-plugin</artifactId><version>4.10.2</version><executions><execution><goals><goal>compile</goal></goals></execution></executions><configuration><release>17</release></configuration></plugin>
+    <plugin><groupId>net.alchim31.maven</groupId><artifactId>scala-maven-plugin</artifactId><version>4.10.3</version><executions><execution><goals><goal>compile</goal></goals></execution></executions><configuration><release>17</release></configuration></plugin>
     <plugin><groupId>org.codehaus.mojo</groupId><artifactId>exec-maven-plugin</artifactId><version>3.8.0</version><configuration><mainClass>example.Main</mainClass></configuration></plugin>
   </plugins></build>
 </project>

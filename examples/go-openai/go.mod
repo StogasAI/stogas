@@ -4,7 +4,7 @@ go 1.26.5
 
 require (
 	github.com/StogasAI/stogas/go v0.0.0
-	github.com/openai/openai-go/v4 v4.15.0
+	github.com/openai/openai-go/v4 v4.16.1
 )
 
 require (

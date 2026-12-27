@@ -65,7 +65,7 @@ stogas-lms = { workspace = true, features = ["signing"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 getrandom = { workspace = true, features = ["wasm_js"] }
-wasm-bindgen-test = "=0.3.80"
+wasm-bindgen-test = "=0.3.81"
 
 [[bench]]
 name = "sessions"

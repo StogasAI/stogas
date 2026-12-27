@@ -23,28 +23,28 @@ ROOT = Path(__file__).resolve().parents[1]
 GO = (
     "golang:1.26.5-bookworm@sha256:53eeac89074db483fdf0ab3be1df32bf6e47562263d2d0d6baa7f26acb4957dd"
 )
-PYTHON = "quay.io/pypa/manylinux2014_x86_64:2026.12.24-1@sha256:f3ba30ce0e39cd5ace96fe94e47cb9c4218e99eb1bb51610ae7a13554759d6cd"
+PYTHON = "quay.io/pypa/manylinux2014_x86_64:2026.12.26-1@sha256:f81113e126974508e12937930bb5a5bcee46584068c63bad39b0c2f55b9ed302"
 SWIFT = "swift:6.4.4@sha256:59c13ac6d7906b5e6ce9a8c2173c561ff8e21b9a0da3273a4953d880b3c89b1e"
 GO_MUSL = "golang:1.26.5-alpine3.23@sha256:622e56dbc11a8cfe87cafa2331e9a201877271cbff918af53d3be315f3da88cc"
 MAVEN_MUSL = "maven:3.10.3-amazoncorretto-17-alpine@sha256:25582dd4e8bc3f2383d24507106c030ec6b746215180db1e3de1ce6db14bcab2"
 DOTNET_MUSL = "mcr.microsoft.com/dotnet/sdk:10.0-alpine3.23@sha256:3f9c03432d664163a90d20e3ed0a3784d0aa82c1b9cbd1a7dd4609fede95669e"
 RUBY_MUSL = (
-    "ruby:4.0.10-alpine3.23@sha256:98c61bdf3fb06b4a50271f080052578650ad164b51ca1323aa1dd3ccf5686297"
+    "ruby:4.1.0-alpine3.25@sha256:77cd96d2fdde67726434e43297bd2d368deee885c1f5237db20aed7da109251d"
 )
 PYTHON_IMAGES = {
     ("glibc", "amd64"): PYTHON,
     (
         "glibc",
         "arm64",
-    ): "quay.io/pypa/manylinux2014_aarch64:2026.12.24-1@sha256:9ca301a3e225feaec0fb59af402586a512dbf89d1c0db74984a7c9b60d20d1a0",
+    ): "quay.io/pypa/manylinux2014_aarch64:2026.12.26-1@sha256:e4d7d26b1d37a6b0d7a81375578c40f30caeed714f4c4e4ef0d2bce2468dc8db",
     (
         "musl",
         "amd64",
-    ): "quay.io/pypa/musllinux_1_2_x86_64:2026.12.19-1@sha256:a62adf52e11a6fe6ae5e89dab77a417eab03c015f2cc78367b88ae5757f26ec9",
+    ): "quay.io/pypa/musllinux_1_2_x86_64:2026.12.26-1@sha256:5fdd4aec2d1a380ca260a4de3be54caefd5630548d7c1cf1fdeec3d9226d9d7e",
     (
         "musl",
         "arm64",
-    ): "quay.io/pypa/musllinux_1_2_aarch64:2026.12.19-1@sha256:8f1ab723cbb01b40f4be5573a9d27fb342a8f320b8321125d4f55c6c16e33673",
+    ): "quay.io/pypa/musllinux_1_2_aarch64:2026.12.26-1@sha256:7181a1cba349a129528a5c38e6a5444c433817d136af19be11bd634b7a2fbdf6",
 }
 
 
