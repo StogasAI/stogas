@@ -27,7 +27,7 @@ pub const SCHEMA: &str = "stogas.receipt.v1";
 pub const MAX_BYTES: usize = 15 * 1024;
 // The largest `stogas` object that a gateway can write: the caller's part of the largest request
 // record, with its receipt and salts.
-pub const MAX_METADATA_BYTES: usize = 80 * 1024;
+pub const MAX_METADATA_BYTES: usize = 96 * 1024;
 pub const MAX_BUFFERED_BYTES: usize = 64 * 1024 * 1024 + MAX_METADATA_BYTES + 16;
 
 #[derive(Debug, thiserror::Error)]
