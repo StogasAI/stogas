@@ -327,7 +327,8 @@ fn cases(large: Bytes) -> Vec<Case> {
         ("64KiB", body(64 << 10), &[1, 8, 64, 200]),
         ("1MiB", body(1 << 20), &[1, 8, 64]),
         ("3M_tokens", large, &[1, 8]),
-        ("96MiB", body(96 << 20), &[1]),
+        // The largest that a gateway takes, and as many as one has memory for.
+        ("128MiB", body(128 << 20), &[1, 6]),
     ] {
         for &concurrency in concurrencies {
             cases.push(Case {

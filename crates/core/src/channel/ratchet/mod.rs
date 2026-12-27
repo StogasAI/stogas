@@ -37,8 +37,9 @@ pub use keys::{Fresh, KeyPair, PublicKeys, Random, Step, system};
 pub use server::Server;
 pub use tree::TURN_REQUESTS;
 
-/// How long a request can arrive after a later one.
-pub const DELAY_MS: u64 = 60_000;
+/// How long a request can arrive after a later one: as long as a gateway gives an upload, because a
+/// proxy on the way may keep all of a large one before it passes the first byte on.
+pub const DELAY_MS: u64 = 5 * 60_000;
 /// The requests of a session, and the starts that its server authenticates, forged ones included.
 /// Both enter the tested GCM usage bound of the headers.
 pub const MAX_SESSION_REQUESTS: u64 = 1 << 30;

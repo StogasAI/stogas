@@ -9,7 +9,7 @@ mod channel_fixture;
 mod exchange;
 
 /// How long a request can arrive after a later one.
-const DELAY_MS: u64 = 60_000;
+const DELAY_MS: u64 = 5 * 60_000;
 
 /// A request whose first record has not arrived.
 struct Start {
@@ -21,7 +21,7 @@ struct Start {
 
 // Requests and responses in any order across the turns of the ratchet, through the public
 // sessions that an attacker reaches. A forged start neither prevents the authentic one nor allows
-// its replay, and a request arrives unless a later one was there a minute before.
+// its replay, and a request arrives unless a later one was there five minutes before.
 fuzz_target!(|input: &[u8]| {
     let (client, mut server) = channel_fixture::session(exchange::picked(input));
     let mut starts: Vec<Start> = Vec::new();
@@ -82,7 +82,8 @@ fuzz_target!(|input: &[u8]| {
                     (Kind::Metadata, &b"r"[..])
                 );
             }
-            3 => now += u64::from(argument) * 256,
+            // One step can pass the deadline.
+            3 => now += u64::from(argument) * 1_280,
             _ => {}
         }
     }

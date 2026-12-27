@@ -115,7 +115,7 @@ fn the_last_of_many_requests_can_arrive_first_and_the_others_in_any_order() {
     pair.exchange(2);
 }
 
-/// A model of what the server has to accept: each number once, until a minute after a later one.
+/// A model of what the server has to accept: each number once, until [`DELAY_MS`] after a later one.
 #[derive(Default)]
 struct Model {
     used: BTreeSet<u64>,
@@ -168,7 +168,7 @@ fn any_schedule_of_the_network_agrees_with_the_model() {
         let mut answers = Vec::new();
         let mut now_ms = 0;
         for _ in 0..400 {
-            now_ms += u64::try_from(below(1_500)).unwrap();
+            now_ms += u64::try_from(below(7_500)).unwrap();
             match below(10) {
                 0..=3 => {
                     for _ in 0..=below(4) {

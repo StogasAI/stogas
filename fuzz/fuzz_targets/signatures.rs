@@ -32,7 +32,9 @@ fuzz_target!(|data: &[u8]| {
     static VALID: OnceLock<[Signed; 2]> = OnceLock::new();
     let valid = &VALID.get_or_init(|| {
         let read = |text| serde_json::from_str::<Value>(text).unwrap();
-        let stored = read(include_str!("../../tests/fixtures/signature-openssl-v1.json"));
+        let stored = read(include_str!(
+            "../../tests/fixtures/signature-openssl-v1.json"
+        ));
         let gateway = read(include_str!("../../tests/fixtures/log-batch-v1.json"));
         [
             Signed {
