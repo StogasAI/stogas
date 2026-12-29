@@ -30,7 +30,7 @@ cc = "1"
 
 # The core source files that the probe includes use these.
 [package.metadata.cargo-machete]
-ignored = ["hybrid-array", "libcrux-sha3", "subtle", "zeroize"]
+ignored = ["fiat-crypto", "hybrid-array", "libcrux-sha3", "subtle", "zeroize"]
 
 [profile.release]
 lto = "thin"
