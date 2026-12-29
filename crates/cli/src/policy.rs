@@ -317,8 +317,8 @@ async fn edit_in_editor(
     if api.schema() == KEY_SCHEMA {
         eprintln!(
             "Your key opens the values that it encrypts as {{\"encrypt\": value}}. Saving \
-             encrypts each value of an export, redaction or screening plugin that is written \
-             so{}.",
+             encrypts each value of an export, instructions, redaction or screening plugin that \
+             is written so{}.",
             if several_keys {
                 ", with the first key"
             } else {
