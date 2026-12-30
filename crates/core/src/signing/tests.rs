@@ -22,7 +22,7 @@ pub fn signer(seed: u8) -> &'static SigningKey {
         .get_or_init(|| SigningKey::from_secrets(&[seed; SECRET_BYTES]).unwrap())
 }
 
-/// A signer like the root and online keys, whose fourth part is SLH-DSA. Their own signer is
+/// A signer like the root and online keys, whose third part is SLH-DSA. Their own signer is
 /// outside this repository.
 pub struct StoredKey {
     first: FirstKeys,
@@ -30,7 +30,7 @@ pub struct StoredKey {
     public: PublicKey,
 }
 
-/// The secrets of the first three keys, then SLH-DSA's two secret seeds and its public one.
+/// The secrets of the first two keys, then SLH-DSA's two secret seeds and its public one.
 const STORED_SECRET_BYTES: usize = FIRST_SECRET_BYTES + 96;
 
 impl StoredKey {
@@ -75,8 +75,8 @@ pub fn stored(seed: u8) -> &'static StoredKey {
 
 type Sign = Box<dyn Fn(&[u8]) -> Signature>;
 
-/// A gateway's signer and a stored one, which share the first three keys: the name of the fourth
-/// part, the public key, and what signs with all four.
+/// A gateway's signer and a stored one, which share the first two keys: the name of the third
+/// part, the public key, and what signs with all three.
 fn signers(seed: u8) -> [(&'static str, &'static PublicKey, Sign); 2] {
     let (gateway, stored) = (signer(seed), stored(seed));
     [
@@ -180,57 +180,6 @@ fn ecdsa_matches_wycheproof_and_refuses_the_higher_s() {
 }
 
 #[test]
-fn ed448_matches_wycheproof() {
-    let suite = fixture("wycheproof/ed448_test.json");
-    let mut checked = 0;
-    for (group, case) in cases(&suite) {
-        let public = ed448_key(&field(&group["publicKey"], "pk")).unwrap();
-        let verified = ed448_signature(&field(case, "sig"))
-            .is_ok_and(|signature| public.verify_raw(&signature, &field(case, "msg")).is_ok());
-        assert_eq!(verified, case["result"] == "valid", "{case}");
-        checked += 1;
-    }
-    assert_eq!(checked, 87);
-}
-
-#[test]
-fn ed448_keys_have_one_encoding() {
-    let public = *signer(7).public_key().ed448.as_bytes();
-    assert_eq!(
-        ed448_key(&public).unwrap().as_bytes().as_slice(),
-        &public[..]
-    );
-    // The seven bits beside the sign are zero.
-    for bit in 0..7 {
-        let mut other = public;
-        other[56] ^= 1 << bit;
-        assert!(ed448_key(&other).is_err(), "bit {bit}");
-    }
-    // The field's prime is 2^448 - 2^224 - 1. The coordinates 0, 1 and p - 1 belong to points of
-    // small order, and p, p + 1 and beyond are other encodings of small coordinates.
-    let prime: Vec<u8> = (0..56)
-        .map(|index| if index == 28 { 0xfe } else { 0xff })
-        .collect();
-    for (low, prime) in [(0_u8, false), (1, false), (0, true)]
-        .into_iter()
-        .chain((1..=40).map(|low| (low, true)))
-        .map(|(low, add)| (low, if add { prime.clone() } else { vec![0; 56] }))
-    {
-        let mut encoded = prime;
-        let mut carry = low;
-        for byte in &mut encoded {
-            let (sum, overflow) = byte.overflowing_add(carry);
-            *byte = sum;
-            carry = u8::from(overflow);
-        }
-        for sign in [0, 0x80] {
-            let point = [encoded.as_slice(), &[sign]].concat();
-            assert!(ed448_key(&point).is_err(), "{}", hex::encode(point));
-        }
-    }
-}
-
-#[test]
 fn slhdsa_matches_the_vectors_of_nist() {
     let suite = fixture("slhdsa-sha2-256s.json");
     for vector in suite["keys"].as_array().unwrap() {
@@ -282,7 +231,7 @@ fn every_part_must_verify_under_its_own_key() {
         public.verify_lasting(message, &signature).unwrap();
         assert!(public.verify(b"another document", &signature).is_err());
         assert!(!public.overlaps(other) && public.overlaps(public));
-        // Without its fourth part it still verifies, but not as a lasting record.
+        // Without its third part it still verifies, but not as a lasting record.
         let short = signature.without_hashes();
         assert!(signature.is_lasting() && !short.is_lasting());
         public.verify(message, &short).unwrap();
@@ -292,7 +241,7 @@ fn every_part_must_verify_under_its_own_key() {
         ));
         // Each part replaced by the other signer's, whose own key accepts it.
         let foreign = sign_other(message);
-        for part in ["mldsa87", "ecdsa_p384", "ed448", last] {
+        for part in ["mldsa87", "ecdsa_p384", last] {
             let mut mixed = json!(signature);
             mixed[part] = json!(foreign)[part].clone();
             let mixed = Signature::deserialize(mixed).unwrap();
@@ -307,9 +256,9 @@ fn every_part_must_verify_under_its_own_key() {
             assert!(keys.verify(message, &mixed).is_ok(), "{part}");
             assert!(keys.overlaps(public) && keys.overlaps(other));
         }
-        // A bit of each region of the first three parts.
+        // A bit of each region of the first two parts.
         let mut bytes = signature.to_bytes();
-        for offset in [0, 100, 3000, 4626, 4627, 4675, 4722, 4723, 4779, 4780, 4835] {
+        for offset in [0, 100, 3000, 4626, 4627, 4675, 4722] {
             bytes[offset] ^= 1;
             assert!(
                 Signature::from_bytes(&bytes)
@@ -320,7 +269,7 @@ fn every_part_must_verify_under_its_own_key() {
             bytes[offset] ^= 1;
         }
         assert_eq!(Signature::from_bytes(&bytes).unwrap(), short);
-        // And of the fourth: SLH-DSA's randomizer, few-time trees and layers, and each of the
+        // And of the third: SLH-DSA's randomizer, few-time trees and layers, and each of the
         // three trees of HSS/LMS.
         let part = STANDARD
             .decode(json!(signature)[last].as_str().unwrap())
@@ -337,11 +286,11 @@ fn every_part_must_verify_under_its_own_key() {
 }
 
 #[test]
-fn the_fourth_part_has_the_kind_of_its_key() {
+fn the_third_part_has_the_kind_of_its_key() {
     let message = b"document";
     let [(_, gateway, sign), (_, stored, sign_stored)] = signers(7);
     let (counted, stateless) = (sign(message), sign_stored(message));
-    // Both signers hold the same first three keys, so only the kind differs.
+    // Both signers hold the same first two keys, so only the kind differs.
     gateway
         .verify(message, &stateless.without_hashes())
         .unwrap();
@@ -428,9 +377,9 @@ fn json_has_one_encoding() {
             signature
         );
         assert_eq!(json!(PublicKey::deserialize(&public).unwrap()), public);
-        for part in ["mldsa87", "ecdsa_p384", "ed448", last] {
+        for part in ["mldsa87", "ecdsa_p384", last] {
             for (name, edit) in edits {
-                // A signature's fourth part may be absent, and null says the same.
+                // A signature's third part may be absent, and null says the same.
                 let absent = part == last && name == "null";
                 let mut changed = signature.clone();
                 changed[part] = edit(signature[part].as_str().unwrap());
@@ -457,7 +406,7 @@ fn json_has_one_encoding() {
             assert_eq!(Signature::deserialize(&without).is_err(), part != last);
             // A key of another algorithm.
             let mut swapped = public.clone();
-            swapped[part] = public[if part == "ed448" { "mldsa87" } else { "ed448" }].clone();
+            swapped[part] = public[if part == last { "mldsa87" } else { last }].clone();
             assert!(PublicKey::deserialize(&swapped).is_err());
         }
         for extra in ["key_id", "ecdsa_p521"] {
@@ -529,8 +478,6 @@ fn signatures_take_fresh_randomness() {
     assert_ne!(first.ecdsa_p384, second.ecdsa_p384);
     // Each takes a one-time key of its own.
     assert_ne!(first.hashes, second.hashes);
-    // RFC 8032 derives everything from the key and the message.
-    assert_eq!(first.ed448, second.ed448);
     key.public_key().verify_lasting(b"", &first).unwrap();
     key.public_key().verify_lasting(b"", &second).unwrap();
 }
@@ -574,9 +521,6 @@ fn a_stuck_random_source_repeats_no_secret_number() {
         signature.r().to_bytes()
     };
     assert_ne!(r(b"first"), r(b"second"));
-    // Ed448 encodes its point first, from the key and the message alone.
-    let point = |message: &[u8]| *key.first.ed448.sign_raw(message).r_bytes();
-    assert_ne!(point(b"first"), point(b"second"));
 }
 
 #[test]
@@ -593,7 +537,6 @@ fn joins_the_parts_of_remote_signers() {
             message,
             signature.mldsa87.as_slice(),
             ecdsa.to_der().as_bytes(),
-            &signature.ed448.to_bytes(),
             slhdsa.as_slice(),
         )
     };
@@ -607,14 +550,13 @@ fn joins_the_parts_of_remote_signers() {
         join(&higher, b"another document"),
         Err(Error::Verification)
     ));
-    for lengths in [[4626, 114, 29_792], [4627, 113, 29_792], [4627, 114, 0]] {
+    for lengths in [[4626, 29_792], [4627, 0]] {
         assert!(matches!(
             public.join(
                 message,
                 &signature.mldsa87[..lengths[0]],
                 signature.ecdsa_p384.to_der().as_bytes(),
-                &signature.ed448.to_bytes()[..lengths[1]],
-                &slhdsa[..lengths[2]],
+                &slhdsa[..lengths[1]],
             ),
             Err(Error::Encoding)
         ));

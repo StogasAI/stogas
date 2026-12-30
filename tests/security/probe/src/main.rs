@@ -56,7 +56,7 @@ fn main() {
     );
     let case = std::env::args()
         .nth(1)
-        .expect("aes|hkdf|sha256|records|mlkem|sntrup|x448|hybrid|p384|ed448|control");
+        .expect("aes|hkdf|sha256|records|mlkem|sntrup|x448|hybrid|p384|control");
     match case.as_str() {
         "aes" => {
             let mut key = [42; 32];
@@ -158,21 +158,6 @@ fn main() {
                 let mut shared = x448::multiply(&key, &peer);
                 public(shared.as_mut());
                 black_box((own, shared));
-            }
-        }
-        "ed448" => {
-            // The scalar and each signature's secret number come from the seed.
-            for byte in [0, 42, 255] {
-                let mut seed = [byte; 57];
-                secret(&mut seed);
-                let key = ed448_goldilocks::SigningKey::try_from(seed.as_slice()).unwrap();
-                let mut own = *key.verifying_key().as_bytes();
-                public(&mut own);
-                let mut signature = key.sign_raw(b"a public message").to_bytes();
-                public(&mut signature);
-                let own = ed448_goldilocks::VerifyingKey::from_bytes(&own).unwrap();
-                let signature = ed448_goldilocks::Signature::from_slice(&signature).unwrap();
-                own.verify_raw(&signature, b"a public message").unwrap();
             }
         }
         "control" => {

@@ -66,8 +66,9 @@ fn output_handles_are_cleared_and_inputs_bounded_before_reading() {
 fn compiled_authorities_never_substitute_another_environment() {
     let configuration = br#"{"environment":"prod"}"#;
     let keys = include_bytes!("../../../../tests/fixtures/staging-key-manifest.json");
-    // 2026-11-24T22:04:00Z, just after Rekor logged the manifest.
-    let now = 1_795_557_840_000;
+    // Just after Rekor logged the manifest.
+    let logged = serde_json::from_slice::<serde_json::Value>(keys).unwrap()["inclusion"].take();
+    let now = stogas_sigstore::claimed_document_log_time(&logged).unwrap() * 1000 + 1000;
     let mut handle = ptr::null_mut();
     // SAFETY: configuration is live and output writable. The successful owner
     // is inspected exclusively and returned exactly once after the check.

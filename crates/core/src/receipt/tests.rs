@@ -237,7 +237,7 @@ fn the_receipt_sample_binds_its_metadata_boot_and_key() {
             "{field}"
         );
     }
-    // A receipt holds all four parts, and the first three alone do not make one.
+    // A receipt holds all three parts, and the first two alone do not make one.
     let mut short = sample.vector["receipt"].clone();
     short["signature"]
         .as_object_mut()

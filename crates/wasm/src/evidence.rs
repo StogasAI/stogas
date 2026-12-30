@@ -33,7 +33,6 @@ const ROOT_KEY: &str = r#"
 export interface PublicKey {
     mldsa87: string;
     ecdsa_p384: string;
-    ed448: string;
     slhdsa_sha2_256s: string;
 }
 
@@ -487,7 +486,6 @@ const BOOT_KEY: &str = r"
 export interface BootPublicKey {
     mldsa87: string;
     ecdsa_p384: string;
-    ed448: string;
     hss_lms: string;
 }
 ";

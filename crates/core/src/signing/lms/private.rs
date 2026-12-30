@@ -1,14 +1,10 @@
 //! The private key, which counts its signatures.
 
-extern crate std;
-
-use alloc::{boxed::Box, vec, vec::Vec};
-use core::iter;
 use sha2::{Digest as _, Sha512};
-use std::thread;
+use std::{iter, thread};
 use zeroize::Zeroizing;
 
-use crate::{
+use super::{
     HASH_BYTES, Hash, ID_BYTES, Id, ONE_TIME_KEY, OneTimeKey, PUBLIC_KEY_BYTES, SIGNATURE_BYTES,
     Shape, TREE_COUNT, TREE_KEY_BYTES, TREES, leaf_node, parent_node,
 };

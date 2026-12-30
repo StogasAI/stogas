@@ -11,7 +11,7 @@ struct Signed {
     key: Value,
     signature: Value,
     message: Vec<u8>,
-    parts: [&'static str; 4],
+    parts: [&'static str; 3],
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -41,20 +41,20 @@ fuzz_target!(|data: &[u8]| {
                 key: stored["public_key"].clone(),
                 signature: stored["signature"].clone(),
                 message: stored["message"].as_str().unwrap().into(),
-                parts: ["mldsa87", "ecdsa_p384", "ed448", "slhdsa_sha2_256s"],
+                parts: ["mldsa87", "ecdsa_p384", "slhdsa_sha2_256s"],
             },
             Signed {
                 key: gateway["public_key"].clone(),
                 signature: gateway["batch"]["signature"].clone(),
                 message: hex::decode(gateway["message"].as_str().unwrap()).unwrap(),
-                parts: ["mldsa87", "ecdsa_p384", "ed448", "hss_lms"],
+                parts: ["mldsa87", "ecdsa_p384", "hss_lms"],
             },
         ]
     })[usize::from(choice >> 7)];
     let mut keys = valid.key.clone();
     let mut parts = valid.signature.clone();
     let mut message = valid.message.clone();
-    let part = valid.parts[usize::from(choice & 3)];
+    let part = valid.parts[usize::from(choice & 3) % 3];
     let (original, changed) = match choice >> 2 & 31 {
         0 => edit(&mut keys[part], changes),
         1 => edit(&mut parts[part], changes),

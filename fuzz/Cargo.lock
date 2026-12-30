@@ -717,30 +717,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ed448"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae112a25f86ae3598d4e8533ed1e65149cec6eb21918e7a6f4c06dddec370263"
-dependencies = [
- "signature 3.0.0",
-]
-
-[[package]]
-name = "ed448-goldilocks"
-version = "0.14.0-pre.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b805154de2e68f59874ec217ca36790dcffe500cd872c60fe509d28d0814a74d"
-dependencies = [
- "ed448",
- "elliptic-curve 0.14.3",
- "hash2curve",
- "rand_core 0.10.1",
- "shake",
- "signature 3.0.0",
- "subtle",
-]
-
-[[package]]
 name = "elliptic-curve"
 version = "0.13.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -998,16 +974,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
-]
-
-[[package]]
-name = "hash2curve"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1eaf40612d7d854743e7189228a6d528f0f6e8502cf6a0cb831d28a218b7f3f6"
-dependencies = [
- "digest 0.11.3",
- "elliptic-curve 0.14.3",
 ]
 
 [[package]]
@@ -2564,7 +2530,6 @@ dependencies = [
  "base64 0.23.1",
  "const-oid 0.10.3",
  "der 0.8.3",
- "ed448-goldilocks",
  "fiat-crypto",
  "getrandom 0.4.4",
  "ghash",
@@ -2582,7 +2547,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "slh-dsa",
- "stogas-lms",
  "stogas-sev-snp",
  "stogas-sigstore",
  "stogas-sntrup",
@@ -2620,14 +2584,6 @@ dependencies = [
  "stogas-sev-snp",
  "stogas-sigstore",
  "stogas-sntrup",
-]
-
-[[package]]
-name = "stogas-lms"
-version = "0.1.0-alpha.18"
-dependencies = [
- "sha2 0.11.3",
- "zeroize",
 ]
 
 [[package]]

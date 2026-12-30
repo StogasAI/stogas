@@ -66,7 +66,7 @@ func TestLogBatchesSealTheSharedVectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	signature, _ := batch["signature"].(map[string]any)
-	for _, part := range []string{"mldsa87", "ecdsa_p384", "ed448", "hss_lms"} {
+	for _, part := range []string{"mldsa87", "ecdsa_p384", "hss_lms"} {
 		if signature[part] == nil {
 			t.Fatalf("signature lacks %s", part)
 		}

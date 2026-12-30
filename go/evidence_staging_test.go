@@ -229,9 +229,9 @@ func fixtureBoot(t *testing.T, encoded string) ([]byte, []byte) {
 		}
 		payload := extension.Value[4+3+len("application/vnd.stogas.native-tls.v1")+3:]
 		// The platform's name and the report, each after its length, then the boot key's signature:
-		// ML-DSA-87, r and s of ECDSA P-384, and Ed448.
+		// ML-DSA-87, then r and s of ECDSA P-384.
 		payload = payload[1+int(payload[0]):]
-		payload = payload[4+int(binary.BigEndian.Uint32(payload))+4627+96+114:]
+		payload = payload[4+int(binary.BigEndian.Uint32(payload))+4627+96:]
 		payload = payload[2+int(binary.BigEndian.Uint16(payload)):]
 		var fields [][]byte
 		for range 2 {

@@ -66,7 +66,6 @@ static const char OFFLINE_ROOT[] =
     "L5OnolKEQLTG3y+9tUK0XfcNdaPb35vtsezu1ObQcO4VzEb7eclmWQ=="
     "\","
     "\"ecdsa_p384\":\"MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE0hAYqkkzG4LkQ+qk6wD15g3Fl7dPC9wIqbJ1unR+cVssNzuoWW4C2fdlC/y/rbUEUa1Za+3fCZAE2TFxHOLPdrPZacpYFFBgzGUM764Qq446NBs7S7MSOKmnBdF/m9zy\","
-    "\"ed448\":\"MEMwBQYDK2VxAzoAwmp2oZ+zT1NBjbfm26vbHk5MTHA/74zZ08nHL+ZE+qj/CpFV0Gl5AttmeXLUn1x9UfVSYmT9mNQA\","
     "\"slhdsa_sha2_256s\":\"MFAwCwYJYIZIAWUDBAMYA0EA8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fGCRejR825Qz+eajVSxIa3vaYRhkteVfsUuO654iAT/eg==\"},"
     "\"rekor_v2\":{\"first_indexes\":{\"log2025-1.rekor.sigstore.dev\":214868990},"
     "\"opened_from\":\"2026-11-24T22:51:00Z\"}}}";

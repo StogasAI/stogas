@@ -179,7 +179,7 @@ mod tests {
                 .verify_boot_archive(&bytes(&extra), &bytes(&evidence), now)
                 .is_err()
         );
-        // The three parts that a session carries verify, and an archive needs the fourth.
+        // The two parts that a session carries verify, and an archive needs the third.
         let mut session = archive;
         let part = session["signature"]
             .as_object_mut()
@@ -190,7 +190,7 @@ mod tests {
             .verify_boot_archive(&bytes(&session), &bytes(&evidence), now)
             .unwrap_err();
         assert!(
-            error.to_string().contains("lacks its fourth signature"),
+            error.to_string().contains("lacks its hash-based signature"),
             "{error}"
         );
         for malformed in [
@@ -299,7 +299,9 @@ impl Verifier {
         }
         // An archived boot has to stay verifiable for as long as the records that its key signed.
         if !archive.signature.signature.is_lasting() {
-            return Err(super::invalid("boot archive lacks its fourth signature"));
+            return Err(super::invalid(
+                "boot archive lacks its hash-based signature",
+            ));
         }
         let document = crate::canonical_json(
             &serde_json::to_value(&archive.document.boot).map_err(super::invalid)?,

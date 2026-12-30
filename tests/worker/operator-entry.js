@@ -30,9 +30,9 @@ export default {
 		const message = bytes(signing.message);
 		const text = new TextEncoder().encode(signed.message);
 		verify_signature(signed.public_key, text, signed.signature);
-		const { mldsa87, ecdsa_p384, ed448, slhdsa_sha2_256s } = signed.signature;
-		// The four parts that remote keys returned join into the signature of a document.
-		const parts = [mldsa87, ecdsa_p384, ed448, slhdsa_sha2_256s].map(base64);
+		const { mldsa87, ecdsa_p384, slhdsa_sha2_256s } = signed.signature;
+		// The three parts that remote keys returned join into the signature of a document.
+		const parts = [mldsa87, ecdsa_p384, slhdsa_sha2_256s].map(base64);
 		const joined = join_signature(signed.public_key, text, ...parts);
 		const { slhdsa_sha2_256s: _, ...withoutLastPart } = signed.signature;
 		// A Rekor key's signature over the document's SHA-256 becomes its exact submission.
@@ -63,7 +63,7 @@ export default {
 				wrongMessage: rejects(() => verify_signature(signed.public_key, message, signed.signature)),
 				missingPart: rejects(() => verify_signature(signed.public_key, text, withoutLastPart)),
 				swappedPart: rejects(() =>
-					join_signature(signed.public_key, text, parts[0], parts[1], parts[1], parts[3])
+					join_signature(signed.public_key, text, parts[0], parts[2], parts[1])
 				),
 				unknownField: rejects(() =>
 					verify_signature({ ...signed.public_key, rsa: '' }, text, signed.signature)

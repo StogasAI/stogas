@@ -122,7 +122,6 @@ class CrateManifestTests(unittest.TestCase):
             "stogas-sev-snp",
             "stogas-sigstore",
             "stogas-sntrup",
-            "stogas-lms",
             "serde_json_canonicalizer",
         }
         for path, name, requirement, _ in published_dependencies():
@@ -858,7 +857,6 @@ class CratesOwnerTests(unittest.TestCase):
                 "stogas-sev-snp",
                 "stogas-sigstore",
                 "stogas-sntrup",
-                "stogas-lms",
                 "stogas",
                 "stogas-cli",
             ],

@@ -6,7 +6,6 @@ members = [
   "crates/cli",
   "crates/sdk",
   "crates/ffi",
-  "crates/lms",
   "crates/sev-snp",
   "crates/sev-snp-wasm",
   "crates/sigstore",
@@ -41,7 +40,6 @@ sha2 = "0.11.1"
 # The published crates release together, so each requires its siblings' exact version.
 stogas = { path = "crates/sdk", version = "=0.1.0-alpha.18" }
 stogas-core = { path = "crates/core", version = "=0.1.0-alpha.18" }
-stogas-lms = { path = "crates/lms", version = "=0.1.0-alpha.18" }
 stogas-sev-snp = { path = "crates/sev-snp", version = "=0.1.0-alpha.18" }
 stogas-sigstore = { path = "crates/sigstore", version = "=0.1.0-alpha.18" }
 stogas-sntrup = { path = "crates/sntrup", version = "=0.1.0-alpha.18" }
@@ -80,9 +78,10 @@ opt-level = 3
 [profile.dev.package.stogas-sntrup]
 opt-level = 3
 
-# A signing key starts with 50 million hashes.
-[profile.dev.package.stogas-lms]
-opt-level = 3
+# A gateway's signing key starts with 50 million hashes, which made the core's tests take 39 seconds
+# instead of 16.
+[profile.dev.package.stogas-core]
+opt-level = 1
 
 [profile.release]
 codegen-units = 1
@@ -126,5 +125,4 @@ polyval = { opt-level = 3 }
 primeorder = { opt-level = 3 }
 rsa = { opt-level = 3 }
 sha2 = { opt-level = 3 }
-stogas-lms = { opt-level = 3 }
 stogas-sntrup = { opt-level = 3 }

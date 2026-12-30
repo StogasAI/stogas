@@ -99,7 +99,7 @@ fn signed_by(seed: u8, signature: Signature) -> StogasSignature {
     }
 }
 
-/// A signature without the fourth part, which takes half a second to make.
+/// A signature without the third part, which takes half a second to make.
 fn sign(document: &Value, seed: u8) -> StogasSignature {
     signed_by(seed, stored(seed).sign(&message(document)))
 }
@@ -216,7 +216,7 @@ fn actual_logged_evidence_verifies_and_rejects_substituted_material() {
         "/document/keys/inclusion/verificationMaterial/timestampVerificationData/rfc3161Timestamps/0/signedTimestamp",
         "/document/keys/inclusion/verificationMaterial/tlogEntries/0/inclusionProof/rootHash",
         "/document/keys/inclusion/verificationMaterial/tlogEntries/0/inclusionProof/checkpoint/envelope",
-        "/signature/ed448",
+        "/signature/ecdsa_p384",
         "/signature/slhdsa_sha2_256s",
         "/inclusion/verificationMaterial/tlogEntries/0/canonicalizedBody",
         "/inclusion/verificationMaterial/tlogEntries/0/inclusionProof/rootHash",
@@ -610,7 +610,7 @@ fn signatures_are_bound_to_the_active_key_document_and_purpose() {
     let other_signer = signed_by(3, sign_lasting(&value, 4).signature);
     let payload = canonical_payload(&value).unwrap();
     let without_domain = signed_by(3, stored(3).sign_lasting(&payload));
-    // Evidence has to stay verifiable for decades, so its signature holds all four parts.
+    // Evidence has to stay verifiable for decades, so its signature holds all three parts.
     let short = signed_by(3, signed.signature.without_hashes());
     for refused in [other_signer, without_domain, short] {
         assert_eq!(
@@ -702,7 +702,7 @@ fn documents_reject_ambiguous_ids_keys_versions_and_counters() {
     }
     // Two signers share no key of any algorithm.
     let original = serde_json::to_value(keys(1, 2, &[3])).unwrap();
-    for algorithm in ["mldsa87", "ecdsa_p384", "ed448", "slhdsa_sha2_256s"] {
+    for algorithm in ["mldsa87", "ecdsa_p384", "slhdsa_sha2_256s"] {
         for shared in [&original["active_key"], &json!(key(1))] {
             let mut manifest = original.clone();
             manifest["retired_keys"][0]["public_key"][algorithm] =
@@ -954,10 +954,11 @@ fn compiled_staging_root_verifies_actual_logged_operational_delegation() {
         keys.active_key.key_id,
         "staging-stogas-online-2026-12-23-01"
     );
-    assert_eq!(keys.generation, 1);
+    let generation = value["document"]["generation"].as_u64().unwrap();
+    assert_eq!(keys.generation, generation);
     assert_eq!(keys.retired_keys, []);
     let mut changed = value;
-    changed["document"]["generation"] = json!(6);
+    changed["document"]["generation"] = json!(generation + 1);
     assert!(
         verifier
             .verify_key_manifest(&serde_json::to_vec(&changed).unwrap(), sigstore, now)

@@ -179,11 +179,11 @@ fn no_signature_of_the_evidence_vouches_for_it_without_the_others() {
     let (_, evidence, now) = fixture();
     let mut expected = needing(Step::Signature, &SIGNED);
     expected.insert(0, (Step::Signature, Verdict::Invalid("invalid_evidence")));
-    for signature in ["mldsa87", "ecdsa_p384", "ed448", "slhdsa_sha2_256s"] {
+    for signature in ["mldsa87", "ecdsa_p384", "slhdsa_sha2_256s"] {
         let evidence = changed(&evidence, &format!("/signature/{signature}"), flip);
         assert_eq!(failures(&evidence, now), expected, "{signature}");
     }
-    // Nor do all four without the public log, or over another document.
+    // Nor do all three without the public log, or over another document.
     let entry = "/inclusion/verificationMaterial/tlogEntries/0/inclusionProof/rootHash";
     assert_eq!(failures(&changed(&evidence, entry, flip), now), expected);
     let revision = changed(&evidence, "/document/revision", |revision| {
@@ -207,7 +207,7 @@ fn a_key_manifest_without_valid_authority_leaves_nothing_signed() {
         .chain(needing(Step::Signature, &SIGNED))
         .collect()
     };
-    for signature in ["mldsa87", "ecdsa_p384", "ed448", "slhdsa_sha2_256s"] {
+    for signature in ["mldsa87", "ecdsa_p384", "slhdsa_sha2_256s"] {
         let pointer = format!("/document/keys/signature/{signature}");
         assert_eq!(
             failures(&changed(&evidence, &pointer, flip), now),
@@ -409,7 +409,7 @@ fn an_examination_teaches_the_verifier_nothing() {
     ))
     .unwrap();
     // A later generation of keys, which a refresh would learn even from a refused delivery.
-    let refused = changed(&rotated, "/signature/ed448", flip);
+    let refused = changed(&rotated, "/signature/ecdsa_p384", flip);
     let examination = verifier.examine(&encode(&refused), now, |_| {}).unwrap();
     assert_eq!(examination.failures[0].step, Step::Signature);
     current.require_current_keys().unwrap();

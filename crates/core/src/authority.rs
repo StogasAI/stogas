@@ -881,7 +881,7 @@ fn validate_keys(
     Ok(())
 }
 
-/// Verify a document's signature, whose fourth part may be absent.
+/// Verify a document's signature, whose third part may be absent.
 pub(crate) fn verify_signature(
     document: &Value,
     signature: &StogasSignature,
@@ -894,7 +894,7 @@ pub(crate) fn verify_signature(
         .map_err(|_| Error::Signature)
 }
 
-/// Verify the signature of a document that someone may check years later, which holds all four
+/// Verify the signature of a document that someone may check years later, which holds all three
 /// parts.
 pub(crate) fn verify_lasting_signature(
     document: &Value,
@@ -921,7 +921,7 @@ fn signed_message(
 
 /// Verify that `submitter`, a Rekor key from validated authorization, logged this signed
 /// document where the root's Rekor scope lets it count, and return the log time in Unix
-/// milliseconds. The entry covers the three parts of the signature that sessions carry.
+/// milliseconds. The entry covers the two parts of the signature that sessions carry.
 pub(crate) fn verify_document_inclusion(
     document: &Value,
     signature: &StogasSignature,

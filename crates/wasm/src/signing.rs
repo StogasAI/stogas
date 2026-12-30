@@ -9,12 +9,11 @@ const SIGNATURE: &str = r"
 export interface Signature {
     mldsa87: string;
     ecdsa_p384: string;
-    ed448: string;
     slhdsa_sha2_256s: string;
 }
 ";
 
-/// Verify a signature with all four parts.
+/// Verify a signature with all three parts.
 ///
 /// # Errors
 /// Rejects malformed keys and parts, a missing part and any part that does not verify.
@@ -34,7 +33,7 @@ pub fn verify_signature(
         .map_err(error)
 }
 
-/// Join the parts that four remote keys made of the same message into one signature, with the
+/// Join the parts that three remote keys made of the same message into one signature, with the
 /// lower `s` of ECDSA, and verify it.
 ///
 /// # Errors
@@ -45,12 +44,11 @@ pub fn join_signature(
     message: &[u8],
     mldsa87: &[u8],
     ecdsa_p384: &[u8],
-    ed448: &[u8],
     slhdsa_sha2_256s: &[u8],
 ) -> Result<JsValue, JsValue> {
     let public_key: PublicKey = super::from_js_value(public_key, "public key")?;
     let signature = public_key
-        .join(message, mldsa87, ecdsa_p384, ed448, slhdsa_sha2_256s)
+        .join(message, mldsa87, ecdsa_p384, slhdsa_sha2_256s)
         .map_err(error)?;
     Ok(super::to_js_value(&signature)?)
 }

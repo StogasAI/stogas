@@ -225,7 +225,6 @@ def qualify(source, packages, version, requested, cases):
                 "stogas-sev-snp",
                 "stogas-sigstore",
                 "stogas-sntrup",
-                "stogas-lms",
                 "stogas-core",
                 "stogas",
             )

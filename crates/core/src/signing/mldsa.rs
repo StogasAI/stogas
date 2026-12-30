@@ -1,7 +1,7 @@
 //! ML-DSA-87 (FIPS 204) over whole messages, without a context.
 //!
 //! It is one part of every signature, and alone it signs each attested TLS connection, because TLS
-//! has no combination with P-384 and Ed448.
+//! has no standard that combines it with P-384.
 
 use super::Error;
 // libcrux builds add AVX2 on x86-64 and NEON on ARM64, and pick a backend at run time.

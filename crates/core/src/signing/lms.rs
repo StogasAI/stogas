@@ -8,38 +8,24 @@
 //! or in a second process, gives the key away. So a [`SigningKey`] can be neither stored nor
 //! copied: it starts from fresh random bytes and ends with its process.
 //!
-//! ```
-//! # #[cfg(feature = "signing")] {
-//! # let fresh_random_bytes = || [7; stogas_lms::SECRET_BYTES];
-//! let mut key = stogas_lms::SigningKey::new(&fresh_random_bytes());
-//! let signature = key.sign(b"message").unwrap();
-//! assert!(stogas_lms::verify(&key.public_key(), b"message", &signature));
-//! # }
-//! ```
-//!
 //! A key makes 2^35 signatures, which last more than a year at a thousand each second. They come
 //! from three trees above each other. The two upper ones sign only the keys of the trees below
 //! them, with the kind of one-time key that is short and slow, and the lowest one signs messages
 //! with the fast kind.
 //!
-//! No branch and no memory address depends on a secret, and secrets are erased when dropped. The
-//! crate has no `unsafe` code. Nobody has audited it.
+//! No branch and no memory address depends on a secret, and secrets are erased when dropped.
 //!
 //! [RFC 8554]: https://www.rfc-editor.org/rfc/rfc8554.html
 //! [NIST SP 800-208]: https://csrc.nist.gov/pubs/sp/800/208/final
-#![no_std]
 
-extern crate alloc;
+#[cfg(any(feature = "gateway", test))]
+mod private;
 
-#[cfg(feature = "signing")]
-mod signing;
-
-use alloc::vec::Vec;
 use sha2::{Digest as _, Sha256, block_api::compress256};
 use zeroize::Zeroizing;
 
-#[cfg(feature = "signing")]
-pub use signing::{SECRET_BYTES, SigningKey};
+#[cfg(any(feature = "gateway", test))]
+pub use private::{SECRET_BYTES, SigningKey};
 
 const HASH_BYTES: usize = 32;
 const ID_BYTES: usize = 16;
@@ -253,7 +239,7 @@ impl OneTimeKey<'_> {
                 0x1f83_d9ab,
                 0x5be0_cd19,
             ];
-            compress256(&mut state, core::slice::from_ref(&*block));
+            compress256(&mut state, std::slice::from_ref(&*block));
             for (bytes, word) in value.as_chunks_mut::<4>().0.iter_mut().zip(state) {
                 *bytes = word.to_be_bytes();
             }

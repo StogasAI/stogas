@@ -1,5 +1,5 @@
 use super::*;
-use crate::{verify, verify_trees};
+use crate::signing::lms::{signature_bytes, verify, verify_trees};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,7 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 const SMALL: Shape = Shape::new(5, 4);
 
 fn vectors() -> Value {
-    serde_json::from_str(include_str!("../../../../tests/fixtures/lms-rfc8554.json")).unwrap()
+    serde_json::from_str(include_str!(
+        "../../../../../../tests/fixtures/lms-rfc8554.json"
+    ))
+    .unwrap()
 }
 
 fn bytes(value: &Value) -> Vec<u8> {
@@ -31,7 +34,7 @@ fn the_vectors_of_the_standard_verify() {
     for (case, shapes) in vectors["cases"].as_array().unwrap().iter().zip(shapes) {
         let [key, message, signature] =
             ["public_key", "message", "signature"].map(|field| bytes(&case[field]));
-        assert_eq!(signature.len(), crate::signature_bytes(&shapes));
+        assert_eq!(signature.len(), signature_bytes(&shapes));
         assert!(verify_trees(&shapes, &key, &message, &signature).is_some());
         assert!(accepted_elsewhere(&key, &message, &signature));
         assert!(verify_trees(&shapes, &key, &message[1..], &signature).is_none());

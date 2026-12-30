@@ -11,28 +11,24 @@ import (
 	"encoding/asn1"
 	"errors"
 	"math/big"
-
-	"github.com/cloudflare/circl/sign/ed448"
 )
 
-// The signatures of a gateway's boot key: ML-DSA-87, ECDSA P-384 with SHA-384 and Ed448 over the
-// whole message, and HSS/LMS on what someone may check years later. The first two come from Go's
-// standard library, Ed448 from CIRCL, and HSS/LMS from hss.go.
+// The signatures of a gateway's boot key: ML-DSA-87 and ECDSA P-384 with SHA-384 over the whole
+// message, both from Go's standard library, and HSS/LMS from hss.go on what someone may check years
+// later.
 
 const (
 	mldsaSignatureBytes = 4627
 	ecdsaSignatureBytes = 96
-	// SecretBytes holds the ML-DSA-87 seed, the P-384 scalar, the Ed448 private key and the secret
-	// that HSS/LMS starts from.
-	SecretBytes = 32 + 48 + ed448.SeedSize + hssSecretBytes
-	// SignatureBytes is the length of the three parts that every signature holds, as session
-	// evidence frames them.
-	SignatureBytes = mldsaSignatureBytes + ecdsaSignatureBytes + ed448.SignatureSize
+	// SecretBytes holds the ML-DSA-87 seed, the P-384 scalar and the secret that HSS/LMS starts from.
+	SecretBytes = 32 + 48 + hssSecretBytes
+	// SignatureBytes is the length of the two parts that every signature holds, as session evidence
+	// frames them.
+	SignatureBytes = mldsaSignatureBytes + ecdsaSignatureBytes
 )
 
 var (
 	oidMLDSA87 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 19}
-	oidEd448   = asn1.ObjectIdentifier{1, 3, 101, 113}
 	oidHSS     = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 3, 17}
 	oidECKey   = asn1.ObjectIdentifier{1, 2, 840, 10045, 2, 1}
 	oidP384    = asn1.ObjectIdentifier{1, 3, 132, 0, 34}
@@ -42,7 +38,6 @@ var (
 // the order that RFC 8785 gives their names, as every document's bytes need them.
 type PublicKey struct {
 	ECDSAP384 []byte `json:"ecdsa_p384"`
-	Ed448     []byte `json:"ed448"`
 	HSS       []byte `json:"hss_lms"`
 	MLDSA87   []byte `json:"mldsa87"`
 }
@@ -50,7 +45,6 @@ type PublicKey struct {
 // Signature holds the parts of one signature. ECDSA is DER.
 type Signature struct {
 	ECDSAP384 []byte `json:"ecdsa_p384"`
-	Ed448     []byte `json:"ed448"`
 	HSS       []byte `json:"hss_lms,omitempty"`
 	MLDSA87   []byte `json:"mldsa87"`
 }
@@ -61,10 +55,9 @@ type Signer struct {
 	Public PublicKey
 	mldsa  *mldsa.PrivateKey
 	ecdsa  *ecdsa.PrivateKey
-	ed448  ed448.PrivateKey
 }
 
-// NewSigner derives the four keys from their secrets.
+// NewSigner derives the three keys from their secrets.
 func NewSigner(secrets []byte) *Signer {
 	if len(secrets) != SecretBytes {
 		panic("invalid signing secrets")
@@ -81,7 +74,6 @@ func NewSigner(secrets []byte) *Signer {
 	if err != nil {
 		panic(err)
 	}
-	edwards := ed448.NewKeyFromSeed(secrets[80:137])
 	parameters, err := asn1.Marshal(oidP384)
 	if err != nil {
 		panic(err)
@@ -90,15 +82,14 @@ func NewSigner(secrets []byte) *Signer {
 		Public: PublicKey{
 			MLDSA87:   spki(oidMLDSA87, nil, lattice.PublicKey().Bytes()),
 			ECDSAP384: spki(oidECKey, parameters, point),
-			Ed448:     spki(oidEd448, nil, edwards.Public().(ed448.PublicKey)),
-			HSS:       spki(oidHSS, nil, hssPublicKey(secrets[137:])),
+			HSS:       spki(oidHSS, nil, hssPublicKey(secrets[80:])),
 		},
-		mldsa: lattice, ecdsa: curve, ed448: edwards,
+		mldsa: lattice, ecdsa: curve,
 	}
 }
 
-// Sign makes the three parts that every signature holds. Every part is deterministic, so the same
-// message gives the same signature.
+// Sign makes the two parts that every signature holds. Both are deterministic, so the same message
+// gives the same signature.
 func (s *Signer) Sign(message []byte) Signature {
 	lattice, err := s.mldsa.SignDeterministic(message, nil)
 	if err != nil {
@@ -116,16 +107,16 @@ func (s *Signer) Sign(message []byte) Signature {
 	if curve, err = asn1.Marshal(struct{ R, S *big.Int }{r, value}); err != nil {
 		panic(err)
 	}
-	return Signature{MLDSA87: lattice, ECDSAP384: curve, Ed448: ed448.Sign(s.ed448, message, "")}
+	return Signature{MLDSA87: lattice, ECDSAP384: curve}
 }
 
-// Bytes frames the three parts that every signature holds: ML-DSA-87, r and s of ECDSA, and Ed448.
+// Bytes frames the two parts that every signature holds: ML-DSA-87, then r and s of ECDSA.
 func (s Signature) Bytes() []byte {
 	r, value := points(s.ECDSAP384)
 	framed := append(append([]byte{}, s.MLDSA87...), make([]byte, ecdsaSignatureBytes)...)
 	r.FillBytes(framed[mldsaSignatureBytes:][:48])
 	value.FillBytes(framed[mldsaSignatureBytes+48:])
-	return append(framed, s.Ed448...)
+	return framed
 }
 
 // ParseSignature reads what Bytes writes.
@@ -137,7 +128,7 @@ func ParseSignature(framed []byte) (Signature, error) {
 	curve, err := asn1.Marshal(struct{ R, S *big.Int }{
 		new(big.Int).SetBytes(parts[:48]), new(big.Int).SetBytes(parts[48:ecdsaSignatureBytes]),
 	})
-	return Signature{MLDSA87: framed[:mldsaSignatureBytes], ECDSAP384: curve, Ed448: parts[ecdsaSignatureBytes:]}, err
+	return Signature{MLDSA87: framed[:mldsaSignatureBytes], ECDSAP384: curve}, err
 }
 
 // Verify requires every part that the signature holds. ECDSA has one accepted encoding: canonical
@@ -173,12 +164,6 @@ func (k PublicKey) Verify(message []byte, signature Signature) error {
 	if parts.S.Cmp(half) > 0 || !ecdsa.Verify(curve, digest[:], parts.R, parts.S) {
 		return errors.New("invalid ECDSA signature")
 	}
-	if raw, err = publicKey(k.Ed448, oidEd448); err != nil {
-		return err
-	}
-	if len(raw) != ed448.PublicKeySize || !ed448.Verify(raw, message, signature.Ed448, "") {
-		return errors.New("invalid Ed448 signature")
-	}
 	if signature.HSS == nil {
 		return nil
 	}
@@ -188,7 +173,7 @@ func (k PublicKey) Verify(message []byte, signature Signature) error {
 	return verifyHSS(raw, message, signature.HSS)
 }
 
-// VerifyLasting verifies what someone may check years later, which holds all four parts.
+// VerifyLasting verifies what someone may check years later, which holds all three parts.
 func (k PublicKey) VerifyLasting(message []byte, signature Signature) error {
 	if signature.HSS == nil {
 		return errors.New("the signature has no HSS part")

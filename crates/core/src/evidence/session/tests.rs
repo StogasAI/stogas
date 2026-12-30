@@ -582,8 +582,8 @@ fn a_session_needs_the_boot_keys_signature_over_its_own_report_data() {
     let sign =
         |key: &SigningKey, data: &[u8; 64]| key.sign(&batch_signature_message(data)).unwrap();
     assert!(with(&sign(boot_key, &report_data).to_bytes()).is_ok());
-    // No part may differ: the first byte of ML-DSA-87's, of ECDSA's and of Ed448's.
-    for index in [0, SIGNATURE_BYTES - 114 - 96, SIGNATURE_BYTES - 114] {
+    // No part may differ: the first byte of ML-DSA-87's and of ECDSA's.
+    for index in [0, SIGNATURE_BYTES - 96] {
         let mut changed = original;
         changed[index] ^= 1;
         assert!(with(&changed).is_err(), "{index}");

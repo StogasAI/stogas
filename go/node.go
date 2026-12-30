@@ -37,10 +37,10 @@ import (
 
 const (
 	// QuoteSignatureBytes is the size of the signature over a quote batch: ML-DSA-87, then r and
-	// s of ECDSA P-384, then Ed448.
-	QuoteSignatureBytes = 4627 + 96 + 114
-	// The secrets of a boot's four signing keys: ML-DSA-87, ECDSA P-384, Ed448 and HSS/LMS.
-	signingSecretBytes = 32 + 48 + 57 + 32
+	// s of ECDSA P-384.
+	QuoteSignatureBytes = 4627 + 96
+	// The secrets of a boot's three signing keys: ML-DSA-87, ECDSA P-384 and HSS/LMS.
+	signingSecretBytes = 32 + 48 + 32
 	// ML-DSA-87 alone signs with the per-connection TLS keys.
 	tlsPublicKeyBytes = 2592
 	tlsSignatureBytes = 4627
