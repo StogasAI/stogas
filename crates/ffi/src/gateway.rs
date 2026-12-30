@@ -131,12 +131,12 @@ unsafe fn array<'a, const N: usize>(data: *const u8) -> Result<&'a [u8; N], Stat
     unsafe { data.cast::<[u8; N]>().as_ref() }.ok_or(Status::Input)
 }
 
-/// Derive one boot's keys from fresh independent random bytes, erasing them: 169 bytes for the four
+/// Derive one boot's keys from fresh independent random bytes, erasing them: 112 bytes for the
 /// signing keys and 32 for provisioning. This keeps all processors busy, for two to three seconds
 /// of one.
 ///
 /// # Safety
-/// The signing secrets address 169 writable bytes and the provisioning seed 32; the
+/// The signing secrets address 112 writable bytes and the provisioning seed 32; the
 /// output pointer is writable and receives one owner to free exactly once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_node_keys_new(

@@ -460,7 +460,7 @@ func boot(out string) {
 	const name, issued = "amber-beacon-0100000000000000000000000000000000000000000000000000000000000000", int64(1789980000000)
 	message := append([]byte("stogas.certificate-renewal.v1\x00"+name+"\x00"), binary.BigEndian.AppendUint64(nil, uint64(issued))...)
 	write(out, "node-boot-v1.json", map[string]any{
-		"description":         "Synthetic unsigned SNP framing, SHA-512 boot commitment and signed renewal vector, made with Go's standard library and CIRCL; the signing secrets are 169 bytes of 42 and the provisioning seed bytes 0 through 31. This is not hardware appraisal evidence.",
+		"description":         "Synthetic unsigned SNP framing, SHA-512 boot commitment and signed renewal vector, made by the Go reference implementation; the signing secrets are 112 bytes of 42 and the provisioning seed bytes 0 through 31. This is not hardware appraisal evidence.",
 		"record":              record,
 		"report_data_sha512":  hx(commitment[:]),
 		"document_sha512":     hx(document[:]),

@@ -85,8 +85,8 @@ type NodeKeys struct {
 	handle *C.StogasNodeKeys
 }
 
-// GenerateNodeKeys derives one boot's keys from 201 bytes of random, which defaults
-// to crypto/rand: 169 for the four signing keys and 32 for provisioning. Rust
+// GenerateNodeKeys derives one boot's keys from 144 bytes of random, which defaults
+// to crypto/rand: 112 for the signing keys and 32 for provisioning. Rust
 // erases the seeds after deriving the keys, which takes two to three seconds of one processor,
 // spread over all of them.
 func GenerateNodeKeys(random io.Reader) (*NodeKeys, error) {
