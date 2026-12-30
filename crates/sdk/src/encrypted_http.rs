@@ -434,8 +434,9 @@ impl Incoming {
 }
 
 /// The response headers that the encrypted channel passes to the caller, in lower case.
-const RESPONSE_HEADERS: [&str; 6] = [
+const RESPONSE_HEADERS: [&str; 7] = [
     "content-type",
+    "content-encoding",
     "cache-control",
     "retry-after",
     "x-should-retry",

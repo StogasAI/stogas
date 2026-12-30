@@ -63,7 +63,10 @@ export class Exchange {
 			if (kind === 3) this.final = true;
 			this.emitting = true;
 			try {
-				emit(kind, new TextEncoder().encode(value));
+				emit(
+					kind,
+					typeof value === 'string' ? new TextEncoder().encode(value) : Uint8Array.from(value)
+				);
 			} finally {
 				this.emitting = false;
 			}
@@ -76,6 +79,7 @@ export class Exchange {
 		this.freed++;
 	}
 }
+/** A record with text, or with bytes in an array. */
 export function record(kind, value = '') {
 	return new TextEncoder().encode(JSON.stringify([kind, value]) + '\n');
 }

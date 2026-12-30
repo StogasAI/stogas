@@ -26,6 +26,8 @@ async function encodeRequest(exchange, request, signal) {
 	const headers = Object.fromEntries(request.headers);
 	// Fetch may add a body length. HTTP framing belongs to the outer exchange.
 	delete headers['content-length'];
+	// The response's body leaves this transport decoded, as it leaves Fetch.
+	headers['accept-encoding'] = 'gzip';
 	const metadata = encoder.encode(
 		JSON.stringify({
 			method: request.method,
@@ -121,7 +123,13 @@ function responseMetadata(bytes) {
 		throw new Error('invalid encrypted response metadata');
 	}
 	const headers = new Headers();
+	let compressed = false;
 	for (const [name, content] of Object.entries(value.headers)) {
+		if (name.toLowerCase() === 'content-encoding') {
+			if (content !== 'gzip') throw new Error('unsupported encrypted response encoding');
+			compressed = true;
+			continue;
+		}
 		// Only these headers reach the caller. A recipient ignores a header that it does not know, as
 		// HTTP's own recipients do, so a gateway can send a new one without breaking clients.
 		if (!RESPONSE_HEADERS.includes(name.toLowerCase())) continue;
@@ -130,7 +138,7 @@ function responseMetadata(bytes) {
 		}
 		headers.set(name, content);
 	}
-	return { status: value.status, headers, refused: value.refused === true };
+	return { status: value.status, headers, compressed, refused: value.refused === true };
 }
 
 // No delivery failure in this function retries an inference. The returned
@@ -287,34 +295,35 @@ export async function sendSessionRequest({
 			if (receipt) throw new Error('receipt response has no content');
 			return new Response(null, metadata);
 		}
-		const response = new Response(
-			new ReadableStream(
-				{
-					async pull(controller) {
-						try {
-							signal?.throwIfAborted();
-							while (pending.length === 0 && !finished) await advance();
-							if (pending.length) {
-								// One bounded decoder pass can produce several small records.
-								for (const bytes of pending) controller.enqueue(bytes);
-								pending = [];
-							} else {
-								controller.close();
-							}
-						} catch (error) {
-							await reader.cancel(error);
-							cleanup();
-							controller.error(failure(error));
+		const content = new ReadableStream(
+			{
+				async pull(controller) {
+					try {
+						signal?.throwIfAborted();
+						while (pending.length === 0 && !finished) await advance();
+						if (pending.length) {
+							// One bounded decoder pass can produce several small records.
+							for (const bytes of pending) controller.enqueue(bytes);
+							pending = [];
+						} else {
+							controller.close();
 						}
-					},
-					async cancel(reason) {
-						closeExchange();
-						await reader.cancel(reason);
+					} catch (error) {
+						await reader.cancel(error);
 						cleanup();
+						controller.error(failure(error));
 					}
 				},
-				{ highWaterMark: 0 }
-			),
+				async cancel(reason) {
+					closeExchange();
+					await reader.cancel(reason);
+					cleanup();
+				}
+			},
+			{ highWaterMark: 0 }
+		);
+		const response = new Response(
+			metadata.compressed ? content.pipeThrough(new DecompressionStream('gzip')) : content,
 			metadata
 		);
 		if (!receipt) return response;

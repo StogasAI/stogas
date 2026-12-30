@@ -797,6 +797,10 @@ fn metadata_rejects_transport_overrides_and_unsupported_paths_before_submission(
     .unwrap();
     assert_eq!(metadata.headers.len(), 1);
     assert_eq!(metadata.headers["content-type"], "application/json");
+    // The client's own HTTP library decodes a compressed answer, so it learns of the encoding.
+    let metadata =
+        response_metadata(br#"{"status":200,"headers":{"Content-Encoding":"gzip"}}"#).unwrap();
+    assert_eq!(metadata.headers["content-encoding"], "gzip");
 }
 
 // External client serializers use this test-only HTTP bridge. Production clients

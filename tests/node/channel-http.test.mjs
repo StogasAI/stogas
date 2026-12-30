@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { gzipSync } from 'node:zlib';
 import { SESSION_CONTENT_TYPE, sendSessionRequest } from '../../bindings/shared/channel-http.js';
 
 import { readBoundedBody } from '../../bindings/shared/http.js';
@@ -155,6 +156,49 @@ test('headers that the client does not know stay out of the response', async () 
 	const result = await state.send();
 	assert.equal(await result.text(), 'ok');
 	assert.deepEqual([...result.headers.keys()], ['content-type']);
+});
+
+test('an answer that the gateway compresses reaches the caller decoded', async () => {
+	const text = JSON.stringify(Array.from({ length: 20_000 }, (_, i) => `deployment-${i}`));
+	const packed = gzipSync(text);
+	const start = (encoding) =>
+		record(1, JSON.stringify({ status: 200, headers: { 'Content-Encoding': encoding } }));
+	const answer = (...pieces) => pieces.map((piece) => record(2, [...piece]));
+	const whole = fixture({
+		fetch: async () =>
+			response([
+				start('gzip'),
+				...answer(packed.subarray(0, 5), packed.subarray(5, 20_000), packed.subarray(20_000)),
+				record(3)
+			])
+	});
+	const result = await whole.send();
+	assert.equal(await result.text(), text);
+	assert.equal(result.headers.get('content-encoding'), null);
+	const sent = JSON.parse(new TextDecoder().decode(whole.exchange.sealed[0].bytes));
+	assert.equal(sent.headers['accept-encoding'], 'gzip');
+	assert.equal(whole.exchange.freed, 1);
+
+	// A body that ends early, or that fails its authentication, never looks complete.
+	for (const records of [
+		[start('gzip'), ...answer(packed.subarray(0, 20_000)), record(3)],
+		[start('gzip'), ...answer(packed)]
+	]) {
+		const broken = fixture({ fetch: async () => response(records) });
+		await assert.rejects((await broken.send()).text());
+		assert.equal(broken.exchange.freed, 1);
+	}
+	const unknown = fixture({ fetch: async () => response([start('br'), record(3)]) });
+	await assert.rejects(unknown.send(), { submission: 'execution_unknown' });
+
+	// The caller may leave before the end. The decoder passes that on right after it.
+	const left = fixture({
+		fetch: async () => response([start('gzip'), ...answer(packed), record(3)])
+	});
+	await (await left.send()).body.cancel();
+	await new Promise(setImmediate);
+	assert.equal(left.exchange.freed, 1);
+	assert.equal(left.releases, 1);
 });
 
 test('outer errors and lost connections never claim nonexecution', async () => {
