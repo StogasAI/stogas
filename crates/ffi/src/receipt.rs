@@ -7,8 +7,8 @@ use std::{
     slice,
 };
 use stogas_core::receipt::{
-    self, CanonicalError, Commitment, ContentDigest, Salt, Side, StreamContent,
-    canonical::{self, DIGEST_BYTES, ProofKey},
+    self, CanonicalError, Commitments, ContentDigest, ResponseDigest, Salt, StreamContent,
+    canonical::{COMMITMENT_BYTES, DIGEST_BYTES, ProofKey},
 };
 
 /// The largest request body that the gateway admits.
@@ -137,39 +137,43 @@ pub unsafe extern "C" fn stogas_receipt_proof_salts(
     })
 }
 
-/// Write the two 64-byte commitments, request first, of two content digests under their salts,
-/// as a receipt signs them and a request record holds them.
+/// Write the commitments of content digests under their salts, as a receipt signs them and a
+/// request record holds them.
+///
+/// Each has 64 bytes: the request's, the response's and, when the response digest has 128 bytes, that
+/// of its stream's events.
 ///
 /// # Safety
-/// The salts address 64 readable bytes; each digest addresses 64 readable bytes; the commitments
-/// address 128 writable bytes.
+/// The salts and the request digest address 64 readable bytes; the response digest addresses its
+/// readable length; the commitments address 64 writable bytes more than that length.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_receipt_commitments(
     salts: *const u8,
     request_digest: *const u8,
     response_digest: *const u8,
+    response_digest_len: usize,
     commitments: *mut u8,
 ) -> u32 {
     status(|| {
         // SAFETY: the caller supplies readable salts and digests and writable commitments.
         unsafe {
-            let [request_salt, response_salt] = salts.cast::<[Salt; 2]>().as_ref().ok_or(1_u32)?;
+            let salts = salts.cast::<[Salt; 2]>().as_ref().ok_or(1_u32)?;
             let request = request_digest
                 .cast::<ContentDigest>()
                 .as_ref()
                 .ok_or(1_u32)?;
-            let response = response_digest
-                .cast::<ContentDigest>()
-                .as_ref()
-                .ok_or(1_u32)?;
-            let output = commitments
-                .cast::<[Commitment; 2]>()
-                .as_mut()
-                .ok_or(1_u32)?;
-            *output = [
-                canonical::commitment(Side::Request, request_salt, request),
-                canonical::commitment(Side::Response, response_salt, response),
-            ];
+            let response = input(response_digest, response_digest_len, 2 * DIGEST_BYTES)?;
+            let response = ResponseDigest::from_bytes(response).ok_or(1_u32)?;
+            let signed = Commitments::new(salts, request, &response);
+            if commitments.is_null() {
+                return Err(1);
+            }
+            let written = [Some(signed.request), Some(signed.response), signed.events];
+            for (index, commitment) in written.into_iter().flatten().enumerate() {
+                commitments
+                    .add(index * COMMITMENT_BYTES)
+                    .copy_from_nonoverlapping(commitment.as_ptr(), COMMITMENT_BYTES);
+            }
             Ok(())
         }
     })
@@ -213,27 +217,40 @@ pub unsafe extern "C" fn stogas_stream_content_push(
     })
 }
 
-/// Write the 64-byte digest of the response that the complete stream carries. The reader then
-/// rejects every later call.
+/// Write the digest of the response that the complete stream carries, and its length.
+///
+/// It has 64 bytes, or 128 for a Responses stream, whose events have a digest of their own after the
+/// response's. The reader then rejects every later call.
 ///
 /// # Safety
-/// The reader is live and used by one thread at a time; the digest addresses 64 writable bytes.
+/// The reader is live and used by one thread at a time; the digest addresses 128 writable bytes and
+/// the length is writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_stream_content_digest(
     content: *mut StogasStreamContent,
     digest: *mut u8,
+    digest_len: *mut usize,
 ) -> u32 {
     status(|| {
-        // SAFETY: the caller supplies a live reader and a writable digest.
+        // SAFETY: the caller supplies a live reader.
         let content = unsafe { content.as_mut() }.ok_or(1_u32)?;
         let value = content
             .0
             .take()
             .ok_or(1_u32)?
             .digest()
-            .map_err(|error| code(&error))?;
-        // SAFETY: the caller supplies 64 writable bytes.
-        unsafe { write(digest, &value) }
+            .map_err(|error| code(&error))?
+            .to_bytes();
+        if digest.is_null() || digest_len.is_null() {
+            return Err(1);
+        }
+        // SAFETY: the caller supplies 128 writable bytes, which hold both digests, and a writable
+        // length.
+        unsafe {
+            digest.copy_from_nonoverlapping(value.as_ptr(), value.len());
+            digest_len.write(value.len());
+        }
+        Ok(())
     })
 }
 
@@ -298,8 +315,21 @@ mod tests {
         let key = b"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
         let id = b"01a2624f-4401-720f-ad6e-f2c93855ba3f";
         let mut salts = [[0; 32]; 2];
-        let (request, response) = ([7; 64], [8; 64]);
-        let mut commitments = [[0; 64]; 2];
+        let (request, response) = ([7; 64], [8; 128]);
+        let commit = |response_len| {
+            let mut commitments = [[0; 64]; 3];
+            // SAFETY: every buffer is live and as long as the call reads or writes.
+            let status = unsafe {
+                stogas_receipt_commitments(
+                    [[1; 32], [2; 32]].as_flattened().as_ptr(),
+                    request.as_ptr(),
+                    response.as_ptr(),
+                    response_len,
+                    commitments.as_flattened_mut().as_mut_ptr(),
+                )
+            };
+            (status, commitments)
+        };
         // SAFETY: every buffer is live for its call and as long as the call reads or writes.
         unsafe {
             let derive = |key: &[u8], id: &[u8], salts: *mut u8| {
@@ -337,23 +367,23 @@ mod tests {
                 ),
                 1
             );
-            assert_eq!(
-                stogas_receipt_commitments(
-                    salts.as_flattened().as_ptr(),
-                    request.as_ptr(),
-                    response.as_ptr(),
-                    commitments.as_flattened_mut().as_mut_ptr(),
-                ),
-                0
-            );
         }
-        assert_eq!(
-            commitments,
-            [
-                canonical::commitment(Side::Request, &salts[0], &request),
-                canonical::commitment(Side::Response, &salts[1], &response),
-            ]
+        let expected = Commitments::new(
+            &[[1; 32], [2; 32]],
+            &request,
+            &ResponseDigest::from_bytes(&response).unwrap(),
         );
+        let signed = [
+            expected.request,
+            expected.response,
+            expected.events.unwrap(),
+        ];
+        assert_eq!(commit(128), (0, signed));
+        // A response without events of its own has two commitments, and the third stays unwritten.
+        assert_eq!(commit(64), (0, [signed[0], signed[1], [0; 64]]));
+        for length in [0, 63, 127, 129] {
+            assert_eq!(commit(length), (1, [[0; 64]; 3]), "{length}");
+        }
     }
 
     #[test]
@@ -367,7 +397,8 @@ mod tests {
         )
         .unwrap();
         let content = stogas_stream_content_new();
-        let mut digest = [0; DIGEST_BYTES];
+        let mut digest = [0; 2 * DIGEST_BYTES];
+        let mut length = 0;
         // SAFETY: the reader is live until it is freed, and each buffer for its call.
         unsafe {
             for event in events {
@@ -377,12 +408,12 @@ mod tests {
                 );
             }
             assert_eq!(
-                stogas_stream_content_digest(content, digest.as_mut_ptr()),
+                stogas_stream_content_digest(content, digest.as_mut_ptr(), &raw mut length),
                 0
             );
-            assert_eq!(digest, expected);
+            assert_eq!(digest[..length], expected);
             assert_eq!(
-                stogas_stream_content_digest(content, digest.as_mut_ptr()),
+                stogas_stream_content_digest(content, digest.as_mut_ptr(), &raw mut length),
                 1
             );
             assert_eq!(
@@ -405,11 +436,42 @@ mod tests {
                 1
             );
             assert_eq!(
-                stogas_stream_content_digest(content, digest.as_mut_ptr()),
+                stogas_stream_content_digest(content, digest.as_mut_ptr(), &raw mut length),
                 1
             );
             stogas_stream_content_free(content);
             stogas_stream_content_free(ptr::null_mut());
         }
+    }
+
+    #[test]
+    fn a_responses_streams_digest_holds_its_events_after_its_response() {
+        let event = br#"event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_1"}}
+
+"#;
+        let content = stogas_stream_content_new();
+        let mut digest = [0; 2 * DIGEST_BYTES];
+        let mut length = 0;
+        // SAFETY: the reader is live until it is freed, and each buffer for its call.
+        unsafe {
+            assert_eq!(
+                stogas_stream_content_push(content, event.as_ptr(), event.len()),
+                0
+            );
+            assert_eq!(
+                stogas_stream_content_digest(content, digest.as_mut_ptr(), &raw mut length),
+                0
+            );
+            stogas_stream_content_free(content);
+        }
+        assert_eq!(length, digest.len());
+        let of = |value| receipt::canonical::digest(&value).unwrap();
+        let response = serde_json::json!({"id": "resp_1"});
+        assert_eq!(digest[..DIGEST_BYTES], of(response.clone()));
+        assert_eq!(
+            digest[DIGEST_BYTES..],
+            of(serde_json::json!([{"type": "response.completed", "response": response}]))
+        );
     }
 }

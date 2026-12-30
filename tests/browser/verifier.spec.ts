@@ -75,6 +75,11 @@ test('browser boot history remains offline and separate from current evidence', 
 					api.request_digest(text(receipt.request)),
 					api.response_digest(text(receipt.response))
 				] as const;
+				// The same request's reply as a Responses stream, whose events its receipt signs too.
+				const stream = api.stream_response(text(receipt.stream.body));
+				const howdy = api.stream_response(
+					text(receipt.stream.body.replace('"delta":"H', '"delta":"J'))
+				);
 				const saved = {
 					both: core.verify_receipt_archive(...boot, encode(stogas), ...sides),
 					// A side without a digest stays unchecked, and needs no salt.
@@ -104,10 +109,29 @@ test('browser boot history remains offline and separate from current evidence', 
 						core.verify_receipt_archive(...boot, encode(stogas), sides[0].slice(1), unchecked)
 					),
 					content: code(() => api.request_digest(text('{"seed":9007199254740993}'))),
-					stream: code(() => api.stream_response(text('data: {"id":"cut"}\n\n'))),
+					cut: code(() => api.stream_response(text('data: {"id":"cut"}\n\n'))),
+					stream: core.verify_receipt_archive(...boot, stream.stogas!, sides[0], stream.digest),
+					// Its last event holds the whole response, which proves nothing about the others.
+					streamResponse: core.verify_receipt_archive(
+						...boot,
+						stream.stogas!,
+						sides[0],
+						api.response_digest(stream.response)
+					),
+					streamChanged: code(() =>
+						core.verify_receipt_archive(...boot, stream.stogas!, sides[0], howdy.digest)
+					),
+					sameResponse:
+						new TextDecoder().decode(stream.response) === new TextDecoder().decode(howdy.response),
 					row: core.verify_log_proof_archive(...boot, encode(proof)),
-					// Shared salts check content against the record's own commitments. These salts are
-					// another request's, so no side is checked without failure, and content differs.
+					// The record is that of the stream, and shared salts check content against it.
+					rowStream: core.verify_log_content_archive(
+						...boot,
+						encode(proof),
+						encode(receipt.salts),
+						sides[0],
+						stream.digest
+					),
 					rowUnchecked: core.verify_log_content_archive(
 						...boot,
 						encode(proof),
@@ -121,7 +145,7 @@ test('browser boot history remains offline and separate from current evidence', 
 							encode(proof),
 							encode(receipt.salts),
 							sides[0],
-							unchecked
+							howdy.digest
 						)
 					),
 					rowSalt: code(() =>
@@ -176,6 +200,14 @@ test('browser boot history remains offline and separate from current evidence', 
 		request_commitment: receipt.receipt.request_commitment,
 		response_commitment: receipt.receipt.response_commitment
 	};
+	const streamed = {
+		...signed,
+		request_commitment: proof.row.receipt_commitments.request,
+		response_commitment: proof.row.receipt_commitments.response,
+		events_commitment: proof.row.receipt_commitments.events,
+		request_verified: true,
+		response_verified: true
+	};
 	const row = {
 		request_id: proof.row.request_id,
 		node_id: proof.batch.node_id,
@@ -198,8 +230,13 @@ test('browser boot history remains offline and separate from current evidence', 
 			metadata: 'receipt_signature',
 			digest: 'invalid_operation',
 			content: 'inexact_integer',
-			stream: 'invalid_receipt',
+			cut: 'invalid_receipt',
+			stream: { ...streamed, events_verified: true },
+			streamResponse: { ...streamed, events_verified: false },
+			streamChanged: 'receipt_content',
+			sameResponse: true,
 			row,
+			rowStream: row,
 			rowUnchecked: row,
 			rowContent: 'log_content',
 			rowSalt: 'log_salt',

@@ -77,7 +77,7 @@ struct Sample {
     key: PublicKey,
     boot: [u8; 64],
     request: ContentDigest,
-    response: ContentDigest,
+    response: ResponseDigest,
     salts: Salts,
     metadata: [u8; 64],
     vector: Value,
@@ -101,7 +101,7 @@ fn sample() -> Sample {
         metadata: metadata_digest(&vector["metadata"]).unwrap(),
         receipt,
         request,
-        response,
+        response: response.into(),
         vector,
     }
 }
@@ -110,13 +110,15 @@ impl Sample {
     fn check(
         &self,
         request: Option<&ContentDigest>,
-        response: Option<&ContentDigest>,
+        response: Option<&ResponseDigest>,
         salts: &Salts,
     ) -> Result<(), Error> {
         self.receipt.verify_key(
             &self.key,
             &self.boot,
-            [(request, &salts.request), (response, &salts.response)],
+            request,
+            response,
+            salts,
             &self.metadata,
         )
     }
@@ -149,7 +151,11 @@ fn the_receipt_sample_proves_each_side_under_its_own_salt() {
     ));
     // Each commitment binds its side, its salt and its content.
     assert!(matches!(
-        sample.check(response, request, &sample.salts),
+        sample.check(
+            Some(&sample.response.response),
+            Some(&sample.request.into()),
+            &sample.salts
+        ),
         Err(Error::Content(Side::Request))
     ));
     let swapped = Salts {
@@ -189,15 +195,7 @@ fn the_receipt_sample_binds_its_metadata_boot_and_key() {
     let sample = sample();
     let (request, response) = (Some(&sample.request), Some(&sample.response));
     let check = |receipt: &Receipt, key: &PublicKey, boot: &[u8; 64], metadata: &[u8; 64]| {
-        receipt.verify_key(
-            key,
-            boot,
-            [
-                (request, &sample.salts.request),
-                (response, &sample.salts.response),
-            ],
-            metadata,
-        )
+        receipt.verify_key(key, boot, request, response, &sample.salts, metadata)
     };
     // The bag's own receipt and salts are not part of what it signs.
     let mut bag = sample.vector["metadata"].clone();
@@ -258,6 +256,101 @@ fn the_receipt_sample_binds_its_metadata_boot_and_key() {
     assert!(Receipt::parse(&[b' '; MAX_BYTES + 1]).is_err());
 }
 
+/// The sample's Responses stream, whose last event holds the whole response.
+#[test]
+fn the_streamed_sample_binds_every_event() {
+    let sample = sample();
+    let stream = &sample.vector["stream"];
+    let (content, bag) = stream_response(stream["body"].as_str().unwrap().as_bytes()).unwrap();
+    let digest = content.digest().unwrap();
+    let events = digest.events.unwrap();
+    assert_eq!(hex::encode(digest.response), stream["response_digest"]);
+    assert_eq!(hex::encode(events), stream["events_digest"]);
+    let bag: Value = serde_json::from_slice(&bag).unwrap();
+    assert_eq!(metadata_digest(&bag).unwrap(), sample.metadata);
+    let check = |receipt: &Value, response: &ResponseDigest| {
+        Receipt::parse(&serde_json::to_vec(receipt).unwrap())
+            .unwrap()
+            .verify_key(
+                &sample.key,
+                &sample.boot,
+                Some(&sample.request),
+                Some(response),
+                &sample.salts,
+                &sample.metadata,
+            )
+    };
+    let signed = &bag["receipt"];
+    check(signed, &digest).unwrap();
+    // A caller who kept only the response checks that alone.
+    check(signed, &digest.response.into()).unwrap();
+    let with = |events| ResponseDigest {
+        events: Some(events),
+        ..digest
+    };
+    let mut changed = events;
+    changed[0] ^= 1;
+    assert!(matches!(
+        check(signed, &with(changed)),
+        Err(Error::Content(Side::Events))
+    ));
+    // Without its commitment the receipt vouches for no events, and its signature is broken for
+    // what is left.
+    let mut without = signed.clone();
+    without
+        .as_object_mut()
+        .unwrap()
+        .remove("events_commitment")
+        .unwrap();
+    assert!(matches!(
+        check(&without, &digest),
+        Err(Error::Content(Side::Events))
+    ));
+    assert!(matches!(
+        check(&without, &digest.response.into()),
+        Err(Error::Signature)
+    ));
+    // The three commitments are not interchangeable, although two share a salt.
+    let mut moved = signed.clone();
+    moved["events_commitment"] = signed["response_commitment"].clone();
+    assert!(matches!(
+        check(&moved, &with(digest.response)),
+        Err(Error::Content(Side::Events))
+    ));
+    // The receipt of the buffered sample has no events to vouch for.
+    assert!(matches!(
+        sample.check(
+            Some(&sample.request),
+            Some(&ResponseDigest {
+                events: Some(events),
+                ..sample.response
+            }),
+            &sample.salts
+        ),
+        Err(Error::Content(Side::Events))
+    ));
+}
+
+#[test]
+fn a_response_digest_is_64_bytes_and_128_with_its_events() {
+    let bytes: Vec<u8> = (0..128).collect();
+    let buffered = ResponseDigest::from_bytes(&bytes[..64]).unwrap();
+    assert_eq!((buffered.response[63], buffered.events), (63, None));
+    assert_eq!(buffered.to_bytes(), bytes[..64]);
+    let streamed = ResponseDigest::from_bytes(&bytes).unwrap();
+    assert_eq!(streamed.response, buffered.response);
+    assert_eq!(streamed.events.unwrap()[0], 64);
+    assert_eq!(streamed.to_bytes(), bytes);
+    for length in [0, 63, 65, 127] {
+        assert_eq!(
+            ResponseDigest::from_bytes(&bytes[..length]),
+            None,
+            "{length}"
+        );
+    }
+    assert_eq!(ResponseDigest::from_bytes(&[0; 129]), None);
+}
+
 #[cfg(feature = "staging")]
 mod hardware {
     use super::*;
@@ -296,20 +389,17 @@ mod hardware {
 
     /// The bag that the hardware sample's boot key signs for this content.
     fn bag(boot: &VerifiedBoot, request: &ContentDigest, response: &Value) -> Value {
-        let commitments = [
-            canonical::commitment(Side::Request, &SALTS[0], request),
-            canonical::commitment(
-                Side::Response,
-                &SALTS[1],
-                &canonical::digest(response).unwrap(),
-            ),
-        ];
+        signed_bag(boot, request, &canonical::digest(response).unwrap().into())
+    }
+
+    fn signed_bag(
+        boot: &VerifiedBoot,
+        request: &ContentDigest,
+        response: &ResponseDigest,
+    ) -> Value {
+        let commitments = Commitments::new(&SALTS, request, response);
         let metadata = json!({"billed_cost_usd": "0.01"});
-        let message = message(
-            &commitments[0],
-            &commitments[1],
-            &metadata_digest(&metadata).unwrap(),
-        );
+        let message = message(&commitments, &metadata_digest(&metadata).unwrap());
         // The guest that produced the hardware sample had public secrets.
         let key = signer(42);
         assert_eq!(
@@ -318,12 +408,13 @@ mod hardware {
         );
         json!({
             "billed_cost_usd": "0.01",
-            "receipt": {
-                "schema": SCHEMA,
-                "boot_sha512": hex::encode(boot.document_sha512()),
-                "request_commitment": hex::encode(commitments[0]),
-                "response_commitment": hex::encode(commitments[1]),
-                "signature": key.sign_lasting(&message).unwrap(),
+            "receipt": Receipt {
+                schema: SCHEMA.into(),
+                boot_sha512: hex::encode(boot.document_sha512()),
+                request_commitment: hex::encode(commitments.request),
+                response_commitment: hex::encode(commitments.response),
+                events_commitment: commitments.events.map(hex::encode),
+                signature: key.sign_lasting(&message).unwrap(),
             },
             "salts": {"request": hex::encode(SALTS[0]), "response": hex::encode(SALTS[1])},
         })
@@ -346,6 +437,8 @@ mod hardware {
         let result = verify_buffered(peer.boot(), &request, &encode(compact, &bag)).unwrap();
         assert_eq!(result.receipt.node_id, peer.boot().hardware().node_id());
         assert!(result.receipt.request_verified && result.receipt.response_verified);
+        // Only a Responses stream has events to speak of.
+        assert_eq!(result.receipt.events_verified, None);
         // The verified bag keeps its receipt but never its salts.
         assert!(result.metadata.get("receipt").is_some() && result.metadata.get("salts").is_none());
         // Whitespace and key order are not content.
@@ -383,7 +476,7 @@ mod hardware {
         let mut bag = bag(peer.boot(), &request, &content);
         bag["salts"].as_object_mut().unwrap().remove("request");
         let bytes = serde_json::to_vec(&bag).unwrap();
-        let response = canonical::digest(&content).unwrap();
+        let response = canonical::digest(&content).unwrap().into();
         let verified = verify_metadata(&bytes, peer.boot(), None, Some(&response)).unwrap();
         assert!(!verified.receipt.request_verified && verified.receipt.response_verified);
         assert_eq!(
@@ -480,14 +573,14 @@ mod hardware {
             assert_eq!(released, chunked[..chunked.len() - 2]);
             let verified = stream.finish(peer.boot()).unwrap();
             assert!(verified.receipt.response_verified);
-            let (response, metadata) = stream_response(&chunked).unwrap();
-            assert_eq!(response, completion());
+            let (content, metadata) = stream_response(&chunked).unwrap();
+            assert_eq!(content, completion().into());
             assert_eq!(metadata, serde_json::to_vec(&bag).unwrap());
             // A request record commits the same response, whether or not the stream has its
             // receipt.
-            assert_eq!(stream_content(&chunked).unwrap(), completion());
+            assert_eq!(stream_content(&chunked).unwrap(), completion().into());
             let unsigned = [chat_events(&pieces).concat(), terminal.to_vec()].concat();
-            assert_eq!(stream_content(&unsigned).unwrap(), completion());
+            assert_eq!(stream_content(&unsigned).unwrap(), completion().into());
             assert!(stream_response(&unsigned).is_err());
             assert!(stream_content(&unsigned[..unsigned.len() - 1]).is_err());
         }
@@ -498,9 +591,9 @@ mod hardware {
             let mut released = stream.push(&split_wire[..split]).unwrap().concat();
             released.extend(stream.push(&split_wire[split..]).unwrap().concat());
             assert_eq!(released, split_wire[..split_wire.len() - 2]);
-            let (metadata, response) = stream.body.finish().unwrap();
+            let (metadata, content) = stream.body.finish().unwrap();
             assert_eq!(metadata, serde_json::to_vec(&bag).unwrap());
-            assert_eq!(response, completion());
+            assert_eq!(content, completion().into());
         }
         let other = wire(&chat_events(&["Hello their"]), &bag, terminal);
         let mut stream = Stream::new(request);
@@ -511,47 +604,155 @@ mod hardware {
         ));
     }
 
+    /// One event of a Responses stream, or of a Messages stream.
+    fn named_event(value: &Value) -> Vec<u8> {
+        format!(
+            "event: {}\ndata: {value}\n\n",
+            value["type"].as_str().unwrap()
+        )
+        .into_bytes()
+    }
+
+    /// The events of a Responses stream that ends with this status.
+    fn responses_events(status: &str) -> [Value; 4] {
+        [
+            json!({"type": "response.created", "sequence_number": 0}),
+            json!({"type": "response.output_text.delta", "sequence_number": 1, "delta": "H"}),
+            json!({"type": "response.output_text.delta", "sequence_number": 2, "delta": "i"}),
+            json!({"type": format!("response.{status}"), "sequence_number": 3,
+                   "response": {"id": "resp_1", "object": "response", "status": status,
+                                "output": [{"type": "message", "role": "assistant",
+                                            "content": [{"type": "output_text", "text": "Hi"}]}]}}),
+        ]
+    }
+
+    fn responses_wire(events: &[Value], bag: &Value) -> Vec<u8> {
+        let (terminal, before) = events.split_last().unwrap();
+        let before: Vec<_> = before.iter().map(named_event).collect();
+        wire(&before, bag, &named_event(terminal))
+    }
+
+    fn checked_stream(
+        peer: &crate::evidence::VerifiedSession,
+        sent: &[u8],
+    ) -> Result<VerifiedReceipt, Error> {
+        let mut stream = Stream::new(request());
+        stream.push(sent)?;
+        Ok(stream.finish(peer.boot())?.receipt)
+    }
+
     #[test]
-    fn a_responses_stream_signs_its_terminal_response() {
+    fn a_responses_stream_signs_its_response_and_every_event() {
         let peer = peer();
         let request = request();
-        let response = json!({"id": "resp_1", "object": "response", "status": "completed",
-                              "output": [{"type": "message", "role": "assistant",
-                                          "content": [{"type": "output_text", "text": "Hi"}]}]});
-        let events = [
-            b"event: response.created\ndata: {\"type\":\"response.created\"}\n\n".to_vec(),
-            b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n\n".to_vec(),
-        ];
-        for (name, status) in [
-            ("response.completed", "completed"),
-            ("response.incomplete", "incomplete"),
-        ] {
-            let mut terminal_response = response.clone();
-            terminal_response["status"] = json!(status);
-            let signed = bag(peer.boot(), &request, &terminal_response);
-            let terminal = format!(
-                "event: {name}\ndata: {}\n\n",
-                json!({"type": name, "sequence_number": 3, "response": terminal_response})
-            );
-            let sent = wire(&events, &signed, terminal.as_bytes());
-            let mut stream = Stream::new(request);
-            stream.push(&sent).unwrap();
-            stream.finish(peer.boot()).unwrap();
-            assert_eq!(stream_response(&sent).unwrap().0, terminal_response);
+        for status in ["completed", "incomplete"] {
+            let events = responses_events(status);
+            let digest = ResponseDigest {
+                response: canonical::digest(&events[3]["response"]).unwrap(),
+                events: Some(canonical::digest(&json!(events)).unwrap()),
+            };
+            let bag = signed_bag(peer.boot(), &request, &digest);
+            let sent = responses_wire(&events, &bag);
+            let receipt = checked_stream(&peer, &sent).unwrap();
+            assert!(receipt.response_verified);
+            assert_eq!(receipt.events_verified, Some(true));
+            let (content, _) = stream_response(&sent).unwrap();
+            assert_eq!(content.response, events[3]["response"]);
+            assert_eq!(content.digest().unwrap(), digest);
+            // Comments, key order and whitespace carry no meaning.
+            let reordered = String::from_utf8(sent.clone())
+                .unwrap()
+                .replace(
+                    r#""sequence_number":1,"type":"response.output_text.delta""#,
+                    r#""type" : "response.output_text.delta", "sequence_number":1.0"#,
+                )
+                .replace(": STOGAS PROCESSING\n\n", "");
+            assert_ne!(reordered.as_bytes(), sent);
+            checked_stream(&peer, reordered.as_bytes()).unwrap();
+
+            // The final response alone still proves itself, and says that its events were not
+            // checked.
+            let mut buffered = events[3]["response"].clone();
+            buffered["stogas"] = bag;
+            let receipt = verify_buffered(peer.boot(), &request, buffered.to_string().as_bytes())
+                .unwrap()
+                .receipt;
+            assert!(receipt.response_verified);
+            assert_eq!(receipt.events_verified, Some(false));
         }
+    }
+
+    /// Nobody can change, drop, add or reorder an event, although the last one repeats the whole
+    /// response unchanged.
+    #[test]
+    fn a_responses_stream_with_other_events_fails() {
+        let peer = peer();
+        let request = request();
+        let events = responses_events("completed");
+        let digest = ResponseDigest {
+            response: canonical::digest(&events[3]["response"]).unwrap(),
+            events: Some(canonical::digest(&json!(events)).unwrap()),
+        };
+        let bag = signed_bag(peer.boot(), &request, &digest);
+        let mut changed = events.clone();
+        changed[1]["delta"] = json!("Z");
+        let mut renamed = events.clone();
+        renamed[2]["type"] = json!("response.refusal.delta");
+        let mut renumbered = events.clone();
+        renumbered[3]["sequence_number"] = json!(4);
+        let mut swapped = events.clone();
+        swapped.swap(1, 2);
+        let dropped = [&events[..1], &events[2..]].concat();
+        let mut added = events.to_vec();
+        added.insert(
+            1,
+            json!({"type": "response.output_text.delta", "delta": "No. "}),
+        );
+        for altered in [
+            &changed[..],
+            &renamed,
+            &renumbered,
+            &swapped,
+            &dropped,
+            &added,
+            &events[3..],
+        ] {
+            assert!(
+                matches!(
+                    checked_stream(&peer, &responses_wire(altered, &bag)),
+                    Err(Error::Content(Side::Events))
+                ),
+                "{altered:?}"
+            );
+        }
+        let mut other = events.clone();
+        other[3]["response"]["id"] = json!("resp_2");
+        assert!(matches!(
+            checked_stream(&peer, &responses_wire(&other, &bag)),
+            Err(Error::Content(Side::Response))
+        ));
+        // An event whose name and type differ would show a client what its receipt does not say.
+        let misnamed = String::from_utf8(responses_wire(&events, &bag))
+            .unwrap()
+            .replacen(
+                "event: response.output_text.delta",
+                "event: response.refusal.delta",
+                1,
+            );
+        assert!(checked_stream(&peer, misnamed.as_bytes()).is_err());
+        // The receipt of a buffered response vouches for no events around it.
+        let bag = signed_bag(peer.boot(), &request, &digest.response.into());
+        assert!(matches!(
+            checked_stream(&peer, &responses_wire(&events, &bag)),
+            Err(Error::Content(Side::Events))
+        ));
     }
 
     #[test]
     fn a_messages_stream_signs_its_assembled_message_however_it_was_cut() {
         let peer = peer();
         let request = request();
-        let event = |value: Value| {
-            format!(
-                "event: {}\ndata: {value}\n\n",
-                value["type"].as_str().unwrap()
-            )
-            .into_bytes()
-        };
+        let event = |value: Value| named_event(&value);
         let events = |pieces: &[&str]| {
             let mut events = vec![
                 event(
@@ -591,7 +792,7 @@ mod hardware {
                     .receipt
                     .response_verified
             );
-            assert_eq!(stream_response(&sent).unwrap().0, message);
+            assert_eq!(stream_response(&sent).unwrap().0, message.clone().into());
         }
         let other = wire(&events(&["Hello their"]), &bag, terminal);
         let mut stream = Stream::new(request);

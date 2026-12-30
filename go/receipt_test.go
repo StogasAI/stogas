@@ -3,10 +3,13 @@
 package stogas
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -20,15 +23,24 @@ func TestContentDigestsMatchTheReceiptSample(t *testing.T) {
 		Response       string `json:"response"`
 		RequestDigest  string `json:"request_digest"`
 		ResponseDigest string `json:"response_digest"`
+		Stream         struct {
+			Body           string `json:"body"`
+			ResponseDigest string `json:"response_digest"`
+			EventsDigest   string `json:"events_digest"`
+		} `json:"stream"`
 	}
 	if err := json.Unmarshal(bytes, &sample); err != nil {
 		t.Fatal(err)
 	}
-	if digest, err := RequestDigest([]byte(sample.Request)); err != nil || hex.EncodeToString(digest[:]) != sample.RequestDigest {
+	if digest, err := RequestDigest([]byte(sample.Request)); err != nil || hex.EncodeToString(digest) != sample.RequestDigest {
 		t.Fatalf("request digest %x: %v", digest, err)
 	}
-	if digest, err := ResponseDigest([]byte(sample.Response)); err != nil || hex.EncodeToString(digest[:]) != sample.ResponseDigest {
+	if digest, err := ResponseDigest([]byte(sample.Response)); err != nil || hex.EncodeToString(digest) != sample.ResponseDigest {
 		t.Fatalf("response digest %x: %v", digest, err)
+	}
+	// A Responses stream has the digest of its response and that of its events.
+	if digest := streamDigest(t, sample.Stream.Body); hex.EncodeToString(digest) != sample.Stream.ResponseDigest+sample.Stream.EventsDigest {
+		t.Fatalf("stream digest %x", digest)
 	}
 	for body, want := range map[string]error{
 		`{"seed":9007199254740993}`: ErrInexactInteger,
@@ -40,6 +52,26 @@ func TestContentDigestsMatchTheReceiptSample(t *testing.T) {
 			t.Errorf("%s: %v, want %v", body, err, want)
 		}
 	}
+}
+
+// streamDigest reads a saved stream event by event.
+func streamDigest(t *testing.T, body string) ContentDigest {
+	t.Helper()
+	content := NewStreamContent()
+	defer content.Close()
+	for event := range strings.SplitAfterSeq(body, "\n\n") {
+		if event == "" {
+			continue
+		}
+		if err := content.Push([]byte(event)); err != nil {
+			t.Fatalf("%q: %v", event, err)
+		}
+	}
+	digest, err := content.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digest
 }
 
 func TestStreamContentDigestsTheAssembledResponseOnce(t *testing.T) {
@@ -58,7 +90,7 @@ func TestStreamContentDigestsTheAssembledResponseOnce(t *testing.T) {
 			t.Fatalf("%q: %v", event, err)
 		}
 	}
-	if got, err := content.Digest(); err != nil || got != want {
+	if got, err := content.Digest(); err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("stream digest %x: %v", got, err)
 	}
 	if _, err := content.Digest(); !errors.Is(err, ErrReceiptContent) {
@@ -102,13 +134,23 @@ func TestProofSaltsCommitBothSidesAsTheCoreDerivesThem(t *testing.T) {
 			t.Errorf("%q: %v", other, err)
 		}
 	}
-	request, response := ContentDigest{7}, ContentDigest{8}
-	commitments, err := Commitments(&salts, request, response)
-	if err != nil {
-		t.Fatal(err)
+	request, stream := bytes.Repeat([]byte{7}, 64), bytes.Repeat([]byte{8}, 128)
+	commitments, err := Commitments(&salts, request, stream[:64])
+	if err != nil || len(commitments) != 2 {
+		t.Fatalf("%d commitments: %v", len(commitments), err)
 	}
-	other, err := Commitments(&[2][32]byte{salts[1], salts[0]}, request, response)
-	if err != nil || commitments == other || commitments[0] == commitments[1] {
+	other, err := Commitments(&[2][32]byte{salts[1], salts[0]}, request, stream[:64])
+	if err != nil || commitments[0] == other[0] || commitments[1] == other[1] || commitments[0] == commitments[1] {
 		t.Fatalf("commitments do not depend on their salts: %v", err)
+	}
+	// The events of a stream have a commitment of their own, although both hide under one salt.
+	events, err := Commitments(&salts, request, stream)
+	if err != nil || len(events) != 3 || !slices.Equal(events[:2], commitments) || events[2] == events[1] {
+		t.Fatalf("%d commitments of a stream: %v", len(events), err)
+	}
+	for _, digests := range [][2]ContentDigest{{request[:63], stream}, {nil, stream}, {request, nil}, {request, stream[:127]}} {
+		if _, err := Commitments(&salts, digests[0], digests[1]); err == nil {
+			t.Errorf("committed digests of %d and %d bytes", len(digests[0]), len(digests[1]))
+		}
 	}
 }

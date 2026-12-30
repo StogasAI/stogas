@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -117,16 +119,19 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 		Metadata       map[string]any    `json:"metadata"`
 		Salts          map[string]string `json:"salts"`
 		Receipt        map[string]any    `json:"receipt"`
+		Stream         struct {
+			Body string `json:"body"`
+		} `json:"stream"`
 	}
 	if err := json.Unmarshal(vectorBytes, &vector); err != nil {
 		t.Fatal(err)
 	}
 	request, err := RequestDigest([]byte(vector.Request))
-	if err != nil || hex.EncodeToString(request[:]) != vector.RequestDigest {
+	if err != nil || hex.EncodeToString(request) != vector.RequestDigest {
 		t.Fatalf("request digest: %x %v", request, err)
 	}
 	response, err := ResponseDigest([]byte(vector.Response))
-	if err != nil || hex.EncodeToString(response[:]) != vector.ResponseDigest {
+	if err != nil || hex.EncodeToString(response) != vector.ResponseDigest {
 		t.Fatalf("response digest: %x %v", response, err)
 	}
 	receipt := vector.Receipt
@@ -137,20 +142,45 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 		t.Fatal(err)
 	}
 	now := time.UnixMilli(fixture.Now)
-	verified, err := snapshot.VerifyReceiptAt(boot, inclusion, encoded, &request, &response, now)
+	verified, err := snapshot.VerifyReceiptAt(boot, inclusion, encoded, request, response, now)
 	if err != nil || verified.BootSHA512 != receipt["boot_sha512"] || verified.RequestCommitment != receipt["request_commitment"] ||
-		verified.ResponseCommitment != receipt["response_commitment"] || !verified.RequestVerified || !verified.ResponseVerified || verified.NodeID == "" {
+		verified.ResponseCommitment != receipt["response_commitment"] || !verified.RequestVerified || !verified.ResponseVerified || verified.NodeID == "" ||
+		verified.EventsCommitment != "" || verified.EventsVerified {
 		t.Fatalf("valid content receipt rejected: %+v %v", verified, err)
+	}
+	// The receipt of a Responses stream signs its events too, which the response alone does not prove.
+	streamed := streamDigest(t, vector.Stream.Body)
+	events := strings.Split(vector.Stream.Body, "data: ")
+	var last struct {
+		Stogas json.RawMessage `json:"stogas"`
+	}
+	if err := json.Unmarshal([]byte(events[len(events)-1]), &last); err != nil {
+		t.Fatal(err)
+	}
+	if whole, err := snapshot.VerifyReceiptAt(boot, inclusion, last.Stogas, request, streamed, now); err != nil ||
+		!whole.ResponseVerified || !whole.EventsVerified || whole.EventsCommitment == "" {
+		t.Fatalf("a stream's receipt: %+v %v", whole, err)
+	}
+	if final, err := snapshot.VerifyReceiptAt(boot, inclusion, last.Stogas, request, streamed[:64], now); err != nil ||
+		!final.ResponseVerified || final.EventsVerified || final.EventsCommitment == "" {
+		t.Fatalf("a stream's receipt with its response alone: %+v %v", final, err)
+	}
+	changed := slices.Clone(streamed)
+	changed[127] ^= 1
+	var mismatch *VerificationError
+	if _, err := snapshot.VerifyReceiptAt(boot, inclusion, last.Stogas, request, changed, now); !errors.As(err, &mismatch) ||
+		mismatch.Code != "receipt_content" || !strings.Contains(err.Error(), "events") {
+		t.Fatalf("a stream with other events: %v", err)
 	}
 	// A side without a digest stays unchecked, so a proof can leave it hidden.
 	delete(vector.Metadata, "salts")
 	vector.Metadata["salts"] = map[string]string{"response": vector.Salts["response"]}
 	responseOnly, _ := json.Marshal(vector.Metadata)
 	vector.Metadata["salts"] = vector.Salts
-	if partial, err := snapshot.VerifyReceiptAt(boot, inclusion, responseOnly, nil, &response, now); err != nil || partial.RequestVerified || !partial.ResponseVerified {
+	if partial, err := snapshot.VerifyReceiptAt(boot, inclusion, responseOnly, nil, response, now); err != nil || partial.RequestVerified || !partial.ResponseVerified {
 		t.Fatalf("one-sided receipt: %+v %v", partial, err)
 	}
-	if _, err := snapshot.VerifyReceiptAt(boot, inclusion, responseOnly, &request, &response, now); err == nil {
+	if _, err := snapshot.VerifyReceiptAt(boot, inclusion, responseOnly, request, response, now); err == nil {
 		t.Fatal("checked a request without its salt")
 	}
 	if summary, err := owner.VerifyEvidenceArchive(fixture.Evidence); err != nil || !json.Valid(summary) {
@@ -159,27 +189,27 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 	if identity, err := owner.VerifyBootArchive(fixture.BootArchive, fixture.Evidence); err != nil || identity.NodeID != verified.NodeID {
 		t.Fatalf("archive boot verification: %+v %v", identity, err)
 	}
-	if historical, err := owner.VerifyReceiptArchive(fixture.BootArchive, fixture.Evidence, encoded, &request, &response); err != nil || historical != verified {
+	if historical, err := owner.VerifyReceiptArchive(fixture.BootArchive, fixture.Evidence, encoded, request, response); err != nil || historical != verified {
 		t.Fatalf("archive receipt verification: %+v %v", historical, err)
 	}
-	if _, err := owner.VerifyReceiptArchive(fixture.BootArchive, fixture.Evidence, encoded, &response, &response); err == nil {
+	if _, err := owner.VerifyReceiptArchive(fixture.BootArchive, fixture.Evidence, encoded, response, response); err == nil {
 		t.Fatal("archive accepted substituted content")
 	}
 	for _, change := range []struct {
 		name               string
 		receipt, inclusion []byte
-		request            *ContentDigest
+		request            ContentDigest
 		now                time.Time
 		code               string
 	}{
-		{"content", encoded, inclusion, &response, now, "receipt_content"},
-		{"unknown field", append([]byte(`{"durability":true,`), encoded[1:]...), inclusion, &request, now, "receipt_signature"},
-		{"duplicate field", append([]byte(`{"receipt":{},`), encoded[1:]...), inclusion, &request, now, "invalid_receipt"},
-		{"missing inclusion", encoded, nil, &request, now, ""},
-		{"expired collateral", encoded, inclusion, &request, now.AddDate(30, 0, 0), "expired_collateral"},
+		{"content", encoded, inclusion, response, now, "receipt_content"},
+		{"unknown field", append([]byte(`{"durability":true,`), encoded[1:]...), inclusion, request, now, "receipt_signature"},
+		{"duplicate field", append([]byte(`{"receipt":{},`), encoded[1:]...), inclusion, request, now, "invalid_receipt"},
+		{"missing inclusion", encoded, nil, request, now, ""},
+		{"expired collateral", encoded, inclusion, request, now.AddDate(30, 0, 0), "expired_collateral"},
 	} {
 		t.Run(change.name, func(t *testing.T) {
-			_, err := snapshot.VerifyReceiptAt(boot, change.inclusion, change.receipt, change.request, &response, change.now)
+			_, err := snapshot.VerifyReceiptAt(boot, change.inclusion, change.receipt, change.request, response, change.now)
 			var failure *VerificationError
 			if !errors.As(err, &failure) || (change.code != "" && failure.Code != change.code) {
 				t.Fatalf("failure lost its reason: %v", err)
@@ -190,13 +220,13 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 		original := receipt[field]
 		receipt[field] = "invalid"
 		changed, _ := json.Marshal(vector.Metadata)
-		if _, err := snapshot.VerifyReceiptAt(boot, inclusion, changed, &request, &response, now); err == nil {
+		if _, err := snapshot.VerifyReceiptAt(boot, inclusion, changed, request, response, now); err == nil {
 			t.Fatalf("accepted changed %s", field)
 		}
 		receipt[field] = original
 	}
 	_ = snapshot.Close()
-	if _, err := snapshot.VerifyReceiptAt(boot, inclusion, encoded, &request, &response, now); !errors.Is(err, ErrClosed) {
+	if _, err := snapshot.VerifyReceiptAt(boot, inclusion, encoded, request, response, now); !errors.Is(err, ErrClosed) {
 		t.Fatalf("closed snapshot: %v", err)
 	}
 	_ = owner.Close()
@@ -206,7 +236,7 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 	if _, err := owner.VerifyBootArchive(fixture.BootArchive, fixture.Evidence); !errors.Is(err, ErrClosed) {
 		t.Fatalf("closed boot verifier: %v", err)
 	}
-	if _, err := owner.VerifyReceiptArchive(fixture.BootArchive, fixture.Evidence, encoded, &request, &response); !errors.Is(err, ErrClosed) {
+	if _, err := owner.VerifyReceiptArchive(fixture.BootArchive, fixture.Evidence, encoded, request, response); !errors.Is(err, ErrClosed) {
 		t.Fatalf("closed receipt verifier: %v", err)
 	}
 }

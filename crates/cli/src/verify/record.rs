@@ -1,7 +1,7 @@
 //! `stogas verify record`: a request's record, against the signed batch that holds it, and the
 //! request, the response and the policies against the record.
 
-use super::{Evidence, Output, Share, Shared, Side, SigningBoot};
+use super::{Evidence, Output, Share, Shared, Side, SigningBoot, side_line};
 use crate::{
     account, dashboard::printable, files::read_bounded_file, organizations, proof_key,
     route::Route, topup,
@@ -19,7 +19,7 @@ use stogas::{Environment, network::Network};
 use stogas_core::{
     evidence::Verifier,
     log_batch,
-    receipt::{self, canonical},
+    receipt::{self, ResponseContent, canonical},
 };
 use stogas_sigstore::canonical_json;
 
@@ -208,7 +208,7 @@ async fn share(args: &Args, record: &Record, proof: &[u8], directory: &Path) -> 
         }
         if let Some(response) = response {
             shared
-                .write_json(Some("--response"), &name("response"), response)
+                .write_json(Some("--response"), &name("response"), &response.response)
                 .await?;
         }
     }
@@ -221,7 +221,7 @@ async fn share(args: &Args, record: &Record, proof: &[u8], directory: &Path) -> 
 struct Content {
     salts: Salts,
     request: Option<Value>,
-    response: Option<Value>,
+    response: Option<ResponseContent>,
 }
 
 #[derive(Debug)]
@@ -237,7 +237,7 @@ enum Salts {
 pub(super) struct CheckedContent {
     pub(super) salts: receipt::Salts,
     pub(super) request: Option<Value>,
-    pub(super) response: Option<Value>,
+    pub(super) response: Option<ResponseContent>,
 }
 
 /// The salts in a shared proof: two salts of 32 bytes in hex, and whitespace.
@@ -289,12 +289,13 @@ impl Content {
                 }
             }
         };
-        let digest = |side: &Option<Value>| side.as_ref().map(canonical::digest).transpose();
-        row.verify_content(
-            digest(&self.request)?.as_ref(),
-            digest(&self.response)?.as_ref(),
-            &salts,
-        )?;
+        let request = self.request.as_ref().map(canonical::digest).transpose()?;
+        let response = self
+            .response
+            .as_ref()
+            .map(ResponseContent::digest)
+            .transpose()?;
+        row.verify_content(request.as_ref(), response.as_ref(), &salts)?;
         Ok(CheckedContent {
             salts,
             request: self.request,
@@ -367,11 +368,20 @@ fn print(record: &Record, shared: Option<&str>, json: bool) -> Result<()> {
     } = record;
     let content = content.as_ref();
     let request_verified = content.is_some_and(|content| content.request.is_some());
-    let response_verified = content.is_some_and(|content| content.response.is_some());
+    let response = content.and_then(|content| content.response.as_ref());
+    // Only the record of a Responses stream commits the stream's events.
+    let events_verified = row
+        .receipt_commitments
+        .as_ref()
+        .and_then(|commitments| commitments.events.as_ref())
+        .map(|_| response.is_some_and(|response| response.events.is_some()));
     if json {
         let mut output = serde_json::to_value(row)?;
         output["request_verified"] = request_verified.into();
-        output["response_verified"] = response_verified.into();
+        output["response_verified"] = response.is_some().into();
+        if let Some(verified) = events_verified {
+            output["events_verified"] = verified.into();
+        }
         if !policies.is_empty() {
             output["policies"] = serde_json::to_value(policies)?;
         }
@@ -401,17 +411,17 @@ fn print(record: &Record, shared: Option<&str>, json: bool) -> Result<()> {
             "  response commitment: {}",
             printable(&commitments.response)
         )?;
+        if let Some(events) = &commitments.events {
+            out!("  events commitment: {}", printable(events))?;
+        }
     }
     if content.is_some() {
-        let side = |name: &str, verified: bool| {
-            if verified {
-                format!("  {name}: matches the record")
-            } else {
-                format!("  {name}: not checked; the record holds only its commitment")
-            }
-        };
+        let side = |name: &str, verified: bool| side_line(name, verified, "record");
         out!("{}", side("request", request_verified))?;
-        out!("{}", side("response", response_verified))?;
+        out!("{}", side("response", response.is_some()))?;
+        if let Some(verified) = events_verified {
+            out!("{}", side("events", verified))?;
+        }
     }
     for policy in policies {
         match (&policy.id, policy.revision) {

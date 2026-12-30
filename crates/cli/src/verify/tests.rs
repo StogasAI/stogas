@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 use stogas_core::{
     attestation::certificate::ParsedNativeCertificate,
     log_batch,
-    receipt::{self, canonical::Side as CommittedSide},
+    receipt::{self, canonical::Commitments},
     signing::{SECRET_BYTES, SigningKey},
 };
 
@@ -23,6 +23,28 @@ const RECORDED_REQUEST: &str = "01a1a1a1-0000-7000-8000-000000000001";
 /// A request as a client writes it, with a customer key that a proof must never reveal.
 const REQUEST: &[u8] =
     b"{\n  \"messages\": [],\n  \"encryption_keys\": {\"default\": \"secret-root\"}\n}\n";
+
+/// A Responses stream, whose last event holds the `stogas` object when it has one.
+fn responses_stream(delta: &str, bag: Option<&Value>) -> String {
+    let mut completed = json!({
+        "type": "response.completed",
+        "sequence_number": 2,
+        "response": {"id": "resp_1", "status": "completed", "output": [{"text": "Hello"}]},
+    });
+    if let Some(bag) = bag {
+        completed["stogas"] = bag.clone();
+    }
+    [
+        json!({"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1"}}),
+        json!({"type": "response.output_text.delta", "sequence_number": 1, "delta": delta}),
+        completed,
+    ]
+    .iter()
+    .fold(": STOGAS PROCESSING\n\n".to_owned(), |stream, event| {
+        let name = event["type"].as_str().unwrap();
+        format!("{stream}event: {name}\ndata: {event}\n\n")
+    })
+}
 
 struct Files {
     directory: PathBuf,
@@ -121,36 +143,43 @@ impl Files {
         std::fs::write(self.path("response"), bytes).unwrap();
     }
 
+    /// The commitments to the request file and a response, as the request's record holds them.
+    fn commitments(&self, salts: &[canonical::Salt; 2], response: &ResponseContent) -> Value {
+        let request = std::fs::read(self.path("request")).unwrap();
+        let commitments = Commitments::new(
+            salts,
+            &receipt::request_digest(&request).unwrap(),
+            &response.digest().unwrap(),
+        );
+        let mut held = json!({
+            "request": hex::encode(commitments.request),
+            "response": hex::encode(commitments.response),
+        });
+        if let Some(events) = commitments.events {
+            held["events"] = hex::encode(events).into();
+        }
+        held
+    }
+
     /// The bag that the hardware sample's boot key signs for the request file and this
     /// response, with the request ID of the record that a receipt's record proof names.
-    fn bag(&self, response: &Value) -> Value {
-        let request =
-            receipt::request_digest(&std::fs::read(self.path("request")).unwrap()).unwrap();
-        let commitments = [
-            canonical::commitment(CommittedSide::Request, &SALTS[0], &request),
-            canonical::commitment(
-                CommittedSide::Response,
-                &SALTS[1],
-                &canonical::digest(response).unwrap(),
-            ),
-        ];
-        let digest = Sha512::digest(format!(r#"{{"request_id":"{RECORDED_REQUEST}"}}"#));
-        let message = [
-            receipt::SCHEMA.as_bytes(),
-            b"\0",
-            &commitments[0],
-            &commitments[1],
-            &digest,
-        ]
-        .concat();
+    fn bag(&self, response: &ResponseContent) -> Value {
+        let mut receipt = json!({"schema": receipt::SCHEMA, "boot_sha512": self.boot_hash.clone()});
+        let held = self.commitments(&SALTS, response);
+        let mut message = [receipt::SCHEMA.as_bytes(), b"\0"].concat();
+        for side in ["request", "response", "events"] {
+            if let Some(commitment) = held.get(side) {
+                message.extend(hex::decode(commitment.as_str().unwrap()).unwrap());
+                receipt[format!("{side}_commitment")] = commitment.clone();
+            }
+        }
+        message.extend(Sha512::digest(format!(
+            r#"{{"request_id":"{RECORDED_REQUEST}"}}"#
+        )));
+        receipt["signature"] =
+            serde_json::to_value(BOOT_KEY.sign_lasting(&message).unwrap()).unwrap();
         json!({
-            "receipt": {
-                "schema": receipt::SCHEMA,
-                "boot_sha512": self.boot_hash,
-                "request_commitment": hex::encode(commitments[0]),
-                "response_commitment": hex::encode(commitments[1]),
-                "signature": BOOT_KEY.sign_lasting(&message).unwrap(),
-            },
+            "receipt": receipt,
             "salts": {"request": hex::encode(SALTS[0]), "response": hex::encode(SALTS[1])},
             "request_id": RECORDED_REQUEST,
         })
@@ -205,7 +234,7 @@ fn a_shared_proof_command_quotes_paths_for_the_shell() {
 #[tokio::test]
 async fn offline_files_verify_buffered_streamed_and_detached_content_by_meaning() {
     let mut files = Files::new();
-    let response = json!({"choices": [], "usage": {"output_tokens": 2}});
+    let response = ResponseContent::from(json!({"choices": [], "usage": {"output_tokens": 2}}));
     let bag = files.bag(&response);
     // Whitespace and key order are not content.
     files.write_response(format!(
@@ -225,7 +254,8 @@ async fn offline_files_verify_buffered_streamed_and_detached_content_by_meaning(
         bag["receipt"]["response_commitment"]
     );
     assert_eq!(sides(&proof), (true, true));
-    assert_eq!(proof.response, Some(response.clone()));
+    assert_eq!(proof.verified.events_verified, None);
+    assert_eq!(proof.response, Some(response));
     assert_eq!(proof.request, Some(json!({"messages": []})));
 
     // Without the request, only the response and the metadata are checked.
@@ -256,10 +286,10 @@ async fn offline_files_verify_buffered_streamed_and_detached_content_by_meaning(
 
     // A stream signs the chat.completion that its chunks assemble to.
     files.input.receipt = files.path("response");
-    let completion = json!({
+    let completion = ResponseContent::from(json!({
         "object": "chat.completion",
         "choices": [{"index": 0, "message": {"content": "Hello"}}],
-    });
+    }));
     let bag = files.bag(&completion);
     let chunk = |text: &str| {
         format!(
@@ -304,6 +334,71 @@ async fn offline_files_verify_buffered_streamed_and_detached_content_by_meaning(
     }
 }
 
+/// The last event of a Responses stream holds the whole response, so its receipt signs every event
+/// too: a changed delta fails although the response is right, and the response alone proves only
+/// itself.
+#[tokio::test]
+async fn a_saved_responses_stream_proves_every_event() {
+    let mut files = Files::new();
+    let content = stream_content(responses_stream("Hello", None).as_bytes()).unwrap();
+    let bag = files.bag(&content);
+    files.write_response(responses_stream("Hello", Some(&bag)));
+    let proof = files.verify().await.unwrap();
+    assert_eq!(sides(&proof), (true, true));
+    assert_eq!(proof.verified.events_verified, Some(true));
+    assert_eq!(proof.response, Some(content.clone()));
+
+    files.write_response(responses_stream("Howdy", Some(&bag)));
+    let error = files.verify().await.unwrap_err().to_string();
+    assert_eq!(error, "the receipt does not match the stream's events");
+
+    // A shared proof holds the response alone, which reads as such.
+    let directory = files.path("shared");
+    let command = receipt_command::share(&proof, &Files::receipt(&directory, None), &directory)
+        .await
+        .unwrap();
+    assert!(command.contains(" --response "), "{command}");
+    files.input.receipt = directory.join("metadata.json");
+    files.input.response = Some(directory.join("response.json"));
+    let shared = files.verify().await.unwrap();
+    assert_eq!(sides(&shared), (true, true));
+    assert_eq!(shared.verified.events_verified, Some(false));
+    assert_eq!(shared.response, Some(content.response.into()));
+    assert_eq!(
+        side_line("events", true, "receipt"),
+        "  events: match the receipt"
+    );
+    assert_eq!(
+        side_line("events", false, "receipt"),
+        "  events: not checked; the receipt holds only their commitment"
+    );
+    assert_eq!(
+        side_line("response", true, "receipt"),
+        "  response: matches the receipt"
+    );
+    assert_eq!(
+        side_line("response", false, "record"),
+        "  response: not checked; the record holds only its commitment"
+    );
+
+    // The saved stream may stand beside its `stogas` object too, and so may its last event, which
+    // proves the response alone.
+    files.input.response = Some(files.path("response"));
+    for (delta, last) in [("Hello", false), ("Howdy", true)] {
+        let mut saved = responses_stream(delta, None);
+        if last {
+            saved.replace_range(
+                ..saved.find("event: response.completed").unwrap(),
+                ": note\n\n",
+            );
+        }
+        files.write_response(saved);
+        let verified = files.verify().await.unwrap().verified;
+        assert!(verified.response_verified);
+        assert_eq!(verified.events_verified, Some(!last));
+    }
+}
+
 /// Evidence is kept under the hash of its boot, so one directory serves the receipts and records of
 /// every boot, and one that was not saved whole counts as not kept.
 #[tokio::test]
@@ -344,7 +439,7 @@ async fn a_shared_proof_reveals_only_the_sides_it_keeps() {
     let files = Files::new();
     let response = json!({"choices": [], "usage": {"output_tokens": 2}});
     let mut buffered = response.clone();
-    buffered["stogas"] = files.bag(&response);
+    buffered["stogas"] = files.bag(&response.into());
     files.write_response(buffered.to_string());
     let proof = files.verify().await.unwrap();
     for (case, hide) in [
@@ -424,7 +519,7 @@ async fn offline_files_fail_closed_on_changed_evidence_content_and_oversized_rec
     let mut files = Files::new();
     let response = json!({"exact": "response"});
     let proof = files.path("receipt");
-    std::fs::write(&proof, files.bag(&response).to_string()).unwrap();
+    std::fs::write(&proof, files.bag(&response.clone().into()).to_string()).unwrap();
     files.input.receipt.clone_from(&proof);
     files.input.response = Some(files.path("response"));
     files.write_response(response.to_string());
@@ -574,11 +669,8 @@ fn sample_boot(files: &Files) -> (Verifier, String) {
 async fn a_receipt_and_its_record_check_together() {
     let files = Files::new();
     let (verifier, node) = sample_boot(&files);
-    let response = json!({"choices": []});
-    let bag = files.bag(&response);
-    let mut with_receipt = response.clone();
-    with_receipt["stogas"] = bag.clone();
-    files.write_response(with_receipt.to_string());
+    let content = stream_content(responses_stream("Hello", None).as_bytes()).unwrap();
+    files.write_response(responses_stream("Hello", Some(&files.bag(&content))));
     let receipt = files.verify().await.unwrap();
 
     let row = |index: usize, commitments: Value| {
@@ -589,11 +681,8 @@ async fn a_receipt_and_its_record_check_together() {
             "receipt_commitments": commitments,
         })
     };
-    let other = json!({"request": "aa".repeat(32), "response": "bb".repeat(32)});
-    let held = json!({
-        "request": bag["receipt"]["request_commitment"],
-        "response": bag["receipt"]["response_commitment"],
-    });
+    let other = json!({"request": "aa".repeat(64), "response": "bb".repeat(64)});
+    let held = files.commitments(&SALTS, &content);
     let check = async |rows: Vec<Value>| {
         let path = files.path("record.json");
         std::fs::write(
@@ -606,15 +695,19 @@ async fn a_receipt_and_its_record_check_together() {
     };
     let found = check(vec![
         row(0, other.clone()),
-        row(1, held),
+        row(1, held.clone()),
         row(2, other.clone()),
     ])
     .await
     .unwrap();
     assert_eq!((found.sequence, found.index), (4, 1));
 
-    // A verified record of another request, or of a request without a receipt, is refused.
-    for commitments in [other.clone(), Value::Null] {
+    // A verified record of another request, of a request without a receipt or of other events is
+    // refused.
+    let (mut without_events, mut other_events) = (held.clone(), held);
+    without_events.as_object_mut().unwrap().remove("events");
+    other_events["events"] = "cc".repeat(64).into();
+    for commitments in [other.clone(), Value::Null, without_events, other_events] {
         let error = check(vec![
             row(0, other.clone()),
             row(1, commitments),
@@ -638,7 +731,7 @@ async fn a_log_rows_proof_verifies_under_its_boot_and_stands_alone() {
                 "node_id": node,
                 "usage": {"billed_cost_usd": "0.01"},
                 "log_batch": {"sequence": 4, "index": index},
-                "receipt_commitments": {"request": "aa".repeat(32), "response": "bb".repeat(32)},
+                "receipt_commitments": {"request": "aa".repeat(64), "response": "bb".repeat(64)},
             })
         })
         .collect();
@@ -659,7 +752,7 @@ async fn a_log_rows_proof_verifies_under_its_boot_and_stands_alone() {
     );
     assert_eq!(
         serde_json::to_value(&row.receipt_commitments).unwrap(),
-        json!({"request": "aa".repeat(32), "response": "bb".repeat(32)})
+        json!({"request": "aa".repeat(64), "response": "bb".repeat(64)})
     );
 
     check_fetched(&files, &verifier, row.request_id.as_deref().unwrap()).await;
@@ -682,7 +775,7 @@ async fn a_log_rows_proof_verifies_under_its_boot_and_stands_alone() {
     // A receipt is no record, however valid it is.
     std::fs::write(
         files.path("log-proof.json"),
-        files.bag(&json!({"choices": []})).to_string(),
+        files.bag(&json!({"choices": []}).into()).to_string(),
     )
     .unwrap();
     let error = check(&input, &verifier).await.unwrap_err().to_string();
@@ -807,15 +900,7 @@ async fn a_proof_key_proves_a_records_content_without_its_receipt() {
     );
     std::fs::write(files.path("stream"), &stream).unwrap();
     files.write_response(completion.to_string());
-    let request = receipt::request_digest(REQUEST).unwrap();
-    let held = json!({
-        "request": hex::encode(canonical::commitment(CommittedSide::Request, &salts[0], &request)),
-        "response": hex::encode(canonical::commitment(
-            CommittedSide::Response,
-            &salts[1],
-            &canonical::digest(&completion).unwrap()
-        )),
-    });
+    let held = files.commitments(&salts, &completion.clone().into());
     let rows = |held: &Value| -> Vec<Value> {
         (0..3)
             .map(|index| {
@@ -873,7 +958,7 @@ async fn a_proof_key_proves_a_records_content_without_its_receipt() {
     // Changed content, another key and a record without commitments each fail.
     files.write_response(json!({"object": "chat.completion", "choices": []}).to_string());
     let error = check(&input, &verifier).await.unwrap_err().to_string();
-    assert_eq!(error, "the response does not match its record");
+    assert_eq!(error, "the record does not match the response");
     files.write_response(completion.to_string());
     std::fs::write(
         files.path("other.key"),
@@ -882,7 +967,7 @@ async fn a_proof_key_proves_a_records_content_without_its_receipt() {
     .unwrap();
     input.proof_key_file = Some(files.path("other.key"));
     let error = check(&input, &verifier).await.unwrap_err().to_string();
-    assert_eq!(error, "the request does not match its record");
+    assert_eq!(error, "the record does not match the request");
     input.proof_key_file = Some(files.path("proof.key"));
     write_record(&Value::Null);
     let error = check(&input, &verifier).await.unwrap_err().to_string();
@@ -890,6 +975,26 @@ async fn a_proof_key_proves_a_records_content_without_its_receipt() {
         error.contains("so its record holds no commitments"),
         "{error}"
     );
+    write_record(&held);
+
+    // The record of a Responses stream commits its events, which a saved stream proves and its
+    // response alone does not.
+    let events_verified = |(record, _): &(Record, Option<String>)| {
+        let content = record.content.as_ref().unwrap();
+        content.response.as_ref().unwrap().events.is_some()
+    };
+    let content = stream_content(responses_stream("Hello", None).as_bytes()).unwrap();
+    write_record(&files.commitments(&salts, &content));
+    files.write_response(responses_stream("Hello", None));
+    let record = check_record(&input, &verifier).await.unwrap();
+    assert!(events_verified(&record));
+    files.write_response(content.response.to_string());
+    let record = check_record(&input, &verifier).await.unwrap();
+    assert!(!events_verified(&record));
+    files.write_response(responses_stream("Howdy", None));
+    let error = check(&input, &verifier).await.unwrap_err().to_string();
+    assert_eq!(error, "the record does not match the stream's events");
+    files.write_response(completion.to_string());
     write_record(&held);
 
     // --share writes the salts and the content of each side that it keeps, and the command that

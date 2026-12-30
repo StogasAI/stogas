@@ -11,6 +11,7 @@ use stogas_core::{
     evidence::boot::{BootRequestPurpose, TlsKeyDigests},
     gateway::{self, Error, NodeKeys, TlsKey},
     log_batch,
+    receipt::{MAX_METADATA_BYTES, ResponseDigest, Salt, canonical::DIGEST_BYTES},
     signing::{self, mldsa},
 };
 use zeroize::Zeroize as _;
@@ -279,19 +280,21 @@ pub unsafe extern "C" fn stogas_node_sign_boot_request(
 /// Sign two content digests and the metadata bag, and return `{"receipt": ..., "salts": ...}`.
 ///
 /// Compute the digests with `stogas_receipt_request_digest` and `stogas_receipt_response_digest`
-/// or a stream content reader. The salts are the 64 bytes that `stogas_receipt_proof_salts`
-/// derives from the client's proof key, or null for fresh ones. They belong in the caller's
-/// response only, never in a log or an export.
+/// or a stream content reader, which gives a Responses stream's 128 bytes. The salts are the 64
+/// bytes that `stogas_receipt_proof_salts` derives from the client's proof key, or null for fresh
+/// ones. They belong in the caller's response only, never in a log or an export.
 ///
 /// # Safety
-/// Keys are live; the boot digest and each content digest address 64 bytes; the salts are null or
-/// address 64 bytes; metadata addresses its readable length; the receipt output is writable.
+/// Keys are live; the boot digest and the request digest address 64 bytes; the salts are null or
+/// address 64 bytes; the response digest and metadata address their readable lengths; the receipt
+/// output is writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_node_sign_receipt(
     keys: *const StogasNodeKeys,
     boot_sha512: *const u8,
     request_digest: *const u8,
     response_digest: *const u8,
+    response_digest_len: usize,
     salts: *const u8,
     metadata: *const u8,
     metadata_len: usize,
@@ -303,18 +306,19 @@ pub unsafe extern "C" fn stogas_node_sign_receipt(
         }
         // SAFETY: the output is writable.
         unsafe { receipt.write(StogasBuffer::EMPTY) };
-        if metadata_len > stogas_core::receipt::MAX_METADATA_BYTES {
+        if metadata_len > MAX_METADATA_BYTES || response_digest_len > 2 * DIGEST_BYTES {
             return Err(Status::Input);
         }
         // SAFETY: the caller supplies live keys and readable inputs, and null or 64 bytes of
         // salts.
         let signed = unsafe {
+            let response = input(response_digest, response_digest_len)?;
             keys.as_ref().ok_or(Status::Input)?.0.sign_receipt(
                 array(boot_sha512)?,
                 array(request_digest)?,
-                array(response_digest)?,
+                &ResponseDigest::from_bytes(response).ok_or(Status::Input)?,
                 input(metadata, metadata_len)?,
-                salts.cast::<[stogas_core::receipt::Salt; 2]>().as_ref(),
+                salts.cast::<[Salt; 2]>().as_ref(),
             )?
         };
         let bytes = serde_json::to_vec(&signed).map_err(|_| Status::Input)?;

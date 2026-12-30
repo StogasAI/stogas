@@ -1,10 +1,10 @@
 //! The response that a stream's events carry, which its receipt signs.
 //!
 //! A Chat Completions stream signs the `chat.completion` that its chunks assemble to, and a
-//! Messages stream the message that its events assemble to. A Responses stream signs the
-//! `response` of its terminal event, which holds every output item; the gateway refuses a
-//! stream whose terminal response differs from what it streamed. The gateway and every verifier
-//! read events here, so both sides sign and check one form.
+//! Messages stream the message that its events assemble to, so whoever changes an event changes
+//! the response. A Responses stream signs the `response` of its terminal event, which repeats
+//! every output item, and therefore also its events: the list of all of them, in order and without
+//! the bag. The gateway and every verifier read events here, so both sides sign and check one form.
 //!
 //! The stream's last events carry the `stogas` bag in a `stogas` field, where any client of
 //! these APIs reads it: a Chat Completions stream in one more chunk without choices before
@@ -13,7 +13,7 @@
 
 use super::{
     Error,
-    canonical::{self, ContentDigest},
+    canonical::{self, CanonicalError, ContentDigest, ListHash, ResponseDigest},
     chat::ChatAssembler,
     messages::{self, MessagesAssembler},
 };
@@ -21,11 +21,41 @@ use serde_json::Value;
 
 const RESPONSES_TERMINALS: [&str; 2] = ["response.completed", "response.incomplete"];
 
+/// A response as a receipt signs it, with the digest of the events that a Responses stream sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResponseContent {
+    pub response: Value,
+    pub events: Option<ContentDigest>,
+}
+
+impl ResponseContent {
+    /// # Errors
+    /// Rejects a response that RFC 8785 cannot write.
+    pub fn digest(&self) -> Result<ResponseDigest, CanonicalError> {
+        Ok(ResponseDigest {
+            response: canonical::digest(&self.response)?,
+            events: self.events,
+        })
+    }
+}
+
+/// A buffered response, without its `stogas` bag.
+impl From<Value> for ResponseContent {
+    fn from(response: Value) -> Self {
+        Self {
+            response,
+            events: None,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct StreamContent {
     kind: Option<Kind>,
     chat: ChatAssembler,
     messages: MessagesAssembler,
+    /// The events of a Responses stream, and the response that its terminal event held.
+    events: ListHash,
     response: Option<Value>,
     receipt: Option<Value>,
     ended: bool,
@@ -82,18 +112,16 @@ impl StreamContent {
                     return self.messages.push(name, event).map_err(|_| Error::Invalid);
                 }
                 self.set_kind(Kind::Responses)?;
-                let Some(terminal) = RESPONSES_TERMINALS
-                    .iter()
-                    .find(|terminal| terminal.as_bytes() == name)
-                else {
-                    // Its delta is part of the terminal response, which the gateway checked.
-                    return Ok(());
-                };
                 let mut event = canonical::parse_object(&data)?;
-                if event.get("type").and_then(Value::as_str) != Some(terminal) {
+                let kind = event.get("type").and_then(Value::as_str);
+                if kind.map(str::as_bytes) != Some(name) {
                     return Err(Error::Invalid);
                 }
+                if !kind.is_some_and(|kind| RESPONSES_TERMINALS.contains(&kind)) {
+                    return Ok(self.events.push(&event)?);
+                }
                 self.take_receipt(&mut event)?;
+                self.events.push(&event)?;
                 let response = event
                     .as_object_mut()
                     .and_then(|event| event.remove("response"))
@@ -142,19 +170,23 @@ impl StreamContent {
     ///
     /// # Errors
     /// Rejects a stream that did not reach its terminal event.
-    pub fn finish(self) -> Result<Value, Error> {
-        match (self.kind, self.ended) {
-            (Some(Kind::Chat), true) => Ok(self.chat.finish()),
-            (Some(Kind::Responses), true) => self.response.ok_or(Error::Invalid),
-            (Some(Kind::Messages), true) => self.messages.finish().map_err(|_| Error::Invalid),
-            _ => Err(Error::Invalid),
-        }
+    pub fn finish(self) -> Result<ResponseContent, Error> {
+        let response = match (self.kind, self.ended) {
+            (Some(Kind::Chat), true) => self.chat.finish(),
+            (Some(Kind::Responses), true) => self.response.ok_or(Error::Invalid)?,
+            (Some(Kind::Messages), true) => self.messages.finish().map_err(|_| Error::Invalid)?,
+            _ => return Err(Error::Invalid),
+        };
+        Ok(ResponseContent {
+            response,
+            events: self.events.finish(),
+        })
     }
 
     /// # Errors
     /// Rejects an incomplete stream and a response that RFC 8785 cannot write.
-    pub fn digest(self) -> Result<ContentDigest, Error> {
-        Ok(canonical::digest(&self.finish()?)?)
+    pub fn digest(self) -> Result<ResponseDigest, Error> {
+        Ok(self.finish()?.digest()?)
     }
 }
 
@@ -227,7 +259,7 @@ mod tests {
         for frame in frames {
             content.push(frame)?;
         }
-        content.finish()
+        Ok(content.finish()?.response)
     }
 
     #[test]
@@ -239,7 +271,7 @@ data: {"type":"response.completed","sequence_number":3,"response":{"id":"resp_1"
         for frames in [
             vec![
                 b"event: response.created\ndata: {\"type\":\"response.created\"}\n\n".as_slice(),
-                b"event: response.output_text.delta\ndata: {\"delta\":\"Hi\"}\n\n",
+                b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n\n",
                 terminal,
             ],
             vec![terminal.as_slice()],
@@ -256,7 +288,10 @@ data: {"type":"response.completed","sequence_number":3,"response":{"id":"resp_1"
             vec![b"event: response.completed\ndata: {\"type\":\"response.incomplete\",\"response\":{}}\n\n".as_slice()],
             vec![b"event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n"],
             vec![b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":[]}\n\n"],
-            vec![b"event: response.created\ndata: {}\n\n"],
+            vec![b"event: response.created\ndata: {\"type\":\"response.created\"}\n\n"],
+            // An event says twice what it is, and a client can read either.
+            vec![b"event: response.created\ndata: {}\n\n", terminal],
+            vec![b"event: response.created\ndata: {\"type\":\"response.failed\"}\n\n", terminal],
             vec![terminal.as_slice(), terminal],
             vec![b"data: {\"object\":\"chat.completion.chunk\"}\n\n", terminal],
         ] {

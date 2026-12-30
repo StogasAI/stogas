@@ -27,8 +27,8 @@ void stogas_evidence_free(StogasEvidence *handle);
 char *stogas_evidence_refresh(const StogasEvidence *handle, const uint8_t *evidence, size_t evidence_len, int64_t now_unix_ms, StogasEvidenceSnapshot **output);
 void stogas_evidence_snapshot_free(StogasEvidenceSnapshot *handle);
 char *stogas_evidence_verify_logged_boot(const StogasEvidenceSnapshot *handle, const uint8_t *document, size_t document_len, const uint8_t *inclusion, size_t inclusion_len, int64_t now_unix_ms);
-/* Each content digest is 64 bytes from the receipt content functions below, or empty
- * (length 0) to leave that side unchecked: a receipt then proves only the rest.
+/* Each content digest comes from the receipt content functions below, or is empty (length 0) to
+ * leave that side unchecked: a receipt then proves only the rest.
  * This appraises the logged boot at now_unix_ms; it does not establish inference time.
  * The receipt input is the complete final stogas metadata JSON, including its receipt and the
  * salt of each side checked. */
@@ -44,24 +44,26 @@ char *stogas_evidence_verify_receipt_archive(const StogasEvidence *handle, const
  * to. A request leaves out its top-level encryption_keys; a buffered response leaves out its
  * top-level stogas object. A stream reader takes each complete event as sent, and digests the
  * response the stream carries without the stogas object of its last events; a block of
- * comments, such as a keepalive, changes nothing. Status: 0 success, 1 not one JSON
- * object or event that a receipt can commit to, 3 an integer beyond -9007199254740991 to
+ * comments, such as a keepalive, changes nothing. The digest of a Responses stream has 128 bytes:
+ * the response's and then that of the list of the stream's events, because its last event alone
+ * holds the response. The reader writes the length to digest_len. Status: 0 success, 1 not one
+ * JSON object or event that a receipt can commit to, 3 an integer beyond -9007199254740991 to
  * 9007199254740991, 255 panic (discard the reader). A reader rejects every call after a
  * failure or its digest; free it exactly once.
  *
  * A proof key, as Stogas-Proof-Key sends it (32 bytes in unpadded base64url), gives each request
  * two salts, request first, for a request ID in the gateway's form of 36 lowercase characters.
- * Status 1 reports a key in any other form, and 2 an ID in any other form. Commitments, request
- * first, commit two digests under their salts, as a receipt signs them and a request record
- * holds them. */
+ * Status 1 reports a key in any other form, and 2 an ID in any other form. Commitments, 64 bytes
+ * each, commit content under these salts, as a receipt signs them and a request record holds
+ * them: the request, the response and, for a response digest of 128 bytes, its stream's events. */
 typedef struct StogasStreamContent StogasStreamContent;
 uint32_t stogas_receipt_request_digest(const uint8_t *body, size_t body_len, uint8_t digest[64]);
 uint32_t stogas_receipt_response_digest(const uint8_t *body, size_t body_len, uint8_t digest[64]);
 uint32_t stogas_receipt_proof_salts(const uint8_t *key, size_t key_len, const uint8_t *request_id, size_t request_id_len, uint8_t salts[64]);
-uint32_t stogas_receipt_commitments(const uint8_t salts[64], const uint8_t request_digest[64], const uint8_t response_digest[64], uint8_t commitments[128]);
+uint32_t stogas_receipt_commitments(const uint8_t salts[64], const uint8_t request_digest[64], const uint8_t *response_digest, size_t response_digest_len, uint8_t commitments[192]);
 StogasStreamContent *stogas_stream_content_new(void);
 uint32_t stogas_stream_content_push(StogasStreamContent *content, const uint8_t *event, size_t event_len);
-uint32_t stogas_stream_content_digest(StogasStreamContent *content, uint8_t digest[64]);
+uint32_t stogas_stream_content_digest(StogasStreamContent *content, uint8_t digest[128], size_t *digest_len);
 void stogas_stream_content_free(StogasStreamContent *content);
 
 #define STOGAS_ABI_VERSION 1

@@ -22,7 +22,7 @@ use sha2::{Digest as _, Sha512};
 use std::time::Duration;
 
 use crate::evidence::boot::VerifiedBoot;
-use crate::receipt::canonical;
+use crate::receipt::{self, Commitments, ContentDigest, ResponseDigest, Side, canonical};
 use crate::signing::{PublicKey, Signature};
 
 pub const SCHEMA: &str = "stogas.log-batch.v1";
@@ -59,10 +59,10 @@ pub enum Error {
         "the request sent neither Stogas-Proof-Key nor Stogas-Metadata, so its record holds no commitments"
     )]
     Commitments,
-    #[error("the {0} does not match its record")]
-    Content(canonical::Side),
+    #[error("the record does not match the {0}")]
+    Content(Side),
     #[error("no {0} salt was given, so the {0} cannot be checked")]
-    Salt(canonical::Side),
+    Salt(Side),
     #[error(transparent)]
     Format(#[from] crate::format::FormatError),
 }
@@ -123,8 +123,8 @@ pub struct VerifiedRow {
     pub leaf_count: u32,
     pub opened_at: String,
     pub sealed_at: String,
-    /// The commitments of the receipt that answered this request, which match the
-    /// `request_commitment` and `response_commitment` in the response's Stogas metadata.
+    /// The commitments of the receipt that answered this request, which match those in the
+    /// response's Stogas metadata.
     pub receipt_commitments: Option<ReceiptCommitments>,
 }
 
@@ -133,16 +133,13 @@ impl VerifiedRow {
     /// verified metadata names `request_id`: one boot signed both, both name one request, and
     /// the record holds the receipt's commitments, which are salted and so belong to one request.
     #[must_use]
-    pub fn is_record_of(
-        &self,
-        request_id: &str,
-        receipt: &crate::receipt::VerifiedReceipt,
-    ) -> bool {
+    pub fn is_record_of(&self, request_id: &str, receipt: &receipt::VerifiedReceipt) -> bool {
         self.boot_sha512 == receipt.boot_sha512
             && self.request_id.as_deref() == Some(request_id)
             && self.receipt_commitments.as_ref().is_some_and(|held| {
                 held.request == receipt.request_commitment
                     && held.response == receipt.response_commitment
+                    && held.events == receipt.events_commitment
             })
     }
 
@@ -154,37 +151,21 @@ impl VerifiedRow {
     /// The record holds no commitments, a checked side has no salt, or its content differs.
     pub fn verify_content(
         &self,
-        request: Option<&canonical::ContentDigest>,
-        response: Option<&canonical::ContentDigest>,
-        salts: &crate::receipt::Salts,
+        request: Option<&ContentDigest>,
+        response: Option<&ResponseDigest>,
+        salts: &receipt::Salts,
     ) -> Result<(), Error> {
         let held = self
             .receipt_commitments
             .as_ref()
             .ok_or(Error::Commitments)?;
-        for (side, digest, salt, commitment) in [
-            (
-                canonical::Side::Request,
-                request,
-                &salts.request,
-                &held.request,
-            ),
-            (
-                canonical::Side::Response,
-                response,
-                &salts.response,
-                &held.response,
-            ),
-        ] {
-            let Some(digest) = digest else { continue };
-            let salt = salt.as_deref().ok_or(Error::Salt(side))?;
-            let salt = crate::receipt::decode_hex::<{ canonical::SALT_BYTES }>(salt)
-                .map_err(|_| Error::Invalid)?;
-            if hex::encode(canonical::commitment(side, &salt, digest)) != *commitment {
-                return Err(Error::Content(side));
-            }
-        }
-        Ok(())
+        Commitments::parse(&held.request, &held.response, held.events.as_deref())
+            .and_then(|held| held.check(request, response, salts))
+            .map_err(|error| match error {
+                receipt::Error::Content(side) => Error::Content(side),
+                receipt::Error::Salt(side) => Error::Salt(side),
+                _ => Error::Invalid,
+            })
     }
 }
 
@@ -192,6 +173,9 @@ impl VerifiedRow {
 pub struct ReceiptCommitments {
     pub request: String,
     pub response: String,
+    /// Only for a Responses stream.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub events: Option<String>,
 }
 
 /// A row's leaf. The row must be one JSON object that RFC 8785 writes exactly: no duplicate keys,
@@ -214,8 +198,9 @@ pub fn leaf(row: &Value) -> Result<Hash, Error> {
     if !row.is_object() {
         return Err(Error::Row);
     }
-    let start = Sha512::new().chain_update([0]).chain_update(LEAF_DOMAIN);
-    canonical::hash(start, row).map_err(|_| Error::Row)
+    let mut leaf = Sha512::new().chain_update([0]).chain_update(LEAF_DOMAIN);
+    canonical::update(&mut leaf, row).map_err(|_| Error::Row)?;
+    Ok(leaf.finalize().into())
 }
 
 /// The RFC 9162 tree hash of one or more leaves.
@@ -470,6 +455,7 @@ impl Proof {
         Some(ReceiptCommitments {
             request: side("request")?,
             response: side("response")?,
+            events: side("events"),
         })
     }
 }

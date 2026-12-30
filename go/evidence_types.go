@@ -82,13 +82,21 @@ type VerifiedReceipt struct {
 	BootSHA512         string `json:"boot_sha512"`
 	RequestCommitment  string `json:"request_commitment"`
 	ResponseCommitment string `json:"response_commitment"`
-	RequestVerified    bool   `json:"request_verified"`
-	ResponseVerified   bool   `json:"response_verified"`
+	// EventsCommitment is the commitment to a Responses stream's events, and empty for any other
+	// response.
+	EventsCommitment string `json:"events_commitment"`
+	RequestVerified  bool   `json:"request_verified"`
+	ResponseVerified bool   `json:"response_verified"`
+	// EventsVerified reports whether a Responses stream's events were checked, which takes the
+	// digest of the stream and not that of its response alone.
+	EventsVerified bool `json:"events_verified"`
 }
 
 // ContentDigest is the SHA-512 of a request or response in its RFC 8785 form, which a
-// receipt commits to under a salt that only the caller receives.
-type ContentDigest [64]byte
+// receipt commits to under a salt that only the caller receives. It has 64 bytes. That of a
+// Responses stream has 128, because the stream's last event alone holds the response: the
+// response's digest and then that of the list of the stream's events.
+type ContentDigest []byte
 
 var (
 	// ErrReceiptContent reports content that is not one JSON object without duplicate keys,
@@ -100,10 +108,3 @@ var (
 	// ErrProofKey reports a proof key in another form than 32 bytes as unpadded base64url.
 	ErrProofKey = errors.New("a proof key is 32 bytes in unpadded base64url")
 )
-
-func digestBytes(digest *ContentDigest) []byte {
-	if digest == nil {
-		return nil
-	}
-	return digest[:]
-}

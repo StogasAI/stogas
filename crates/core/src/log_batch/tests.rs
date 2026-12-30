@@ -402,8 +402,25 @@ fn sign_sample(batch: &Batch) -> Signature {
     signer(42).sign_lasting(&batch.message().unwrap()).unwrap()
 }
 
+/// The commitments of the receipt sample's Responses stream.
+#[cfg(feature = "staging")]
+fn sample_commitments() -> Value {
+    let sample: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/content-receipt-v1.json"
+    ))
+    .unwrap();
+    let stream = sample["stream"]["body"].as_str().unwrap();
+    let (_, bag) = receipt::stream_response(stream.as_bytes()).unwrap();
+    let bag: Value = serde_json::from_slice(&bag).unwrap();
+    json!({
+        "request": bag["receipt"]["request_commitment"],
+        "response": bag["receipt"]["response_commitment"],
+        "events": bag["receipt"]["events_commitment"],
+    })
+}
+
 /// Three rows of the sample boot's node, their leaves and the batch that signs them. The last
-/// row holds a receipt's commitments.
+/// row is the record of the receipt sample's Responses stream.
 #[cfg(feature = "staging")]
 fn sample_batch(boot: &VerifiedBoot) -> (Vec<Value>, Vec<Hash>, Batch) {
     let node = boot.hardware().node_id().to_owned();
@@ -414,10 +431,7 @@ fn sample_batch(boot: &VerifiedBoot) -> (Vec<Value>, Vec<Hash>, Batch) {
                 "node_id": node,
                 "log_batch": {"sequence": 4, "index": index},
                 "usage": {"billed_cost_usd": "0.01"},
-                "receipt_commitments": (index == 2).then(|| json!({
-                    "request": "aa".repeat(32),
-                    "response": "bb".repeat(32),
-                })),
+                "receipt_commitments": (index == 2).then(sample_commitments),
             })
         })
         .collect();
@@ -455,13 +469,7 @@ fn a_proof_verifies_under_the_boot_that_signed_its_batch() {
             row.request_id.as_deref(),
             Some("01a1a1a1-0000-7000-8000-000000000002")
         );
-        assert_eq!(
-            row.receipt_commitments,
-            Some(ReceiptCommitments {
-                request: "aa".repeat(32),
-                response: "bb".repeat(32),
-            })
-        );
+        assert_eq!(json!(row.receipt_commitments), sample_commitments());
 
         // Another boot's batch names another document, even with this node's rows.
         let mut other = batch.clone();
@@ -519,14 +527,12 @@ fn write_log_proof_sample() {
 
 #[test]
 fn a_record_proves_content_under_the_salts_of_its_commitments() {
-    use crate::receipt::{
-        Salts,
-        canonical::{ProofKey, Side, commitment},
-    };
+    use crate::receipt::{Salts, canonical::ProofKey};
     let key = ProofKey::parse("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap();
     let id = "01a2624f-4401-720f-ad6e-f2c93855ba3f";
-    let [request_salt, response_salt] = key.salts(id).unwrap();
-    let (request, response) = ([7; 64], [8; 64]);
+    let proof_salts = key.salts(id).unwrap();
+    let [request_salt, response_salt] = proof_salts;
+    let (request, response) = ([7; 64], ResponseDigest::from([8; 64]));
     let row = |receipt_commitments| VerifiedRow {
         request_id: Some(id.into()),
         node_id: "node".into(),
@@ -538,10 +544,15 @@ fn a_record_proves_content_under_the_salts_of_its_commitments() {
         sealed_at: "2026-11-03T08:36:00.000Z".into(),
         receipt_commitments,
     };
-    let held = row(Some(ReceiptCommitments {
-        request: hex::encode(commitment(Side::Request, &request_salt, &request)),
-        response: hex::encode(commitment(Side::Response, &response_salt, &response)),
-    }));
+    let record = |response: ResponseDigest| {
+        let commitments = Commitments::new(&proof_salts, &request, &response);
+        row(Some(ReceiptCommitments {
+            request: hex::encode(commitments.request),
+            response: hex::encode(commitments.response),
+            events: commitments.events.map(hex::encode),
+        }))
+    };
+    let held = record(response);
     let salts = Salts {
         request: Some(hex::encode(request_salt)),
         response: Some(hex::encode(response_salt)),
@@ -557,7 +568,7 @@ fn a_record_proves_content_under_the_salts_of_its_commitments() {
     // Other content, swapped salts, a missing or malformed salt and a record without
     // commitments each fail.
     assert!(matches!(
-        held.verify_content(Some(&response), None, &salts),
+        held.verify_content(Some(&response.response), None, &salts),
         Err(Error::Content(Side::Request))
     ));
     let swapped = only(salts.response.clone(), salts.request.clone());
@@ -578,4 +589,21 @@ fn a_record_proves_content_under_the_salts_of_its_commitments() {
         row(None).verify_content(Some(&request), None, &salts),
         Err(Error::Commitments)
     ));
+    // The record of a Responses stream proves its events too, and that of another request none.
+    let streamed = |events| ResponseDigest {
+        events: Some([events; 64]),
+        ..response
+    };
+    record(streamed(9))
+        .verify_content(Some(&request), Some(&streamed(9)), &salts)
+        .unwrap();
+    record(streamed(9))
+        .verify_content(None, Some(&response), &salts)
+        .unwrap();
+    for held in [record(streamed(10)), held] {
+        assert!(matches!(
+            held.verify_content(None, Some(&streamed(9)), &salts),
+            Err(Error::Content(Side::Events))
+        ));
+    }
 }

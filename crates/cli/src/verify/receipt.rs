@@ -3,6 +3,7 @@
 
 use super::{
     Evidence, NOT_A_RESPONSE, Output, Share, Shared, Side, SigningBoot, is_stream, parse_response,
+    saved_content, side_line,
 };
 use crate::{dashboard::printable, files::read_bounded_file, route::Route};
 use anyhow::{Context as _, Result, bail};
@@ -12,7 +13,7 @@ use stogas::network::Network;
 use stogas_core::{
     evidence::Verifier,
     log_batch,
-    receipt::{self, MAX_BUFFERED_BYTES, VerifiedReceipt, canonical},
+    receipt::{self, MAX_BUFFERED_BYTES, ResponseContent, VerifiedReceipt, canonical},
 };
 
 #[derive(clap::Args)]
@@ -44,7 +45,7 @@ pub(super) struct Proof {
     /// The `stogas` object as received, salts included.
     metadata: Value,
     pub(super) request: Option<Value>,
-    pub(super) response: Option<Value>,
+    pub(super) response: Option<ResponseContent>,
     boot: SigningBoot,
 }
 
@@ -76,8 +77,11 @@ pub(super) async fn verify(args: &Args, verifier: &Verifier, network: Network) -
         None => None,
     };
     let (metadata, response) = read(args).await?;
-    let digest = |side: &Option<Value>| side.as_ref().map(canonical::digest).transpose();
-    let signed = receipt::Signed::detached(digest(&request)?, &metadata, digest(&response)?)?;
+    let signed = receipt::Signed::detached(
+        request.as_ref().map(canonical::digest).transpose()?,
+        &metadata,
+        response.as_ref().map(ResponseContent::digest).transpose()?,
+    )?;
     let boot = super::signing_boot(
         signed.boot_sha512().context(NO_RECEIPT)?,
         &args.evidence,
@@ -100,18 +104,18 @@ const NO_RECEIPT: &str = "the response has no Stogas receipt";
 
 /// The `stogas` object, and the response as its receipt signs it: both from one saved response, or
 /// from the object's own file and the file of the response.
-async fn read(args: &Args) -> Result<(Vec<u8>, Option<Value>)> {
+async fn read(args: &Args) -> Result<(Vec<u8>, Option<ResponseContent>)> {
     let bytes = read_bounded_file(&args.receipt, MAX_BUFFERED_BYTES, "response").await?;
     let (metadata, response) = if is_stream(&bytes) {
-        let (response, metadata) = receipt::stream_response(&bytes).context(NOT_A_RESPONSE)?;
-        (metadata, Some(response))
+        let (content, metadata) = receipt::stream_response(&bytes).context(NOT_A_RESPONSE)?;
+        (metadata, Some(saved_content(content, &bytes)))
     } else {
         let mut response = parse_response(&bytes)?;
         let metadata = response
             .as_object_mut()
             .and_then(|object| object.remove("stogas"));
         match metadata {
-            Some(metadata) => (serde_json::to_vec(&metadata)?, Some(response)),
+            Some(metadata) => (serde_json::to_vec(&metadata)?, Some(response.into())),
             None if response.get("receipt").is_some() => (serde_json::to_vec(&response)?, None),
             None => bail!(NO_RECEIPT),
         }
@@ -149,7 +153,8 @@ pub(super) async fn verify_record(
 }
 
 /// Writes the `stogas` object, each side that --hide leaves in and the evidence into `directory`,
-/// and returns the command that verifies them.
+/// and returns the command that verifies them. Of a stream it writes the response, which says all
+/// that the events say.
 pub(super) async fn share(proof: &Proof, args: &Args, directory: &Path) -> Result<String> {
     let request = proof
         .request
@@ -183,7 +188,7 @@ pub(super) async fn share(proof: &Proof, args: &Args, directory: &Path) -> Resul
     }
     if let Some(response) = response {
         shared
-            .write_json(Some("--response"), "response.json", response)
+            .write_json(Some("--response"), "response.json", &response.response)
             .await?;
     }
     shared.write_evidence(&proof.boot).await?;
@@ -208,13 +213,7 @@ fn print(
         out!("{output}")?;
         return Ok(());
     }
-    let side = |name: &str, verified: bool| {
-        if verified {
-            format!("  {name}: matches the receipt")
-        } else {
-            format!("  {name}: not checked; the receipt holds only its commitment")
-        }
-    };
+    let side = |name: &str, verified: bool| side_line(name, verified, "receipt");
     match proof.request_id() {
         Some(id) => out!("Verified the receipt of request {}", printable(id))?,
         None => out!("Verified a receipt")?,
@@ -224,6 +223,9 @@ fn print(
     out!("  metadata: matches the receipt")?;
     out!("{}", side("request", receipt.request_verified))?;
     out!("{}", side("response", receipt.response_verified))?;
+    if let Some(verified) = receipt.events_verified {
+        out!("{}", side("events", verified))?;
+    }
     if let Some(row) = record {
         out!(
             "  record: holds this receipt, at leaf index {} of {} in batch {}",

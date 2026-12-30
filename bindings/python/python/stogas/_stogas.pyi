@@ -99,8 +99,8 @@ class VerifiedBoot:
         response_digest: bytes | None = None,
     ) -> bytes:
         """Verify a final Stogas metadata object, salts included, against digests from
-        `request_digest` and `response_digest`. A side without a digest stays unchecked. Returns
-        the verified receipt as JSON."""
+        `request_digest`, `response_digest` and `StreamContent.digest`. A side without a digest
+        stays unchecked. Returns the verified receipt as JSON."""
     def verify_stream(self, request_digest: bytes, stream: bytes) -> bytes:
         """Verify a complete saved stream, keepalives and its receipt included, against the
         request's digest. Returns JSON."""
@@ -116,8 +116,9 @@ class StreamContent:
     def push(self, event: bytes) -> None:
         """Read one complete event as it was sent. After an error every later call fails."""
     def digest(self) -> bytes:
-        """The 64-byte digest of the response that the complete stream carries, for
-        `VerifiedBoot.verify_receipt`. Every later call fails."""
+        """The digest of the response that the complete stream carries, for
+        `VerifiedBoot.verify_receipt`: 64 bytes, or 128 for a Responses stream, whose events have
+        a digest of their own. Every later call fails."""
 
 def request_digest(body: bytes) -> bytes:
     """SHA-512 of the request body's RFC 8785 form without the top-level `encryption_keys`."""

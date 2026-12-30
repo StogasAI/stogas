@@ -140,7 +140,7 @@ func (e *Evidence) VerifyBootArchive(archive, evidence []byte) (BootIdentity, er
 // VerifyReceiptArchive verifies a receipt using the archived boot at its log time. A nil
 // digest leaves that side unchecked. This does not establish when inference occurred or
 // grant current serving permission.
-func (e *Evidence) VerifyReceiptArchive(archive, evidence, receipt []byte, request, response *ContentDigest) (VerifiedReceipt, error) {
+func (e *Evidence) VerifyReceiptArchive(archive, evidence, receipt []byte, request, response ContentDigest) (VerifiedReceipt, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var verified VerifiedReceipt
@@ -150,8 +150,7 @@ func (e *Evidence) VerifyReceiptArchive(archive, evidence, receipt []byte, reque
 	result := C.stogas_evidence_verify_receipt_archive(e.handle,
 		bytePointer(archive), C.size_t(len(archive)), bytePointer(evidence), C.size_t(len(evidence)),
 		bytePointer(receipt), C.size_t(len(receipt)),
-		bytePointer(digestBytes(request)), C.size_t(len(digestBytes(request))),
-		bytePointer(digestBytes(response)), C.size_t(len(digestBytes(response))),
+		bytePointer(request), C.size_t(len(request)), bytePointer(response), C.size_t(len(response)),
 		C.int64_t(time.Now().UnixMilli()))
 	err := decodeResponse(result, &verified)
 	return verified, err
@@ -193,13 +192,13 @@ func (s *EvidenceSnapshot) loggedBootAt(document, inclusion []byte, now int64) (
 // VerifyReceipt authenticates the complete final stogas bag, salts included, against content
 // digests from RequestDigest, ResponseDigest or a StreamContent, and the logged boot. A nil
 // digest leaves that side unchecked, so a receipt shared with one salt proves only that side.
-func (s *EvidenceSnapshot) VerifyReceipt(document, inclusion, receipt []byte, request, response *ContentDigest) (VerifiedReceipt, error) {
+func (s *EvidenceSnapshot) VerifyReceipt(document, inclusion, receipt []byte, request, response ContentDigest) (VerifiedReceipt, error) {
 	return s.VerifyReceiptAt(document, inclusion, receipt, request, response, time.Now())
 }
 
 // VerifyReceiptAt appraises the boot at a caller-owned clock. It does not establish
 // when inference occurred; never substitute a timestamp supplied by the peer.
-func (s *EvidenceSnapshot) VerifyReceiptAt(document, inclusion, receipt []byte, request, response *ContentDigest, now time.Time) (VerifiedReceipt, error) {
+func (s *EvidenceSnapshot) VerifyReceiptAt(document, inclusion, receipt []byte, request, response ContentDigest, now time.Time) (VerifiedReceipt, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var verified VerifiedReceipt
@@ -209,8 +208,7 @@ func (s *EvidenceSnapshot) VerifyReceiptAt(document, inclusion, receipt []byte, 
 	result := C.stogas_evidence_verify_receipt(s.handle,
 		bytePointer(document), C.size_t(len(document)), bytePointer(inclusion), C.size_t(len(inclusion)),
 		bytePointer(receipt), C.size_t(len(receipt)),
-		bytePointer(digestBytes(request)), C.size_t(len(digestBytes(request))),
-		bytePointer(digestBytes(response)), C.size_t(len(digestBytes(response))),
+		bytePointer(request), C.size_t(len(request)), bytePointer(response), C.size_t(len(response)),
 		C.int64_t(now.UnixMilli()))
 	err := decodeResponse(result, &verified)
 	return verified, err

@@ -2,8 +2,8 @@
 
 use libfuzzer_sys::fuzz_target;
 use stogas_core::receipt::{
-    Receipt, Signed, Stream, StreamCompletion, StreamContent, canonical, request_digest,
-    response_digest, stream_response,
+    Receipt, ResponseDigest, Signed, Stream, StreamCompletion, StreamContent, canonical,
+    request_digest, response_digest, stream_response,
 };
 
 /// The bytes a response stream released and the receipt bag it read, or `None` when it refused
@@ -32,7 +32,7 @@ fn transport_stream(wire: &[u8], piece: usize) -> Outcome {
 }
 
 /// The digest that a verifier reads from a saved stream, one event at a time.
-fn event_digest(wire: &[u8]) -> Option<canonical::ContentDigest> {
+fn event_digest(wire: &[u8]) -> Option<ResponseDigest> {
     let mut content = StreamContent::default();
     let mut rest = wire;
     while !rest.is_empty() {
@@ -49,8 +49,14 @@ fn event_digest(wire: &[u8]) -> Option<canonical::ContentDigest> {
 fuzz_target!(|data: &[u8]| {
     let _ = Receipt::parse(data);
     let _ = Signed::buffered(Some([7; 64]), data).map(|signed| signed.boot_sha512().map(str::len));
-    let _ = Signed::detached(Some([7; 64]), data, Some([9; 64]))
-        .map(|signed| signed.boot_sha512().is_some());
+    for events in [None, Some([8; 64])] {
+        let response = ResponseDigest {
+            response: [9; 64],
+            events,
+        };
+        let _ = Signed::detached(Some([7; 64]), data, Some(response))
+            .map(|signed| signed.boot_sha512().is_some());
+    }
     let _ = (request_digest(data), response_digest(data));
 
     // A shared proof writes content back out as JSON, which must keep its digest.
@@ -81,12 +87,12 @@ fuzz_target!(|data: &[u8]| {
             "reading {piece} bytes at a time changed the outcome"
         );
     }
-    // A verifier that reads a saved stream event by event finds the response the client read.
-    if let Ok((response, _)) = stream_response(wire) {
+    // A verifier that reads a saved stream event by event finds what the client read.
+    if let Ok((content, _)) = stream_response(wire) {
         assert_eq!(
             event_digest(wire),
-            canonical::digest(&response).ok(),
-            "reading events one at a time found another response"
+            content.digest().ok(),
+            "reading events one at a time found another response or other events"
         );
     }
 });

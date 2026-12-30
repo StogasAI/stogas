@@ -1,5 +1,5 @@
 use super::*;
-use crate::receipt::{Side, canonical::commitment};
+use crate::receipt::{Commitments, ResponseDigest};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::Value;
 use sha2::Digest as _;
@@ -532,23 +532,21 @@ fn learned_release_withdrawal_blocks_warm_reappraisal_but_keeps_owned_request_ev
     );
     assert!(!session.artifacts.boot_document.is_empty());
     // An evidence update must not replace the retained identity of an admitted request.
-    let (request, response) = ([1; 64], [2; 64]);
+    let (request, response) = ([1; 64], ResponseDigest::from([2; 64]));
     let salts = crate::receipt::Salts {
         request: Some(hex::encode([3; 32])),
         response: Some(hex::encode([4; 32])),
     };
-    let commitments = [
-        commitment(Side::Request, &[3; 32], &request),
-        commitment(Side::Response, &[4; 32], &response),
-    ];
+    let commitments = Commitments::new(&[[3; 32], [4; 32]], &request, &response);
     let metadata = serde_json::json!({});
     let digest: [u8; 64] = sha2::Sha512::digest(b"{}").into();
-    let message = crate::receipt::message(&commitments[0], &commitments[1], &digest);
+    let message = crate::receipt::message(&commitments, &digest);
     let receipt = crate::receipt::Receipt {
         schema: crate::receipt::SCHEMA.into(),
         boot_sha512: hex::encode(session.boot().document_sha512()),
-        request_commitment: hex::encode(commitments[0]),
-        response_commitment: hex::encode(commitments[1]),
+        request_commitment: hex::encode(commitments.request),
+        response_commitment: hex::encode(commitments.response),
+        events_commitment: None,
         signature: crate::signing::tests::signer(42)
             .sign_lasting(&message)
             .unwrap(),

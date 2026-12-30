@@ -143,29 +143,43 @@ fn signs_requests_and_receipts(boot: &Boot) {
             boot.sha512.as_ptr(),
             [5; 64].as_ptr(),
             [6; 64].as_ptr(),
+            64,
             std::ptr::null(),
             metadata.as_ptr(),
             metadata.len(),
             &raw mut receipt,
         );
         assert_eq!(status, 0);
-        // A proof key's salts sign in place of fresh ones and come back unchanged.
+        // A proof key's salts sign in place of fresh ones and come back unchanged. A Responses
+        // stream's digest is twice as long, and its receipt commits the events too.
         let salts = [[3; 32], [4; 32]];
-        let mut keyed = StogasBuffer::EMPTY;
-        let status = stogas_node_sign_receipt(
-            boot.keys,
-            boot.sha512.as_ptr(),
-            [5; 64].as_ptr(),
-            [6; 64].as_ptr(),
-            salts.as_flattened().as_ptr(),
-            metadata.as_ptr(),
-            metadata.len(),
-            &raw mut keyed,
-        );
-        assert_eq!(status, 0);
-        let keyed: serde_json::Value = serde_json::from_slice(&take(keyed)).unwrap();
-        assert_eq!(keyed["salts"]["request"], hex::encode([3; 32]));
-        assert_eq!(keyed["salts"]["response"], hex::encode([4; 32]));
+        let digest = [6; 128];
+        let keyed = |digest_len| {
+            let mut keyed = StogasBuffer::EMPTY;
+            let status = stogas_node_sign_receipt(
+                boot.keys,
+                boot.sha512.as_ptr(),
+                [5; 64].as_ptr(),
+                digest.as_ptr(),
+                digest_len,
+                salts.as_flattened().as_ptr(),
+                metadata.as_ptr(),
+                metadata.len(),
+                &raw mut keyed,
+            );
+            (status, take(keyed))
+        };
+        for (digest_len, events) in [(64, false), (128, true)] {
+            let (status, signed) = keyed(digest_len);
+            assert_eq!(status, 0);
+            let signed: serde_json::Value = serde_json::from_slice(&signed).unwrap();
+            assert_eq!(signed["salts"]["request"], hex::encode([3; 32]));
+            assert_eq!(signed["salts"]["response"], hex::encode([4; 32]));
+            assert_eq!(signed["receipt"]["events_commitment"].is_string(), events);
+        }
+        for digest_len in [0, 63, 127, 129] {
+            assert_eq!(keyed(digest_len).0, 1, "{digest_len}");
+        }
     }
     let message = [
         &b"stogas.registration-complete.v1\0"[..],

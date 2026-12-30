@@ -7,7 +7,13 @@ import os
 from pathlib import Path
 import unittest
 
-from stogas import EvidenceVerifier, VerificationError, request_digest, response_digest
+from stogas import (
+    EvidenceVerifier,
+    StreamContent,
+    VerificationError,
+    request_digest,
+    response_digest,
+)
 
 
 @unittest.skipUnless(os.environ.get("STOGAS_TEST_STAGING") == "1", "requires staging wheel")
@@ -56,6 +62,30 @@ class StagingEvidenceTests(unittest.TestCase):
         )
         self.assertEqual(receipt["boot_sha512"], hashlib.sha512(boot_bytes).hexdigest())
         self.assertEqual((receipt["request_verified"], receipt["response_verified"]), (True, True))
+        self.assertNotIn("events_verified", receipt)
+        # The last event of a Responses stream holds the whole response, so its receipt commits
+        # every event too: a changed delta fails although the response is right.
+        stream = vector["stream"]["body"].encode()
+        streamed = json.loads(verified.verify_stream(request, stream))["receipt"]
+        self.assertEqual((streamed["response_verified"], streamed["events_verified"]), (True, True))
+        with self.assertRaises(VerificationError) as caught:
+            verified.verify_stream(request, stream.replace(b'"delta":"H', b'"delta":"J', 1))
+        self.assertEqual(caught.exception.code, "receipt_content")
+        reader = StreamContent()
+        for event in stream.split(b"\n\n")[:-1]:
+            reader.push(event)
+        digest = reader.digest()
+        self.assertEqual(
+            digest.hex(), vector["stream"]["response_digest"] + vector["stream"]["events_digest"]
+        )
+        bag = json.loads(stream.split(b"data: ")[-1])["stogas"]
+        for given, events in ((digest, True), (digest[:64], False)):
+            receipt = json.loads(verified.verify_receipt(json.dumps(bag).encode(), None, given))
+            self.assertEqual(
+                (receipt["response_verified"], receipt["events_verified"]), (True, events)
+            )
+        with self.assertRaises(ValueError):
+            verified.verify_receipt(json.dumps(bag).encode(), None, digest[:100])
         # One side proves itself without the other side's content or salt.
         response_only = {**metadata, "salts": {"response": vector["salts"]["response"]}}
         receipt = json.loads(

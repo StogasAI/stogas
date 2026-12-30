@@ -1,6 +1,9 @@
 //! Archive appraisal shares the core's isolated historical authority.
 
-use super::{AbiError, StogasEvidence, content_digest, input_slice, response_coded};
+use super::{
+    AbiError, StogasEvidence, given_request_digest, given_response_digest, input_slice,
+    response_coded,
+};
 use std::{ffi::c_char, sync::MutexGuard};
 use stogas_core::{evidence, receipt::canonical::DIGEST_BYTES};
 
@@ -83,8 +86,8 @@ pub unsafe extern "C" fn stogas_evidence_verify_boot_archive(
 
 /// Verify a content receipt using historical boot evidence and locally computed content digests.
 ///
-/// Each digest is 64 bytes, or empty to leave that side unchecked. This establishes neither
-/// current authorization nor when inference occurred.
+/// Each digest is 64 bytes, a Responses stream's is 128, and an empty one leaves its side
+/// unchecked. This establishes neither current authorization nor when inference occurred.
 ///
 /// # Safety
 /// Handle must be live. Every input must address its declared readable length.
@@ -135,15 +138,13 @@ pub unsafe extern "C" fn stogas_evidence_verify_receipt_archive(
                 input_slice(
                     response_digest,
                     response_digest_len,
-                    DIGEST_BYTES,
+                    2 * DIGEST_BYTES,
                     "response digest",
                 )?,
             )
         };
-        let (request, response) = (
-            content_digest(request, "request")?,
-            content_digest(response, "response")?,
-        );
+        let request = given_request_digest(request)?;
+        let response = given_response_digest(response)?;
         let boot = verifier.verify_boot_archive(archive, evidence, now_unix_ms)?;
         Ok(stogas_core::receipt::verify_metadata(
             receipt,

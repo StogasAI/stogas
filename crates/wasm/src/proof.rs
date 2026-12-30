@@ -3,7 +3,7 @@
 use stogas_core::{
     evidence,
     log_batch::{self, Proof},
-    receipt::{self, ContentDigest},
+    receipt::{self, ContentDigest, ResponseDigest},
 };
 use wasm_bindgen::prelude::*;
 
@@ -15,6 +15,11 @@ const SAVED_STREAM: &str = r"
 export interface SavedStream {
     /** The response that the stream adds up to, as JSON. */
     response: Uint8Array;
+    /**
+     * The digest to check the stream with, as the response digest: that of the response, and for a
+     * Responses stream also that of its events.
+     */
+    digest: Uint8Array;
     /** The stream's `stogas` object, as JSON, when its last event carries one. */
     stogas?: Uint8Array;
 }
@@ -23,8 +28,8 @@ export interface SavedStream {
 #[wasm_bindgen(js_class = EvidenceVerifier)]
 impl EvidenceVerifier {
     /// Verify a saved `stogas` object, salts included, under the archived boot that its receipt
-    /// names. Each digest comes from `request_digest` or `response_digest` and is 64 bytes, or
-    /// empty to leave that side unchecked. This establishes neither current authorization nor
+    /// names. Each digest comes from `request_digest`, `response_digest` or `stream_response`, or
+    /// is empty to leave that side unchecked. This establishes neither current authorization nor
     /// when inference ran.
     ///
     /// # Errors
@@ -38,11 +43,11 @@ impl EvidenceVerifier {
         request_digest: &[u8],
         response_digest: &[u8],
     ) -> Result<JsValue, JsValue> {
-        let request = content_digest(request_digest, "request")?;
-        let response = content_digest(response_digest, "response")?;
+        let request = given_request_digest(request_digest)?;
+        let response = given_response_digest(response_digest)?;
         let boot = self.archived_boot(archive, evidence)?;
         let verified = receipt::verify_metadata(stogas, &boot, request.as_ref(), response.as_ref())
-            .map_err(|error| coded_error(&error.to_string(), error.code()))?;
+            .map_err(content_error)?;
         Ok(super::to_js_value(&verified.receipt)?)
     }
 
@@ -66,8 +71,8 @@ impl EvidenceVerifier {
     /// Verify a request record's proof as `verify_log_proof_archive` does, then check content
     /// against the commitments that the record holds. `salts` is the JSON object that the
     /// content's holder shared, with the hex salt of each side that it reveals, as
-    /// `stogas verify record --share` writes it. Each digest comes from `request_digest` or
-    /// `response_digest` and is 64 bytes, or empty to leave that side unchecked.
+    /// `stogas verify record --share` writes it. Each digest comes from `request_digest`,
+    /// `response_digest` or `stream_response`, or is empty to leave that side unchecked.
     ///
     /// # Errors
     /// Rejects what `verify_log_proof_archive` rejects, then a record without commitments, a
@@ -81,8 +86,8 @@ impl EvidenceVerifier {
         request_digest: &[u8],
         response_digest: &[u8],
     ) -> Result<JsValue, JsValue> {
-        let request = content_digest(request_digest, "request")?;
-        let response = content_digest(response_digest, "response")?;
+        let request = given_request_digest(request_digest)?;
+        let response = given_response_digest(response_digest)?;
         let salts: receipt::Salts = serde_json::from_slice(salts).map_err(|_| {
             coded_error(
                 "salts must be a JSON object with a request or a response salt",
@@ -142,27 +147,34 @@ pub fn response_digest(body: &[u8]) -> Result<Vec<u8>, JsValue> {
         .map_err(|error| content_error(error.into()))
 }
 
-/// The response that a complete saved stream adds up to, and the stream's `stogas` object when it
-/// carries one. Pass the response to `response_digest`.
+/// The response that a complete saved stream adds up to, its digest, and the stream's `stogas`
+/// object when it carries one.
 ///
 /// # Errors
 /// Rejects incomplete or malformed streams.
 #[wasm_bindgen(unchecked_return_type = "SavedStream")]
 pub fn stream_response(stream: &[u8]) -> Result<JsValue, JsValue> {
-    let (response, stogas) = match receipt::stream_response(stream) {
-        Ok((response, stogas)) => (response, Some(stogas)),
+    let (content, stogas) = match receipt::stream_response(stream) {
+        Ok((content, stogas)) => (content, Some(stogas)),
         // A request record can commit the response of a stream without a receipt.
         Err(error) => (
             receipt::stream_content(stream).map_err(|_| content_error(error))?,
             None,
         ),
     };
-    let response =
-        serde_json::to_vec(&response).map_err(|_| content_error(receipt::Error::Invalid))?;
+    let digest = content
+        .digest()
+        .map_err(|error| content_error(error.into()))?;
+    let response = serde_json::to_vec(&content.response)
+        .map_err(|_| content_error(receipt::Error::Invalid))?;
     let saved = js_sys::Object::new();
-    for (name, bytes) in [("response", Some(response)), ("stogas", stogas)]
-        .into_iter()
-        .filter_map(|(name, bytes)| Some((name, bytes?)))
+    for (name, bytes) in [
+        ("response", Some(response)),
+        ("digest", Some(digest.to_bytes())),
+        ("stogas", stogas),
+    ]
+    .into_iter()
+    .filter_map(|(name, bytes)| Some((name, bytes?)))
     {
         // Fixed own properties on a newly constructed object.
         let _ = js_sys::Reflect::set(
@@ -184,14 +196,27 @@ fn content_error(error: receipt::Error) -> JsValue {
     coded_error(&error.to_string(), error.code())
 }
 
-/// A side's 64-byte content digest, or `None` for a side the caller leaves unchecked.
-fn content_digest(bytes: &[u8], side: &str) -> Result<Option<ContentDigest>, JsValue> {
+/// The request's digest, or `None` when the caller leaves the request unchecked.
+fn given_request_digest(bytes: &[u8]) -> Result<Option<ContentDigest>, JsValue> {
     if bytes.is_empty() {
         return Ok(None);
     }
     ContentDigest::try_from(bytes).map(Some).map_err(|_| {
         coded_error(
-            &format!("{side} digest must be 64 bytes or empty"),
+            "request digest must be 64 bytes or empty",
+            "invalid_operation",
+        )
+    })
+}
+
+/// The response's digest, or `None` when the caller leaves the response unchecked.
+fn given_response_digest(bytes: &[u8]) -> Result<Option<ResponseDigest>, JsValue> {
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    ResponseDigest::from_bytes(bytes).map(Some).ok_or_else(|| {
+        coded_error(
+            "response digest must be 64 bytes, 128 for a Responses stream, or empty",
             "invalid_operation",
         )
     })

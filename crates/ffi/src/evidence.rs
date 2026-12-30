@@ -9,7 +9,7 @@ use std::{
 use stogas_core::{
     authority::{Environment, RootKey},
     evidence,
-    receipt::{ContentDigest, canonical::DIGEST_BYTES},
+    receipt::{ContentDigest, ResponseDigest, canonical::DIGEST_BYTES},
 };
 
 mod history;
@@ -226,7 +226,8 @@ pub unsafe extern "C" fn stogas_evidence_verify_logged_boot(
 /// Verify a complete Stogas metadata bag, salts included, against locally computed content digests.
 ///
 /// Compute each digest with `stogas_receipt_request_digest`, `stogas_receipt_response_digest` or
-/// a stream content reader. Each is 64 bytes, or empty to leave that side unchecked.
+/// a stream content reader. Each is 64 bytes, a Responses stream's is 128, and an empty one leaves
+/// its side unchecked.
 ///
 /// The boot is appraised against this snapshot at the caller's trusted clock.
 /// The single signature covers content and canonical metadata, not inference time.
@@ -271,15 +272,13 @@ pub unsafe extern "C" fn stogas_evidence_verify_receipt(
                 input_slice(
                     response_digest,
                     response_digest_len,
-                    DIGEST_BYTES,
+                    2 * DIGEST_BYTES,
                     "response digest",
                 )?,
             )
         };
-        let (request, response) = (
-            content_digest(request, "request")?,
-            content_digest(response, "response")?,
-        );
+        let request = given_request_digest(request)?;
+        let response = given_response_digest(response)?;
         let boot = snapshot.verify_logged_boot(document, inclusion, now_unix_ms)?;
         Ok(stogas_core::receipt::verify_metadata(
             receipt,
@@ -291,15 +290,27 @@ pub unsafe extern "C" fn stogas_evidence_verify_receipt(
     })
 }
 
-/// A side's 64-byte content digest, or `None` for a side the caller leaves unchecked.
-fn content_digest(bytes: &[u8], side: &str) -> Result<Option<ContentDigest>, AbiError> {
+/// The request's digest, or `None` when the caller leaves the request unchecked.
+fn given_request_digest(bytes: &[u8]) -> Result<Option<ContentDigest>, AbiError> {
     if bytes.is_empty() {
         return Ok(None);
     }
     bytes
         .try_into()
         .map(Some)
-        .map_err(|_| format!("{side} digest must be {DIGEST_BYTES} bytes or empty").into())
+        .map_err(|_| "request digest must be 64 bytes or empty".to_owned().into())
+}
+
+/// The response's digest, or `None` when the caller leaves the response unchecked.
+fn given_response_digest(bytes: &[u8]) -> Result<Option<ResponseDigest>, AbiError> {
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    ResponseDigest::from_bytes(bytes).map(Some).ok_or_else(|| {
+        "response digest must be 64 bytes, 128 for a Responses stream, or empty"
+            .to_owned()
+            .into()
+    })
 }
 
 #[cfg(test)]

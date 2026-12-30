@@ -12,7 +12,7 @@ use hkdf::Hkdf;
 use memchr::memchr2;
 use serde_json::Value;
 use sha2::{Digest as _, Sha512};
-use std::io::{self, BufWriter, IntoInnerError, Write};
+use std::io::{self, BufWriter, Write};
 use zeroize::Zeroizing;
 
 use crate::canonical_json;
@@ -32,29 +32,80 @@ pub type ContentDigest = [u8; DIGEST_BYTES];
 pub type Salt = [u8; SALT_BYTES];
 pub type Commitment = [u8; COMMITMENT_BYTES];
 
+/// The digests that a receipt commits a response to.
+///
+/// The last event of a Responses stream repeats the whole response, so nothing in that response
+/// tells whether the events before it are the ones that the gateway sent. They have a digest of
+/// their own. The events of every other stream add up to its response, and a buffered response has
+/// none.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ResponseDigest {
+    pub response: ContentDigest,
+    pub events: Option<ContentDigest>,
+}
+
+impl ResponseDigest {
+    /// Reads the form that bindings pass on: the response's 64 bytes, and after them the 64 of a
+    /// Responses stream's events.
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let (response, events) = bytes.split_first_chunk()?;
+        Some(Self {
+            response: *response,
+            events: if events.is_empty() {
+                None
+            } else {
+                Some(events.try_into().ok()?)
+            },
+        })
+    }
+
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        [
+            &self.response[..],
+            self.events.as_ref().map_or(&[], |events| &events[..]),
+        ]
+        .concat()
+    }
+}
+
+/// The digest of a buffered response.
+impl From<ContentDigest> for ResponseDigest {
+    fn from(response: ContentDigest) -> Self {
+        Self {
+            response,
+            events: None,
+        }
+    }
+}
+
+/// What a commitment is for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Side {
     Request,
     Response,
+    /// The events of a Responses stream, which hide under the response's salt.
+    Events,
 }
 
 impl Side {
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Request => "request",
-            Self::Response => "response",
-        }
-    }
-
     const fn label(self) -> &'static [u8] {
-        self.name().as_bytes()
+        match self {
+            Self::Request => b"request",
+            Self::Response => b"response",
+            Self::Events => b"events",
+        }
     }
 }
 
 impl core::fmt::Display for Side {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter.write_str(self.name())
+        formatter.write_str(match self {
+            Self::Request => "request",
+            Self::Response => "response",
+            Self::Events => "stream's events",
+        })
     }
 }
 
@@ -97,14 +148,16 @@ pub fn response_digest(body: &[u8]) -> Result<ContentDigest, CanonicalError> {
 /// # Errors
 /// Rejects numbers that RFC 8785 cannot write, which a parsed value can still hold.
 pub fn digest(value: &Value) -> Result<ContentDigest, CanonicalError> {
-    hash(Sha512::new(), value).map_err(|_| CanonicalError::Json)
+    let mut hash = Sha512::new();
+    update(&mut hash, value).map_err(|_| CanonicalError::Json)?;
+    Ok(hash.finalize().into())
 }
 
 /// Continues a hash with a value's canonical form. The text goes straight into the hash, because
 /// a second copy of a long conversation would double what its receipt needs of memory.
-pub(crate) fn hash(start: Sha512, value: &Value) -> io::Result<[u8; DIGEST_BYTES]> {
-    struct Hashing(Sha512);
-    impl Write for Hashing {
+pub(crate) fn update(hash: &mut Sha512, value: &Value) -> io::Result<()> {
+    struct Hashing<'a>(&'a mut Sha512);
+    impl Write for Hashing<'_> {
         fn write(&mut self, text: &[u8]) -> io::Result<usize> {
             self.0.update(text);
             Ok(text.len())
@@ -113,14 +166,38 @@ pub(crate) fn hash(start: Sha512, value: &Value) -> io::Result<[u8; DIGEST_BYTES
             Ok(())
         }
     }
-    let mut output = BufWriter::new(Hashing(start));
+    let mut output = BufWriter::new(Hashing(hash));
     canonical_json::write(&mut output, value)?;
-    let Hashing(hash) = output.into_inner().map_err(IntoInnerError::into_error)?;
-    Ok(hash.finalize().into())
+    output.flush()
+}
+
+/// The digest of a list that is read one value at a time: that of the JSON array which holds the
+/// values in order.
+#[derive(Debug, Default)]
+pub(super) struct ListHash(Option<Sha512>);
+
+impl ListHash {
+    /// # Errors
+    /// Rejects numbers that RFC 8785 cannot write, as [`digest`] does.
+    pub(super) fn push(&mut self, value: &Value) -> Result<(), CanonicalError> {
+        let hash = match &mut self.0 {
+            Some(hash) => {
+                hash.update(b",");
+                hash
+            }
+            empty => empty.insert(Sha512::new_with_prefix(b"[")),
+        };
+        update(hash, value).map_err(|_| CanonicalError::Json)
+    }
+
+    /// The digest, or nothing when the list has no value.
+    pub(super) fn finish(self) -> Option<ContentDigest> {
+        self.0.map(|hash| hash.chain_update(b"]").finalize().into())
+    }
 }
 
 /// The value that a receipt signs for one side. Its salt makes it reveal nothing about the
-/// content, and the side keeps a request's commitment from passing as a response's.
+/// content, and the side keeps one commitment from passing as another.
 #[must_use]
 pub fn commitment(side: Side, salt: &Salt, digest: &ContentDigest) -> Commitment {
     Sha512::new()
@@ -132,6 +209,32 @@ pub fn commitment(side: Side, salt: &Salt, digest: &ContentDigest) -> Commitment
         .chain_update(digest)
         .finalize()
         .into()
+}
+
+/// The commitments that a receipt signs and that the request's record holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Commitments {
+    pub request: Commitment,
+    pub response: Commitment,
+    /// Only for a Responses stream.
+    pub events: Option<Commitment>,
+}
+
+impl Commitments {
+    #[must_use]
+    pub fn new(
+        [request_salt, response_salt]: &[Salt; 2],
+        request: &ContentDigest,
+        response: &ResponseDigest,
+    ) -> Self {
+        Self {
+            request: commitment(Side::Request, request_salt, request),
+            response: commitment(Side::Response, response_salt, &response.response),
+            events: response
+                .events
+                .map(|events| commitment(Side::Events, response_salt, &events)),
+        }
+    }
 }
 
 /// A client's secret that the gateway derives each request's salts from, in place of random ones.

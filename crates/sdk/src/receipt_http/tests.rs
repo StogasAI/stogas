@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha512};
 use std::{sync::LazyLock, time::Duration};
 use stogas_core::receipt::{
-    ContentDigest,
-    canonical::{self, Side},
+    ContentDigest, ResponseDigest,
+    canonical::{self, Commitments},
 };
 use stogas_core::signing::{SECRET_BYTES, SigningKey};
 use stogas_core::{authority::Environment, evidence};
@@ -44,30 +44,33 @@ fn peer() -> Arc<VerifiedSession> {
 const SALTS: [canonical::Salt; 2] = [[0x11; 32], [0x22; 32]];
 
 /// The bag that the hardware sample's boot key signs for this content, with no other metadata.
-fn metadata(peer: &VerifiedSession, request: &ContentDigest, response: &ContentDigest) -> Vec<u8> {
+fn metadata(peer: &VerifiedSession, request: &ContentDigest, response: &ResponseDigest) -> Vec<u8> {
     static KEY: LazyLock<SigningKey> =
         LazyLock::new(|| SigningKey::from_secrets(&[42; SECRET_BYTES]).unwrap());
-    let commitments = [
-        canonical::commitment(Side::Request, &SALTS[0], request),
-        canonical::commitment(Side::Response, &SALTS[1], response),
-    ];
+    let commitments = Commitments::new(&SALTS, request, response);
+    let events = commitments.events.as_ref();
     let digest: [u8; 64] = Sha512::digest(b"{}").into();
     let message = [
         receipt::SCHEMA.as_bytes(),
         b"\0",
-        &commitments[0],
-        &commitments[1],
+        &commitments.request,
+        &commitments.response,
+        events.map_or(&[], |events| &events[..]),
         &digest,
     ]
     .concat();
+    let mut receipt = json!({
+        "schema": receipt::SCHEMA,
+        "boot_sha512": hex::encode(peer.boot().document_sha512()),
+        "request_commitment": hex::encode(commitments.request),
+        "response_commitment": hex::encode(commitments.response),
+        "signature": KEY.sign_lasting(&message).unwrap(),
+    });
+    if let Some(events) = events {
+        receipt["events_commitment"] = hex::encode(events).into();
+    }
     serde_json::to_vec(&json!({
-        "receipt": {
-            "schema": receipt::SCHEMA,
-            "boot_sha512": hex::encode(peer.boot().document_sha512()),
-            "request_commitment": hex::encode(commitments[0]),
-            "response_commitment": hex::encode(commitments[1]),
-            "signature": KEY.sign_lasting(&message).unwrap(),
-        },
+        "receipt": receipt,
         "salts": {"request": hex::encode(SALTS[0]), "response": hex::encode(SALTS[1])},
     }))
     .unwrap()
@@ -84,7 +87,8 @@ async fn buffered_receipts_use_original_hardware_identity_before_returning_succe
     let peer = peer();
     let request = request();
     let content = br#"{"choices":[]}"#;
-    let receipt = metadata(&peer, &request, &receipt::response_digest(content).unwrap());
+    let digest = receipt::response_digest(content).unwrap();
+    let receipt = metadata(&peer, &request, &digest.into());
     let wire = [
         &content[..content.len() - 1],
         b",\"stogas\":",
@@ -137,7 +141,8 @@ async fn terminal_delimiter_requires_eof_and_valid_receipt_without_repeating_the
     let peer = peer();
     let request = request();
     let completion = json!({"object": "chat.completion", "choices": []});
-    let receipt = metadata(&peer, &request, &canonical::digest(&completion).unwrap());
+    let digest = canonical::digest(&completion).unwrap();
+    let receipt = metadata(&peer, &request, &digest.into());
     // Comments of spaces pad each event, and nothing follows the last one.
     let padding = b":  \n: \n\n".as_slice();
     let wire = [
@@ -175,6 +180,57 @@ async fn terminal_delimiter_requires_eof_and_valid_receipt_without_repeating_the
             assert_eq!(collected.unwrap(), wire);
         } else {
             assert!(collected.is_err());
+        }
+    }
+}
+
+/// The last event of a Responses stream repeats the whole response, so a delta that the network
+/// changed shows only in the receipt's commitment to the events. The client then gets no end of its
+/// stream.
+#[tokio::test]
+async fn a_changed_event_of_a_responses_stream_withholds_its_end() {
+    let peer = peer();
+    let request = request();
+    let event = |value: &Value| {
+        format!(
+            "event: {}\ndata: {value}\n\n",
+            value["type"].as_str().unwrap()
+        )
+    };
+    let sent = [
+        json!({"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1"}}),
+        json!({"type": "response.output_text.delta", "sequence_number": 1, "delta": "Hello"}),
+    ]
+    .map(|value| event(&value))
+    .concat();
+    let mut completed = json!({
+        "type": "response.completed",
+        "sequence_number": 2,
+        "response": {"id": "resp_1", "output": [{"text": "Hello"}]},
+    });
+    let digest = receipt::stream_content(format!("{sent}{}", event(&completed)).as_bytes())
+        .unwrap()
+        .digest()
+        .unwrap();
+    completed["stogas"] = serde_json::from_slice(&metadata(&peer, &request, &digest)).unwrap();
+    let last = event(&completed);
+    for (before, valid) in [
+        (sent.clone(), true),
+        (sent.replace("Hello", "Howdy"), false),
+    ] {
+        let wire = format!("{before}{last}");
+        let response = Response::builder()
+            .header(CONTENT_TYPE, "text/event-stream")
+            .body(Body::from(wire.clone()))
+            .unwrap();
+        let verified = verify(response, Arc::clone(&peer), request, deadline())
+            .await
+            .unwrap();
+        let read = to_bytes(verified.into_body(), usize::MAX).await;
+        if valid {
+            assert_eq!(read.unwrap(), wire);
+        } else {
+            read.unwrap_err();
         }
     }
 }

@@ -177,40 +177,6 @@ impl EncryptedRequest {
         }
     }
 
-    /// Verify a final metadata bag, salts included, under this request's original appraised
-    /// boot key. Each digest is 64 bytes, or empty to leave that side unchecked. Current
-    /// catalog changes do not change the request's signing identity.
-    ///
-    /// # Errors
-    /// Rejects malformed receipts, changed content and signatures from another boot.
-    pub fn verify_receipt(
-        &self,
-        receipt: &[u8],
-        request_digest: &[u8],
-        response_digest: &[u8],
-    ) -> Result<JsValue, JsError> {
-        let digest = |bytes: &[u8], side: &str| {
-            if bytes.is_empty() {
-                return Ok(None);
-            }
-            <[u8; 64]>::try_from(bytes)
-                .map(Some)
-                .map_err(|_| JsError::new(&format!("{side} digest must be 64 bytes or empty")))
-        };
-        let (request, response) = (
-            digest(request_digest, "request")?,
-            digest(response_digest, "response")?,
-        );
-        let verified = stogas_core::receipt::verify_metadata(
-            receipt,
-            self.appraisal.boot(),
-            request.as_ref(),
-            response.as_ref(),
-        )?
-        .receipt;
-        crate::to_js_value(&verified)
-    }
-
     /// # Errors
     /// Rejects overlapping operations, record ordering/usage errors and writes after decoding.
     pub fn seal(&self, kind: u8, content: Vec<u8>) -> Result<Promise, JsValue> {

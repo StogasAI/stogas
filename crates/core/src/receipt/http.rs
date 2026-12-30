@@ -1,5 +1,5 @@
 //! Shared byte framing for response metadata. It does not authenticate a signing key.
-use super::events::StreamContent;
+use super::events::{ResponseContent, StreamContent};
 use crate::Error;
 const MAX_PROOF_BYTES: usize = super::MAX_METADATA_BYTES;
 const SSE_CHAT_TERMINAL_PREFIX: &[u8] = b"data: [DONE]";
@@ -134,7 +134,7 @@ impl SseBody {
 
     /// Extract the stream's bag and the response it carries; the caller must verify before
     /// releasing the final delimiter. Transport EOF is mandatory before calling this method.
-    pub fn finish(self) -> Result<(Vec<u8>, serde_json::Value), Error> {
+    pub fn finish(self) -> Result<(Vec<u8>, ResponseContent), Error> {
         self.require_complete()?;
         let mut content = self
             .content
@@ -144,10 +144,10 @@ impl SseBody {
             .and_then(|receipt| serde_json::to_vec(&receipt).ok())
             .filter(|proof| proof.len() <= MAX_PROOF_BYTES)
             .ok_or_else(|| stream_error("stream has no receipt within its size limit"))?;
-        let response = content
+        let content = content
             .finish()
             .map_err(|_| stream_error("stream events do not carry a response"))?;
-        Ok((proof, response))
+        Ok((proof, content))
     }
 
     pub fn require_complete(&self) -> Result<(), Error> {

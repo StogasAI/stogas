@@ -1,5 +1,6 @@
 use super::*;
 use crate::attestation::certificate::ParsedNativeCertificate;
+use crate::receipt::Side;
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest as _, Sha256, Sha512};
@@ -161,37 +162,62 @@ fn receipts_commit_freshly_salted_content_and_verify_under_the_boot_key() {
     let public = keys.signing.public_key();
     let boot = [6; 64];
     let metadata = br#"{"node_id":"amber-anchor-00","receipt":{"ignored":true},"salts":{"ignored":true},"usage":{"b":1,"a":2}}"#;
-    let (request, response) = ([7; 64], [8; 64]);
+    let (request, response) = ([7; 64], ResponseDigest::from([8; 64]));
     let signed = keys
         .sign_receipt(&boot, &request, &response, metadata, None)
         .unwrap();
     assert_eq!(signed.receipt.boot_sha512, hex::encode(boot));
     let salt = |salt: &Option<String>| receipt::decode_hex::<32>(salt.as_deref().unwrap()).unwrap();
-    let commitments = [
-        canonical::commitment(Side::Request, &salt(&signed.salts.request), &request),
-        canonical::commitment(Side::Response, &salt(&signed.salts.response), &response),
-    ];
+    let salts = [salt(&signed.salts.request), salt(&signed.salts.response)];
+    let commitments = Commitments::new(&salts, &request, &response);
     assert_eq!(
         signed.receipt.request_commitment,
-        hex::encode(commitments[0])
+        hex::encode(commitments.request)
     );
     assert_eq!(
         signed.receipt.response_commitment,
-        hex::encode(commitments[1])
+        hex::encode(commitments.response)
     );
+    assert_eq!(signed.receipt.events_commitment, None);
     let digest = receipt::metadata_digest(&serde_json::from_slice(metadata).unwrap()).unwrap();
+    let verify = |commitments: &Commitments, signature| {
+        public.verify(&receipt::message(commitments, &digest), signature)
+    };
     let signature = &signed.receipt.signature;
-    let message = |request, response| receipt::message(request, response, &digest);
-    assert!(
-        public
-            .verify(&message(&commitments[0], &commitments[1]), signature)
-            .is_ok()
+    assert!(verify(&commitments, signature).is_ok());
+    let swapped = Commitments {
+        request: commitments.response,
+        response: commitments.request,
+        events: None,
+    };
+    assert!(verify(&swapped, signature).is_err());
+    // A Responses stream's events are signed with the rest, under the response's salt.
+    let events = ResponseDigest {
+        events: Some([9; 64]),
+        ..response
+    };
+    let streamed = keys
+        .sign_receipt(&boot, &request, &events, metadata, Some(&salts))
+        .unwrap();
+    assert_eq!(
+        streamed.receipt.response_commitment,
+        signed.receipt.response_commitment
     );
-    assert!(
-        public
-            .verify(&message(&commitments[1], &commitments[0]), signature)
-            .is_err()
+    let commitments = Commitments {
+        events: Some(canonical::commitment(Side::Events, &salts[1], &[9; 64])),
+        ..commitments
+    };
+    assert_eq!(
+        streamed.receipt.events_commitment,
+        commitments.events.map(hex::encode)
     );
+    let signature = &streamed.receipt.signature;
+    assert!(verify(&commitments, signature).is_ok());
+    let without = Commitments {
+        events: None,
+        ..commitments
+    };
+    assert!(verify(&without, signature).is_err());
     // Each receipt has its own salts, so two receipts for the same content share no commitment.
     let again = keys
         .sign_receipt(&boot, &request, &response, metadata, None)
@@ -229,7 +255,7 @@ fn receipts_commit_freshly_salted_content_and_verify_under_the_boot_key() {
             hex::encode(canonical::commitment(
                 Side::Response,
                 &derived[1],
-                &response
+                &response.response
             ))
         );
     }
@@ -356,24 +382,51 @@ fn write_content_receipt_sample() {
         "provider": {"detail": {"label": "<🌍>", "score": 1.5, "verified": true}, "instance": "chutes-fixture"},
         "upstream_cost_usd": "0.01",
     });
+    // The last event of a Responses stream holds the whole response, so its receipt also
+    // commits the events.
+    let streamed = json!({
+        "id": "resp_sample", "object": "response", "status": "completed",
+        "output": [{"id": "msg_sample", "type": "message", "role": "assistant", "content": [
+            {"type": "output_text", "text": "Héllo 🌍"}]}],
+    });
+    let events = [
+        json!({"type": "response.output_text.delta", "sequence_number": 0,
+               "item_id": "msg_sample", "delta": "Héllo "}),
+        json!({"type": "response.output_text.delta", "sequence_number": 1,
+               "item_id": "msg_sample", "delta": "🌍"}),
+        json!({"type": "response.completed", "sequence_number": 2, "response": streamed}),
+    ];
     let request_digest = receipt::request_digest(request.as_bytes()).unwrap();
     let response_digest = receipt::response_digest(response.as_bytes()).unwrap();
+    let stream_digest = ResponseDigest {
+        response: canonical::digest(&streamed).unwrap(),
+        events: Some(canonical::digest(&json!(events)).unwrap()),
+    };
     let salts: [Salt; 2] = [
         Sha256::digest(b"sample request salt").into(),
         Sha256::digest(b"sample response salt").into(),
     ];
-    let signed = keys
-        .sign_salted_receipt(
-            &boot,
-            [&request_digest, &response_digest],
-            &serde_json::to_vec(&metadata).unwrap(),
-            &salts,
-        )
-        .unwrap();
+    let sign = |response: &ResponseDigest| {
+        let metadata = serde_json::to_vec(&metadata).unwrap();
+        keys.sign_salted_receipt(&boot, &request_digest, response, &metadata, &salts)
+            .unwrap()
+    };
+    let signed = sign(&response_digest.into());
+    let mut events = events.to_vec();
+    let mut bag = metadata.clone();
+    let signed_stream = sign(&stream_digest);
+    bag["receipt"] = json!(signed_stream.receipt);
+    bag["salts"] = json!(signed_stream.salts);
+    events[2]["stogas"] = bag;
+    let body = events.iter().fold(String::new(), |body, event| {
+        let name = event["type"].as_str().unwrap();
+        format!("{body}event: {name}\ndata: {event}\n\n")
+    });
     let sample = json!({
-        "description": "A buffered response and its stogas.receipt.v1 receipt, signed by the \
-            boot key of the hardware session sample. The digests are SHA-512 of each side's RFC \
-            8785 form; check them to test another implementation. Regenerate with \
+        "description": "A buffered response and a Responses stream with their stogas.receipt.v1 \
+            receipts, signed by the boot key of the hardware session sample for one request. The \
+            digests are SHA-512 of the RFC 8785 form of each side and of the list of the stream's \
+            events; check them to test another implementation. Regenerate with \
             `cargo test -p stogas-core --features gateway -- --ignored \
             write_content_receipt_sample` after the sample's boot changes.",
         "request": request,
@@ -383,6 +436,11 @@ fn write_content_receipt_sample() {
         "metadata": metadata,
         "salts": signed.salts,
         "receipt": signed.receipt,
+        "stream": {
+            "body": body,
+            "response_digest": hex::encode(stream_digest.response),
+            "events_digest": stream_digest.events.map(hex::encode),
+        },
         "public_key": keys.signing.public_key(),
     });
     std::fs::write(

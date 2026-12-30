@@ -284,15 +284,14 @@ fn real_boot_verifies_and_snapshot_outlives_refresh_and_verifier() {
             );
         }
         // Oversized lengths and digests of another size fail before their contents are read.
-        let short = [0; 32];
-        for (receipt_len, digest, digest_len) in [
-            (stogas_core::receipt::MAX_METADATA_BYTES + 1, ptr::null(), 0),
-            (
-                0,
-                ptr::null(),
-                stogas_core::receipt::canonical::DIGEST_BYTES + 1,
-            ),
-            (0, short.as_ptr(), short.len()),
+        let bytes = [0; 128];
+        for (receipt_len, request_len, response_len) in [
+            (stogas_core::receipt::MAX_METADATA_BYTES + 1, 0, 0),
+            (0, 32, 0),
+            (0, 128, 0),
+            (0, 0, 32),
+            (0, 0, 127),
+            (0, 0, 129),
         ] {
             assert_eq!(
                 take_json(stogas_evidence_verify_receipt(
@@ -303,10 +302,10 @@ fn real_boot_verifies_and_snapshot_outlives_refresh_and_verifier() {
                     evidence.boot_inclusion.len(),
                     ptr::null(),
                     receipt_len,
-                    digest,
-                    digest_len,
-                    ptr::null(),
-                    0,
+                    bytes.as_ptr(),
+                    request_len,
+                    bytes.as_ptr(),
+                    response_len,
                     now
                 ))["code"],
                 "invalid_operation"

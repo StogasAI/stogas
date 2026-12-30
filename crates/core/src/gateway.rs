@@ -9,7 +9,10 @@ use crate::{
     kem::{MlKem1024P384, PrivateKey},
     log_batch::{self, Batch},
     platform::Platform,
-    receipt::{self, ContentDigest, Receipt, Salt, Salts, Side, SignedReceipt, canonical},
+    receipt::{
+        self, Commitments, ContentDigest, Receipt, ResponseDigest, Salt, Salts, SignedReceipt,
+        canonical,
+    },
     secret_release,
     signing::{self, Signature, SigningKey, mldsa},
 };
@@ -159,7 +162,7 @@ impl NodeKeys {
         &self,
         boot_sha512: &[u8; 64],
         request: &ContentDigest,
-        response: &ContentDigest,
+        response: &ResponseDigest,
         metadata: &[u8],
         proof_salts: Option<&[Salt; 2]>,
     ) -> Result<SignedReceipt, Error> {
@@ -170,15 +173,16 @@ impl NodeKeys {
             getrandom::fill(salts.as_flattened_mut()).map_err(|_| signing::Error::Randomness)?;
             salts
         };
-        self.sign_salted_receipt(boot_sha512, [request, response], metadata, &salts)
+        self.sign_salted_receipt(boot_sha512, request, response, metadata, &salts)
     }
 
     fn sign_salted_receipt(
         &self,
         boot_sha512: &[u8; 64],
-        [request, response]: [&ContentDigest; 2],
+        request: &ContentDigest,
+        response: &ResponseDigest,
         metadata: &[u8],
-        [request_salt, response_salt]: &[Salt; 2],
+        salts: &[Salt; 2],
     ) -> Result<SignedReceipt, Error> {
         if metadata.len() > receipt::MAX_METADATA_BYTES {
             return Err(Error::Input("receipt metadata size"));
@@ -187,24 +191,22 @@ impl NodeKeys {
             .map_err(|_| Error::Input("receipt metadata"))?;
         let digest =
             receipt::metadata_digest(&metadata).map_err(|_| Error::Input("receipt metadata"))?;
-        let request_commitment = canonical::commitment(Side::Request, request_salt, request);
-        let response_commitment = canonical::commitment(Side::Response, response_salt, response);
-        let signature = self.signing.sign_lasting(&receipt::message(
-            &request_commitment,
-            &response_commitment,
-            &digest,
-        ))?;
+        let commitments = Commitments::new(salts, request, response);
+        let signature = self
+            .signing
+            .sign_lasting(&receipt::message(&commitments, &digest))?;
         Ok(SignedReceipt {
             receipt: Receipt {
                 schema: receipt::SCHEMA.into(),
                 boot_sha512: hex::encode(boot_sha512),
-                request_commitment: hex::encode(request_commitment),
-                response_commitment: hex::encode(response_commitment),
+                request_commitment: hex::encode(commitments.request),
+                response_commitment: hex::encode(commitments.response),
+                events_commitment: commitments.events.map(hex::encode),
                 signature,
             },
             salts: Salts {
-                request: Some(hex::encode(request_salt)),
-                response: Some(hex::encode(response_salt)),
+                request: Some(hex::encode(salts[0])),
+                response: Some(hex::encode(salts[1])),
             },
         })
     }

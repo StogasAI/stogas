@@ -5,7 +5,7 @@ use std::sync::Arc;
 use stogas_core::{
     authority::{Environment, RootKey},
     evidence::{self, boot::VerifiedBoot},
-    receipt,
+    receipt::{self, ResponseDigest},
 };
 
 pyo3::create_exception!(stogas, VerificationError, PyValueError);
@@ -25,9 +25,9 @@ struct Boot {
     core: VerifiedBoot,
 }
 
-/// A stream's events, read into the response that its receipt signs: the `chat.completion`
-/// that Chat Completions chunks assemble to, or the `response` of a Responses stream's
-/// terminal event.
+/// A stream's events, read into the response that its receipt signs: the `chat.completion` that
+/// Chat Completions chunks assemble to, the message that a Messages stream's events assemble to,
+/// or the `response` of a Responses stream's terminal event, together with all of its events.
 #[pyclass(name = "StreamContent")]
 struct StreamContent {
     core: Option<receipt::StreamContent>,
@@ -160,7 +160,8 @@ impl Boot {
     }
 
     /// Verify a final Stogas metadata object, salts included, against digests from
-    /// `request_digest` and `response_digest`. A side without a digest stays unchecked.
+    /// `request_digest`, `response_digest` and `StreamContent.digest`. A side without a digest
+    /// stays unchecked.
     #[pyo3(signature = (document, request_digest=None, response_digest=None))]
     fn verify_receipt<'py>(
         &self,
@@ -171,10 +172,16 @@ impl Boot {
     ) -> PyResult<Bound<'py, PyBytes>> {
         let document = document.as_bytes();
         let request = request_digest
-            .map(|digest| content_digest(digest.as_bytes(), "request"))
+            .map(|digest| given_request_digest(digest.as_bytes()))
             .transpose()?;
         let response = response_digest
-            .map(|digest| content_digest(digest.as_bytes(), "response"))
+            .map(|digest| {
+                ResponseDigest::from_bytes(digest.as_bytes()).ok_or_else(|| {
+                    PyValueError::new_err(
+                        "response digest must be 64 bytes, or 128 for a Responses stream",
+                    )
+                })
+            })
             .transpose()?;
         let result = py
             .detach(|| {
@@ -193,7 +200,7 @@ impl Boot {
         request_digest: &Bound<'_, PyBytes>,
         stream: &Bound<'_, PyBytes>,
     ) -> PyResult<Bound<'py, PyBytes>> {
-        let request = content_digest(request_digest.as_bytes(), "request")?;
+        let request = given_request_digest(request_digest.as_bytes())?;
         let stream = stream.as_bytes();
         let result = py
             .detach(|| {
@@ -212,7 +219,7 @@ impl Boot {
         request_digest: &Bound<'_, PyBytes>,
         response_body: &Bound<'_, PyBytes>,
     ) -> PyResult<Bound<'py, PyBytes>> {
-        let request = content_digest(request_digest.as_bytes(), "request")?;
+        let request = given_request_digest(request_digest.as_bytes())?;
         let response = response_body.as_bytes();
         let result = py
             .detach(|| receipt::verify_buffered(&self.core, &request, response))
@@ -243,14 +250,15 @@ impl StreamContent {
         Ok(())
     }
 
-    /// The 64-byte digest of the response that the complete stream carries, for
-    /// `VerifiedBoot.verify_receipt`. Every later call fails.
+    /// The digest of the response that the complete stream carries, for
+    /// `VerifiedBoot.verify_receipt`: 64 bytes, or 128 for a Responses stream, whose events have a
+    /// digest of their own. Every later call fails.
     fn digest<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let reader = self.core.take().ok_or_else(stopped)?;
         let digest = py
             .detach(|| reader.digest())
             .map_err(|error| receipt_error(py, &error))?;
-        Ok(PyBytes::new(py, &digest))
+        Ok(PyBytes::new(py, &digest.to_bytes()))
     }
 }
 
@@ -286,10 +294,10 @@ fn response_digest<'py>(
     Ok(PyBytes::new(py, &digest))
 }
 
-fn content_digest(bytes: &[u8], side: &str) -> PyResult<receipt::ContentDigest> {
+fn given_request_digest(bytes: &[u8]) -> PyResult<receipt::ContentDigest> {
     bytes
         .try_into()
-        .map_err(|_| PyValueError::new_err(format!("{side} digest must be 64 bytes")))
+        .map_err(|_| PyValueError::new_err("request digest must be 64 bytes"))
 }
 
 fn evidence_error(py: Python<'_>, error: &evidence::Error) -> PyErr {

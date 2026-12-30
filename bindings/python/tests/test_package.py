@@ -81,6 +81,23 @@ class PackageTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             reader.digest()
+        # The last event of a Responses stream holds its response, so its events count too.
+        digests = []
+        for delta in (b"Hello", b"Howdy"):
+            reader = StreamContent()
+            reader.push(
+                b"event: response.output_text.delta\n"
+                b'data: {"type":"response.output_text.delta","delta":"%s"}\n\n' % delta
+            )
+            reader.push(
+                b"event: response.completed\n"
+                b'data: {"type":"response.completed","response":{"id":"resp_1"}}\n\n'
+            )
+            digests.append(reader.digest())
+        self.assertEqual(digests[0][:64], response_digest(b'{"id":"resp_1"}'))
+        self.assertEqual(digests[0][:64], digests[1][:64])
+        self.assertEqual([len(digest) for digest in digests], [128, 128])
+        self.assertNotEqual(digests[0][64:], digests[1][64:])
         reader = StreamContent()
         with self.assertRaises(VerificationError) as caught:
             reader.push(b'data: {"object":"chat.completion.chunk","created":9007199254740993}\n\n')

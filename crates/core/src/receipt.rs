@@ -1,9 +1,10 @@
 //! One signature over salted content commitments and the canonical Stogas metadata bag.
 //!
 //! The gateway signs `stogas.receipt.v1`, a zero byte, the request commitment, the response
-//! commitment and the SHA-512 of the RFC 8785 metadata bag without `receipt` and `salts`. Each
-//! commitment hides its side's content digest under a salt that only the client receives (see
-//! [`canonical`]), so a receipt proves either side without revealing the other.
+//! commitment, for a Responses stream also the commitment to its events, and the SHA-512 of the
+//! RFC 8785 metadata bag without `receipt` and `salts`. Each commitment hides its side's content
+//! digest under a salt that only the client receives (see [`canonical`]), so a receipt proves
+//! either side without revealing the other.
 
 use serde::{Deserialize, Serialize};
 
@@ -19,9 +20,10 @@ pub(crate) mod http;
 mod messages;
 
 pub use canonical::{
-    CanonicalError, Commitment, ContentDigest, Salt, Side, request_digest, response_digest,
+    CanonicalError, Commitment, Commitments, ContentDigest, ResponseDigest, Salt, Side,
+    request_digest, response_digest,
 };
-pub use events::StreamContent;
+pub use events::{ResponseContent, StreamContent};
 
 pub const SCHEMA: &str = "stogas.receipt.v1";
 pub const MAX_BYTES: usize = 15 * 1024;
@@ -34,7 +36,7 @@ pub const MAX_BUFFERED_BYTES: usize = 64 * 1024 * 1024 + MAX_METADATA_BYTES + 16
 pub enum Error {
     #[error("invalid content receipt")]
     Invalid,
-    #[error("the {0} does not match the receipt")]
+    #[error("the receipt does not match the {0}")]
     Content(Side),
     #[error("the stogas object has no {0} salt, so the {0} cannot be checked")]
     Salt(Side),
@@ -72,10 +74,14 @@ pub struct Receipt {
     pub boot_sha512: String,
     pub request_commitment: String,
     pub response_commitment: String,
+    /// Only for a Responses stream, whose last event alone holds the response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events_commitment: Option<String>,
     pub signature: Signature,
 }
 
-/// The salts that the receipt commits each side under, as lowercase hex.
+/// The salts that the receipt commits each side under, as lowercase hex. The response's hides a
+/// Responses stream's events too.
 ///
 /// The gateway returns both and keeps neither. To prove one side, share the bag with only that
 /// side's salt: the other side's commitment then reveals nothing, not even whether a guess is
@@ -104,9 +110,14 @@ pub struct VerifiedReceipt {
     pub boot_sha512: String,
     pub request_commitment: String,
     pub response_commitment: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub events_commitment: Option<String>,
     /// Whether the request was checked against its commitment, rather than left hidden.
     pub request_verified: bool,
     pub response_verified: bool,
+    /// Only for a Responses stream. A caller who has just its response leaves the events unchecked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub events_verified: Option<bool>,
 }
 
 impl Receipt {
@@ -132,14 +143,16 @@ impl Receipt {
         &self,
         boot: &VerifiedBoot,
         request: Option<&ContentDigest>,
-        response: Option<&ContentDigest>,
+        response: Option<&ResponseDigest>,
         salts: &Salts,
         metadata: &serde_json::Value,
     ) -> Result<VerifiedReceipt, Error> {
         self.verify_key(
             &boot.record().report_data.signing_public_key,
             boot.document_sha512(),
-            [(request, &salts.request), (response, &salts.response)],
+            request,
+            response,
+            salts,
             &metadata_digest(metadata)?,
         )?;
         Ok(VerifiedReceipt {
@@ -147,8 +160,13 @@ impl Receipt {
             boot_sha512: self.boot_sha512.clone(),
             request_commitment: self.request_commitment.clone(),
             response_commitment: self.response_commitment.clone(),
+            events_commitment: self.events_commitment.clone(),
             request_verified: request.is_some(),
             response_verified: response.is_some(),
+            events_verified: self
+                .events_commitment
+                .as_ref()
+                .map(|_| response.is_some_and(|response| response.events.is_some())),
         })
     }
 
@@ -156,7 +174,9 @@ impl Receipt {
         &self,
         public_key: &PublicKey,
         boot: &[u8; 64],
-        sides: [(Option<&ContentDigest>, &Option<String>); 2],
+        request: Option<&ContentDigest>,
+        response: Option<&ResponseDigest>,
+        salts: &Salts,
         metadata: &[u8; 64],
     ) -> Result<(), Error> {
         if self.schema != SCHEMA {
@@ -165,35 +185,80 @@ impl Receipt {
         if self.boot_sha512 != hex::encode(boot) {
             return Err(Error::Identity);
         }
-        let commitments = [
-            decode_hex::<{ canonical::COMMITMENT_BYTES }>(&self.request_commitment)?,
-            decode_hex::<{ canonical::COMMITMENT_BYTES }>(&self.response_commitment)?,
-        ];
-        for ((side, (digest, salt)), signed) in [Side::Request, Side::Response]
-            .into_iter()
-            .zip(sides)
-            .zip(&commitments)
-        {
-            if let Some(digest) = digest {
-                let salt = decode_hex::<{ canonical::SALT_BYTES }>(
-                    salt.as_deref().ok_or(Error::Salt(side))?,
-                )?;
-                if canonical::commitment(side, &salt, digest) != *signed {
-                    return Err(Error::Content(side));
-                }
-            }
-        }
+        let commitments = Commitments::parse(
+            &self.request_commitment,
+            &self.response_commitment,
+            self.events_commitment.as_deref(),
+        )?;
+        commitments.check(request, response, salts)?;
         public_key
-            .verify_lasting(
-                &message(&commitments[0], &commitments[1], metadata),
-                &self.signature,
-            )
+            .verify_lasting(&message(&commitments, metadata), &self.signature)
             .map_err(|_| Error::Signature)
     }
 }
 
-pub(crate) fn message(request: &Commitment, response: &Commitment, metadata: &[u8; 64]) -> Vec<u8> {
-    [SCHEMA.as_bytes(), b"\0", request, response, metadata].concat()
+impl Commitments {
+    /// Reads commitments from the lowercase hex of a receipt or a record.
+    pub(crate) fn parse(
+        request: &str,
+        response: &str,
+        events: Option<&str>,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            request: decode_hex(request)?,
+            response: decode_hex(response)?,
+            events: events.map(decode_hex).transpose()?,
+        })
+    }
+
+    /// Checks the caller's own digests, each under the salt of its side. A stream's events have to
+    /// match a commitment of their own, so the receipt of a response that was not streamed cannot
+    /// vouch for events that somebody made up around it.
+    pub(crate) fn check(
+        &self,
+        request: Option<&ContentDigest>,
+        response: Option<&ResponseDigest>,
+        salts: &Salts,
+    ) -> Result<(), Error> {
+        for (side, digest, salt, commitment) in [
+            (Side::Request, request, &salts.request, Some(self.request)),
+            (
+                Side::Response,
+                response.map(|response| &response.response),
+                &salts.response,
+                Some(self.response),
+            ),
+            (
+                Side::Events,
+                response.and_then(|response| response.events.as_ref()),
+                &salts.response,
+                self.events,
+            ),
+        ] {
+            let Some(digest) = digest else { continue };
+            let salt = decode_hex(salt.as_deref().ok_or(Error::Salt(side))?)?;
+            if commitment != Some(canonical::commitment(side, &salt, digest)) {
+                return Err(Error::Content(side));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What the signature covers. A message with the commitment to a stream's events is 64 bytes
+/// longer than one without it, so taking the events' commitment out of a receipt breaks its
+/// signature.
+pub(crate) fn message(commitments: &Commitments, metadata: &[u8; 64]) -> Vec<u8> {
+    let events = commitments.events.as_ref().map_or(&[][..], |events| events);
+    [
+        SCHEMA.as_bytes(),
+        b"\0",
+        &commitments.request,
+        &commitments.response,
+        events,
+        metadata,
+    ]
+    .concat()
 }
 
 /// The complete metadata bag is authenticated, excluding the receipt and its salts.
@@ -209,7 +274,7 @@ pub struct VerifiedMetadata {
 pub struct Signed {
     metadata: serde_json::Value,
     request: Option<ContentDigest>,
-    response: Option<ContentDigest>,
+    response: Option<ResponseDigest>,
 }
 
 impl Signed {
@@ -228,7 +293,7 @@ impl Signed {
             .filter(serde_json::Value::is_object)
             .ok_or(Error::Invalid)?;
         let response = canonical::digest(&value)?;
-        Self::new(request, metadata, Some(response))
+        Self::new(request, metadata, Some(response.into()))
     }
 
     /// Pair a detached final `stogas` bag with content digests computed locally. A side
@@ -239,7 +304,7 @@ impl Signed {
     pub fn detached(
         request: Option<ContentDigest>,
         metadata: &[u8],
-        response: Option<ContentDigest>,
+        response: Option<ResponseDigest>,
     ) -> Result<Self, Error> {
         if metadata.len() > MAX_METADATA_BYTES {
             return Err(Error::Invalid);
@@ -251,7 +316,7 @@ impl Signed {
     fn new(
         request: Option<ContentDigest>,
         metadata: serde_json::Value,
-        response: Option<ContentDigest>,
+        response: Option<ResponseDigest>,
     ) -> Result<Self, Error> {
         if !metadata.is_object() {
             return Err(Error::Invalid);
@@ -368,12 +433,8 @@ impl Stream {
     /// # Errors
     /// Rejects incomplete streams and malformed metadata.
     pub fn signed(self) -> Result<Signed, Error> {
-        let (metadata, response) = self.body.finish().map_err(|_| Error::Invalid)?;
-        Signed::detached(
-            Some(self.request),
-            &metadata,
-            Some(canonical::digest(&response)?),
-        )
+        let (metadata, content) = self.body.finish().map_err(|_| Error::Invalid)?;
+        Signed::detached(Some(self.request), &metadata, Some(content.digest()?))
     }
 }
 
@@ -382,11 +443,11 @@ impl Stream {
 ///
 /// # Errors
 /// Rejects incomplete or malformed streams.
-pub fn stream_response(sse: &[u8]) -> Result<(serde_json::Value, Vec<u8>), Error> {
+pub fn stream_response(sse: &[u8]) -> Result<(ResponseContent, Vec<u8>), Error> {
     let mut body = http::SseBody::new();
     body.push(sse).map_err(|_| Error::Invalid)?;
-    let (metadata, response) = body.finish().map_err(|_| Error::Invalid)?;
-    Ok((response, metadata))
+    let (metadata, content) = body.finish().map_err(|_| Error::Invalid)?;
+    Ok((content, metadata))
 }
 
 /// The response that a complete saved stream carries, as a request record commits it, whether
@@ -394,7 +455,7 @@ pub fn stream_response(sse: &[u8]) -> Result<(serde_json::Value, Vec<u8>), Error
 ///
 /// # Errors
 /// Rejects incomplete or malformed streams.
-pub fn stream_content(sse: &[u8]) -> Result<serde_json::Value, Error> {
+pub fn stream_content(sse: &[u8]) -> Result<ResponseContent, Error> {
     let mut content = StreamContent::default();
     let mut rest = sse;
     while !rest.is_empty() {
@@ -417,7 +478,7 @@ pub fn verify_metadata(
     bytes: &[u8],
     boot: &VerifiedBoot,
     request: Option<&ContentDigest>,
-    response: Option<&ContentDigest>,
+    response: Option<&ResponseDigest>,
 ) -> Result<VerifiedMetadata, Error> {
     Signed::detached(request.copied(), bytes, response.copied())?.verify(boot)
 }

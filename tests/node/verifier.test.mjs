@@ -87,5 +87,9 @@ const completion = {
 const { stogas } = carried;
 assert.deepEqual(saved(...chunks, chunk({ choices: [], stogas })), [completion, stogas]);
 assert.deepEqual(saved(...chunks), [completion, undefined]);
+// The digest of a Responses stream names its events after its response.
+const stream = stream_response(bytes(sample.stream.body));
+assert.equal(hex(stream.digest), sample.stream.response_digest + sample.stream.events_digest);
+assert.equal(hex(response_digest(stream.response)), sample.stream.response_digest);
 // One that was cut off before its end has no response to check.
 assert.throws(() => stream_response(bytes(chunks.join(''))), { code: 'invalid_receipt' });

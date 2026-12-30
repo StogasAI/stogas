@@ -40,8 +40,11 @@ OPEN_SIGNER = "(* BREAK_OPEN_SIGNER *)"
 assert native_tls.count(CHALLENGE) == 2
 MEASUREMENT_CHECK = "  if measurement = approved then\n"
 assert registration.count(MEASUREMENT_CHECK) == 2
-SALT = "commit(request,salt1)"
-assert receipts.count(SALT) == 1
+SALT, EVENTS_SALT = "commit(request,salt1)", "commit(events,salt2)"
+assert receipts.count(SALT) == receipts.count(EVENTS_SALT) == 1
+# The commitment to the events that the gateway sent, and to those that a verifier read.
+SENT_EVENTS, READ_EVENTS = "commit(sent,salt2)", "commit(read,salt2)"
+assert receipts.count(SENT_EVENTS) == receipts.count(READ_EVENTS) == 1
 # The algorithms of the ratchet, and the fresh private keys of each.
 RATCHET = {
     "MLKEM": "out(net,(c1kem,s1kem,c2kem,s2kem));",
@@ -180,14 +183,23 @@ variants = {
         registration.replace(MEASUREMENT_CHECK, ""),
         [True, False],
     ),
-    "receipts": (receipts, [True, True]),
+    "receipts": (receipts, [True, True, True]),
     "receipts-unsalted": (
         receipts.replace(SALT, "commit(request,request)"),
-        [False, True],
+        [False, True, True],
+    ),
+    "receipts-events-unsalted": (
+        receipts.replace(EVENTS_SALT, "commit(events,events)"),
+        [True, False, True],
+    ),
+    # The response of a stream alone says nothing about the events that a client read.
+    "receipts-events-unsigned": (
+        receipts.replace(SENT_EVENTS, "salt2").replace(READ_EVENTS, "salt2"),
+        [True, True, False],
     ),
     "receipts-boot-key-broken": (
         receipts.replace(BREAK_BOOT_KEY, "out(net,bootkey);"),
-        [True, False],
+        [True, True, False],
     ),
     "recovery": (recovery, [False, True, True, True]),
     # The first reply heals the session while one of its algorithms holds, whichever that is.

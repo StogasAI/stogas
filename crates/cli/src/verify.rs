@@ -24,7 +24,7 @@ use stogas::{Environment, network::Network};
 use stogas_core::{
     MAX_INPUT_BYTES,
     evidence::{Snapshot, Verifier, boot::VerifiedBoot},
-    receipt::{MAX_BUFFERED_BYTES, canonical, stream_content},
+    receipt::{MAX_BUFFERED_BYTES, ResponseContent, canonical, stream_content},
 };
 
 #[derive(clap::Subcommand)]
@@ -216,17 +216,18 @@ async fn read_request(path: &Path) -> Result<Value> {
 }
 
 /// A response as a receipt and a request record commit it: a JSON body without its `stogas`
-/// object, or the body that a complete saved stream adds up to.
-async fn read_response(path: &Path) -> Result<Value> {
+/// object, or what a complete saved stream carries.
+async fn read_response(path: &Path) -> Result<ResponseContent> {
     let bytes = read_bounded_file(path, MAX_BUFFERED_BYTES, "response").await?;
     if is_stream(&bytes) {
-        return stream_content(&bytes).context(NOT_A_RESPONSE);
+        let content = stream_content(&bytes).context(NOT_A_RESPONSE)?;
+        return Ok(saved_content(content, &bytes));
     }
     let mut response = parse_response(&bytes)?;
     if let Some(object) = response.as_object_mut() {
         object.remove("stogas");
     }
-    Ok(response)
+    Ok(response.into())
 }
 
 fn parse_response(bytes: &[u8]) -> Result<Value> {
@@ -235,6 +236,18 @@ fn parse_response(bytes: &[u8]) -> Result<Value> {
 }
 
 const NOT_A_RESPONSE: &str = "the response is neither JSON nor a complete saved stream";
+
+/// What a saved stream proves. The last event of a Responses stream repeats the whole response, so a
+/// file of that event alone proves the response, and nothing about the events before it.
+fn saved_content(mut content: ResponseContent, stream: &[u8]) -> ResponseContent {
+    let events = stream
+        .split(|byte| *byte == b'\n')
+        .filter(|line| line.starts_with(b"data:"));
+    if events.count() == 1 {
+        content.events = None;
+    }
+    content
+}
 
 /// Whether a saved response is a stream: a JSON body starts with its object, and no event of a
 /// stream does.
@@ -331,6 +344,20 @@ pub fn wall_clock_ms() -> Result<i64> {
         .ok()
         .and_then(|duration| i64::try_from(duration.as_millis()).ok())
         .context("this computer's clock is set before 1970; set it and run the command again")
+}
+
+/// Says whether the command checked a side of the content against its commitment in `holder`, which
+/// is a receipt or a record.
+fn side_line(side: &str, verified: bool, holder: &str) -> String {
+    let (matches, its) = match side {
+        "events" => ("match", "their"),
+        _ => ("matches", "its"),
+    };
+    if verified {
+        format!("  {side}: {matches} the {holder}")
+    } else {
+        format!("  {side}: not checked; the {holder} holds only {its} commitment")
+    }
 }
 
 fn print_shared(command: Option<&str>) -> Result<()> {

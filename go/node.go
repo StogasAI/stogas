@@ -13,7 +13,7 @@ uint32_t stogas_node_report_data(const StogasNodeKeys *, uint8_t, const uint8_t 
 uint32_t stogas_node_boot_document(const StogasNodeKeys *, uint8_t, const uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, size_t, const uint8_t *, StogasBuffer *);
 uint32_t stogas_node_sign_boot_request(const StogasNodeKeys *, uint8_t, const uint8_t *, size_t, int64_t, StogasBuffer *);
 uint32_t stogas_node_sign_quote_batch(const StogasNodeKeys *, const uint8_t *, uint8_t *);
-uint32_t stogas_node_sign_receipt(const StogasNodeKeys *, const uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, size_t, StogasBuffer *);
+uint32_t stogas_node_sign_receipt(const StogasNodeKeys *, const uint8_t *, const uint8_t *, const uint8_t *, size_t, const uint8_t *, const uint8_t *, size_t, StogasBuffer *);
 uint32_t stogas_node_open_provisioning(const StogasNodeKeys *, const uint8_t *, const uint8_t *, size_t, StogasBuffer *);
 void stogas_node_keys_free(StogasNodeKeys *);
 uint32_t stogas_tls_key_generate(StogasTlsKey **, uint8_t *);
@@ -177,14 +177,17 @@ func (k *NodeKeys) SignQuoteBatch(reportData [64]byte) (*[QuoteSignatureBytes]by
 // returns {"receipt": ..., "salts": ...}. The salts belong in the caller's response only,
 // never in a log or an export.
 func (k *NodeKeys) SignReceipt(bootSHA512 [64]byte, request, response ContentDigest, salts *[2][32]byte, metadata []byte) ([]byte, error) {
+	if len(request) != digestBytes {
+		return nil, errors.New("a request digest has 64 bytes")
+	}
 	var buffer C.StogasBuffer
 	var saltsPointer *C.uint8_t
 	if salts != nil {
 		saltsPointer = bytePointer(salts[0][:])
 	}
 	err := k.call(func(handle *C.StogasNodeKeys) C.uint32_t {
-		return C.stogas_node_sign_receipt(handle, bytePointer(bootSHA512[:]), bytePointer(request[:]), bytePointer(response[:]),
-			saltsPointer, bytePointer(metadata), C.size_t(len(metadata)), &buffer)
+		return C.stogas_node_sign_receipt(handle, bytePointer(bootSHA512[:]), bytePointer(request),
+			bytePointer(response), C.size_t(len(response)), saltsPointer, bytePointer(metadata), C.size_t(len(metadata)), &buffer)
 	})
 	runtime.KeepAlive(salts)
 	if err != nil {
