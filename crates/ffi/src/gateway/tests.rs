@@ -167,18 +167,22 @@ fn signs_requests_and_receipts(boot: &Boot) {
                 metadata.len(),
                 &raw mut keyed,
             );
-            (status, take(keyed))
+            if status == 0 {
+                Ok(take(keyed))
+            } else {
+                assert!(keyed.data.is_null());
+                Err(status)
+            }
         };
         for (digest_len, events) in [(64, false), (128, true)] {
-            let (status, signed) = keyed(digest_len);
-            assert_eq!(status, 0);
-            let signed: serde_json::Value = serde_json::from_slice(&signed).unwrap();
+            let signed: serde_json::Value =
+                serde_json::from_slice(&keyed(digest_len).unwrap()).unwrap();
             assert_eq!(signed["salts"]["request"], hex::encode([3; 32]));
             assert_eq!(signed["salts"]["response"], hex::encode([4; 32]));
             assert_eq!(signed["receipt"]["events_commitment"].is_string(), events);
         }
         for digest_len in [0, 63, 127, 129] {
-            assert_eq!(keyed(digest_len).0, 1, "{digest_len}");
+            assert_eq!(keyed(digest_len), Err(1), "{digest_len}");
         }
     }
     let message = [
