@@ -136,6 +136,51 @@ fn per_chunk_annotations_are_appended_and_fields_set_only_by_null_are_left_out()
 }
 
 #[test]
+fn a_custom_call_joins_its_input() {
+    let tool = |call: Value| delta(json!({"tool_calls": [call]}));
+    let assembled = assemble([
+        tool(json!({"index": 0, "id": "call_1", "type": "custom", "custom": {"name": "run", "input": ""}})),
+        tool(json!({"index": 0, "type": "custom", "custom": {"input": "SELECT"}})),
+        tool(json!({"index": 1, "id": "call_2", "type": "custom", "custom": {"name": "note"}})),
+        tool(json!({"index": 0, "custom": {"name": "run", "input": " 1"}})),
+    ])
+    .unwrap();
+    assert_eq!(
+        assembled["choices"][0]["message"]["tool_calls"],
+        json!([
+            {"index": 0, "id": "call_1", "type": "custom", "custom": {"name": "run", "input": "SELECT 1"}},
+            {"index": 1, "id": "call_2", "type": "custom", "custom": {"name": "note"}},
+        ])
+    );
+}
+
+#[test]
+fn a_reply_says_why_it_ended_and_missed_its_cache() {
+    let end = |choice: Value| {
+        assemble([
+            json!({"object": "chat.completion.chunk", "diagnostics": {"cache_miss_reason": null},
+                   "choices": [{"index": 0, "delta": {"role": "assistant"}, "stop_sequence": null}]}),
+            json!({"object": "chat.completion.chunk", "choices": [choice],
+                   "diagnostics": {"cache_miss_reason": {"type": "system_changed"}}}),
+        ])
+        .unwrap()
+    };
+    for mut choice in [
+        json!({"finish_reason": "stop", "stop_sequence": "END"}),
+        json!({"finish_reason": "content_filter", "stop_details": {"type": "refusal", "category": "cyber"}}),
+    ] {
+        choice["index"] = 0.into();
+        let mut expected = choice.clone();
+        expected["message"] = json!({"role": "assistant"});
+        assert_eq!(
+            end(choice),
+            json!({"object": "chat.completion", "choices": [expected],
+                   "diagnostics": {"cache_miss_reason": {"type": "system_changed"}}})
+        );
+    }
+}
+
+#[test]
 fn a_field_without_a_rule_cannot_be_assembled() {
     let tool = |call: Value| delta(json!({"tool_calls": [call]}));
     assert_refused(vec![
@@ -196,6 +241,14 @@ fn a_field_without_a_rule_cannot_be_assembled() {
         (
             "arguments not text",
             vec![tool(json!({"index": 0, "function": {"arguments": {}}}))],
+        ),
+        (
+            "function with a custom call's text",
+            vec![tool(json!({"index": 0, "function": {"input": "a"}}))],
+        ),
+        (
+            "custom call with a function's text",
+            vec![tool(json!({"index": 0, "custom": {"arguments": "{}"}}))],
         ),
         (
             "unknown reasoning field",

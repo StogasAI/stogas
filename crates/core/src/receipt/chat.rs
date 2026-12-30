@@ -6,14 +6,16 @@
 //!
 //! - `id`, `created`, `model` and `system_fingerprint` come from the first chunk that sets them.
 //!   An empty string or zero is Go's value for a field that was not set, so it sets nothing.
-//! - `service_tier`, `speed`, `inference_geo`, `usage` and `prompt_filter_results` come from the
-//!   last chunk that has them, which reports what finally served.
-//! - Choices are matched by `index`. A choice keeps its last `finish_reason`, appends its
-//!   `logprobs` and keeps each chunk's `content_filter_results` in a list.
+//! - `service_tier`, `speed`, `inference_geo`, `diagnostics`, `usage` and `prompt_filter_results`
+//!   come from the last chunk that has them, which reports what finally served.
+//! - Choices are matched by `index`. A choice keeps its last `finish_reason`, `stop_sequence` and
+//!   `stop_details`, appends its `logprobs` and keeps each chunk's `content_filter_results` in a
+//!   list.
 //! - A choice's deltas build its `message`: `role` must not change; `content`, `refusal`,
 //!   `reasoning` and `reasoning_content` are joined; `annotations` and `images` are appended.
-//!   `tool_calls` and `reasoning_details` are matched by `index`: their `id`, `type`, function
-//!   `name` and `cache_control` must not change, and their text is joined.
+//!   `tool_calls` and `reasoning_details` are matched by `index`: their `id`, `type`,
+//!   `cache_control` and the `name` of a `function` or `custom` call must not change, and their
+//!   text is joined.
 //! - A field that is null or missing in every chunk is left out.
 
 use serde_json::{Map, Value};
@@ -39,7 +41,8 @@ struct Choice {
     message: Object,
     tool_calls: BTreeMap<u64, Object>,
     reasoning_details: BTreeMap<u64, Object>,
-    finish_reason: Option<Value>,
+    /// Why the choice ended: its `finish_reason`, `stop_sequence` and `stop_details`.
+    end: Object,
     logprobs: Option<Object>,
     content_filter_results: Vec<Value>,
 }
@@ -61,7 +64,12 @@ impl ChatAssembler {
                 "id" | "created" | "model" | "system_fingerprint" => {
                     first(&mut self.top, key, value);
                 }
-                "service_tier" | "speed" | "inference_geo" | "usage" | "prompt_filter_results" => {
+                "service_tier"
+                | "speed"
+                | "inference_geo"
+                | "diagnostics"
+                | "usage"
+                | "prompt_filter_results" => {
                     if !value.is_null() {
                         self.top.insert(key, value);
                     }
@@ -90,7 +98,9 @@ impl ChatAssembler {
                 continue;
             }
             match key.as_str() {
-                "finish_reason" => slot.finish_reason = Some(value),
+                "finish_reason" | "stop_sequence" | "stop_details" => {
+                    slot.end.insert(key, value);
+                }
                 "content_filter_results" => slot.content_filter_results.push(value),
                 "logprobs" => {
                     let Value::Object(logprobs) = value else {
@@ -168,12 +178,9 @@ impl Choice {
         if !self.tool_calls.is_empty() {
             message.insert("tool_calls".into(), indexed(self.tool_calls));
         }
-        let mut choice = Object::new();
+        let mut choice = self.end;
         choice.insert("index".into(), index.into());
         choice.insert("message".into(), Value::Object(message));
-        if let Some(reason) = self.finish_reason {
-            choice.insert("finish_reason".into(), reason);
-        }
         if let Some(logprobs) = self.logprobs {
             choice.insert("logprobs".into(), Value::Object(logprobs));
         }
@@ -194,24 +201,31 @@ fn merge_tool_call(slot: &mut Object, call: Object) -> Result<(), AssemblyError>
         }
         match key.as_str() {
             "id" | "type" | "cache_control" => same(slot, key, value)?,
-            "function" => {
-                let Value::Object(function) = value else {
+            "function" | "custom" => {
+                let text = if key == "function" {
+                    "arguments"
+                } else {
+                    "input"
+                };
+                let Value::Object(called) = value else {
                     return Err(AssemblyError);
                 };
                 let Value::Object(target) = slot
-                    .entry("function")
+                    .entry(key)
                     .or_insert_with(|| Value::Object(Object::new()))
                 else {
                     return Err(AssemblyError);
                 };
-                for (key, value) in function {
+                for (key, value) in called {
                     if value.is_null() {
                         continue;
                     }
-                    match key.as_str() {
-                        "name" => same(target, key, value)?,
-                        "arguments" => join(target, key, value)?,
-                        _ => return Err(AssemblyError),
+                    if key == "name" {
+                        same(target, key, value)?;
+                    } else if key == text {
+                        join(target, key, value)?;
+                    } else {
+                        return Err(AssemblyError);
                     }
                 }
             }
