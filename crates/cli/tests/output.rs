@@ -88,6 +88,21 @@ fn an_unknown_option_is_named_without_a_needless_word() {
     assert!(error.contains("Usage: stogas verify receipt "), "{error}");
 }
 
+/// Whatever fails after that reads like the errors that clap finds.
+#[test]
+fn a_command_that_fails_exits_with_1_and_says_why_in_the_same_form() {
+    let output = Command::new(env!("CARGO_BIN_EXE_stogas"))
+        .args(["encryption-key", "id", "--key-file", "/nonexistent/key"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.starts_with("error: "), "{error}");
+    assert!(error.contains("/nonexistent/key"), "{error}");
+    assert_eq!(error.trim_end().lines().count(), 1, "{error}");
+    assert!(error.ends_with('\n'), "{error}");
+}
+
 /// A saved card charges at once under an agreement and a price that a person reads, so --json,
 /// which prints neither, refuses it before anything is sent.
 #[test]

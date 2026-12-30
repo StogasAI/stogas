@@ -40,7 +40,7 @@ mod verify;
 mod whoami;
 mod workload;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use clap::{
     Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand,
     builder::{BoolishValueParser, PossibleValuesParser, TypedValueParser},
@@ -333,7 +333,12 @@ fn main() -> Result<()> {
             Ok(Usage(message)) => clap::Error::raw(ErrorKind::ArgumentConflict, message)
                 .format(&mut used(&cli(), &matches))
                 .exit(),
-            Err(error) => bail!(explain(&error)),
+            // As clap writes its own errors, but these are none of how the command was called.
+            Err(error) => {
+                let error = clap::Error::raw(ErrorKind::Io, explain(&error));
+                _ = writeln!(anstream::stderr(), "{}", error.render().ansi());
+                std::process::exit(1)
+            }
         },
         result => result,
     }

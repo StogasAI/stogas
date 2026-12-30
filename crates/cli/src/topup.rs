@@ -805,8 +805,11 @@ pub fn describe(payment: &Payment) -> (String, Next) {
             Next::Stop,
         ),
         "failed" => (
-            card.and_then(|card| card.detail.as_deref())
-                .map_or_else(|| format!("{received}. The payment failed."), printable),
+            match card.map(|card| card.detail.as_deref()) {
+                Some(Some(detail)) => printable(detail),
+                Some(None) => "The payment failed.".to_owned(),
+                None => format!("{received}. The payment failed."),
+            },
             Next::Stop,
         ),
         "too_small" => (
@@ -1222,9 +1225,19 @@ mod tests {
         }
     }
 
+    fn assert_describes(cases: &[(&str, &str, Option<&str>, &str, Next)]) {
+        for (state, status, detail, text, next) in cases {
+            assert_eq!(
+                describe(&card_payment("a", state, status, *detail)),
+                ((*text).to_owned(), *next),
+                "{state} {status}"
+            );
+        }
+    }
+
     #[test]
-    fn describes_every_state_of_a_card_payment() {
-        for (state, status, detail, text, next) in [
+    fn describes_a_card_payment_that_charged_nothing() {
+        assert_describes(&[
             // Nothing is charged until the payer confirms the payment at the bank.
             (
                 "needs_confirmation",
@@ -1241,6 +1254,28 @@ mod tests {
                 "Your bank approved this payment. The charge is pending.",
                 Next::Wait,
             ),
+            // A card payment in review is never charged, so the wait ends.
+            (
+                "review",
+                "pending",
+                None,
+                "We're reviewing this payment. Your card won't be charged.",
+                Next::Stop,
+            ),
+            (
+                "failed",
+                "failed",
+                Some("Your card was declined.\u{7}"),
+                "Your card was declined.\u{fffd}",
+                Next::Stop,
+            ),
+            ("failed", "failed", None, "The payment failed.", Next::Stop),
+        ]);
+    }
+
+    #[test]
+    fn describes_a_card_payment_after_its_charge() {
+        assert_describes(&[
             (
                 "crediting",
                 "settled",
@@ -1255,33 +1290,11 @@ mod tests {
                 "Paid $26.62 by card. Added $25.00 in credit.",
                 Next::Done,
             ),
-            // A card payment in review is never charged, so the wait ends.
-            (
-                "review",
-                "pending",
-                None,
-                "We're reviewing this payment. Your card won't be charged.",
-                Next::Stop,
-            ),
             (
                 "review",
                 "settled",
                 None,
                 "Paid $26.62 by card. We're reviewing this payment.",
-                Next::Stop,
-            ),
-            (
-                "failed",
-                "failed",
-                Some("Your card was declined.\u{7}"),
-                "Your card was declined.\u{fffd}",
-                Next::Stop,
-            ),
-            (
-                "failed",
-                "failed",
-                None,
-                "Paid $26.62 by card. The payment failed.",
                 Next::Stop,
             ),
             (
@@ -1327,13 +1340,7 @@ mod tests {
                 "Paid $26.62 by card. It adds no credit.",
                 Next::Stop,
             ),
-        ] {
-            assert_eq!(
-                describe(&card_payment("a", state, status, detail)),
-                (text.to_owned(), next),
-                "{state} {status}"
-            );
-        }
+        ]);
     }
 
     /// A lost answer is no failure of the payment, and a wait without any answer still ends.
