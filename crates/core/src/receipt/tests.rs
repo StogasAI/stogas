@@ -285,8 +285,8 @@ fn the_streamed_sample_binds_every_event() {
     // A caller who kept only the response checks that alone.
     check(signed, &digest.response.into()).unwrap();
     let with = |events| ResponseDigest {
+        response: digest.response,
         events: Some(events),
-        ..digest
     };
     let mut changed = events;
     changed[0] ^= 1;

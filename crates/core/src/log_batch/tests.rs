@@ -591,8 +591,8 @@ fn a_record_proves_content_under_the_salts_of_its_commitments() {
     ));
     // The record of a Responses stream proves its events too, and that of another request none.
     let streamed = |events| ResponseDigest {
+        response: response.response,
         events: Some([events; 64]),
-        ..response
     };
     record(streamed(9))
         .verify_content(Some(&request), Some(&streamed(9)), &salts)
