@@ -656,6 +656,11 @@ async fn failures_never_return_successful_eof_or_repeat_submission() {
         let server = shared(server);
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let observed = Arc::clone(&calls);
+        let status = match case {
+            "outer-429" => StatusCode::TOO_MANY_REQUESTS,
+            "outer-503" => StatusCode::SERVICE_UNAVAILABLE,
+            _ => StatusCode::OK,
+        };
         let app = Router::new().route(
             "/v1/session",
             post(move |request: Request<Body>| {
@@ -690,11 +695,7 @@ async fn failures_never_return_successful_eof_or_repeat_submission() {
                         Body::from(wire)
                     };
                     Response::builder()
-                        .status(match case {
-                            "outer-429" => 429,
-                            "outer-503" => 503,
-                            _ => 200,
-                        })
+                        .status(status)
                         .header(
                             header::CONTENT_TYPE,
                             if case == "outer-type" {
@@ -729,8 +730,9 @@ async fn failures_never_return_successful_eof_or_repeat_submission() {
             tokio::time::advance(limit - Instant::now() + Duration::from_millis(1)).await;
             assert!(to_bytes(response.into_body(), 1024).await.is_err());
             tokio::time::resume();
-        } else if matches!(case, "outer-429" | "outer-503") {
-            assert!(matches!(result, Err(Error::Response)), "case {case}");
+        } else if case.starts_with("outer-") {
+            let refused = matches!(result, Err(Error::Response(got)) if got == status);
+            assert!(refused, "case {case}");
         } else if let Ok(response) = result {
             assert!(
                 to_bytes(response.into_body(), 1024).await.is_err(),

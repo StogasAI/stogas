@@ -202,14 +202,29 @@ test('an answer that the gateway compresses reaches the caller decoded', async (
 });
 
 test('outer errors and lost connections never claim nonexecution', async () => {
-	for (const fetch of [
-		async () => new Response('retry', { status: 503 }),
-		async () => {
-			throw new TypeError('network lost');
-		}
+	const redirect = { type: 'opaqueredirect', status: 0, headers: new Headers(), body: null };
+	for (const [fetch, reason] of [
+		[
+			async () => new Response('Request Entity Too Large', { status: 413 }),
+			'the response is not encrypted (HTTP 413), so a proxy may have sent it'
+		],
+		[
+			async () => redirect,
+			'the response is not encrypted (a redirect), so a proxy may have sent it'
+		],
+		[
+			async () => {
+				throw new TypeError('network lost');
+			},
+			'network lost'
+		]
 	]) {
 		const state = fixture({ fetch });
-		await assert.rejects(state.send(), { submission: 'execution_unknown' });
+		await assert.rejects(state.send(), (error) => {
+			assert.equal(error.submission, 'execution_unknown');
+			assert.equal(error.cause.message, reason);
+			return true;
+		});
 		assert.equal(state.calls, 1);
 		assert.equal(state.releases, 1);
 	}

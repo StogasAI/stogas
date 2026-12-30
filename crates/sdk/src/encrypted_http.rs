@@ -79,8 +79,11 @@ pub enum Error {
     Deadline,
     #[error("encrypted HTTP failed; execution is unknown: {0}")]
     Http(#[from] https::Error),
-    #[error("origin did not return an encrypted response; execution is unknown")]
-    Response,
+    #[error(
+        "the response is not encrypted (HTTP {}), so a proxy may have sent it; execution is unknown",
+        .0.as_u16()
+    )]
+    Response(StatusCode),
     #[error("invalid encrypted response metadata; execution is unknown")]
     Metadata,
     #[error("encrypted record failed; execution is unknown: {0}")]
@@ -147,11 +150,14 @@ pub async fn send(
             .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             != Some(CONTENT_TYPE)
-        || response
-            .content_length()
-            .is_some_and(|length| length > channel::MAX_RESPONSE_WIRE_BYTES)
     {
-        return Err(Error::Response);
+        return Err(Error::Response(response.status()));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > channel::MAX_RESPONSE_WIRE_BYTES)
+    {
+        return Err(channel::Error::Limit.into());
     }
     let mut state = Incoming {
         source: response,

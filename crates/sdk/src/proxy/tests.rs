@@ -333,9 +333,13 @@ fn typed_failures_keep_revocation_separate_from_delivery_and_execution_uncertain
     ));
     assert_eq!(timeout.submission, "execution_unknown");
     let response = Failure::encrypted(&encrypted_client::Error::Http(
-        encrypted_http::Error::Response,
+        encrypted_http::Error::Response(StatusCode::PAYLOAD_TOO_LARGE),
     ));
     assert_eq!(response.submission, "execution_unknown");
+    assert_eq!(
+        response.message,
+        "the response is not encrypted (HTTP 413), so a proxy may have sent it; execution is unknown"
+    );
     let invalid = Failure::encrypted(&encrypted_client::Error::Http(
         encrypted_http::Error::Request,
     ));

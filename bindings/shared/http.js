@@ -15,6 +15,11 @@ export class TransportError extends Error {
 	}
 }
 
+// The answer of a proxy or another server on the way. Fetch gives a redirect that it does not
+// follow no status.
+export const answered = ({ type, status }) =>
+	type === 'opaqueredirect' ? 'a redirect' : `HTTP ${status}`;
+
 // The signal covers the response body as well as response headers. Cancel the
 // physical reader before releasing its owner, including with custom Fetch implementations.
 export function abortableReader(body, signal) {

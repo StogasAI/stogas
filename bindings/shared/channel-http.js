@@ -1,4 +1,4 @@
-import { abortableReader, TransportError, notifyRequestProgress } from './http.js';
+import { abortableReader, answered, TransportError, notifyRequestProgress } from './http.js';
 import { verifyReceiptResponse, wantsReceipt } from './receipt-response.js';
 
 // HTTP owns delivery; the Rust core owns verification, record keys and counters.
@@ -226,7 +226,9 @@ export async function sendSessionRequest({
 			!outer.body
 		) {
 			await outer.body?.cancel().catch(() => {});
-			throw new Error('origin did not return an encrypted response');
+			throw new Error(
+				`the response is not encrypted (${answered(outer)}), so a proxy may have sent it`
+			);
 		}
 		reader = abortableReader(outer.body, signal);
 		if (signal?.aborted) abortResponse();
@@ -276,8 +278,8 @@ export async function sendSessionRequest({
 			signal?.throwIfAborted();
 			if (exchangeClosed) throw new Error('encrypted request is closed');
 			inputOffset = end;
-			// Run observers after the Rust borrow ends. The receipt acknowledges
-			// only the request start, not authorization or provider acceptance.
+			// Run observers after the Rust borrow ends. The first record says that the gateway
+			// has the request or refuses it, and nothing about the provider.
 			if (authenticated && !acknowledged) {
 				acknowledged = true;
 				notifyRequestProgress(onProgress, 'acknowledged');

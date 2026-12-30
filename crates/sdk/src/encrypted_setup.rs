@@ -26,8 +26,8 @@ pub enum Error {
     Deadline,
     #[error("encrypted setup HTTP failed: {0}")]
     Http(#[from] https::Error),
-    #[error("origin did not return a bounded encrypted setup")]
-    Response,
+    #[error("the encrypted setup was answered with HTTP {}, which a proxy may have sent", .0.as_u16())]
+    Response(StatusCode),
     #[error("the gateways take no new encrypted session at the moment")]
     Refused,
     #[error("encrypted setup state is unavailable")]
@@ -66,7 +66,7 @@ impl Error {
                 ..
             } => error.code(),
             Self::Setup(_) => "invalid_attestation",
-            Self::Response | Self::Refused | Self::Http(_) => "setup_delivery_failed",
+            Self::Response(_) | Self::Refused | Self::Http(_) => "setup_delivery_failed",
             Self::State => "verification_unavailable",
         }
     }
@@ -187,12 +187,12 @@ async fn deliver(
             .content_length()
             .is_some_and(|length| length > maximum as u64)
     {
-        return Err(Error::Response);
+        return Err(Error::Response(response.status()));
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         if chunk.len() > maximum.saturating_sub(bytes.len()) {
-            return Err(Error::Response);
+            return Err(Error::Response(response.status()));
         }
         bytes.extend_from_slice(&chunk);
     }

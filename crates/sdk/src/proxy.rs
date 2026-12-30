@@ -395,7 +395,7 @@ impl Failure {
                 | encrypted_client::Error::Http(
                     encrypted_http::Error::Deadline
                         | encrypted_http::Error::Http(_)
-                        | encrypted_http::Error::Response
+                        | encrypted_http::Error::Response(_)
                         | encrypted_http::Error::Metadata
                         | encrypted_http::Error::Record(_)
                 )

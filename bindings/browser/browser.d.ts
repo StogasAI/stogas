@@ -114,8 +114,8 @@ export type StogasRequestPhase = 'securing' | 'encrypting' | 'sending' | 'acknow
 
 export interface StogasRequestInit extends RequestInit {
 	/** Local setup/encryption/send progress, then one authenticated response start.
-	 * Acknowledgement can precede inner headers; it does not imply authorization,
-	 * complete upload or provider acceptance. Observer errors are ignored.
+	 * Acknowledgement comes once the gateway has the whole request, and can precede inner
+	 * headers. The request can still be refused. Observer errors are ignored.
 	 * Use the request's AbortSignal to cancel. */
 	onProgress?: (phase: StogasRequestPhase) => void;
 	/** The key exchange of the session that carries this request, in place of the transport's. */

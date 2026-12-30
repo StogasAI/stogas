@@ -2,7 +2,12 @@ use super::*;
 use crate::encrypted_http::tests::{
     Records, Server, SharedServer, hardware_session, session, shared,
 };
-use axum::{Router, body::to_bytes, http::header, routing::post};
+use axum::{
+    Router,
+    body::to_bytes,
+    http::{StatusCode, header},
+    routing::post,
+};
 use serde_json::Value;
 use stogas_core::channel::Kind;
 
@@ -700,7 +705,9 @@ async fn a_setup_that_was_lost_or_refused_goes_once_more_over_a_new_connection()
         assert!(
             match error {
                 Error::Setup(encrypted_setup::Error::Refused) => last == REFUSED,
-                Error::Setup(encrypted_setup::Error::Response) => last == UNKNOWN,
+                Error::Setup(encrypted_setup::Error::Response(status)) => {
+                    last == UNKNOWN && status == StatusCode::BAD_REQUEST
+                }
                 _ => false,
             },
             "{error} after {answers:?}"

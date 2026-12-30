@@ -1,4 +1,4 @@
-import { TransportError, readBoundedBody, notifyRequestProgress } from './http.js';
+import { answered, TransportError, readBoundedBody, notifyRequestProgress } from './http.js';
 import { SESSION_CONTENT_TYPE, sendSessionRequest } from './channel-http.js';
 import { SETUP_TIMEOUT_MS, deadlineSignal, waitWithSignal } from './evidence-client.js';
 import { wantsReceipt } from './receipt-response.js';
@@ -258,7 +258,7 @@ export class SessionTransport {
 				throw new Error(
 					response.status === 503
 						? 'the gateways take no new encrypted session at the moment'
-						: 'origin did not return an encrypted setup'
+						: `the encrypted setup was answered with ${answered(response)}, which a proxy may have sent`
 				);
 			}
 			const bytes = await readBoundedBody(response, setup.maxResponseBytes, signal);
