@@ -474,6 +474,20 @@ jobs:
           cargo test --locked --workspace --all-targets
           # --all-targets leaves out the examples in the documentation.
           cargo test --locked --workspace --doc
+      - if: runner.os == 'Linux'
+        name: Install GNOME Keyring
+        run: scripts/apt-install.sh dbus-daemon gnome-keyring
+      - name: 'Rust: CLI with the system keychain'
+        run: |
+          test=(cargo test --locked --workspace --test keychain -- --ignored)
+          if [ "$RUNNER_OS" = Linux ]; then
+            # The keyring starts locked, and only a password on the standard input opens it unasked.
+            dbus-run-session -- bash -c \
+              'gnome-keyring-daemon --components=secrets --daemonize --unlock <<< keychain && "$@"' \
+              bash "${test[@]}"
+          else
+            "${test[@]}"
+          fi
       - name: 'Rust: staging trust policy and transport'
         run: cargo test --locked --package stogas-core --package stogas --package stogas-cli --all-targets --features staging
       - name: 'Rust: OpenAI client example'
