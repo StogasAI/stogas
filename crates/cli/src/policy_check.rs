@@ -77,7 +77,11 @@ pub async fn check(
     let body = body(source)?;
     let response = gateway.check(&grant, body.to_vec()).await?;
     if response.status != StatusCode::OK {
-        bail!("{}", gateway_refusal(response.status, &response.body));
+        // The gateway names a place in this request, and the policy's author knows only its own.
+        let refusal = gateway_refusal(response.status, &response.body)
+            .replace("policySources[0].config.", "")
+            .replace("'policySources[0].config'", "policy");
+        bail!("{refusal}");
     }
     let checked: Checked = serde_json::from_slice(&response.body)
         .context("the gateway sent an unexpected response")?;
@@ -173,27 +177,38 @@ pub mod tests {
     #[tokio::test]
     async fn says_what_the_gateway_found_wrong() {
         let api = Api(Mutex::new(Vec::new()));
-        let refused = gateway(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": {
-                "code": "invalid_policy",
-                "message": "Policy configuration is invalid: unknown redaction preset \"email_adress\"\u{1b}[2J",
-                "type": "invalid_request_error",
-            } }),
-        );
-        // The terminal never shows a control character from the server.
-        assert_eq!(
-            check(
-                &api,
-                &refused,
-                ORGANIZATION,
-                &json!({ "redaction": { "presets": ["email_adress"] } })
-            )
-            .await
-            .unwrap_err()
-            .to_string(),
-            "Policy configuration is invalid: unknown redaction preset \"email_adress\"\u{fffd}[2J"
-        );
+        for (message, shown) in [
+            (
+                "Invalid 'policySources[0].config.redaction.presets[0]': Use \"email_address\".",
+                "Invalid 'redaction.presets[0]': Use \"email_address\".",
+            ),
+            (
+                "Invalid 'policySources[0].config': A policy exports to at most 8 destinations, counting its rules.",
+                "Invalid policy: A policy exports to at most 8 destinations, counting its rules.",
+            ),
+            // The terminal never shows a control character from the server.
+            (
+                "Use another preset\u{1b}[2J",
+                "Use another preset\u{fffd}[2J",
+            ),
+        ] {
+            let refused = gateway(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": {
+                    "code": "invalid_policy",
+                    "message": message,
+                    "type": "invalid_request_error",
+                } }),
+            );
+            let source = json!({ "redaction": { "presets": ["email_adress"] } });
+            assert_eq!(
+                check(&api, &refused, ORGANIZATION, &source)
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                shown
+            );
+        }
         let unexplained = gateway(StatusCode::BAD_GATEWAY, Value::Null);
         assert_eq!(
             check(&api, &unexplained, ORGANIZATION, &json!({}))

@@ -1666,7 +1666,9 @@ pub mod tests {
         let grants = Api(Mutex::new(Vec::new()));
         let refusing = gateway(
             StatusCode::BAD_REQUEST,
-            json!({ "error": { "message": "Policy configuration is invalid: unknown preset" } }),
+            json!({ "error": { "message":
+                "Invalid 'policySources[0].config.redaction.presets[0]': Use \"email_address\"."
+            } }),
         );
         let opening = Opening::new(&api, vec![key], ORGANIZATION, &grants, &refusing);
         // Headers are encrypted only with their URL, and the gateway refuses an unknown preset.
@@ -1690,7 +1692,7 @@ pub mod tests {
         assert!(failure.edited);
         assert_eq!(
             failure.error.to_string(),
-            "Policy configuration is invalid: unknown preset"
+            "Invalid 'redaction.presets[0]': Use \"email_address\"."
         );
         assert!(left.contains("email_adress"));
         assert_eq!(api.sent(), []);
@@ -1760,7 +1762,7 @@ pub mod tests {
                 Err(refused(
                     StatusCode::BAD_REQUEST,
                     "INVALID_API_KEY_CONFIG",
-                    "limits.rpm: Too big",
+                    "limits.rpm: Use a smaller number",
                 )),
                 Ok(saved(json!({ "limits": { "rpm": 9 } }), 2)),
             ],

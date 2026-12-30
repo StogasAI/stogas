@@ -399,12 +399,13 @@ async fn checks_policy_settings_before_encrypting_them(dashboard: &Dashboard) {
             .await
             .unwrap();
         let misspelled = policy(serde_json::json!({ "presets": ["email_adress"] }));
-        assert_eq!(
-            policy_check::check(dashboard, &gateway, &organization, &misspelled)
-                .await
-                .unwrap_err()
-                .to_string(),
-            "Policy configuration is invalid: unknown redaction preset \"email_adress\""
+        let refused = policy_check::check(dashboard, &gateway, &organization, &misspelled)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.starts_with("Invalid 'redaction.presets[0]': Use \"email_address\" | "),
+            "{refused}"
         );
     }
 }
