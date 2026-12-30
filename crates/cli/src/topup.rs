@@ -765,6 +765,11 @@ pub fn describe(payment: &Payment) -> (String, Next) {
             ),
             Next::Done,
         ),
+        "needs_confirmation" => (
+            "Your bank asks you to confirm this payment. Confirm it on the Balance page."
+                .to_owned(),
+            Next::Wait,
+        ),
         // A card is only authorized until its payment settles.
         "confirming" if card.is_some() => (
             "Your bank approved this payment. The charge is pending.".to_owned(),
@@ -810,7 +815,7 @@ pub fn describe(payment: &Payment) -> (String, Next) {
         ),
         "disputed" => (
             format!(
-                "{received}. Your bank disputed this payment, and the credit is held until the bank decides."
+                "{received}. Your bank questioned or disputed this payment, and the credit is held until that is settled."
             ),
             Next::Stop,
         ),
@@ -1220,6 +1225,14 @@ mod tests {
     #[test]
     fn describes_every_state_of_a_card_payment() {
         for (state, status, detail, text, next) in [
+            // Nothing is charged until the payer confirms the payment at the bank.
+            (
+                "needs_confirmation",
+                "pending",
+                None,
+                "Your bank asks you to confirm this payment. Confirm it on the Balance page.",
+                Next::Wait,
+            ),
             // The bank approved the payment, and the card is not charged yet.
             (
                 "confirming",
@@ -1303,7 +1316,7 @@ mod tests {
                 "disputed",
                 "settled",
                 None,
-                "Paid $26.62 by card. Your bank disputed this payment, and the credit is held until the bank decides.",
+                "Paid $26.62 by card. Your bank questioned or disputed this payment, and the credit is held until that is settled.",
                 Next::Stop,
             ),
             // A refund or a lost dispute took the payment back.
