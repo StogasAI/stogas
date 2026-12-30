@@ -812,6 +812,13 @@ pub fn describe(payment: &Payment) -> (String, Next) {
             },
             Next::Stop,
         ),
+        // A payment to our own wallets can still be credited, days or months later.
+        "too_small" if payment.provider == "wallet" => (
+            format!(
+                "{received}. This payment was smaller than the network fee to receive it. We will credit it once that fee falls to half of the payment."
+            ),
+            Next::Stop,
+        ),
         "too_small" => (
             format!("{received}. This payment was smaller than the fees to receive it."),
             Next::Stop,
@@ -1223,6 +1230,22 @@ mod tests {
                 "{state}"
             );
         }
+    }
+
+    #[test]
+    fn says_when_a_small_payment_of_coins_is_credited_after_all() {
+        let mut small = coin_payment("a", "too_small", false);
+        small.provider = "wallet".into();
+        small.currency = "BTC".into();
+        small.amount = "0.00001".into();
+        assert_eq!(
+            describe(&small),
+            (
+                "Received 0.00001 BTC. This payment was smaller than the network fee to receive it. We will credit it once that fee falls to half of the payment."
+                    .to_owned(),
+                Next::Stop
+            )
+        );
     }
 
     fn assert_describes(cases: &[(&str, &str, Option<&str>, &str, Next)]) {
