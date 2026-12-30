@@ -17,7 +17,14 @@ use hyper_util::{
     },
     rt::{TokioExecutor, TokioIo, TokioTimer},
 };
-use rustls::pki_types::ServerName;
+use rustls::{
+    DigitallySignedStruct, Error as TlsError, RootCertStore, SignatureScheme,
+    client::{
+        WebPkiServerVerifier,
+        danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    },
+    pki_types::{CertificateDer, ServerName, UnixTime},
+};
 use std::{
     error::Error as StdError,
     future::Future,
@@ -90,18 +97,84 @@ impl Error {
     }
 }
 
-/// [`HttpsClient::public`]'s TLS, checking servers against `roots`. rustls offers X25519MLKEM768
-/// first and also sends an X25519 share, so a classical server that takes X25519 needs no extra
-/// round trip.
-fn tls(roots: rustls::RootCertStore) -> Result<rustls::ClientConfig, rustls::Error> {
-    let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+/// [`HttpsClient::public`]'s TLS, checking servers against `roots` and the device's authorities.
+/// rustls offers X25519MLKEM768 first and also sends an X25519 share, so a classical server that
+/// takes X25519 needs no extra round trip.
+fn tls(roots: RootCertStore) -> Result<rustls::ClientConfig, TlsError> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let bundled =
+        WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
+            .build()
+            .map_err(|error| TlsError::General(error.to_string()))?;
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(Authorities(bundled)))
+        .with_no_client_auth();
     tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(tls)
+}
+
+/// Accepts a server that the bundled authorities vouch for, or else one that the device trusts,
+/// as it does behind the proxy of a company that inspects TLS and installs its own authority. The
+/// bundled ones come first, so other servers need neither the device's store, which takes macOS
+/// hundreds of milliseconds to read, nor the revocation lists that Windows may download.
+#[derive(Debug)]
+struct Authorities(Arc<WebPkiServerVerifier>);
+
+impl ServerCertVerifier for Authorities {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, TlsError> {
+        let check = |authorities: &dyn ServerCertVerifier| {
+            authorities.verify_server_cert(
+                end_entity,
+                intermediates,
+                server_name,
+                ocsp_response,
+                now,
+            )
+        };
+        let verdict = check(self.0.as_ref());
+        #[cfg(not(target_os = "android"))]
+        let verdict = verdict.or_else(|refusal| {
+            // Reads the store of this moment, so an authority added later needs no new client.
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            rustls_platform_verifier::Verifier::new(provider)
+                .and_then(|device| check(&device))
+                .map_err(|_| refusal)
+        });
+        verdict
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        self.0
+            .verify_tls12_signature(message, certificate, signature)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        self.0
+            .verify_tls13_signature(message, certificate, signature)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.supported_verify_schemes()
+    }
 }
 
 /// Displays an error with its causes, which hyper keeps out of its own messages.
@@ -185,14 +258,15 @@ impl HttpsClient {
             .then(|| Self::build(self.connector.clone(), true))
     }
 
-    /// Checks servers against the Mozilla roots, over TLS 1.3 or 1.2. It prefers the hybrid
-    /// X25519MLKEM768 key exchange, which keeps recorded traffic private from a future quantum
-    /// computer, and accepts a server that offers only classical ones.
+    /// Checks servers against the Mozilla roots and the device's own authorities, over TLS 1.3 or
+    /// 1.2. It prefers the hybrid X25519MLKEM768 key exchange, which keeps recorded traffic
+    /// private from a future quantum computer, and accepts a server that offers only classical
+    /// ones.
     ///
     /// # Errors
     /// Fails if the TLS library cannot provide these protocol versions.
-    pub fn public(network: Network) -> Result<Self, rustls::Error> {
-        let roots = rustls::RootCertStore {
+    pub fn public(network: Network) -> Result<Self, TlsError> {
+        let roots = RootCertStore {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
         };
         Ok(Self::new(network, tls(roots)?))

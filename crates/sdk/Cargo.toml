@@ -50,6 +50,11 @@ url.workspace = true
 webpki-roots.workspace = true
 zeroize.workspace = true
 
+# Android's store answers only through a component in the app, and by default apps there ignore
+# the authorities that a person or company adds.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rustls-platform-verifier.workspace = true
+
 [dev-dependencies]
 brotli = "9"
 hyper-util = { version = "0.1.20", features = ["server-auto"] }

@@ -45,6 +45,8 @@ url.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+rcgen = "0.14.4"
+rustls.workspace = true
 # Tests sign as the boot of the recorded samples.
 stogas-core = { workspace = true, features = ["gateway"] }
 tokio = { workspace = true, features = ["test-util"] }

@@ -42,7 +42,7 @@ pub enum Error {
         verification: Arc<VerificationFailure>,
         acquisition: evidence_client::Error,
     },
-    #[error("attested TLS handshake failed: {0}")]
+    #[error("attested TLS handshake failed: {0}. On a network that inspects TLS, use E2EE")]
     Tls(#[from] std::io::Error),
     #[error("could not configure attested TLS: {0}")]
     Configuration(#[from] TlsError),
