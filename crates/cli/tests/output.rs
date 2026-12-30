@@ -65,6 +65,29 @@ fn a_usage_mistake_exits_with_2_and_shows_the_usage_of_its_command() {
     assert!(error.contains("Usage: stogas api "), "{error}");
 }
 
+/// clap's sentence about an unknown option ends in "found", which says nothing.
+#[test]
+fn an_unknown_option_is_named_without_a_needless_word() {
+    let output = Command::new(env!("CARGO_BIN_EXE_stogas"))
+        .args([
+            "verify",
+            "receipt",
+            "response.json",
+            "--reqest",
+            "request.json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.starts_with("error: unexpected argument '--reqest'\n"),
+        "{error}"
+    );
+    assert!(error.contains("'--request'"), "{error}");
+    assert!(error.contains("Usage: stogas verify receipt "), "{error}");
+}
+
 /// A saved card charges at once under an agreement and a price that a person reads, so --json,
 /// which prints neither, refuses it before anything is sent.
 #[test]

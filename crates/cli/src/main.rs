@@ -48,7 +48,7 @@ use clap::{
 };
 use http::Method;
 use route::{CONNECTION, GatewayOptions, Route};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{io::Write as _, path::PathBuf, sync::Arc, time::Duration};
 use stogas::Environment;
 
 /// The end of every command's help. What an option means, and when to use it, is explained there
@@ -224,8 +224,6 @@ enum Command {
         #[command(subcommand)]
         command: verify::Command,
     },
-    /// Save the evidence to verify a receipt or record offline.
-    DownloadEvidence(DownloadEvidenceArgs),
     /// Create a key to prove requests without their receipts.
     ProofKey {
         #[command(subcommand)]
@@ -263,22 +261,6 @@ struct ProbeArgs {
     timeout: Option<Duration>,
     #[command(flatten)]
     gateway: GatewayOptions,
-}
-
-#[derive(Args)]
-struct DownloadEvidenceArgs {
-    /// The saved response, its `stogas` object or the record's proof.
-    file: PathBuf,
-    /// The Stogas environment to trust.
-    #[cfg_attr(
-        feature = "staging",
-        arg(long, default_value = "prod", value_parser = parse_environment)
-    )]
-    #[cfg_attr(not(feature = "staging"), arg(skip = Environment::Production))]
-    environment: Environment,
-    /// The directory to save the evidence in.
-    #[arg(long, value_name = "DIR", default_value = ".")]
-    output: PathBuf,
 }
 
 #[derive(Args)]
@@ -334,7 +316,9 @@ struct ServeArgs {
 }
 
 fn main() -> Result<()> {
-    let matches = cli().get_matches();
+    let matches = cli()
+        .try_get_matches()
+        .unwrap_or_else(|error| refuse(&error));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -353,6 +337,22 @@ fn main() -> Result<()> {
         },
         result => result,
     }
+}
+
+/// Ends the command with what clap found wrong in its arguments, or with the help that they ask
+/// for. clap ends the sentence about an unknown option with the word "found", which says nothing.
+fn refuse(error: &clap::Error) -> ! {
+    if error.kind() != ErrorKind::UnknownArgument {
+        error.exit();
+    }
+    let text = error.render().ansi().to_string();
+    // The command ends with the same status when nobody reads its error.
+    _ = write!(
+        anstream::stderr(),
+        "{}",
+        text.replacen("' found\n", "'\n", 1)
+    );
+    std::process::exit(error.exit_code())
 }
 
 /// Whether a reader of standard output, such as `head`, stopped reading because it has all that it
@@ -459,20 +459,12 @@ async fn run(matches: &clap::ArgMatches) -> Result<()> {
         Command::EncryptionKey { command } => encryption_key::run(command).await?,
         Command::Encrypt(args) => encryption_key::encrypt(args, &route).await?,
         Command::Verify { command } => verify::run(command, &route).await?,
-        Command::DownloadEvidence(args) => {
-            let boot = verify::signing_boot(&args.file).await?;
-            let network = route.network(args.environment)?;
-            evidence_archive::download(args.environment, network, &boot)
-                .await?
-                .save(&args.output)
-                .await?;
-        }
         Command::ProofKey { command } => proof_key::run(command)?,
         Command::Api(args) => api::run(args, &dashboard()?).await?,
         Command::Completion { shell } => {
             let mut script = Vec::new();
             clap_complete::generate(shell, &mut Cli::command(), "stogas", &mut script);
-            std::io::Write::write_all(&mut std::io::stdout(), &script)?;
+            std::io::stdout().write_all(&script)?;
         }
     }
     Ok(())
@@ -876,17 +868,7 @@ mod tests {
             (&["stogas", "serve"], true),
             (&["stogas", "verify", "evidence", "evidence.json"], false),
             (&["stogas", "verify", "receipt", "response.json"], true),
-            (
-                &[
-                    "stogas",
-                    "verify",
-                    "receipt",
-                    "response.json",
-                    "--evidence",
-                    "saved",
-                ],
-                false,
-            ),
+            // The directory might not have the evidence of the boot that the file names.
             (
                 &[
                     "stogas",
@@ -894,19 +876,7 @@ mod tests {
                     "record",
                     "record.json",
                     "--evidence",
-                    "saved",
-                ],
-                false,
-            ),
-            // The dashboard gives the proof of a request's ID.
-            (
-                &[
-                    "stogas",
-                    "verify",
-                    "record",
-                    "019a0000-0000-7000-8000-0000000000d1",
-                    "--evidence",
-                    "saved",
+                    "kept",
                 ],
                 true,
             ),

@@ -1,7 +1,9 @@
 //! `stogas verify receipt`: a saved response, its `stogas` object and the request, against the
 //! receipt in that object.
 
-use super::{Evidence, NOT_A_RESPONSE, Output, Share, Shared, Side, is_stream, parse_response};
+use super::{
+    Evidence, NOT_A_RESPONSE, Output, Share, Shared, Side, SigningBoot, is_stream, parse_response,
+};
 use crate::{dashboard::printable, files::read_bounded_file, route::Route};
 use anyhow::{Context as _, Result, bail};
 use serde_json::Value;
@@ -34,12 +36,6 @@ pub struct Args {
     pub(super) output: Output,
 }
 
-impl Args {
-    pub const fn connects(&self) -> bool {
-        self.evidence.directory.is_none()
-    }
-}
-
 /// A verified receipt, and the content that a shared proof can reveal, each side as its receipt
 /// signs it.
 #[derive(Debug)]
@@ -49,6 +45,7 @@ pub(super) struct Proof {
     metadata: Value,
     pub(super) request: Option<Value>,
     pub(super) response: Option<Value>,
+    boot: SigningBoot,
 }
 
 impl Proof {
@@ -81,7 +78,7 @@ pub(super) async fn verify(args: &Args, verifier: &Verifier, network: Network) -
     let (metadata, response) = read(args).await?;
     let digest = |side: &Option<Value>| side.as_ref().map(canonical::digest).transpose();
     let signed = receipt::Signed::detached(digest(&request)?, &metadata, digest(&response)?)?;
-    let boot = super::verified_boot(
+    let boot = super::signing_boot(
         signed.boot_sha512().context(NO_RECEIPT)?,
         &args.evidence,
         &args.output,
@@ -91,10 +88,11 @@ pub(super) async fn verify(args: &Args, verifier: &Verifier, network: Network) -
     .await?;
     let metadata = signed.metadata().clone();
     Ok(Proof {
-        verified: signed.verify(&boot)?.receipt,
+        verified: signed.verify(&boot.verified)?.receipt,
         metadata,
         request,
         response,
+        boot,
     })
 }
 
@@ -139,7 +137,7 @@ pub(super) async fn verify_record(
 ) -> Result<log_batch::VerifiedRow> {
     let bytes = read_bounded_file(path, log_batch::MAX_PROOF_BYTES, "record's proof").await?;
     let record = super::record::parse(&bytes)?;
-    let row =
+    let (row, _) =
         super::record::verify_row(&record, &args.evidence, &args.output, verifier, network).await?;
     if !proof
         .request_id()
@@ -150,8 +148,8 @@ pub(super) async fn verify_record(
     Ok(row)
 }
 
-/// Writes the `stogas` object and each side that --hide leaves in into `directory`, and returns
-/// the command that verifies them.
+/// Writes the `stogas` object, each side that --hide leaves in and the evidence into `directory`,
+/// and returns the command that verifies them.
 pub(super) async fn share(proof: &Proof, args: &Args, directory: &Path) -> Result<String> {
     let request = proof
         .request
@@ -188,6 +186,7 @@ pub(super) async fn share(proof: &Proof, args: &Args, directory: &Path) -> Resul
             .write_json(Some("--response"), "response.json", response)
             .await?;
     }
+    shared.write_evidence(&proof.boot).await?;
     shared.command(args.output.environment)
 }
 

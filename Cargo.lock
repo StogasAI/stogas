@@ -3663,6 +3663,7 @@ version = "0.1.0-alpha.18"
 name = "stogas-cli"
 version = "0.1.0-alpha.18"
 dependencies = [
+ "anstream",
  "anstyle-query",
  "anyhow",
  "apple-native-keyring-store",

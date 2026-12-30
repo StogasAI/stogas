@@ -1,11 +1,16 @@
-//! Archived evidence for offline receipt checks.
+//! The evidence of the boot that signed a receipt or a request's record, as it was when the boot
+//! was logged.
 //!
 //! The public ledger stores each evidence revision as an index: the signed document with a
 //! reference in place of each large part, which is an object named by its digest. Revisions so
 //! share unchanged releases, keys and certificates. A reference can stand anywhere in the
 //! document, so this rebuilds every evidence format alike; `stogas verify` performs the appraisal.
 
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use crate::files::read_bounded_file;
 use anyhow::{Context as _, Result, bail, ensure};
@@ -27,24 +32,27 @@ const ARCHIVE_SCHEMA: &str = "stogas.evidence-archive.v1";
 const MAX_INDEX_BYTES: usize = 288 * 1024;
 const ORIGIN_DEADLINE: Duration = Duration::from_secs(30);
 
-/// The files of a saved archive.
+/// The files of a kept archive.
 const BOOT: &str = "boot.json";
 const EVIDENCE: &str = "evidence.json";
 
 /// A boot archive and the signed evidence it names.
+#[derive(Debug)]
 pub struct Archive {
     pub boot: Vec<u8>,
     pub evidence: Vec<u8>,
 }
 
 impl Archive {
-    /// Writes both files into `directory`.
-    pub async fn save(self, directory: &Path) -> Result<()> {
-        tokio::fs::create_dir_all(directory)
+    /// Keeps the archive in `directory`, for [`read`](Self::read) to find.
+    pub async fn save(&self, directory: &Path, boot_sha512: &str) -> Result<()> {
+        let folder = folder(directory, boot_sha512)?;
+        tokio::fs::create_dir_all(&folder)
             .await
-            .with_context(|| format!("could not create {}", directory.display()))?;
-        for (name, bytes) in [(BOOT, self.boot), (EVIDENCE, self.evidence)] {
-            let path = directory.join(name);
+            .with_context(|| format!("could not create {}", folder.display()))?;
+        // `read` takes a folder without the last file for one that was not saved.
+        for (name, bytes) in [(EVIDENCE, &self.evidence), (BOOT, &self.boot)] {
+            let path = folder.join(name);
             tokio::fs::write(&path, bytes)
                 .await
                 .with_context(|| format!("could not write {}", path.display()))?;
@@ -52,15 +60,38 @@ impl Archive {
         Ok(())
     }
 
-    /// Reads both files from `directory`.
-    pub async fn read(directory: &Path) -> Result<Self> {
-        Ok(Self {
-            boot: read_bounded_file(&directory.join(BOOT), MAX_ARCHIVE_BYTES, "boot archive")
+    /// The archive that `directory` keeps of a boot, or none before it is saved there.
+    pub async fn read(directory: &Path, boot_sha512: &str) -> Result<Option<Self>> {
+        let folder = folder(directory, boot_sha512)?;
+        let boot = folder.join(BOOT);
+        if !tokio::fs::try_exists(&boot)
+            .await
+            .with_context(|| format!("could not read {}", boot.display()))?
+        {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            boot: read_bounded_file(&boot, MAX_ARCHIVE_BYTES, "boot archive").await?,
+            evidence: read_bounded_file(&folder.join(EVIDENCE), MAX_INPUT_BYTES, "evidence")
                 .await?,
-            evidence: read_bounded_file(&directory.join(EVIDENCE), MAX_INPUT_BYTES, "evidence")
-                .await?,
-        })
+        }))
     }
+}
+
+/// Where a directory keeps the archive of a boot: in a folder named after it, so that one
+/// directory serves the receipts and records of every boot.
+fn folder(directory: &Path, boot_sha512: &str) -> Result<PathBuf> {
+    named(boot_sha512)?;
+    Ok(directory.join(boot_sha512))
+}
+
+/// Checks the hash that a file names a boot by before it becomes part of a path or an address.
+fn named(boot_sha512: &str) -> Result<()> {
+    ensure!(
+        is_sha512(boot_sha512),
+        "boot_sha512 must be 128 lowercase hexadecimal characters"
+    );
+    Ok(())
 }
 
 /// Download the archive for a receipt's `boot_sha512`, trying each fixed evidence
@@ -73,10 +104,7 @@ pub async fn download(
     network: Network,
     boot_sha512: &str,
 ) -> Result<Archive> {
-    ensure!(
-        is_sha512(boot_sha512),
-        "boot_sha512 must be 128 lowercase hexadecimal characters"
-    );
+    named(boot_sha512)?;
     let deadline = network.patient(ORIGIN_DEADLINE);
     // With --onion, current evidence names the onion address before the archive's requests,
     // which number up to a thousand, so they do not leave through the proxy's exit.

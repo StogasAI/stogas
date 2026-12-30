@@ -45,23 +45,19 @@ impl Files {
             .decode(fixture["certificate"].as_str().unwrap())
             .unwrap();
         let parsed = ParsedNativeCertificate::parse(&certificate).unwrap();
-        std::fs::write(
-            directory.join("evidence.json"),
-            serde_json::to_vec(&fixture["evidence"]).unwrap(),
-        )
-        .unwrap();
-        std::fs::write(
-            directory.join("boot.json"),
-            serde_json::to_vec(&fixture["boot_archive"]).unwrap(),
-        )
-        .unwrap();
+        let boot_hash = hex::encode(Sha512::digest(parsed.evidence.boot_document));
+        let kept = directory.join("evidence").join(&boot_hash);
+        std::fs::create_dir_all(&kept).unwrap();
+        for (name, part) in [("evidence.json", "evidence"), ("boot.json", "boot_archive")] {
+            std::fs::write(kept.join(name), serde_json::to_vec(&fixture[part]).unwrap()).unwrap();
+        }
         std::fs::write(directory.join("request"), REQUEST).unwrap();
         let input = Self::receipt(&directory, fixture["verified_at_ms"].as_i64());
         Self {
-            input,
-            boot_hash: hex::encode(Sha512::digest(parsed.evidence.boot_document)),
-            fixture,
             directory,
+            fixture,
+            input,
+            boot_hash,
         }
     }
 
@@ -73,7 +69,7 @@ impl Files {
         }
     }
 
-    /// Verifies the response and the request in `directory`, with the evidence there.
+    /// Verifies the response and the request in `directory`, with the evidence that it keeps.
     fn receipt(directory: &Path, now_unix_ms: Option<i64>) -> receipt_command::Args {
         receipt_command::Args {
             receipt: directory.join("response"),
@@ -85,7 +81,7 @@ impl Files {
                 hide: Vec::new(),
             },
             evidence: Evidence {
-                directory: Some(directory.to_owned()),
+                directory: Some(directory.join("evidence")),
             },
             output: Self::output(now_unix_ms),
         }
@@ -106,7 +102,7 @@ impl Files {
                 hide: Vec::new(),
             },
             evidence: Evidence {
-                directory: Some(self.directory.clone()),
+                directory: Some(self.path("evidence")),
             },
             output: Self::output(self.input.output.now_unix_ms),
         }
@@ -114,6 +110,11 @@ impl Files {
 
     fn path(&self, name: &str) -> PathBuf {
         self.directory.join(name)
+    }
+
+    /// A file of the evidence that the directory keeps of the sample's boot.
+    fn evidence(&self, name: &str) -> PathBuf {
+        self.path("evidence").join(&self.boot_hash).join(name)
     }
 
     fn write_response(&self, bytes: impl AsRef<[u8]>) {
@@ -303,42 +304,39 @@ async fn offline_files_verify_buffered_streamed_and_detached_content_by_meaning(
     }
 }
 
-/// `stogas download-evidence` takes every file whose verification needs a boot's evidence.
+/// Evidence is kept under the hash of its boot, so one directory serves the receipts and records of
+/// every boot, and one that was not saved whole counts as not kept.
 #[tokio::test]
-async fn a_file_names_the_boot_that_signed_it() {
+async fn a_directory_keeps_the_evidence_of_each_boot() {
     let files = Files::new();
-    let (_, node) = sample_boot(&files);
-    let bag = files.bag(&json!({"choices": []}));
-    let row = json!({"node_id": node, "log_batch": {"sequence": 4, "index": 1}});
-    let proof = batch_proof(&files, &node, &[row.clone(), row.clone()])(&row);
-    let last = json!({"object": "chat.completion.chunk", "choices": [], "stogas": bag});
-    let stream = format!("data: {last}\n\ndata: [DONE]\n\n");
-    for (held, bytes) in [
-        ("response", format!(r#"{{"choices":[],"stogas":{bag}}}"#)),
-        ("stream", stream.clone()),
-        ("`stogas` object", format!("\u{feff}{bag}")),
-        ("record's proof", proof.to_string()),
-    ] {
-        files.write_response(bytes);
-        let boot = signing_boot(&files.path("response")).await.unwrap();
-        assert_eq!(boot, files.boot_hash, "{held}");
+    let directory = files.path("kept");
+    let (first, second) = ("1".repeat(128), "2".repeat(128));
+    assert!(Archive::read(&directory, &first).await.unwrap().is_none());
+    for boot in [&first, &second] {
+        let archive = Archive {
+            boot: format!("boot {boot}").into(),
+            evidence: format!("evidence {boot}").into(),
+        };
+        archive.save(&directory, boot).await.unwrap();
     }
-    for bytes in [
-        "",
-        "{}",
-        r#"{"choices":[]}"#,
-        r#"{"receipt":{"boot_sha512":1}}"#,
-        &stream[..stream.len() - 1],
-    ] {
-        files.write_response(bytes);
-        let error = signing_boot(&files.path("response")).await.unwrap_err();
-        assert_eq!(error.to_string(), NOT_SIGNED, "{bytes}");
+    for boot in [&first, &second] {
+        let kept = Archive::read(&directory, boot).await.unwrap().unwrap();
+        assert_eq!(kept.boot, format!("boot {boot}").as_bytes());
+        assert_eq!(kept.evidence, format!("evidence {boot}").as_bytes());
     }
-    let missing = signing_boot(&files.path("missing")).await.unwrap_err();
-    assert!(
-        missing.to_string().starts_with("could not read"),
-        "{missing}"
-    );
+    std::fs::remove_file(directory.join(&first).join("boot.json")).unwrap();
+    assert!(Archive::read(&directory, &first).await.unwrap().is_none());
+
+    // A file names its boot, so the name must not reach outside the directory.
+    for name in ["..", "../kept", "", &"A".repeat(128), &"1".repeat(127)] {
+        let error = Archive::read(&directory, name).await.unwrap_err();
+        assert!(error.to_string().contains("boot_sha512 must be"), "{name}");
+        let archive = Archive {
+            boot: Vec::new(),
+            evidence: Vec::new(),
+        };
+        archive.save(&directory, name).await.unwrap_err();
+    }
 }
 
 #[tokio::test]
@@ -387,8 +385,14 @@ async fn a_shared_proof_reveals_only_the_sides_it_keeps() {
         assert_eq!(command.contains(" --request "), shown.0);
         assert_eq!(command.contains(" --response "), shown.1);
 
-        // The printed command checks exactly what the proof reveals.
+        // The printed command checks exactly what the proof reveals, with the evidence in it.
+        let evidence = directory.join("evidence");
+        assert!(
+            command.contains(&format!(" --evidence {}", shell_word(&evidence))),
+            "{command}"
+        );
         let mut shared = Files::receipt(&files.directory, files.input.output.now_unix_ms);
+        shared.evidence.directory = Some(evidence);
         shared.receipt = directory.join("metadata.json");
         shared.request = shown.0.then(|| directory.join("request.json"));
         shared.response = shown.1.then(|| directory.join("response.json"));
@@ -426,8 +430,8 @@ async fn offline_files_fail_closed_on_changed_evidence_content_and_oversized_rec
     files.write_response(response.to_string());
     files.verify().await.unwrap();
     for path in [
-        files.path("evidence.json"),
-        files.path("boot.json"),
+        files.evidence("evidence.json"),
+        files.evidence("boot.json"),
         files.path("request"),
         files.path("response"),
     ] {
@@ -452,7 +456,7 @@ async fn offline_files_fail_closed_on_changed_evidence_content_and_oversized_rec
     let error = files.verify().await.unwrap_err().to_string();
     assert_eq!(error, "invalid content receipt");
     std::fs::write(&proof, original).unwrap();
-    std::fs::remove_file(files.path("boot.json")).unwrap();
+    std::fs::remove_file(files.evidence("evidence.json")).unwrap();
     assert!(files.verify().await.is_err());
 }
 
@@ -493,11 +497,13 @@ async fn check_fetched(files: &Files, verifier: &Verifier, request_id: &str) {
     assert_eq!(
         command.unwrap(),
         format!(
-            "stogas verify record {} --environment staging",
-            shell_word(&saved)
+            "stogas verify record {} --evidence {} --environment staging",
+            shell_word(&saved),
+            shell_word(&files.path("shared").join("evidence"))
         )
     );
-    let reader = files.record(saved);
+    let mut reader = files.record(saved);
+    reader.evidence.directory = Some(files.path("shared").join("evidence"));
     assert_eq!(check(&reader, verifier).await.unwrap().index, 1);
     // A proof that the dashboard changed on the way fails like a changed file.
     let mut forged: Value = serde_json::from_slice(&fetched).unwrap();
@@ -553,8 +559,8 @@ fn sample_boot(files: &Files) -> (Verifier, String) {
     .unwrap();
     let boot = verifier
         .verify_boot_archive(
-            &std::fs::read(files.path("boot.json")).unwrap(),
-            &std::fs::read(files.path("evidence.json")).unwrap(),
+            &std::fs::read(files.evidence("boot.json")).unwrap(),
+            &std::fs::read(files.evidence("evidence.json")).unwrap(),
             files.input.output.now_unix_ms.unwrap(),
         )
         .unwrap();
@@ -899,10 +905,11 @@ async fn a_proof_key_proves_a_records_content_without_its_receipt() {
     assert_eq!(
         command.unwrap(),
         format!(
-            "stogas verify record {} --salts {} --request {} --environment staging",
+            "stogas verify record {} --salts {} --request {} --evidence {} --environment staging",
             shell_word(&shared("proof")),
             shell_word(&shared("salts")),
-            shell_word(&shared("body"))
+            shell_word(&shared("body")),
+            shell_word(&files.path("shared").join("evidence"))
         )
     );
     assert_eq!(

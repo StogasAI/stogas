@@ -1,7 +1,7 @@
 //! `stogas verify record`: a request's record, against the signed batch that holds it, and the
 //! request, the response and the policies against the record.
 
-use super::{Evidence, Output, Share, Shared, Side};
+use super::{Evidence, Output, Share, Shared, Side, SigningBoot};
 use crate::{
     account, dashboard::printable, files::read_bounded_file, organizations, proof_key,
     route::Route, topup,
@@ -56,13 +56,6 @@ pub struct Args {
     pub(super) output: Output,
 }
 
-impl Args {
-    /// The dashboard gives the proof of a request's ID, even when the evidence is local.
-    pub const fn connects(&self) -> bool {
-        self.evidence.directory.is_none() || matches!(self.record, Source::Request(_))
-    }
-}
-
 /// Where the proof of a record comes from.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Source {
@@ -86,6 +79,7 @@ pub(super) struct Record {
     pub(super) row: log_batch::VerifiedRow,
     policies: Vec<NamedPolicy>,
     pub(super) content: Option<CheckedContent>,
+    boot: SigningBoot,
 }
 
 pub async fn run(args: Args, route: &Route) -> Result<()> {
@@ -109,11 +103,12 @@ pub(super) async fn verify(
 ) -> Result<(Record, Option<String>)> {
     let content = Content::read(args).await?;
     let proof = parse(bytes)?;
-    let row = verify_row(&proof, &args.evidence, &args.output, verifier, network).await?;
+    let (row, boot) = verify_row(&proof, &args.evidence, &args.output, verifier, network).await?;
     let record = Record {
         policies: named_policies(&args.policy, &proof.row).await?,
         content: content.map(|content| content.verify(&row)).transpose()?,
         row,
+        boot,
     };
     let shared = match &args.share.directory {
         Some(directory) => Some(share(args, &record, bytes, directory).await?),
@@ -132,12 +127,12 @@ pub(super) async fn verify_row(
     output: &Output,
     verifier: &Verifier,
     network: Network,
-) -> Result<log_batch::VerifiedRow> {
+) -> Result<(log_batch::VerifiedRow, SigningBoot)> {
     // A row that does not reach its batch's root fails before any evidence is read.
     proof.verify_inclusion()?;
     let boot = &proof.batch.boot_sha512;
-    let boot = super::verified_boot(boot, evidence, output, verifier, network).await?;
-    Ok(proof.verify(&boot)?)
+    let boot = super::signing_boot(boot, evidence, output, verifier, network).await?;
+    Ok((proof.verify(&boot.verified)?, boot))
 }
 
 /// The proof of the request's record, as the dashboard API gives it to a member who can read the
@@ -177,8 +172,8 @@ pub(super) async fn read_proof(args: &Args, path: &Path) -> Result<Vec<u8>> {
         })
 }
 
-/// Writes the record's proof into `directory`, with the salts and each side of the content that
-/// it proved and that --hide leaves in, and returns the command that verifies them.
+/// Writes the record's proof and the evidence into `directory`, with the salts and each side of the
+/// content that it proved and that --hide leaves in, and returns the command that verifies them.
 async fn share(args: &Args, record: &Record, proof: &[u8], directory: &Path) -> Result<String> {
     let id = record.row.request_id.as_deref().unwrap_or("record");
     let mut shared = Shared::create("record", directory).await?;
@@ -217,6 +212,7 @@ async fn share(args: &Args, record: &Record, proof: &[u8], directory: &Path) -> 
                 .await?;
         }
     }
+    shared.write_evidence(&record.boot).await?;
     shared.command(args.output.environment)
 }
 
@@ -367,6 +363,7 @@ fn print(record: &Record, shared: Option<&str>, json: bool) -> Result<()> {
         row,
         policies,
         content,
+        ..
     } = record;
     let content = content.as_ref();
     let request_verified = content.is_some_and(|content| content.request.is_some());

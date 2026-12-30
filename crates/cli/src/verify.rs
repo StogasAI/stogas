@@ -24,7 +24,7 @@ use stogas::{Environment, network::Network};
 use stogas_core::{
     MAX_INPUT_BYTES,
     evidence::{Snapshot, Verifier, boot::VerifiedBoot},
-    receipt::{MAX_BUFFERED_BYTES, canonical, stream_content, stream_response},
+    receipt::{MAX_BUFFERED_BYTES, canonical, stream_content},
 };
 
 #[derive(clap::Subcommand)]
@@ -83,9 +83,17 @@ impl Output {
 /// The evidence of the boot that signed a receipt or a batch of records.
 #[derive(clap::Args)]
 struct Evidence {
-    /// Evidence from `stogas download-evidence`, to verify without network access
+    /// The directory to keep evidence in, which later checks need no network for
     #[arg(id = "evidence", long, value_name = "DIR")]
     directory: Option<PathBuf>,
+}
+
+/// The boot that signed something, and the archive that shows it.
+#[derive(Debug)]
+struct SigningBoot {
+    verified: VerifiedBoot,
+    sha512: String,
+    archive: Archive,
 }
 
 /// What a proof for others holds.
@@ -115,8 +123,7 @@ impl Command {
     /// Whether the command connects anywhere.
     pub const fn connects(&self) -> bool {
         match self {
-            Self::Receipt(args) => args.connects(),
-            Self::Record(args) => args.connects(),
+            Self::Receipt(_) | Self::Record(_) => true,
             Self::Evidence(_) => false,
             Self::Release(args) => args.evidence.is_none(),
         }
@@ -161,21 +168,36 @@ fn print_evidence(snapshot: &Snapshot, json: bool, now: i64) -> Result<()> {
     Ok(())
 }
 
-/// The boot that signed a receipt or a batch of records, from the saved directory or else
-/// downloaded by the hash that the receipt or the batch names, and appraised against the
-/// environment's evidence.
-async fn verified_boot(
+/// The boot that signed a receipt or a batch of records, by the hash that the receipt or the batch
+/// names: from the directory that keeps its evidence, or else downloaded, and appraised against
+/// that evidence. The directory keeps what was downloaded and verified.
+async fn signing_boot(
     boot_sha512: &str,
     evidence: &Evidence,
     output: &Output,
     verifier: &Verifier,
     network: Network,
-) -> Result<VerifiedBoot> {
-    let archive = match &evidence.directory {
-        Some(directory) => Archive::read(directory).await?,
-        None => evidence_archive::download(output.environment, network, boot_sha512).await?,
+) -> Result<SigningBoot> {
+    let kept = match &evidence.directory {
+        Some(directory) => Archive::read(directory, boot_sha512).await?,
+        None => None,
     };
-    Ok(verifier.verify_boot_archive(&archive.boot, &archive.evidence, output.now()?)?)
+    let (archive, unsaved) = match kept {
+        Some(archive) => (archive, None),
+        None => (
+            evidence_archive::download(output.environment, network, boot_sha512).await?,
+            evidence.directory.as_deref(),
+        ),
+    };
+    let boot = verifier.verify_boot_archive(&archive.boot, &archive.evidence, output.now()?)?;
+    if let Some(directory) = unsaved {
+        archive.save(directory, boot_sha512).await?;
+    }
+    Ok(SigningBoot {
+        verified: boot,
+        sha512: boot_sha512.to_owned(),
+        archive,
+    })
 }
 
 /// The largest request body that the gateway admits.
@@ -213,25 +235,6 @@ fn parse_response(bytes: &[u8]) -> Result<Value> {
 }
 
 const NOT_A_RESPONSE: &str = "the response is neither JSON nor a complete saved stream";
-
-/// The boot that signed the receipt or the record's proof in `file`, by the hash that names its
-/// evidence. Nothing is verified yet.
-pub async fn signing_boot(file: &Path) -> Result<String> {
-    let bytes = read_bounded_file(file, MAX_BUFFERED_BYTES, "file").await?;
-    let object = if is_stream(&bytes) {
-        let (_, metadata) = stream_response(&bytes).context(NOT_SIGNED)?;
-        serde_json::from_slice(&metadata)?
-    } else {
-        canonical::parse_object(json_text(&bytes)).context(NOT_SIGNED)?
-    };
-    ["/stogas/receipt", "/receipt", "/batch"]
-        .iter()
-        .find_map(|signed| object.pointer(signed)?["boot_sha512"].as_str())
-        .map(str::to_owned)
-        .context(NOT_SIGNED)
-}
-
-const NOT_SIGNED: &str = "the file holds neither a receipt nor a record's proof";
 
 /// Whether a saved response is a stream: a JSON body starts with its object, and no event of a
 /// stream does.
@@ -278,6 +281,16 @@ impl Shared {
 
     async fn write_json(&mut self, option: Option<&str>, name: &str, value: &Value) -> Result<()> {
         self.write(option, name, &pretty_json(value)?).await
+    }
+
+    /// Writes the evidence of the boot that signed what the proof shows, so that the command
+    /// needs no network.
+    async fn write_evidence(&mut self, boot: &SigningBoot) -> Result<()> {
+        let directory = self.directory.join("evidence");
+        boot.archive.save(&directory, &boot.sha512).await?;
+        self.command
+            .extend(["--evidence".to_owned(), shell_word(&directory)]);
+        Ok(())
     }
 
     /// The command that verifies the files. The recipient's CLI trusts production unless the
