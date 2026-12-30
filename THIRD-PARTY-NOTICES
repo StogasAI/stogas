@@ -227,15 +227,19 @@ windows-link 0.101.0                     MIT OR Apache-2.0
 windows-link 0.2.1                       MIT OR Apache-2.0
 windows-native-keyring-store 1.1.0       MIT OR Apache-2.0
 windows-sys 0.101.0                      MIT OR Apache-2.0
+windows-sys 0.52.0                       MIT OR Apache-2.0
 windows-sys 0.61.2                       MIT OR Apache-2.0
+windows-targets 0.52.6                   MIT OR Apache-2.0
+windows_aarch64_gnullvm 0.52.6           MIT OR Apache-2.0
+windows_x86_64_gnullvm 0.52.6            MIT OR Apache-2.0
 winnow 1.0.5                             MIT
 wnaf 0.14.1                              Apache-2.0 OR MIT
 writeable 0.6.4                          Unicode-3.0
 x509-cert 0.3.2                          Apache-2.0 OR MIT
 yoke 0.8.4                               Unicode-3.0
-zbus 6.9.0                               MIT
+zbus 6.10.0                              MIT
 zbus-secret-service-keyring-store 2.0.0  MIT OR Apache-2.0
-zbus_utils 6.2.0                         MIT
+zbus_utils 6.2.1                         MIT
 zcheapstr 1.4.0                          MIT
 zerocopy 0.8.66                          BSD-2-Clause OR Apache-2.0 OR MIT
 zerofrom 0.1.8                           Unicode-3.0
@@ -244,7 +248,9 @@ zerotrie 0.2.5                           Unicode-3.0
 zerovec 0.11.9                           Unicode-3.0
 zmij 1.0.23                              MIT
 zocket 0.2.2                             MIT
+zocket 0.3.0                             MIT
 zruntime 0.2.5                           MIT
+zruntime 0.3.1                           MIT
 
 ====================================================================================================
 Rust standard library 1.100.1
@@ -8097,7 +8103,8 @@ of Data, including for example machine learning models and models'
 insights.
 
 ====================================================================================================
-windows-link 0.101.0, windows-link 0.2.1, windows-sys 0.101.0, windows-sys 0.61.2
+windows-link 0.101.0, windows-link 0.2.1, windows-sys 0.101.0, windows-sys 0.52.0, windows-sys
+0.61.2, windows-targets 0.52.6, windows_aarch64_gnullvm 0.52.6, windows_x86_64_gnullvm 0.52.6
 
 Apache License
                            Version 2.0, January 2004
@@ -8302,7 +8309,8 @@ Apache License
    limitations under the License.
 
 ====================================================================================================
-windows-link 0.101.0, windows-link 0.2.1, windows-sys 0.101.0, windows-sys 0.61.2
+windows-link 0.101.0, windows-link 0.2.1, windows-sys 0.101.0, windows-sys 0.52.0, windows-sys
+0.61.2, windows-targets 0.52.6, windows_aarch64_gnullvm 0.52.6, windows_x86_64_gnullvm 0.52.6
 
 MIT License
 
@@ -8357,7 +8365,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-zbus 6.9.0, zbus_utils 6.2.0
+zbus 6.10.0, zbus_utils 6.2.1
 
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 
@@ -8677,7 +8685,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-zocket 0.2.2
+zocket 0.2.2, zocket 0.3.0
 
 Copyright (c) 2026 Zeeshan Ali Khan & zocket contributors
 
@@ -8737,5 +8745,41 @@ DEALINGS IN THE SOFTWARE.
 The broadcast channel (`src/broadcast.rs`), its tests (`src/tests/broadcast.rs`) and its
 benchmark (`benches/broadcast.rs`) come from the async-broadcast crate
 (https://github.com/smol-rs/async-broadcast), under the license above and this notice:
+
+Copyright (c) 2020 Yoshua Wuyts, Stjepan Glavina & Zeeshan Ali Khan
+
+====================================================================================================
+zruntime 0.3.1
+
+Copyright (c) 2026 Zeeshan Ali Khan & zruntime contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+The broadcast channel (`src/broadcast/` and `src/sync/broadcast.rs`), its tests
+(`src/tests/broadcast.rs`) and its benchmark (`benches/broadcast.rs`) come from the
+async-broadcast crate (https://github.com/smol-rs/async-broadcast), under the license above and
+this notice:
 
 Copyright (c) 2020 Yoshua Wuyts, Stjepan Glavina & Zeeshan Ali Khan
