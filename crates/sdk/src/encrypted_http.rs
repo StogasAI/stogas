@@ -200,10 +200,13 @@ pub async fn send(
     Ok(response)
 }
 
-/// Whether a GET of the path reads the public catalog: the root, the model list or one part by
-/// its SHA-512.
+/// Whether a GET of the path reads the public catalog: the root, one part by its SHA-512, the model
+/// list or one model by its name.
 pub fn is_catalog_read(path: &str) -> bool {
     matches!(path, "/v1/catalog" | "/v1/models")
+        || path
+            .strip_prefix("/v1/models/")
+            .is_some_and(|name| !name.is_empty())
         || path
             .strip_prefix("/v1/catalog/parts/")
             .is_some_and(|digest| {

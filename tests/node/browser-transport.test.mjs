@@ -90,6 +90,7 @@ test('options are explicit and confidential fetch never falls through to ordinar
 	for (const url of [
 		'https://unrelated.example/v1/chat/completions',
 		'https://api.example/v1/models',
+		'https://api.example/v1/models/gpt-5.5',
 		'https://api.example/v1/files',
 		'https://api.example/v1/chat/completions?key=secret',
 		'https://api.example/v1/chat/completions?beta=true',
@@ -107,6 +108,7 @@ test('options are explicit and confidential fetch never falls through to ordinar
 	for (const path of [
 		'/v1/chat/completions',
 		'/v1/files',
+		'/v1/models/',
 		'/v1/catalog/parts/',
 		`/v1/catalog/parts/${'0A'.repeat(64)}`,
 		`/v1/catalog/parts/${'0a'.repeat(32)}`,
@@ -127,6 +129,7 @@ test('options are explicit and confidential fetch never falls through to ordinar
 		['POST', '/v1/key/options'],
 		['GET', '/v1/catalog'],
 		['GET', '/v1/models'],
+		['GET', '/v1/models/provider%3Aopenai%20gpt-5.5'],
 		['GET', `/v1/catalog/parts/${'0a'.repeat(64)}`]
 	]) {
 		let asked = 0;

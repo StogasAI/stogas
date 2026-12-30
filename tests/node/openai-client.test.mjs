@@ -71,8 +71,8 @@ async function fixture(inference, maxRetries = 0, workloadIdentity) {
 				return new Response(new Uint8Array([1]), {
 					headers: { 'content-type': SESSION_CONTENT_TYPE }
 				});
-			// Session disposal has no request DATA record.
-			if (options.body.size === 5)
+			const { method } = JSON.parse(new TextDecoder().decode(exchanges.at(-1).sealed[0].bytes));
+			if (method === 'DELETE')
 				return response([record(1, '{"status":204,"headers":{}}'), record(3)]);
 			calls++;
 			return inference();
@@ -407,6 +407,27 @@ test('a query that the gateway ignores is left out', async () => {
 		);
 		assert.equal(sent[0].headers['x-api-key'], 'private-example-key');
 		assert.equal(new TextDecoder().decode(state.exchanges[0].sealed[1].bytes), body);
+	} finally {
+		await state.transport.close();
+	}
+});
+
+// OpenAI's client encodes what a path cannot hold, and the gateway decodes it.
+test("OpenAI's client reads one model by any name that a request can send", async () => {
+	const id = 'provider:openai gpt-5.5';
+	const state = await fixture(() =>
+		response([
+			record(4),
+			record(4),
+			record(1, JSON.stringify({ status: 200, headers: { 'content-type': 'application/json' } })),
+			record(2, JSON.stringify({ id, object: 'model' })),
+			record(3)
+		])
+	);
+	try {
+		assert.equal((await state.client.models.retrieve(id)).id, id);
+		const sent = JSON.parse(new TextDecoder().decode(state.exchanges[0].sealed[0].bytes));
+		assert.deepEqual([sent.method, sent.path], ['GET', '/v1/models/provider:openai%20gpt-5.5']);
 	} finally {
 		await state.transport.close();
 	}

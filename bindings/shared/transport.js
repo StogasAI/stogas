@@ -18,11 +18,14 @@ const KEYED = new Set([
 	'/v1/messages',
 	'/v1/policies/validate'
 ]);
-/** Whether a GET of the path reads the public catalog: the root, the model list or one part. */
+/**
+ * Whether a GET of the path reads the public catalog: the root, one part, the model list or one
+ * model.
+ */
 const isCatalogRead = (path) =>
 	path === '/v1/catalog' ||
 	path === '/v1/models' ||
-	/^\/v1\/catalog\/parts\/[0-9a-f]{128}$/.test(path);
+	/^\/v1\/(models\/.+|catalog\/parts\/[0-9a-f]{128})$/.test(path);
 // The gateway ignores a catalog read's query, such as the `limit` that Anthropic's SDKs add to a
 // model list, and reads the `beta=true` that they add to a Messages request from their beta methods
 // as no query. The transport sends neither, since E2EE carries no query.
