@@ -975,7 +975,8 @@ async fn encrypted_setup_bounds_delivery_and_never_recovers_invalid_protocol_dat
                 "unexpected setup result: {:?}",
                 result.err()
             ),
-            _ => assert!(matches!(result, Err(Error::Response))),
+            "status" => assert!(matches!(result, Err(Error::Response(got)) if got == 502)),
+            _ => assert!(matches!(result, Err(Error::Response(got)) if got == 200)),
         }
     }
     let calls_before_expired_setup = calls.load(Ordering::SeqCst);
