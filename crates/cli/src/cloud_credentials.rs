@@ -202,28 +202,31 @@ fn aws(map: &Map<String, Value>) -> Result<Registration> {
         map,
         &[
             "schema",
-            "region",
             "roleArn",
             "accessKeyId",
             "secretAccessKey",
             "apiKey",
             "workspaceId",
+            "workspaceRegion",
         ],
     )?;
     if required(map, "schema")? != AWS_SCHEMA {
         bail!("schema must be {AWS_SCHEMA}");
     }
-    let region = required(map, "region")?;
-    if !aws_region(region) {
-        bail!("region must be a commercial AWS Region, such as us-east-1");
-    }
     let workspace_id = field(map, "workspaceId")?;
     if workspace_id.is_some_and(|value| !workspace(value)) {
         bail!("workspaceId must be the ID of an Anthropic workspace, such as wrkspc_01...");
     }
+    // AWS binds a workspace of Claude Platform on AWS to one Region.
+    let workspace_region = field(map, "workspaceRegion")?;
+    if workspace_region.is_some_and(|value| !aws_region(value)) {
+        bail!("workspaceRegion must be a commercial AWS Region, such as us-east-1");
+    }
+    if workspace_id.is_some() != workspace_region.is_some() {
+        bail!("Give workspaceId and workspaceRegion together");
+    }
     let mut document = Map::new();
     document.insert("schema".into(), AWS_SCHEMA.into());
-    document.insert("region".into(), region.into());
     let keys = (field(map, "accessKeyId")?, field(map, "apiKey")?);
     let (hosting, preview) = match (field(map, "roleArn")?, keys) {
         (Some(role), (None, None)) if map.get("secretAccessKey").is_none() => {
@@ -280,13 +283,14 @@ fn aws(map: &Map<String, Value>) -> Result<Registration> {
         }
         _ => bail!("Give one of roleArn, accessKeyId with secretAccessKey, or apiKey"),
     };
-    if let Some(value) = workspace_id {
-        document.insert("workspaceId".into(), value.into());
+    if let (Some(id), Some(region)) = (workspace_id, workspace_region) {
+        document.insert("workspaceId".into(), id.into());
+        document.insert("workspaceRegion".into(), region.into());
     }
     Ok(Registration {
         plaintext: Zeroizing::new(serde_json::to_vec(&document)?),
         preview: Some(preview),
-        target: Some(json!({ "hosting": hosting, "region": region })),
+        target: Some(json!({ "hosting": hosting })),
     })
 }
 
@@ -490,10 +494,10 @@ mod tests {
 
     const IAM: &str = r#"{
         "schema": "stogas.aws-byok.v1",
-        "region": "us-east-1",
         "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
         "secretAccessKey": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-        "workspaceId": "wrkspc_01Test"
+        "workspaceId": "wrkspc_01Test",
+        "workspaceRegion": "us-east-1"
     }"#;
 
     #[test]
@@ -528,7 +532,21 @@ mod tests {
             IAM.replace("us-east-1", "us-gov-west-1"),
             IAM.replace("AKIA", "ASIA"),
             IAM.replace("wrkspc_01Test", "workspace"),
-            IAM.replace("\"region\"", "\"sessionToken\": \"x\", \"region\""),
+            // A workspace needs its Region, and a Region alone names no workspace.
+            IAM.replace("\"workspaceId\": \"wrkspc_01Test\",", ""),
+            IAM.replace(
+                "\"workspaceId\": \"wrkspc_01Test\",\n        \"workspaceRegion\": \"us-east-1\"",
+                "\"workspaceId\": \"wrkspc_01Test\"",
+            ),
+            // The Regions that call Bedrock are an account option, not a part of the sign-in.
+            IAM.replace(
+                "\"accessKeyId\"",
+                "\"region\": \"us-east-1\", \"accessKeyId\"",
+            ),
+            IAM.replace(
+                "\"accessKeyId\"",
+                "\"sessionToken\": \"x\", \"accessKeyId\"",
+            ),
             IAM.replace("\"accessKeyId\"", "\"apiKey\": \"x\", \"accessKeyId\""),
             IAM.replace("v1", "v0"),
         ] {
@@ -538,7 +556,7 @@ mod tests {
 
     #[test]
     fn credentials_that_trust_the_issuer_take_no_secret() {
-        let role = br#"{"schema":"stogas.aws-byok.v1","region":"us-east-1","roleArn":"arn:aws:iam::123456789012:role/gateways/stogas"}"#;
+        let role = br#"{"schema":"stogas.aws-byok.v1","roleArn":"arn:aws:iam::123456789012:role/gateways/stogas"}"#;
         let role = String::from_utf8_lossy(role);
         for bad in [
             role.replace("arn:aws:", "arn:aws-us-gov:"),
