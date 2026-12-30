@@ -60,7 +60,7 @@ def offline(cli, version, fixtures, work):
     )
     key = work / "organization.key"
     key_id = run(cli, "encryption-key", "create", "--output", str(key)).strip()
-    # A plugin's settings need a signed-in check by the gateway first; a credential seals offline.
+    # A policy's settings need a signed-in check by the gateway first; a credential seals offline.
     credential = work / "openai.key"
     credential.write_text("sk-offline-consumer-test")
     envelope = work / "openai.sealed"

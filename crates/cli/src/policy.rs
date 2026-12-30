@@ -66,7 +66,7 @@ pub struct Target {
     key: Vec<String>,
 }
 
-/// A command that saves a policy has a gateway check its encrypted plugins first.
+/// A command that saves a policy has a gateway check the sections with values to encrypt first.
 #[derive(clap::Args)]
 pub struct EditArgs {
     #[command(flatten)]
@@ -317,8 +317,8 @@ async fn edit_in_editor(
     if api.schema() == KEY_SCHEMA {
         eprintln!(
             "Your key opens the values that it encrypts as {{\"encrypt\": value}}. Saving \
-             encrypts each value of an export, instructions, redaction or screening plugin that \
-             is written so{}.",
+             encrypts each value in export, instructions, redaction and screening that is \
+             written so{}.",
             if several_keys {
                 ", with the first key"
             } else {
@@ -436,7 +436,7 @@ impl PolicyApi for Remote<'_> {
 
 /// A policy with the values that organization keys encrypt in plain text. Reading marks each
 /// `{"encrypt": value}`, and saving encrypts every value that is marked so with the first key,
-/// after the gateway checks the plugins that hold them. A value that its author left as it was
+/// after the gateway checks the sections that hold them. A value that its author left as it was
 /// keeps its envelope when the first key made it, so the other keys' values move to the first.
 pub struct Opening<'a, A, G, C> {
     api: &'a A,
@@ -467,7 +467,7 @@ impl<'a, A, G, C> Opening<'a, A, G, C> {
     }
 }
 
-/// A mark or a plugin that cannot be encrypted, which another edit can fix.
+/// A mark or a section that cannot be encrypted, which another edit can fix.
 fn unencryptable(error: &anyhow::Error) -> anyhow::Error {
     ApiError {
         status: StatusCode::BAD_REQUEST,
@@ -479,7 +479,7 @@ fn unencryptable(error: &anyhow::Error) -> anyhow::Error {
 }
 
 impl<A: PolicyApi, G: GrantApi, C: CheckGateway> Opening<'_, A, G, C> {
-    /// The policy as it is stored: the gateway checks the plugins that hold marked values, and
+    /// The policy as it is stored: the gateway checks the sections that hold marked values, and
     /// the first key then encrypts those values.
     async fn sealed(&self, config: &Value) -> Result<Value> {
         let (plain, parts) =
@@ -900,9 +900,8 @@ struct Rebased {
     newer: Vec<String>,
 }
 
-// Sections and their settings merge separately. A setting's value, such as a sort list, the named
-// request limits or an encrypted plugin, changes as one unit, and so does each rule. The
-// dashboard's editor merges the same way.
+// Sections and their settings merge separately. A setting's value, such as a sort list, changes as
+// one unit, and so does each limit and each rule. The dashboard's editor merges the same way.
 const SETTING_DEPTH: usize = 2;
 
 /// Applies the changes that `draft` made to `base` onto `latest`. No policy reads as an empty one,
@@ -940,12 +939,21 @@ struct Report {
     newer: Vec<String>,
 }
 
+/// Whether a version states a section as a whole, so that it has no settings to merge: encrypted,
+/// or empty, as `redaction` turns off what a default redacts.
+fn is_whole(path: &[String], value: &Value) -> bool {
+    matches!(path, [section]
+        if value.as_object().is_some_and(Map::is_empty)
+            || customer_encryption::hides_section(section, value))
+}
+
 /// Whether the versions of the value at `path` change as one unit, not key by key.
 fn is_unit(path: &[String], versions: &[Option<&Value>]) -> bool {
     path.len() >= SETTING_DEPTH
         || versions
             .iter()
-            .any(|value| value.is_some_and(|value| !value.is_object()))
+            .flatten()
+            .any(|value| !value.is_object() || is_whole(path, value))
 }
 
 fn fields(value: Option<&Value>) -> Map<String, Value> {
@@ -1024,7 +1032,7 @@ fn merge(
             merged.insert(key, value);
         }
     }
-    // A section without settings has no effect, and some sections must not be empty.
+    // A section that both versions took settings from until none was left leaves the policy.
     (!merged.is_empty()).then_some(Value::Object(merged))
 }
 
@@ -1387,15 +1395,15 @@ pub mod tests {
         let opening = Opening::new(&api, vec![key], ORGANIZATION, &grants, &valid);
         let document = json!({
             "$schema": KEY_SCHEMA,
-            "plugins": { "export": { "destinations": [
+            "export": { "destinations": [
                 { "url": { "encrypt": "https://audit.example.com/b?token=t" }, "content": false }
-            ] } }
+            ] }
         });
-        // A dry run names what saving would encrypt, has the gateway check the plugin and
+        // A dry run names what saving would encrypt, has the gateway check the section and
         // Control check the encrypted policy, and saves nothing.
         assert_eq!(
             opening.encrypts(&settings(&document)).unwrap(),
-            Some(vec!["/plugins/export/destinations/0/url".to_owned()])
+            Some(vec!["/export/destinations/0/url".to_owned()])
         );
         assert_eq!(
             set(&opening, &document, None, true).await.unwrap(),
@@ -1408,7 +1416,7 @@ pub mod tests {
         };
         assert!(!checked.to_string().contains("audit.example.com"));
         assert_eq!(api.sent(), []);
-        // The gateway's refusal of a plugin is the dry run's error.
+        // The gateway's refusal of a section is the dry run's error.
         let invalid = gateway(
             StatusCode::BAD_REQUEST,
             json!({ "error": { "message": "the export destination is not HTTPS" } }),
@@ -1432,9 +1440,9 @@ pub mod tests {
         let nested = Script::new(vec![saved(Value::Null, 1)], vec![]);
         let other = vec![customer_encryption::generate().unwrap()];
         let wrong = Opening::new(&nested, other, ORGANIZATION, &grants, &valid);
-        let inside = json!({ "plugins": { "export": { "destinations": { "encrypt": [
+        let inside = json!({ "export": { "destinations": { "encrypt": [
             { "url": { "encrypt": "https://audit.example.com/b?token=t" } }
-        ] } } } });
+        ] } } });
         assert!(
             set(&wrong, &inside, None, true)
                 .await
@@ -1446,7 +1454,7 @@ pub mod tests {
         let [(sent, 1)] = &api.sent()[..] else {
             panic!("one save with the revision that was read");
         };
-        let destination = &sent["plugins"]["export"]["destinations"][0];
+        let destination = &sent["export"]["destinations"][0];
         assert!(destination["url"]["encrypted"]["blob"].is_string());
         assert_eq!(destination["content"], json!(false));
         assert!(!sent.to_string().contains("audit"));
@@ -1469,8 +1477,8 @@ pub mod tests {
         let parts = customer_encryption::policy_parts(
             &policy,
             &[
-                "/plugins/export/destinations/0".into(),
-                "/plugins/redaction/literals".into(),
+                "/export/destinations/0".into(),
+                "/redaction/literals".into(),
             ],
         )
         .unwrap();
@@ -1485,10 +1493,8 @@ pub mod tests {
             &key,
             json!({
                 "limits": { "rpm": 5 },
-                "plugins": {
-                    "export": { "destinations": [destination.clone()] },
-                    "redaction": { "literals": [{ "values": ["Falcon"] }] }
-                }
+                "export": { "destinations": [destination.clone()] },
+                "redaction": { "literals": [{ "values": ["Falcon"] }] }
             }),
         );
         let api = Script::new(
@@ -1503,13 +1509,11 @@ pub mod tests {
         let edited = json!({
             "$schema": KEY_SCHEMA,
             "limits": { "rpm": 5 },
-            "plugins": {
-                "export": { "destinations": [
-                    { "encrypt": destination.clone() },
-                    { "url": { "encrypt": "https://audit.example.com/b?token=t" } }
-                ] },
-                "redaction": { "literals": { "encrypt": [{ "values": ["Osprey"] }] } }
-            }
+            "export": { "destinations": [
+                { "encrypt": destination.clone() },
+                { "url": { "encrypt": "https://audit.example.com/b?token=t" } }
+            ] },
+            "redaction": { "literals": { "encrypt": [{ "values": ["Osprey"] }] } }
         })
         .to_string();
         let (result, _) = run_edit(
@@ -1518,10 +1522,8 @@ pub mod tests {
                 Some(json!({
                     "$schema": KEY_SCHEMA,
                     "limits": { "rpm": 5 },
-                    "plugins": {
-                        "export": { "destinations": [{ "encrypt": destination.clone() }] },
-                        "redaction": { "literals": { "encrypt": [{ "values": ["Falcon"] }] } }
-                    }
+                    "export": { "destinations": [{ "encrypt": destination.clone() }] },
+                    "redaction": { "literals": { "encrypt": [{ "values": ["Falcon"] }] } }
                 })),
                 &edited,
             )],
@@ -1529,33 +1531,27 @@ pub mod tests {
         )
         .await;
         assert_eq!(result.ok(), Some(Outcome::Saved(8)));
-        // The gateway checked both plugins in plain text.
+        // The gateway checked both sections in plain text.
         assert_eq!(
             valid.sent.lock().unwrap()[0].1["policySources"][0]["config"],
-            json!({ "plugins": {
+            json!({
                 "export": { "destinations": [
                     destination,
                     { "url": "https://audit.example.com/b?token=t" }
                 ] },
                 "redaction": { "literals": [{ "values": ["Osprey"] }] }
-            } })
+            })
         );
         let [(sent, 7)] = &api.sent()[..] else {
             panic!("one save with the revision it started from");
         };
         assert_eq!(sent["limits"], json!({ "rpm": 5 }));
         // The unchanged destination keeps its envelope, and the others get new ones.
-        let destinations = &sent["plugins"]["export"]["destinations"];
-        assert_eq!(
-            destinations[0],
-            stored["plugins"]["export"]["destinations"][0]
-        );
+        let destinations = &sent["export"]["destinations"];
+        assert_eq!(destinations[0], stored["export"]["destinations"][0]);
         assert!(destinations[1]["url"]["encrypted"]["blob"].is_string());
-        let literals = &sent["plugins"]["redaction"]["literals"]["encrypted"];
-        assert_ne!(
-            *literals,
-            stored["plugins"]["redaction"]["literals"]["encrypted"]
-        );
+        let literals = &sent["redaction"]["literals"]["encrypted"];
+        assert_ne!(*literals, stored["redaction"]["literals"]["encrypted"]);
         assert!(!sent.to_string().contains("Osprey") && !sent.to_string().contains("audit"));
         // A second edit opens what the first one saved, and a file closed unchanged saves nothing.
         let reopened = Script::new(vec![saved(sent.clone(), 8)], vec![]);
@@ -1579,24 +1575,24 @@ pub mod tests {
         let valid = gateway(StatusCode::OK, json!({ "status": "valid" }));
         let opening = Opening::new(&api, vec![key], ORGANIZATION, &grants, &valid);
         // The author meant to encrypt both destinations and marked only the first.
-        let forgot = json!({ "plugins": { "export": { "destinations": [
+        let forgot = json!({ "export": { "destinations": [
             { "encrypt": { "url": "https://logs.example.com/a?token=t" } },
             { "url": "https://audit.example.com/b?token=u" }
-        ] } } });
+        ] } });
         assert_eq!(
             opening.encrypts(&forgot).unwrap(),
-            Some(vec!["/plugins/export/destinations/0".to_owned()])
+            Some(vec!["/export/destinations/0".to_owned()])
         );
         assert_eq!(
             encryption_preview(&opening.encrypts(&forgot).unwrap().unwrap()),
-            "Saving encrypts these values:\n  /plugins/export/destinations/0\nEvery other value \
+            "Saving encrypts these values:\n  /export/destinations/0\nEvery other value \
              is saved in plain text."
         );
         assert!(encryption_preview(&[]).starts_with("Saving encrypts no value"));
-        let marked = json!({ "plugins": { "export": { "destinations": { "encrypt": [
+        let marked = json!({ "export": { "destinations": { "encrypt": [
             { "url": "https://logs.example.com/a?token=t" },
             { "url": "https://audit.example.com/b?token=u" }
-        ] } } } });
+        ] } } });
         // They decline the first save, mark the rest and agree to the second. Nothing of the
         // first edit reaches the gateway or the dashboard.
         let directory = private_directory().unwrap();
@@ -1619,7 +1615,7 @@ pub mod tests {
         let [(sent, 3)] = &api.sent()[..] else {
             panic!("one save");
         };
-        assert!(sent["plugins"]["export"]["destinations"]["encrypted"]["blob"].is_string());
+        assert!(sent["export"]["destinations"]["encrypted"]["blob"].is_string());
         assert_eq!(valid.sent.lock().unwrap().len(), 1);
         // A policy opened without a key encrypts nothing, so it asks nothing.
         assert_eq!(api.encrypts(&json!({})).unwrap(), None);
@@ -1632,10 +1628,10 @@ pub mod tests {
         let new_id = new.id.clone();
         let stored = encrypted_policy(
             &old,
-            json!({ "plugins": {
+            json!({
                 "export": { "destinations": [{ "url": "https://logs.example.com/a" }] },
                 "redaction": { "literals": [{ "values": ["Falcon"] }] }
-            } }),
+            }),
         );
         let api = Script::new(vec![saved(stored, 8)], vec![Ok(saved(Value::Null, 9))]);
         let grants = Api(Mutex::new(Vec::new()));
@@ -1643,10 +1639,11 @@ pub mod tests {
         let opening = Opening::new(&api, vec![new, old], ORGANIZATION, &grants, &valid);
         // The old key opens both values, and closing the file as it opened encrypts each of them
         // with the new key, after the gateway checks them.
-        let unchanged = json!({ "$schema": KEY_SCHEMA, "plugins": {
+        let unchanged = json!({
+            "$schema": KEY_SCHEMA,
             "export": { "destinations": [{ "encrypt": { "url": "https://logs.example.com/a" } }] },
             "redaction": { "literals": { "encrypt": [{ "values": ["Falcon"] }] } }
-        } });
+        });
         let text = unchanged.to_string();
         let (result, _) = run_edit(&opening, vec![(Some(unchanged), &text)], vec![]).await;
         assert_eq!(result.ok(), Some(Outcome::Saved(9)));
@@ -1654,8 +1651,8 @@ pub mod tests {
             panic!("one save with the revision it started from");
         };
         for envelope in [
-            &sent["plugins"]["export"]["destinations"][0]["encrypted"],
-            &sent["plugins"]["redaction"]["literals"]["encrypted"],
+            &sent["export"]["destinations"][0]["encrypted"],
+            &sent["redaction"]["literals"]["encrypted"],
         ] {
             assert_eq!(envelope["keyId"], *new_id);
         }
@@ -1679,11 +1676,11 @@ pub mod tests {
             vec![
                 (
                     None,
-                    r#"{"plugins":{"export":{"destinations":[{"url":"https://a.example","headers":{"encrypt":{"X":"y"}}}]}}}"#,
+                    r#"{"export":{"destinations":[{"url":"https://a.example","headers":{"encrypt":{"X":"y"}}}]}}"#,
                 ),
                 (
                     None,
-                    r#"{"plugins":{"redaction":{"presets":{"encrypt":["email_adress"]}}}}"#,
+                    r#"{"redaction":{"presets":{"encrypt":["email_adress"]}}}"#,
                 ),
             ],
             vec![true, false],

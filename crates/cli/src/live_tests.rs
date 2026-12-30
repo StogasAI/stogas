@@ -102,7 +102,7 @@ async fn signs_up_tops_up_and_signs_out() {
     #[cfg(feature = "staging")]
     checks_an_encrypted_credential(&dashboard).await;
     #[cfg(feature = "staging")]
-    checks_plugin_settings_before_encrypting_them(&dashboard).await;
+    checks_policy_settings_before_encrypting_them(&dashboard).await;
     #[cfg(feature = "staging")]
     edits_a_policy_with_an_organization_key(&dashboard).await;
 
@@ -365,11 +365,11 @@ async fn checks_an_encrypted_credential(dashboard: &Dashboard) {
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
-/// `stogas encrypt` of a redaction plugin's settings, over each kind of verified connection: with a
+/// `stogas encrypt` of redaction settings, over each kind of verified connection: with a
 /// grant from the dashboard, the staging gateway accepts the settings, and names the mistake in
 /// settings that it refuses.
 #[cfg(feature = "staging")]
-async fn checks_plugin_settings_before_encrypting_them(dashboard: &Dashboard) {
+async fn checks_policy_settings_before_encrypting_them(dashboard: &Dashboard) {
     use crate::policy_check::{self, Verified};
     use stogas::{Environment, SecurityMode, TransportOptions};
 
@@ -390,7 +390,7 @@ async fn checks_plugin_settings_before_encrypting_them(dashboard: &Dashboard) {
             requirements: None,
             workload_identity: None,
         }));
-        let policy = |redaction| serde_json::json!({ "plugins": { "redaction": redaction } });
+        let policy = |redaction| serde_json::json!({ "redaction": redaction });
         let valid = policy(serde_json::json!({
             "presets": ["email_address"],
             "literals": [{ "values": ["Falcon"] }]
@@ -443,10 +443,10 @@ async fn edits_a_policy_with_an_organization_key(dashboard: &Dashboard) {
     let old = customer_encryption::parse_key(&key.encoded).unwrap();
     let opening = Opening::new(&remote, vec![key], &organization, dashboard, &gateway);
     let policy = |presets: Value| {
-        json!({ "plugins": { "redaction": {
+        json!({ "redaction": {
             "presets": presets,
             "literals": { "encrypt": [{ "values": ["Falcon"] }] }
-        } } })
+        } })
     };
 
     // The gateway names a misspelled preset before anything is encrypted or saved.
@@ -462,7 +462,7 @@ async fn edits_a_policy_with_an_organization_key(dashboard: &Dashboard) {
         panic!("the marked policy was not saved");
     };
     let stored = remote.read().await.unwrap().config;
-    let redaction = &stored["plugins"]["redaction"];
+    let redaction = &stored["redaction"];
     let literals = redaction["literals"]["encrypted"].clone();
     assert!(literals["blob"].is_string() && redaction["presets"]["encrypted"]["blob"].is_string());
     assert!(!stored.to_string().contains("Falcon"));
@@ -474,7 +474,7 @@ async fn edits_a_policy_with_an_organization_key(dashboard: &Dashboard) {
     let (result, _) = run_edit(&opening, vec![(Some(opened), &changed)], vec![]).await;
     assert_eq!(result.ok(), Some(Outcome::Saved(first + 1)));
     let stored = remote.read().await.unwrap().config;
-    let redaction = &stored["plugins"]["redaction"];
+    let redaction = &stored["redaction"];
     assert_eq!(redaction["literals"]["encrypted"], literals);
     assert!(redaction["presets"]["encrypted"]["blob"].is_string());
 
@@ -491,7 +491,7 @@ async fn edits_a_policy_with_an_organization_key(dashboard: &Dashboard) {
     let (result, _) = run_edit(&rotating, vec![(None, &changed)], vec![]).await;
     assert_eq!(result.ok(), Some(Outcome::Saved(first + 2)));
     let stored = remote.read().await.unwrap().config;
-    let redaction = &stored["plugins"]["redaction"];
+    let redaction = &stored["redaction"];
     for value in ["literals", "presets"] {
         assert_eq!(redaction[value]["encrypted"]["keyId"], *new_id);
     }

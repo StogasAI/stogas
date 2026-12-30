@@ -1,6 +1,6 @@
-//! The gateway's check of a policy's plugins before `stogas encrypt` encrypts parts of them. Once
+//! The gateway's check of a policy's sections before `stogas encrypt` encrypts parts of them. Once
 //! encrypted, only a gateway can read them, so a mistake would show only when a request needs them.
-//! The CLI asks the gateway to check the plugins as they will open, over a verified connection,
+//! The CLI asks the gateway to check the sections as they will open, over a verified connection,
 //! with a grant from the dashboard that lets the gateway check policy text for you.
 
 use crate::dashboard::{Dashboard, gateway_refusal};
@@ -61,7 +61,7 @@ impl CheckGateway for Verified {
     }
 }
 
-/// Asks the gateway to check an organization policy that holds the plugins to encrypt, as they
+/// Asks the gateway to check an organization policy that holds the sections to encrypt, as they
 /// will open. A refusal is an error that says what is wrong.
 pub async fn check(
     api: &impl GrantApi,
@@ -88,7 +88,7 @@ pub async fn check(
     Ok(())
 }
 
-/// The organization's policy with the plugins to check, and a key's empty one: the sources that
+/// The organization's policy with the sections to check, and a key's empty one: the sources that
 /// every check needs.
 fn body(source: &serde_json::Value) -> Result<Zeroizing<Vec<u8>>> {
     let body = serde_json::json!({ "policySources": [
@@ -143,16 +143,16 @@ pub mod tests {
     pub const ORGANIZATION: &str = "019a0000-0000-7000-8000-0000000000c1";
 
     #[tokio::test]
-    async fn sends_the_plugins_as_the_organization_policy_with_a_grant() {
+    async fn sends_the_sections_as_the_organization_policy_with_a_grant() {
         let api = Api(Mutex::new(Vec::new()));
         let valid = gateway(
             StatusCode::OK,
-            json!({ "status": "valid", "uncheckedPlugins": [] }),
+            json!({ "status": "valid", "uncheckedSections": [] }),
         );
-        let source = json!({ "plugins": { "redaction": {
+        let source = json!({ "redaction": {
             "presets": ["email_address"],
             "literals": [{ "values": ["Falcon"] }],
-        } } });
+        } });
         check(&api, &valid, ORGANIZATION, &source).await.unwrap();
         assert_eq!(*api.0.lock().unwrap(), [ORGANIZATION]);
         assert_eq!(
@@ -160,10 +160,10 @@ pub mod tests {
             [(
                 "stogas_policy_check_v1.grant".to_owned(),
                 json!({ "policySources": [
-                    { "scope": "organization", "config": { "plugins": { "redaction": {
+                    { "scope": "organization", "config": { "redaction": {
                         "presets": ["email_address"],
                         "literals": [{ "values": ["Falcon"] }],
-                    } } } },
+                    } } },
                     { "scope": "key", "config": {} },
                 ] })
             )]
@@ -187,7 +187,7 @@ pub mod tests {
                 &api,
                 &refused,
                 ORGANIZATION,
-                &json!({ "plugins": { "redaction": { "presets": ["email_adress"] } } })
+                &json!({ "redaction": { "presets": ["email_adress"] } })
             )
             .await
             .unwrap_err()

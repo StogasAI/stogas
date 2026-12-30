@@ -1,5 +1,5 @@
 {
-  "description": "Three-way merges of a policy draft onto a newer saved version. Each section's settings, each rule and $schema merge as units. policy is null when the merge leaves no settings. conflicts and newer are sorted.",
+  "description": "Three-way merges of a policy draft onto a newer saved version. Each section's settings, each limit, each rule, $schema and a section that a version encrypts as a whole or leaves empty merge as units. policy is null when the merge leaves no settings. conflicts and newer are sorted.",
   "cases": [
     {
       "name": "Changes to different settings and rules combine",
@@ -204,15 +204,13 @@
     {
       "name": "The fields of an encrypted envelope or a rule never mix",
       "base": {
-        "plugins": {
-          "redaction": {
-            "encrypted": {
-              "version": 1,
-              "keyId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-              "salt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA",
-              "nonce": "aaaaaaaaaaaaaaaa",
-              "blob": "aaaaaaaaaaaaaaaaaaaaaaaa"
-            }
+        "redaction": {
+          "encrypted": {
+            "version": 1,
+            "keyId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "salt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA",
+            "nonce": "aaaaaaaaaaaaaaaa",
+            "blob": "aaaaaaaaaaaaaaaaaaaaaaaa"
           }
         },
         "rules": {
@@ -225,15 +223,13 @@
         }
       },
       "latest": {
-        "plugins": {
-          "redaction": {
-            "encrypted": {
-              "version": 1,
-              "keyId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-              "salt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbA",
-              "nonce": "bbbbbbbbbbbbbbbb",
-              "blob": "aaaaaaaaaaaaaaaaaaaaaaaa"
-            }
+        "redaction": {
+          "encrypted": {
+            "version": 1,
+            "keyId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "salt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbA",
+            "nonce": "bbbbbbbbbbbbbbbb",
+            "blob": "aaaaaaaaaaaaaaaaaaaaaaaa"
           }
         },
         "rules": {
@@ -246,15 +242,13 @@
         }
       },
       "draft": {
-        "plugins": {
-          "redaction": {
-            "encrypted": {
-              "version": 1,
-              "keyId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-              "salt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA",
-              "nonce": "cccccccccccccccc",
-              "blob": "cccccccccccccccccccccccc"
-            }
+        "redaction": {
+          "encrypted": {
+            "version": 1,
+            "keyId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "salt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA",
+            "nonce": "cccccccccccccccc",
+            "blob": "cccccccccccccccccccccccc"
           }
         },
         "rules": {
@@ -267,15 +261,13 @@
         }
       },
       "policy": {
-        "plugins": {
-          "redaction": {
-            "encrypted": {
-              "version": 1,
-              "keyId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-              "salt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA",
-              "nonce": "cccccccccccccccc",
-              "blob": "cccccccccccccccccccccccc"
-            }
+        "redaction": {
+          "encrypted": {
+            "version": 1,
+            "keyId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "salt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA",
+            "nonce": "cccccccccccccccc",
+            "blob": "cccccccccccccccccccccccc"
           }
         },
         "rules": {
@@ -288,25 +280,202 @@
         }
       },
       "conflicts": [
-        "plugins.redaction",
+        "redaction",
         "rules.night"
       ],
       "newer": []
     },
     {
-      "name": "Someone encrypted a plugin while the draft turned on another",
+      "name": "Someone encrypted a section while the draft added another",
       "base": {
-        "plugins": {
-          "redaction": {
-            "presets": [
-              "email_address"
-            ]
-          }
+        "redaction": {
+          "presets": [
+            "email_address"
+          ]
         }
       },
       "latest": {
-        "plugins": {
-          "redaction": {
+        "redaction": {
+          "encrypted": {
+            "version": 1,
+            "keyId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "salt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA",
+            "nonce": "aaaaaaaaaaaaaaaa",
+            "blob": "aaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      },
+      "draft": {
+        "redaction": {
+          "presets": [
+            "email_address"
+          ]
+        },
+        "textExtraction": {
+          "text": "always"
+        }
+      },
+      "policy": {
+        "redaction": {
+          "encrypted": {
+            "version": 1,
+            "keyId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "salt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA",
+            "nonce": "aaaaaaaaaaaaaaaa",
+            "blob": "aaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        "textExtraction": {
+          "text": "always"
+        }
+      },
+      "conflicts": [],
+      "newer": [
+        "redaction"
+      ]
+    },
+    {
+      "name": "Someone encrypted a section while the draft changed it in plaintext",
+      "base": {
+        "redaction": {
+          "presets": [
+            "email_address"
+          ]
+        }
+      },
+      "latest": {
+        "redaction": {
+          "encrypted": {
+            "version": 1,
+            "keyId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "salt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA",
+            "nonce": "aaaaaaaaaaaaaaaa",
+            "blob": "aaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      },
+      "draft": {
+        "redaction": {
+          "presets": [
+            "email_address",
+            "phone_number"
+          ]
+        }
+      },
+      "policy": {
+        "redaction": {
+          "presets": [
+            "email_address",
+            "phone_number"
+          ]
+        }
+      },
+      "conflicts": [
+        "redaction"
+      ],
+      "newer": []
+    },
+    {
+      "name": "The draft encrypted a section while someone changed it in plaintext",
+      "base": {
+        "redaction": {
+          "presets": [
+            "email_address"
+          ]
+        }
+      },
+      "latest": {
+        "redaction": {
+          "presets": [
+            "email_address",
+            "phone_number"
+          ]
+        }
+      },
+      "draft": {
+        "redaction": {
+          "encrypted": {
+            "version": 1,
+            "keyId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "salt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA",
+            "nonce": "aaaaaaaaaaaaaaaa",
+            "blob": "aaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      },
+      "policy": {
+        "redaction": {
+          "encrypted": {
+            "version": 1,
+            "keyId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "salt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA",
+            "nonce": "aaaaaaaaaaaaaaaa",
+            "blob": "aaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      },
+      "conflicts": [
+        "redaction"
+      ],
+      "newer": []
+    },
+    {
+      "name": "Two settings of one encryptable section combine",
+      "base": {
+        "redaction": {
+          "presets": [
+            "email_address"
+          ],
+          "action": "replace"
+        }
+      },
+      "latest": {
+        "redaction": {
+          "presets": [
+            "email_address",
+            "phone_number"
+          ],
+          "action": "replace"
+        }
+      },
+      "draft": {
+        "redaction": {
+          "presets": [
+            "email_address"
+          ],
+          "action": "refuse"
+        }
+      },
+      "policy": {
+        "redaction": {
+          "presets": [
+            "email_address",
+            "phone_number"
+          ],
+          "action": "refuse"
+        }
+      },
+      "conflicts": [],
+      "newer": [
+        "redaction.presets"
+      ]
+    },
+    {
+      "name": "An encrypted value inside a section leaves its other settings apart",
+      "base": {
+        "redaction": {
+          "presets": [
+            "email_address"
+          ],
+          "customPattern": "a"
+        }
+      },
+      "latest": {
+        "redaction": {
+          "presets": [
+            "email_address"
+          ],
+          "customPattern": {
             "encrypted": {
               "version": 1,
               "keyId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -318,20 +487,19 @@
         }
       },
       "draft": {
-        "plugins": {
-          "redaction": {
-            "presets": [
-              "email_address"
-            ]
-          },
-          "textExtraction": {
-            "text": "always"
-          }
+        "redaction": {
+          "presets": [
+            "phone_number"
+          ],
+          "customPattern": "a"
         }
       },
       "policy": {
-        "plugins": {
-          "redaction": {
+        "redaction": {
+          "presets": [
+            "phone_number"
+          ],
+          "customPattern": {
             "encrypted": {
               "version": 1,
               "keyId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -339,117 +507,186 @@
               "nonce": "aaaaaaaaaaaaaaaa",
               "blob": "aaaaaaaaaaaaaaaaaaaaaaaa"
             }
-          },
-          "textExtraction": {
-            "text": "always"
           }
         }
       },
       "conflicts": [],
       "newer": [
-        "plugins.redaction"
+        "redaction.customPattern"
       ]
     },
     {
-      "name": "Someone encrypted a plugin while the draft changed it in plaintext",
+      "name": "A limit named encrypted encrypts nothing",
       "base": {
-        "plugins": {
-          "redaction": {
-            "presets": [
-              "email_address"
-            ]
+        "limits": {
+          "encrypted": {
+            "usd": "1"
           }
         }
       },
       "latest": {
-        "plugins": {
-          "redaction": {
-            "encrypted": {
-              "version": 1,
-              "keyId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-              "salt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA",
-              "nonce": "aaaaaaaaaaaaaaaa",
-              "blob": "aaaaaaaaaaaaaaaaaaaaaaaa"
-            }
+        "limits": {
+          "encrypted": {
+            "usd": "2"
           }
         }
       },
       "draft": {
-        "plugins": {
-          "redaction": {
-            "presets": [
-              "email_address",
-              "phone_number"
-            ]
+        "limits": {
+          "encrypted": {
+            "usd": "1"
+          },
+          "daily": {
+            "usd": "3"
           }
         }
       },
       "policy": {
-        "plugins": {
-          "redaction": {
-            "presets": [
-              "email_address",
-              "phone_number"
-            ]
+        "limits": {
+          "encrypted": {
+            "usd": "2"
+          },
+          "daily": {
+            "usd": "3"
           }
         }
       },
+      "conflicts": [],
+      "newer": [
+        "limits.encrypted"
+      ]
+    },
+    {
+      "name": "An empty section of the draft turns it off, whatever someone added",
+      "base": {
+        "redaction": {
+          "presets": [
+            "email_address"
+          ]
+        }
+      },
+      "latest": {
+        "redaction": {
+          "presets": [
+            "email_address"
+          ],
+          "customPattern": "a"
+        }
+      },
+      "draft": {
+        "redaction": {}
+      },
+      "policy": {
+        "redaction": {}
+      },
       "conflicts": [
-        "plugins.redaction"
+        "redaction"
       ],
       "newer": []
     },
     {
-      "name": "The draft encrypted a plugin while someone changed it in plaintext",
+      "name": "Someone turned a section off while the draft changed it",
       "base": {
-        "plugins": {
-          "redaction": {
-            "presets": [
-              "email_address"
-            ]
-          }
+        "redaction": {
+          "presets": [
+            "email_address"
+          ],
+          "customPattern": "a"
         }
       },
       "latest": {
-        "plugins": {
-          "redaction": {
-            "presets": [
-              "email_address",
-              "phone_number"
-            ]
-          }
-        }
+        "redaction": {}
       },
       "draft": {
-        "plugins": {
-          "redaction": {
-            "encrypted": {
-              "version": 1,
-              "keyId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-              "salt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA",
-              "nonce": "aaaaaaaaaaaaaaaa",
-              "blob": "aaaaaaaaaaaaaaaaaaaaaaaa"
-            }
-          }
+        "redaction": {
+          "customPattern": "a"
         }
       },
       "policy": {
-        "plugins": {
-          "redaction": {
-            "encrypted": {
-              "version": 1,
-              "keyId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-              "salt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA",
-              "nonce": "aaaaaaaaaaaaaaaa",
-              "blob": "aaaaaaaaaaaaaaaaaaaaaaaa"
-            }
-          }
+        "redaction": {
+          "customPattern": "a"
         }
       },
       "conflicts": [
-        "plugins.redaction"
+        "redaction"
       ],
       "newer": []
+    },
+    {
+      "name": "Someone turned a section off while the draft changed another",
+      "base": {
+        "redaction": {
+          "presets": [
+            "email_address"
+          ],
+          "customPattern": "a"
+        }
+      },
+      "latest": {
+        "redaction": {}
+      },
+      "draft": {
+        "redaction": {
+          "presets": [
+            "email_address"
+          ],
+          "customPattern": "a"
+        },
+        "input": {
+          "asciiOnly": true
+        }
+      },
+      "policy": {
+        "redaction": {},
+        "input": {
+          "asciiOnly": true
+        }
+      },
+      "conflicts": [],
+      "newer": [
+        "redaction"
+      ]
+    },
+    {
+      "name": "A section whose settings both versions removed leaves the policy",
+      "base": {
+        "redaction": {
+          "presets": [
+            "email_address"
+          ],
+          "customPattern": "a"
+        },
+        "input": {
+          "asciiOnly": true
+        }
+      },
+      "latest": {
+        "redaction": {
+          "customPattern": "a"
+        },
+        "input": {
+          "asciiOnly": true
+        }
+      },
+      "draft": {
+        "redaction": {
+          "presets": [
+            "email_address"
+          ]
+        },
+        "input": {
+          "asciiOnly": true
+        }
+      },
+      "policy": {
+        "input": {
+          "asciiOnly": true
+        }
+      },
+      "conflicts": [],
+      "newer": [
+        "redaction.presets"
+      ]
     },
     {
       "name": "Only the settings that the newer version alone changed are its own",

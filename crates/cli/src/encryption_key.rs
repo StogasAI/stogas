@@ -113,7 +113,7 @@ pub struct EncryptArgs {
 }
 
 impl EncryptArgs {
-    /// Whether the command asks the gateway to check what it encrypts: a policy's plugins, which
+    /// Whether the command asks the gateway to check what it encrypts: a policy's sections, which
     /// only a gateway can read once they are encrypted.
     pub const fn checks(&self) -> bool {
         self.policy.is_some()
@@ -121,7 +121,7 @@ impl EncryptArgs {
 }
 
 /// Encrypts with the key from its file, or with the key saved under its label. A policy's parts
-/// are encrypted only after the gateway accepts the plugins that hold them, so that a mistake
+/// are encrypted only after the gateway accepts the sections that hold them, so that a mistake
 /// shows now rather than when a request needs them.
 pub async fn encrypt(args: EncryptArgs, route: &Route) -> Result<()> {
     if let Some(output) = &args.output {

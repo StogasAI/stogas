@@ -889,7 +889,7 @@ mod tests {
                 &["stogas", "encryption-key", "create", "--output", "key"],
                 false,
             ),
-            // Only the gateway can check a policy's plugins before parts of them are encrypted.
+            // Only the gateway can check a policy's sections before parts of them are encrypted.
             (
                 &[
                     "stogas",
@@ -901,7 +901,7 @@ mod tests {
                     "--policy",
                     "policy.json",
                     "--path",
-                    "/plugins/redaction",
+                    "/redaction",
                     "--output",
                     "sealed.json",
                 ],
