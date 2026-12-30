@@ -104,16 +104,16 @@ fn session_evidence_reproduces_the_independent_certificate_extension() {
 #[test]
 fn boot_documents_commit_the_quote_and_boot_requests_verify_under_the_boot_key() {
     let keys = node_keys();
-    let (spki, challenge) = ([3; 64], [4; 32]);
+    let (tls_keys, challenge) = (TlsKeyDigests::new(&[2; 64], &[3; 64]), [4; 32]);
     let report_data = keys
-        .report_data(Environment::Production, &spki, &challenge)
+        .report_data(Environment::Production, &tls_keys, &challenge)
         .unwrap();
     let mut report = vec![0; stogas_sev_snp::REPORT_SIZE];
     report[0x50..0x90].copy_from_slice(&report_data);
     let document = keys
         .boot_document(
             Environment::Production,
-            &spki,
+            &tls_keys,
             &challenge,
             &report,
             &[5; 64],
@@ -124,11 +124,15 @@ fn boot_documents_commit_the_quote_and_boot_requests_verify_under_the_boot_key()
     assert_eq!(crate::canonical_json(&value).unwrap().as_bytes(), document);
     assert_eq!(record.report_data.commitment().unwrap(), report_data);
     assert_eq!(value["platform"], "sev_snp");
+    assert_eq!(
+        value["report_data"]["tls_spki_sha512"],
+        json!({"ecdsa_p256": "02".repeat(64), "ecdsa_p384": "03".repeat(64)})
+    );
     report[0x50] ^= 1;
     assert!(
         keys.boot_document(
             Environment::Production,
-            &spki,
+            &tls_keys,
             &challenge,
             &report,
             &[5; 64]

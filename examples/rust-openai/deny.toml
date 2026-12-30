@@ -1,0 +1,15 @@
+# The advisories of deny.toml at the root, with what only this example needs.
+[graph]
+all-features = true
+exclude-dev = true
+
+[advisories]
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+unused-ignored-advisory = "deny"
+patched = "deny"
+ignore = [
+  { id = "RUSTSEC-2026-0173", reason = "proc-macro-error2 runs only at build time, in the hax-lib macros of libcrux's ML-DSA, and no libcrux release drops it." },
+  { id = "RUSTSEC-2026-0733", reason = "eventsource-stream panics on a stream that starts with a byte order mark, which no gateway sends, and neither it nor async-openai has a release without the fault." },
+]

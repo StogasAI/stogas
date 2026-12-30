@@ -91,33 +91,45 @@ fn go_csrs_bind_possession_and_exact_service_identity() {
         "../../../../../tests/fixtures/boot-csr-v1.json"
     ))
     .unwrap();
-    let digest = vector["tls_spki_sha512"].as_str().unwrap();
+    let request = |kind: &str, name: &str| {
+        URL_SAFE_NO_PAD
+            .decode(vector["requests"][kind][name].as_str().unwrap())
+            .unwrap()
+    };
+    let attested: TlsKeyDigests =
+        serde_json::from_value(vector["tls_spki_sha512"].clone()).unwrap();
+    // The digests of both keys, each under the other's name.
+    let swapped = TlsKeyDigests {
+        ecdsa_p256: attested.ecdsa_p384.clone(),
+        ecdsa_p384: attested.ecdsa_p256.clone(),
+    };
     let verify = crate::csr::verify;
-    for (name, hostname) in [
-        ("prod", "api.stogas.ai"),
-        ("staging", "api-staging.stogas.ai"),
-    ] {
-        let csr = URL_SAFE_NO_PAD
-            .decode(vector["requests"][name].as_str().unwrap())
-            .unwrap();
-        verify(&csr, digest, hostname).unwrap();
-        assert!(verify(&csr, &"00".repeat(64), hostname).is_err());
-        assert!(verify(&csr, digest, "other.example").is_err());
-        let mut trailing = csr.clone();
-        trailing.push(0);
-        assert!(verify(&trailing, digest, hostname).is_err());
-        let mut bad_signature = csr;
-        *bad_signature.last_mut().unwrap() ^= 1;
-        assert!(verify(&bad_signature, digest, hostname).is_err());
+    for kind in ["ecdsa_p256", "ecdsa_p384"] {
+        for (name, hostname) in [
+            ("prod", "api.stogas.ai"),
+            ("staging", "api-staging.stogas.ai"),
+        ] {
+            let csr = request(kind, name);
+            verify(&csr, &attested, hostname).unwrap();
+            assert!(verify(&csr, &swapped, hostname).is_err());
+            assert!(verify(&csr, &attested, "other.example").is_err());
+            let mut trailing = csr.clone();
+            trailing.push(0);
+            assert!(verify(&trailing, &attested, hostname).is_err());
+            let mut bad_signature = csr;
+            *bad_signature.last_mut().unwrap() ^= 1;
+            assert!(verify(&bad_signature, &attested, hostname).is_err());
+        }
     }
-    for name in ["extra_san", "extra_subject"] {
-        let csr = URL_SAFE_NO_PAD
-            .decode(vector["requests"][name].as_str().unwrap())
-            .unwrap();
-        assert!(verify(&csr, digest, "api.stogas.ai").is_err());
+    for (kind, name) in [
+        ("ecdsa_p256", "sha384"),
+        ("ecdsa_p384", "extra_san"),
+        ("ecdsa_p384", "extra_subject"),
+    ] {
+        assert!(verify(&request(kind, name), &attested, "api.stogas.ai").is_err());
     }
     for csr in [vec![], vec![0; 16 * 1024 + 1], vec![0x30, 0x01, 0x00]] {
-        assert!(verify(&csr, digest, "api.stogas.ai").is_err());
+        assert!(verify(&csr, &attested, "api.stogas.ai").is_err());
     }
 }
 
@@ -144,6 +156,8 @@ fn canonical_boot_document_and_commitment_match_independent_and_go_vectors() {
     for pointer in [
         "/registration_challenge",
         "/tls_spki_sha512",
+        "/tls_spki_sha512/ecdsa_p256",
+        "/tls_spki_sha512/ecdsa_p384",
         "/signing_public_key",
         "/hpke_public_key",
         "/schema",

@@ -86,8 +86,29 @@ pub struct BootReportData {
     pub environment: Environment,
     pub signing_public_key: PublicKey,
     pub hpke_public_key: String,
-    pub tls_spki_sha512: String,
+    pub tls_spki_sha512: TlsKeyDigests,
     pub registration_challenge: String,
+}
+
+/// SHA-512 of the `SubjectPublicKeyInfo` of each key that the gateway has a certificate for.
+///
+/// It shows the P-384 certificate to every client that can check one, and the other to the rest,
+/// such as Envoy, which by default speaks TLS 1.2 with 256-bit curves only.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsKeyDigests {
+    pub ecdsa_p256: String,
+    pub ecdsa_p384: String,
+}
+
+impl TlsKeyDigests {
+    #[must_use]
+    pub fn new(ecdsa_p256: &[u8; 64], ecdsa_p384: &[u8; 64]) -> Self {
+        Self {
+            ecdsa_p256: hex::encode(ecdsa_p256),
+            ecdsa_p384: hex::encode(ecdsa_p384),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -158,7 +179,7 @@ impl VerifiedRegistration {
         summary
     }
 
-    /// The boot quote authenticates the TLS key; PKCS #10 proves possession and
+    /// The boot quote authenticates both TLS keys; PKCS #10 proves possession of one and
     /// restricts issuance to this environment's compiled API hostname.
     ///
     /// # Errors
@@ -220,7 +241,7 @@ pub struct VerifiedBoot {
 }
 
 impl VerifiedBoot {
-    /// Check the TLS CSR against this authenticated boot's key and environment.
+    /// Check the TLS CSR against this authenticated boot's keys and environment.
     ///
     /// # Errors
     /// Rejects another key, invalid signatures, extra identities or malformed DER.
@@ -264,7 +285,8 @@ impl BootReportData {
         if self.schema != REPORT_DATA_SCHEMA {
             return Err(invalid("unsupported boot report-data schema"));
         }
-        lower_hex::<64>(&self.tls_spki_sha512)?;
+        lower_hex::<64>(&self.tls_spki_sha512.ecdsa_p256)?;
+        lower_hex::<64>(&self.tls_spki_sha512.ecdsa_p384)?;
         lower_hex::<32>(&self.registration_challenge)?;
         let recipient = decode(&self.hpke_public_key, crate::kem::PUBLIC_KEY_BYTES)?;
         <MlKem1024P384 as hpke::Kem>::PublicKey::from_bytes(&recipient).map_err(invalid)?;

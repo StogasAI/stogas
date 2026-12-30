@@ -450,7 +450,8 @@ func boot(out string) {
 		"environment": "prod", "schema": "stogas.node-report.v1",
 		"hpke_public_key":        b64(recipient.PublicKey().Bytes()),
 		"signing_public_key":     node.Public,
-		"registration_challenge": hx(filled(0x44)), "tls_spki_sha512": hx(digest(0x33)),
+		"registration_challenge": hx(filled(0x44)),
+		"tls_spki_sha512":        map[string]string{"ecdsa_p256": hx(digest(0x22)), "ecdsa_p384": hx(digest(0x33))},
 	}
 	commitment := sha512.Sum512(canonical(data))
 	report := make([]byte, ref.ReportBytes)

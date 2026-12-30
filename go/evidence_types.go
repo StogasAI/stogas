@@ -62,10 +62,17 @@ type BootIdentity struct {
 	GatewayReleaseID string    `json:"gateway_release_id"`
 	SigningPublicKey PublicKey `json:"signing_public_key"`
 	HPKEPublicKey    string    `json:"hpke_public_key"`
-	TLSSPKISHA512    string    `json:"tls_spki_sha512"`
+	TLSSPKISHA512    TLSKeys   `json:"tls_spki_sha512"`
 	ValidFromUnixMS  int64     `json:"valid_from_unix_ms"`
 	ValidUntilUnixMS int64     `json:"valid_until_unix_ms"`
 	LoggedAtUnixMS   *int64    `json:"logged_at_unix_ms"`
+}
+
+// TLSKeys holds the SHA-512 of the SubjectPublicKeyInfo of each key that a gateway has a public
+// TLS certificate for, in lowercase hexadecimal.
+type TLSKeys struct {
+	ECDSAP256 string `json:"ecdsa_p256"`
+	ECDSAP384 string `json:"ecdsa_p384"`
 }
 
 // VerifiedReceipt confirms the metadata, and each side whose digest was given, under a

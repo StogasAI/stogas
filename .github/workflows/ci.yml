@@ -78,13 +78,13 @@ jobs:
           cargo build --locked --package stogas-sev-snp --target x86_64-unknown-none
           cargo build --locked --package stogas-sntrup --target thumbv7em-none-eabihf
       # deny.toml sets the advisories, licenses and sources that shipped crates may have. The
-      # example lacks the CLI's crates, so it needs fewer of its exceptions.
+      # example's own sets the advisories of the client that it shows, which we do not ship.
       - name: Check the SDK and Rust example dependencies
         if: ${{ !cancelled() }}
         run: |
           cargo install cargo-deny --version 0.22.3 --locked
           cargo deny --locked check
-          cargo deny --locked --manifest-path examples/rust-openai/Cargo.toml check --allow advisory-not-detected advisories
+          cargo deny --locked --manifest-path examples/rust-openai/Cargo.toml check advisories
       - name: Test the release scripts
         if: ${{ !cancelled() }}
         run: python3 -B -m unittest discover -s release -p 'test_*.py' -v

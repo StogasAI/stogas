@@ -130,7 +130,11 @@ mod tests {
         for (pointer, replacement) in [
             ("/document/evidence_sha512", json!("0".repeat(128))),
             (
-                "/document/boot/report_data/tls_spki_sha512",
+                "/document/boot/report_data/tls_spki_sha512/ecdsa_p256",
+                json!("0".repeat(128)),
+            ),
+            (
+                "/document/boot/report_data/tls_spki_sha512/ecdsa_p384",
                 json!("0".repeat(128)),
             ),
             (

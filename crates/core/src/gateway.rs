@@ -5,7 +5,7 @@
 use crate::{
     attestation::{BatchProof, Binding, MAX_BATCH_LEAVES, evidence::SessionEvidence},
     authority::Environment,
-    evidence::boot::{self, BootRecord, BootReportData, BootRequestPurpose},
+    evidence::boot::{self, BootRecord, BootReportData, BootRequestPurpose, TlsKeyDigests},
     kem::{MlKem1024P384, PrivateKey},
     log_batch::{self, Batch},
     platform::Platform,
@@ -74,14 +74,14 @@ impl NodeKeys {
         })
     }
 
-    /// SNP report data committing this boot's public keys, TLS key and registration challenge.
+    /// SNP report data committing this boot's public keys, TLS keys and registration challenge.
     ///
     /// # Errors
     /// Rejects an environment absent from this build.
     pub fn report_data(
         &self,
         environment: Environment,
-        tls_spki_sha512: &[u8; 64],
+        tls_spki_sha512: &TlsKeyDigests,
         challenge: &[u8; 32],
     ) -> Result<[u8; 64], Error> {
         self.boot_report_data(environment, tls_spki_sha512, challenge)
@@ -96,7 +96,7 @@ impl NodeKeys {
     pub fn boot_document(
         &self,
         environment: Environment,
-        tls_spki_sha512: &[u8; 64],
+        tls_spki_sha512: &TlsKeyDigests,
         challenge: &[u8; 32],
         report: &[u8],
         gateway_release_id: &[u8; 64],
@@ -296,7 +296,7 @@ impl NodeKeys {
     fn boot_report_data(
         &self,
         environment: Environment,
-        tls_spki_sha512: &[u8; 64],
+        tls_spki_sha512: &TlsKeyDigests,
         challenge: &[u8; 32],
     ) -> BootReportData {
         BootReportData {
@@ -304,7 +304,7 @@ impl NodeKeys {
             environment,
             signing_public_key: self.signing.public_key().clone(),
             hpke_public_key: self.recipient_public.clone(),
-            tls_spki_sha512: hex::encode(tls_spki_sha512),
+            tls_spki_sha512: tls_spki_sha512.clone(),
             registration_challenge: hex::encode(challenge),
         }
     }

@@ -38,7 +38,7 @@ impl Boot {
 // The document commits the keys through report data copied into a synthetic report.
 fn boot() -> Boot {
     let mut keys = ptr::null_mut();
-    let (spki, challenge, digest) = ([1; 64], [2; 32], [3; 64]);
+    let (p256, p384, challenge, digest) = ([1; 64], [4; 64], [2; 32], [3; 64]);
     let mut report = vec![0; 0x4a0];
     let mut document = StogasBuffer::EMPTY;
     // SAFETY: every pointer addresses live storage of the documented size.
@@ -71,17 +71,32 @@ fn boot() -> Boot {
         assert!(refused.is_null() && invalid == [0; signing::SECRET_BYTES]);
         let data = report[0x50..].as_mut_ptr();
         assert_eq!(
-            stogas_node_report_data(keys, 3, spki.as_ptr(), challenge.as_ptr(), data),
+            stogas_node_report_data(
+                keys,
+                3,
+                p256.as_ptr(),
+                p384.as_ptr(),
+                challenge.as_ptr(),
+                data
+            ),
             1
         );
         assert_eq!(
-            stogas_node_report_data(keys, 1, spki.as_ptr(), challenge.as_ptr(), data),
+            stogas_node_report_data(
+                keys,
+                1,
+                p256.as_ptr(),
+                p384.as_ptr(),
+                challenge.as_ptr(),
+                data
+            ),
             0
         );
         let status = stogas_node_boot_document(
             keys,
             1,
-            spki.as_ptr(),
+            p256.as_ptr(),
+            p384.as_ptr(),
             challenge.as_ptr(),
             report.as_ptr(),
             report.len(),

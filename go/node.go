@@ -9,8 +9,8 @@ typedef struct StogasNodeKeys StogasNodeKeys;
 typedef struct StogasTlsKey StogasTlsKey;
 typedef struct StogasBuffer { uint8_t *data; size_t len; } StogasBuffer;
 uint32_t stogas_node_keys_new(uint8_t *, uint8_t *, StogasNodeKeys **);
-uint32_t stogas_node_report_data(const StogasNodeKeys *, uint8_t, const uint8_t *, const uint8_t *, uint8_t *);
-uint32_t stogas_node_boot_document(const StogasNodeKeys *, uint8_t, const uint8_t *, const uint8_t *, const uint8_t *, size_t, const uint8_t *, StogasBuffer *);
+uint32_t stogas_node_report_data(const StogasNodeKeys *, uint8_t, const uint8_t *, const uint8_t *, const uint8_t *, uint8_t *);
+uint32_t stogas_node_boot_document(const StogasNodeKeys *, uint8_t, const uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, size_t, const uint8_t *, StogasBuffer *);
 uint32_t stogas_node_sign_boot_request(const StogasNodeKeys *, uint8_t, const uint8_t *, size_t, int64_t, StogasBuffer *);
 uint32_t stogas_node_sign_quote_batch(const StogasNodeKeys *, const uint8_t *, uint8_t *);
 uint32_t stogas_node_sign_receipt(const StogasNodeKeys *, const uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, size_t, StogasBuffer *);
@@ -117,22 +117,26 @@ func (k *NodeKeys) call(operation func(*C.StogasNodeKeys) C.uint32_t) error {
 	return gatewayStatus(operation(k.handle))
 }
 
-// ReportData commits these keys, the TLS key and Control's registration challenge.
+// TLSKeyDigests is the SHA-512 of the SubjectPublicKeyInfo of each of a gateway's public TLS keys.
+type TLSKeyDigests struct{ ECDSAP256, ECDSAP384 [64]byte }
+
+// ReportData commits these keys, the TLS keys and Control's registration challenge.
 // Environment is 1 (production) or 2 (staging).
-func (k *NodeKeys) ReportData(environment byte, tlsSPKISHA512 [64]byte, challenge [32]byte) ([64]byte, error) {
+func (k *NodeKeys) ReportData(environment byte, tlsKeys TLSKeyDigests, challenge [32]byte) ([64]byte, error) {
 	var data [64]byte
 	err := k.call(func(handle *C.StogasNodeKeys) C.uint32_t {
-		return C.stogas_node_report_data(handle, C.uint8_t(environment), bytePointer(tlsSPKISHA512[:]), bytePointer(challenge[:]), bytePointer(data[:]))
+		return C.stogas_node_report_data(handle, C.uint8_t(environment), bytePointer(tlsKeys.ECDSAP256[:]), bytePointer(tlsKeys.ECDSAP384[:]),
+			bytePointer(challenge[:]), bytePointer(data[:]))
 	})
 	return data, err
 }
 
 // BootDocument returns the exact logged boot document for a quote over ReportData.
-func (k *NodeKeys) BootDocument(environment byte, tlsSPKISHA512 [64]byte, challenge [32]byte, report []byte, gatewayReleaseID [64]byte) ([]byte, error) {
+func (k *NodeKeys) BootDocument(environment byte, tlsKeys TLSKeyDigests, challenge [32]byte, report []byte, gatewayReleaseID [64]byte) ([]byte, error) {
 	var buffer C.StogasBuffer
 	err := k.call(func(handle *C.StogasNodeKeys) C.uint32_t {
-		return C.stogas_node_boot_document(handle, C.uint8_t(environment), bytePointer(tlsSPKISHA512[:]), bytePointer(challenge[:]),
-			bytePointer(report), C.size_t(len(report)), bytePointer(gatewayReleaseID[:]), &buffer)
+		return C.stogas_node_boot_document(handle, C.uint8_t(environment), bytePointer(tlsKeys.ECDSAP256[:]), bytePointer(tlsKeys.ECDSAP384[:]),
+			bytePointer(challenge[:]), bytePointer(report), C.size_t(len(report)), bytePointer(gatewayReleaseID[:]), &buffer)
 	})
 	if err != nil {
 		return nil, err

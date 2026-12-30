@@ -2705,6 +2705,7 @@ dependencies = [
  "libcrux-ml-kem",
  "libcrux-sha3",
  "memchr",
+ "p256",
  "p384 0.14.0",
  "serde",
  "serde_json",

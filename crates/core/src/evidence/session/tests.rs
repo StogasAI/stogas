@@ -89,11 +89,20 @@ fn genuine_registration_binds_csr_possession_to_the_quoted_key() {
         "../../../../../tests/fixtures/boot-csr-v1.json"
     ))
     .unwrap();
-    for name in ["prod", "extra_san", "extra_subject"] {
-        let other = URL_SAFE_NO_PAD
-            .decode(csr_vectors["requests"][name].as_str().unwrap())
-            .unwrap();
-        assert!(boot.verify_csr(&other).is_err());
+    // The probe's TLS keys are those of the shared requests.
+    let request = |kind: &str, name: &str| {
+        URL_SAFE_NO_PAD
+            .decode(csr_vectors["requests"][kind][name].as_str().unwrap())
+            .unwrap()
+    };
+    boot.verify_csr(&request("ecdsa_p256", "staging")).unwrap();
+    for (kind, name) in [
+        ("ecdsa_p256", "prod"),
+        ("ecdsa_p384", "prod"),
+        ("ecdsa_p384", "extra_san"),
+        ("ecdsa_p384", "extra_subject"),
+    ] {
+        assert!(boot.verify_csr(&request(kind, name)).is_err());
     }
 }
 

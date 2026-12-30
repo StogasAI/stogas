@@ -37,6 +37,7 @@ libcrux-ml-dsa = { version = "0.0.13", default-features = false, features = ["ml
 libcrux-ml-kem = { version = "0.0.13", default-features = false, features = ["mlkem1024"] }
 libcrux-sha3 = { version = "0.0.13", default-features = false }
 memchr = "2.7.4"
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 p384 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa", "precomputed-tables", "std"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
@@ -57,7 +58,7 @@ hbs-lms = "0.1.1"
 hpke = { version = "0.15.3", default-features = false, features = ["mlkem"] }
 ml-kem = { version = "=0.3.8", default-features = false, features = ["zeroize"] }
 # Signs as the Rekor submitter in tests; the Sigstore crate verifies that key.
-p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
+p256 = { version = "0.14.0", default-features = false, features = ["pkcs8"] }
 stogas-alloc-probe = { path = "../alloc-probe" }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]

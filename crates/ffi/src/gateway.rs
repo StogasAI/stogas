@@ -8,7 +8,7 @@ use std::{
 };
 use stogas_core::{
     authority::Environment,
-    evidence::boot::BootRequestPurpose,
+    evidence::boot::{BootRequestPurpose, TlsKeyDigests},
     gateway::{self, Error, NodeKeys, TlsKey},
     log_batch,
     signing::{self, mldsa},
@@ -167,22 +167,23 @@ pub unsafe extern "C" fn stogas_node_keys_new(
 }
 
 /// # Safety
-/// Keys are live; the digest addresses 64 bytes and the challenge 32; report data is 64 writable
+/// Keys are live; each digest addresses 64 bytes and the challenge 32; report data is 64 writable
 /// bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_node_report_data(
     keys: *const StogasNodeKeys,
     environment_id: u8,
-    tls_spki_sha512: *const u8,
+    tls_p256_spki_sha512: *const u8,
+    tls_p384_spki_sha512: *const u8,
     challenge: *const u8,
     report_data: *mut u8,
 ) -> u32 {
     status(|| {
         // SAFETY: the caller supplies live keys and fixed-size readable inputs.
-        let (keys, spki, challenge) = unsafe {
+        let (keys, tls_keys, challenge) = unsafe {
             (
                 keys.as_ref().ok_or(Status::Input)?,
-                array(tls_spki_sha512)?,
+                TlsKeyDigests::new(array(tls_p256_spki_sha512)?, array(tls_p384_spki_sha512)?),
                 array(challenge)?,
             )
         };
@@ -191,7 +192,7 @@ pub unsafe extern "C" fn stogas_node_report_data(
         }
         let data = keys
             .0
-            .report_data(environment(environment_id)?, spki, challenge)?;
+            .report_data(environment(environment_id)?, &tls_keys, challenge)?;
         // SAFETY: the output addresses 64 writable bytes disjoint from the inputs.
         unsafe { report_data.copy_from_nonoverlapping(data.as_ptr(), data.len()) };
         Ok(())
@@ -205,7 +206,8 @@ pub unsafe extern "C" fn stogas_node_report_data(
 pub unsafe extern "C" fn stogas_node_boot_document(
     keys: *const StogasNodeKeys,
     environment_id: u8,
-    tls_spki_sha512: *const u8,
+    tls_p256_spki_sha512: *const u8,
+    tls_p384_spki_sha512: *const u8,
     challenge: *const u8,
     report: *const u8,
     report_len: usize,
@@ -222,7 +224,7 @@ pub unsafe extern "C" fn stogas_node_boot_document(
         let bytes = unsafe {
             keys.as_ref().ok_or(Status::Input)?.0.boot_document(
                 environment(environment_id)?,
-                array(tls_spki_sha512)?,
+                &TlsKeyDigests::new(array(tls_p256_spki_sha512)?, array(tls_p384_spki_sha512)?),
                 array(challenge)?,
                 input(report, report_len)?,
                 array(gateway_release_id)?,
