@@ -344,6 +344,27 @@ fn evidence_recovery_keeps_setup_but_completion_never_reuses_its_secret() {
     }
 }
 
+// Whoever reads the client's memory later finds nothing there of the keys that read the setup.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_finished_setup_leaves_none_of_its_keys_in_memory() {
+    for vector in vectors() {
+        std::thread::spawn(move || {
+            let mut drawn = vec![0; 1 << 15];
+            stream(&unhex(&vector.client_seed_hex))(&mut drawn).unwrap();
+            let secrets = drawn.as_chunks().0;
+            let response = vector.response();
+            let (mut setup, memory) = stogas_alloc_probe::keep(|| Box::new(vector.pending()));
+            assert!(memory.holds_any(secrets), "the keys");
+            let session = setup.complete(&response, accept).unwrap();
+            assert!(!memory.holds_any(secrets), "{}", vector.exchange);
+            drop((setup, session));
+        })
+        .join()
+        .unwrap();
+    }
+}
+
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn setup_recipient_policy_matches_wycheproof_p384_points() {

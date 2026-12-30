@@ -3,7 +3,7 @@
 //! request number is the standard 96-bit GCM nonce: each header key belongs to one direction of
 //! one turn, which uses each request number at most once.
 
-use super::{Error, KeyExchange, keys::PublicKeys};
+use super::{Error, KeyExchange, Secret, keys::PublicKeys, secret};
 use aes_gcm::{
     Aes256Gcm,
     aead::{AeadInOut as _, KeyInit as _},
@@ -29,9 +29,11 @@ pub(super) struct Header {
     pub first: u64,
 }
 
+/// It keeps the key as it is, like every secret, and expands it for each header, which takes less
+/// than a microsecond.
 #[derive(Clone)]
 pub(super) struct HeaderCipher {
-    aead: Aes256Gcm,
+    key: Secret,
     exchange: KeyExchange,
 }
 
@@ -44,9 +46,13 @@ fn nonce(request: u64) -> [u8; 12] {
 impl HeaderCipher {
     pub fn new(exchange: KeyExchange, key: &[u8]) -> Self {
         Self {
-            aead: Aes256Gcm::new_from_slice(key).expect("fixed AES-256 key size"),
+            key: secret(key),
             exchange,
         }
+    }
+
+    fn aead(&self) -> Aes256Gcm {
+        Aes256Gcm::new_from_slice(self.key.as_slice()).expect("fixed AES-256 key size")
     }
 
     pub fn seal(&self, header: &Header, request: u64) -> Result<Vec<u8>, Error> {
@@ -55,7 +61,7 @@ impl HeaderCipher {
         sealed.extend_from_slice(&header.ciphertexts);
         sealed.extend_from_slice(&header.first.to_be_bytes());
         let tag = self
-            .aead
+            .aead()
             .encrypt_inout_detached(
                 &nonce(request).into(),
                 self.exchange.protocol(),
@@ -71,7 +77,7 @@ impl HeaderCipher {
             .split_at_checked(fields_bytes(self.exchange))
             .ok_or(Error::Record)?;
         let mut fields = Zeroizing::new(fields.to_vec());
-        self.aead
+        self.aead()
             .decrypt_inout_detached(
                 &nonce(request).into(),
                 self.exchange.protocol(),

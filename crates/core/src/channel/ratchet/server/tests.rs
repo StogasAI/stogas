@@ -474,7 +474,7 @@ fn a_dishonest_step_is_refused_and_every_public_key_is_bound() {
             let mut reached = false;
             let result = pair.server.accept(request.number, &forged, 0, |key| {
                 reached = true;
-                assert_ne!(*key, *request.sent.secret, "{exchange:?} {name}");
+                assert_ne!(*key, request.sent.secret, "{exchange:?} {name}");
                 Err::<(), _>(Error::Authentication)
             });
             assert!(result.is_err());
@@ -659,6 +659,9 @@ mod erasure {
     };
     use zeroize::Zeroizing;
 
+    /// What each place of the stack holds that nothing has written since.
+    const LEFT: u8 = 0xa7;
+
     /// Three turns with one request each, from the same random bytes every time. `made` gets each
     /// secret with the turn that made it, or with 0 for the keys of messages, which are used at
     /// once.
@@ -667,7 +670,11 @@ mod erasure {
             let mut bytes = Zeroizing::new(vec![0; 1 << 15]);
             stream(&[turn, side])(&mut bytes).unwrap();
             made(turn, &bytes);
-            stream(&[turn, side])
+            let mut random = stream(&[turn, side]);
+            move |bytes: &mut [u8]| {
+                stogas_alloc_probe::mark_stack(LEFT);
+                random(bytes)
+            }
         };
         let mut pair = Box::new(Pair::with(exchange, &mut noted(0, 0)));
         let mut random = [1, 2, 3].map(|turn| (turn, noted(turn, 0), noted(turn, 1)));
@@ -695,7 +702,7 @@ mod erasure {
                     made(*turn, children.as_slice());
                     node = secret(&children[..32]);
                 }
-                assert!(node == *message.secret);
+                assert_eq!(node, message.secret);
                 made(0, message.secret.as_slice());
             }
             reply
@@ -720,6 +727,7 @@ mod erasure {
                     made.map(|(_, piece)| *piece).collect()
                 };
                 let (pair, memory) = stogas_alloc_probe::keep(|| three_turns(exchange, |_, _| ()));
+                assert!(!memory.holds_any(&[[LEFT; 16]]), "{exchange:?}: the stack");
                 assert!(memory.holds_any(&of(3..=3)), "the newest root");
                 assert!(!memory.holds_any(&of(0..=2)), "{exchange:?}");
                 drop(pair);

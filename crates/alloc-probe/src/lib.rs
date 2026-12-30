@@ -71,6 +71,16 @@ impl Kept {
     }
 }
 
+/// Fill the stack below the caller with `mark`, as a program leaves its values there.
+///
+/// A type with unused space, such as an `Option` without a value, takes them along when it moves to
+/// the heap, but which ones depends on the compiler and the processor.
+#[inline(never)]
+#[expect(clippy::large_stack_arrays, reason = "the stack is what this is about")]
+pub const fn mark_stack(mark: u8) {
+    std::hint::black_box(&mut [mark; 256 << 10]);
+}
+
 /// Install as a test binary's `#[global_allocator]`.
 pub struct Counting;
 

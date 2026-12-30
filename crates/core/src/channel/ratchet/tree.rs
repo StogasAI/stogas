@@ -5,7 +5,7 @@
 //! they give every other leaf, and never this one again. It is the construction of Goldreich,
 //! Goldwasser and Micali, used as a puncturable pseudorandom function.
 
-use super::{HeapSecret, KeyExchange, Secret, expand, heap_secret};
+use super::{KeyExchange, Secret, expand, secret};
 use std::collections::BTreeMap;
 
 /// The height bounds how often one header key encrypts, which enters the tested GCM usage bound,
@@ -16,14 +16,14 @@ pub const TURN_REQUESTS: u64 = 1 << HEIGHT;
 /// The secret of a leaf is the key of one message.
 #[derive(Clone)]
 pub struct Node {
-    secret: HeapSecret,
+    secret: Secret,
     height: u8,
 }
 
 impl Node {
     pub fn root(secret: &Secret) -> Self {
         Self {
-            secret: heap_secret(secret.as_ref()),
+            secret: secret.clone(),
             height: HEIGHT,
         }
     }
@@ -36,14 +36,14 @@ impl Node {
     /// The two halves of a node above the leaves.
     fn halves(&self, exchange: KeyExchange) -> [Self; 2] {
         let children = expand::<64>(exchange, None, self.secret.as_slice(), b":Tree");
-        [&children[..32], &children[32..]].map(|secret| Self {
-            secret: heap_secret(secret),
+        [&children[..32], &children[32..]].map(|child| Self {
+            secret: secret(child),
             height: self.height - 1,
         })
     }
 
     /// The key at an offset, and the nodes that give every other one, each with its offset.
-    pub fn find(&self, exchange: KeyExchange, offset: u64) -> (HeapSecret, Vec<(u64, Self)>) {
+    pub fn find(&self, exchange: KeyExchange, offset: u64) -> (Secret, Vec<(u64, Self)>) {
         debug_assert!(offset < self.leaves());
         let mut others = Vec::with_capacity(self.height.into());
         let mut node = self.clone();
@@ -73,7 +73,7 @@ impl Leaves {
     }
 
     /// The key at a place, which this uses up.
-    pub fn take(&mut self, exchange: KeyExchange, place: u64) -> Option<HeapSecret> {
+    pub fn take(&mut self, exchange: KeyExchange, place: u64) -> Option<Secret> {
         let (&start, node) = self.0.range(..=place).next_back()?;
         if place - start >= node.leaves() {
             return None;
@@ -91,7 +91,7 @@ impl Leaves {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::secret, *};
+    use super::*;
     use std::collections::BTreeSet;
 
     const EXCHANGE: KeyExchange = KeyExchange::MlKem1024;
@@ -120,7 +120,7 @@ mod tests {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     fn a_used_leaf_leaves_nodes_that_give_every_other_leaf_and_never_it() {
         let node = Node {
-            secret: heap_secret(&[9; 32]),
+            secret: secret(&[9; 32]),
             height: 5,
         };
         let all: Vec<_> = (0..32)

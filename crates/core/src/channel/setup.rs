@@ -95,7 +95,7 @@ fn prepare_server_setup_with(
     }
     let transcript = transcript_hash(hello, &response_prefix, boot_hash);
     let (keys, _, step) = fresh.send(None, &label(&transcript));
-    response_prefix.extend_from_slice(step.secret.as_ref());
+    response_prefix.extend_from_slice(step.secret.as_slice());
     Ok(PreparedServerSetup {
         session: ServerSession::new(step, session_id, keys),
         session_id,
@@ -258,7 +258,7 @@ impl PendingSetup {
         // A changed ciphertext or key gives another secret, which the confirmation refuses. The
         // comparison takes the same time wherever the two differ.
         let step = keys.receive(None, &server, parsed.ciphertexts, &label)?;
-        if !bool::from(step.secret.as_ref().ct_eq(parsed.confirmation)) {
+        if !bool::from(step.secret.as_slice().ct_eq(parsed.confirmation)) {
             return Err(Error::Authentication.into());
         }
         Ok(ClientSession::new(

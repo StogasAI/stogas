@@ -104,10 +104,12 @@ impl PublicKeys {
 
 /// Fresh keys of one side. Each private part is erased when dropped.
 pub struct KeyPair {
-    mlkem: mlkem::PrivateKey,
-    p384: Option<Zeroizing<NonZeroScalar>>,
-    x448: Option<Zeroizing<[u8; X448_BYTES]>>,
-    sntrup: Option<stogas_sntrup::PrivateKey>,
+    // In boxes, as every secret: a key pair moves from its step to the session. The unused space of
+    // an `Option` would also take bytes along that the stack held there.
+    mlkem: Box<mlkem::PrivateKey>,
+    p384: Option<Box<Zeroizing<NonZeroScalar>>>,
+    x448: Option<Box<Zeroizing<[u8; X448_BYTES]>>>,
+    sntrup: Option<Box<stogas_sntrup::PrivateKey>>,
     pub public: PublicKeys,
 }
 
@@ -147,20 +149,20 @@ impl KeyPair {
                 random(bytes.as_mut())?;
                 let secret = scalar(bytes.as_ref()).ok_or(Error::Crypto)?;
                 public.extend_from_slice(&encode_point(&secret));
-                p384 = Some(secret);
+                p384 = Some(Box::new(secret));
             }
             KeyExchange::MlKem1024X448Sntrup1277 => {
                 let mut secret = Zeroizing::new([0; X448_BYTES]);
                 random(secret.as_mut())?;
                 public.extend_from_slice(&x448_public(&secret));
-                x448 = Some(secret);
+                x448 = Some(Box::new(secret));
                 let (secret, key) = stogas_sntrup::generate(random)?;
                 public.extend_from_slice(&key);
-                sntrup = Some(secret);
+                sntrup = Some(Box::new(secret));
             }
         }
         Ok(Self {
-            mlkem,
+            mlkem: Box::new(mlkem),
             p384,
             x448,
             sntrup,
@@ -198,12 +200,12 @@ impl KeyPair {
 
     /// ML-KEM's secret first, as NIST's SP 800-56C asks of a hybrid, then that of the curve. The
     /// capacity for all that a step mixes keeps the secrets in one allocation, erased on drop.
-    fn secrets(&self, mlkem: &Secret, peer: &PublicKeys) -> Result<Zeroizing<Vec<u8>>, Error> {
+    fn secrets(&self, mlkem: &[u8; 32], peer: &PublicKeys) -> Result<Zeroizing<Vec<u8>>, Error> {
         let exchange = self.public.exchange;
         let mut secrets = Zeroizing::new(Vec::with_capacity(
             SECRETS_BYTES + 2 * exchange.public_key_bytes() + exchange.ciphertext_bytes(),
         ));
-        secrets.extend_from_slice(mlkem.as_ref());
+        secrets.extend_from_slice(mlkem);
         let peer = peer.parts();
         if let Some(secret) = &self.p384 {
             let shared = peer.p384.and_then(|key| ecdh(secret, key));
@@ -346,7 +348,7 @@ mod tests {
                     made(&fresh.secrets);
                     let (sender, ciphertexts, sent) = fresh.send(None, b":Test");
                     let step = receiver.receive(None, &sender.public, &ciphertexts, b":Test");
-                    assert!(step.unwrap().root == sent.root);
+                    assert_eq!(step.unwrap().root, sent.root);
                 };
                 let mut secrets = Vec::new();
                 step(&mut |bytes| secrets.extend_from_slice(bytes.as_chunks().0));

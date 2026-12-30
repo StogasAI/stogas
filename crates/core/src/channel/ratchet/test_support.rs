@@ -95,7 +95,7 @@ impl Pair {
         let ((), sent) = self
             .server
             .accept(request.number, &request.sent.header, now_ms, |key| {
-                assert_eq!(*key, *request.sent.secret);
+                assert_eq!(*key, request.sent.secret);
                 Ok(())
             })
             .unwrap();
@@ -132,7 +132,7 @@ impl Answer {
     pub fn read(self) {
         self.reply
             .receive(&self.sent.header, |key| {
-                assert_eq!(*key, *self.sent.secret);
+                assert_eq!(*key, self.sent.secret);
                 Ok(())
             })
             .unwrap();

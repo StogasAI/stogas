@@ -52,12 +52,14 @@ pub const fn header_bytes(exchange: KeyExchange) -> usize {
     header::header_bytes(exchange)
 }
 
-pub type Secret = Zeroizing<[u8; 32]>;
+/// A secret in an allocation of its own, which its end erases. A value that moves leaves its bytes in
+/// the old place, and nothing erases those, so only the pointer to a secret moves.
+pub type Secret = Box<Zeroizing<[u8; 32]>>;
 
 /// The header and the message key of a request or reply that is to be sent.
 pub struct Outgoing {
     pub header: Vec<u8>,
-    pub secret: HeapSecret,
+    pub secret: Secret,
 }
 
 fn expand<const N: usize>(
@@ -73,21 +75,11 @@ fn expand<const N: usize>(
     output
 }
 
-fn secret(bytes: &[u8]) -> Secret {
-    let mut result = Zeroizing::new([0; 32]);
-    result.copy_from_slice(bytes);
-    result
-}
-
-// Growing vectors and tree nodes move their values without erasing old slots.
-// Container-held secrets need fixed allocations; only their pointers may move.
-type HeapSecret = Box<Zeroizing<[u8; 32]>>;
-
 #[expect(
     clippy::unnecessary_box_returns,
-    reason = "The fixed heap allocation prevents container moves from copying secret bytes."
+    reason = "the secret stays in one place"
 )]
-fn heap_secret(bytes: &[u8]) -> HeapSecret {
+fn secret(bytes: &[u8]) -> Secret {
     let mut owned = Box::new(Zeroizing::new([0; 32]));
     owned.copy_from_slice(bytes);
     owned
