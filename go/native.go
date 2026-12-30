@@ -11,8 +11,8 @@ package stogas
 #cgo linux,arm64,musl LDFLAGS: -L${SRCDIR}/native/linux-musl-arm64 -lstogas_ffi -ldl -lpthread -lm
 #cgo darwin,amd64 LDFLAGS: -L${SRCDIR}/native/darwin-amd64 -lstogas_ffi -framework Security -framework CoreFoundation
 #cgo darwin,arm64 LDFLAGS: -L${SRCDIR}/native/darwin-arm64 -lstogas_ffi -framework Security -framework CoreFoundation
-#cgo windows,amd64 LDFLAGS: -static-libgcc -L${SRCDIR}/native/windows-amd64 -lstogas_ffi -lws2_32 -lbcrypt -luserenv -lntdll
-#cgo windows,arm64 LDFLAGS: -static-libgcc -L${SRCDIR}/native/windows-arm64 -lstogas_ffi -lws2_32 -lbcrypt -luserenv -lntdll
+#cgo windows,amd64 LDFLAGS: -static-libgcc -L${SRCDIR}/native/windows-amd64 -lstogas_ffi -lws2_32 -lbcrypt -lcrypt32 -luserenv -lntdll
+#cgo windows,arm64 LDFLAGS: -static-libgcc -L${SRCDIR}/native/windows-arm64 -lstogas_ffi -lws2_32 -lbcrypt -lcrypt32 -luserenv -lntdll
 #include <stddef.h>
 #include <stdint.h>
 uint32_t stogas_abi_version(void);
