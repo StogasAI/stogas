@@ -137,10 +137,11 @@ func (tree lmsTree) types() []byte {
 }
 
 // hssPublicKey is the key that a gateway derives from its secret: the root of its first tree, whose
-// seed and identifier come from the secret and the tree's place, which is level 0 and number 0.
+// seed and identifier come from the secret, the tree's parameters and its place, which is level 0 and
+// number 0.
 func hssPublicKey(secret []byte) []byte {
 	tree := bootTrees[0]
-	secrets := sha512.Sum512(slices.Concat([]byte("stogas.lms-tree.v1\x00"), secret, make([]byte, 5)))
+	secrets := sha512.Sum512(slices.Concat([]byte("stogas.lms-tree.v1\x00"), secret, tree.types(), make([]byte, 5)))
 	seed, id := secrets[:32], secrets[32:48]
 	leaves := uint32(1) << tree.height
 	nodes := make([][]byte, 2*leaves)

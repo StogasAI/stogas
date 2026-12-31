@@ -198,19 +198,26 @@ fn a_key_ends_before_a_number_of_a_tree_repeats() {
 
 #[test]
 fn no_two_trees_share_a_secret() {
-    let shape = Shape {
-        hash: HashFunction::Sha256,
-        tree: SMALL,
-    };
     let mut seen = BTreeSet::new();
     let mut count = 0;
-    for secret in [[1; SECRET_BYTES], [2; SECRET_BYTES]] {
-        for level in 0..3 {
-            for number in [0, 1, 255, 256, u32::MAX] {
-                let tree = PrivateTree::new(&secret, shape, level, number);
-                seen.insert(tree.id.to_vec());
-                seen.insert(tree.seed.to_vec());
-                count += 2;
+    for &hash in HashFunction::ALL {
+        for (height, width) in [Height::H5, Height::H10]
+            .into_iter()
+            .flat_map(|height| WIDTHS.map(|width| (height, width)))
+        {
+            let shape = Shape {
+                hash,
+                tree: Tree { height, width },
+            };
+            for secret in [[1; SECRET_BYTES], [2; SECRET_BYTES]] {
+                for level in 0..3 {
+                    for number in [0, 1, 255, 256, u32::MAX] {
+                        let tree = PrivateTree::new(&secret, shape, level, number);
+                        seen.insert(tree.id.to_vec());
+                        seen.insert(tree.seed[..hash.bytes()].to_vec());
+                        count += 2;
+                    }
+                }
             }
         }
     }

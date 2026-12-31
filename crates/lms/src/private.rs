@@ -158,12 +158,14 @@ struct PrivateTree {
 }
 
 impl PrivateTree {
-    /// The tree at this place of the key. Its place alone gives it its secrets, so none repeats.
+    /// The tree at this place of the key. Its parameters and place give it its secrets, so neither two
+    /// trees nor two keys of other parameters made from one secret share any.
     fn new(secret: &[u8; SECRET_BYTES], shape: Shape, level: u8, number: u32) -> Self {
         let secrets = Zeroizing::new(<[u8; 64]>::from(
             Sha512::new()
                 .chain_update(b"stogas.lms-tree.v1\0")
                 .chain_update(secret)
+                .chain_update(shape.types().as_flattened())
                 .chain_update([level])
                 .chain_update(number.to_be_bytes())
                 .finalize(),
