@@ -227,7 +227,7 @@ export async function sendSessionRequest({
 		) {
 			await outer.body?.cancel().catch(() => {});
 			throw new Error(
-				`the response is not encrypted (${answered(outer)}), so a proxy may have sent it`
+				`the gateway or a reverse proxy answered with ${answered(outer)} and no encryption`
 			);
 		}
 		reader = abortableReader(outer.body, signal);

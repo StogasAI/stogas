@@ -75,18 +75,18 @@ pub enum Error {
     Request,
     #[error("encrypted request deadline expired; request was not sent")]
     NotSentDeadline,
-    #[error("encrypted response deadline expired; execution is unknown")]
+    #[error("encrypted response deadline expired; the request may have run")]
     Deadline,
-    #[error("encrypted HTTP failed; execution is unknown: {0}")]
+    #[error("encrypted HTTP failed; the request may have run: {0}")]
     Http(#[from] https::Error),
     #[error(
-        "the response is not encrypted (HTTP {}), so a proxy may have sent it; execution is unknown",
+        "the gateway or a reverse proxy answered with HTTP {} and no encryption; the request may have run",
         .0.as_u16()
     )]
     Response(StatusCode),
-    #[error("invalid encrypted response metadata; execution is unknown")]
+    #[error("invalid encrypted response metadata; the request may have run")]
     Metadata,
-    #[error("encrypted record failed; execution is unknown: {0}")]
+    #[error("encrypted record failed; the request may have run: {0}")]
     Record(#[from] channel::Error),
     #[error("encrypted SSE completion failed; delivery is incomplete: {0}")]
     Completion(#[from] stogas_core::receipt::Error),

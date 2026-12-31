@@ -32,7 +32,7 @@ pub enum Error {
     Closed,
     #[error("HTTP/2 setup or wait deadline expired before submission")]
     Deadline,
-    #[error("HTTP/2 response deadline expired; execution is unknown")]
+    #[error("HTTP/2 response deadline expired; the request may have run")]
     ResponseDeadline,
     #[error("HTTP/2 pool state is unavailable")]
     State,
@@ -45,7 +45,7 @@ pub enum Error {
         #[source]
         source: hyper::Error,
         /// True when Hyper returns the unsubmitted request or the peer refused the stream
-        /// before processing it. Otherwise execution is unknown.
+        /// before processing it. Otherwise the request may have run.
         not_sent: bool,
     },
     #[error("HTTP/2 close deadline expired")]

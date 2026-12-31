@@ -258,7 +258,7 @@ export class SessionTransport {
 				throw new Error(
 					response.status === 503
 						? 'the gateways take no new encrypted session at the moment'
-						: `the encrypted setup was answered with ${answered(response)}, which a proxy may have sent`
+						: `the gateway or a reverse proxy refused the encrypted setup with ${answered(response)}`
 				);
 			}
 			const bytes = await readBoundedBody(response, setup.maxResponseBytes, signal);

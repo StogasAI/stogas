@@ -206,11 +206,11 @@ test('outer errors and lost connections never claim nonexecution', async () => {
 	for (const [fetch, reason] of [
 		[
 			async () => new Response('Request Entity Too Large', { status: 413 }),
-			'the response is not encrypted (HTTP 413), so a proxy may have sent it'
+			'the gateway or a reverse proxy answered with HTTP 413 and no encryption'
 		],
 		[
 			async () => redirect,
-			'the response is not encrypted (a redirect), so a proxy may have sent it'
+			'the gateway or a reverse proxy answered with a redirect and no encryption'
 		],
 		[
 			async () => {

@@ -632,7 +632,7 @@ async fn forward_request(
             Err(_) => Some((
                 Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
-                    "response deadline expired; execution is unknown",
+                    "response deadline expired; the request may have run",
                 )),
                 None,
             )),

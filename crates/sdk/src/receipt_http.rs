@@ -25,9 +25,9 @@ pub fn requests_metadata(headers: &HeaderMap) -> Option<bool> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("response deadline expired; execution is unknown")]
+    #[error("response deadline expired; the request may have run")]
     Deadline,
-    #[error("response body failed; execution is unknown: {0}")]
+    #[error("response body failed; the request may have run: {0}")]
     Body(#[from] axum::Error),
     #[error("content receipt verification failed; inference was not retried: {0}")]
     Receipt(#[from] receipt::Error),
