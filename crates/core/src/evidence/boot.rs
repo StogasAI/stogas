@@ -490,17 +490,7 @@ fn parse_record(document: &[u8]) -> Result<BootRecord, Error> {
 }
 
 fn lower_hex<const N: usize>(value: &str) -> Result<[u8; N], Error> {
-    if value.len() != N * 2
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err(invalid("noncanonical hexadecimal field"));
-    }
-    hex::decode(value)
-        .map_err(invalid)?
-        .try_into()
-        .map_err(|_| invalid("hexadecimal field length"))
+    crate::lower_hex(value).ok_or_else(|| invalid("noncanonical hexadecimal field"))
 }
 
 fn decode(value: &str, size: usize) -> Result<Vec<u8>, Error> {

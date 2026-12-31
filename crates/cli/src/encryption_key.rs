@@ -150,7 +150,7 @@ pub async fn encrypt(args: EncryptArgs, route: &Route) -> Result<()> {
     let gateway = route
         .gateway(Environment::Production, &args.gateway)
         .await?;
-    let gateway = policy_check::Verified(VerifiedGateway::new(gateway));
+    let gateway = VerifiedGateway::new(gateway);
     let checked = policy_check::check(
         &account::signed_in(&route.network(Environment::Production)?).await?,
         &gateway,
@@ -158,7 +158,7 @@ pub async fn encrypt(args: EncryptArgs, route: &Route) -> Result<()> {
         &customer_encryption::policy_check_source(&policy, &parts),
     )
     .await;
-    gateway.0.close().await;
+    gateway.close().await;
     checked?;
     let sealed = customer_encryption::seal_policy(&key, &args.organization, policy, &parts, &[])?;
     customer_encryption::write_policy(args.output.as_deref(), &sealed)

@@ -4,7 +4,7 @@
 //! that lets it check this one credential for you. Checking an Azure credential also discovers
 //! the deployments of the account that it connects, which become its targets.
 
-use crate::route::{GatewayOptions, Route, VerifiedGateway};
+use crate::route::{CheckGateway, GatewayOptions, Route, VerifiedGateway};
 use crate::{
     account, credentials, customer_encryption,
     dashboard::{Dashboard, gateway_refusal, printable},
@@ -22,11 +22,11 @@ use std::{
     sync::{Mutex, PoisonError},
     time::Duration,
 };
-use stogas::{Environment, gateway_request::GatewayResponse};
+use stogas::Environment;
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
-pub const CHECK_PATH: &str = "/v1/byok/check";
+const CHECK_PATH: &str = "/v1/byok/check";
 // Evidence, a new verified connection, and the check: a provider's answer within 8 seconds, or
 // an Azure sign-in and discovery within 25.
 const CHECK_BUDGET: Duration = Duration::from_secs(45);
@@ -81,15 +81,6 @@ pub trait CheckApi: Sync {
     /// credential with the check's result.
     fn check_stored(&self) -> impl Future<Output = Result<Credential>> + Send;
     fn grant(&self) -> impl Future<Output = Result<CheckGrant>> + Send;
-}
-
-/// The gateway's check of a customer-encrypted credential.
-pub trait CheckGateway: Sync {
-    fn check(
-        &self,
-        grant: &str,
-        body: Vec<u8>,
-    ) -> impl Future<Output = Result<GatewayResponse>> + Send;
 }
 
 /// Where the key comes from: the file that `--key-file` names, or else the key saved in this
@@ -237,17 +228,6 @@ impl CheckApi for Remote<'_> {
     }
 }
 
-/// The verified gateway that the command's checks share.
-pub struct Verified(pub VerifiedGateway);
-
-impl CheckGateway for Verified {
-    async fn check(&self, grant: &str, body: Vec<u8>) -> Result<GatewayResponse> {
-        self.0
-            .post_json(CHECK_PATH, grant, body, CHECK_BUDGET)
-            .await
-    }
-}
-
 pub async fn run(args: CheckArgs, route: &Route) -> Result<()> {
     let gateway = route
         .gateway(Environment::Production, &args.gateway)
@@ -262,7 +242,7 @@ pub async fn run(args: CheckArgs, route: &Route) -> Result<()> {
         args.key_file
             .map_or_else(|| KeySource::Saved(organization.clone()), KeySource::File),
     );
-    let gateway = Verified(VerifiedGateway::new(gateway));
+    let gateway = VerifiedGateway::new(gateway);
     let total = args.credentials.len();
     let mut failed = 0;
     for id in &args.credentials {
@@ -282,7 +262,7 @@ pub async fn run(args: CheckArgs, route: &Route) -> Result<()> {
         failed += 1;
         eprintln!("{id}: {}", explain(&error));
     }
-    gateway.0.close().await;
+    gateway.close().await;
     if failed > 0 {
         bail!("{failed} of {total} checks failed");
     }
@@ -331,7 +311,9 @@ pub async fn check(
     let body = Zeroizing::new(serde_json::to_vec(
         &json!({ "encryption_keys": { grant.key_label.as_str(): key.as_str() } }),
     )?);
-    let response = gateway.check(&grant.grant, body.to_vec()).await?;
+    let response = gateway
+        .post_json(CHECK_PATH, &grant.grant, body.to_vec(), CHECK_BUDGET)
+        .await?;
     if response.status != StatusCode::OK {
         bail!("{}", gateway_refusal(response.status, &response.body));
     }
@@ -377,6 +359,7 @@ pub fn provider_name(provider: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy_check::tests::gateway;
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use serde_json::Value;
     use std::sync::Mutex;
@@ -411,39 +394,12 @@ mod tests {
         }
     }
 
-    struct Gateway {
-        status: StatusCode,
-        body: Value,
-        sent: Mutex<Vec<(String, Value)>>,
-    }
-
-    impl CheckGateway for Gateway {
-        async fn check(&self, grant: &str, body: Vec<u8>) -> Result<GatewayResponse> {
-            self.sent
-                .lock()
-                .unwrap()
-                .push((grant.to_owned(), serde_json::from_slice(&body)?));
-            Ok(GatewayResponse {
-                status: self.status,
-                body: serde_json::to_vec(&self.body)?.into(),
-            })
-        }
-    }
-
     fn credential(kind: &str) -> Credential {
         Credential {
             name: "Production\u{1b}[31m".into(),
             kind: kind.into(),
             provider: "openai".into(),
             check_error: None,
-        }
-    }
-
-    fn gateway(status: StatusCode, body: Value) -> Gateway {
-        Gateway {
-            status,
-            body,
-            sent: Mutex::new(Vec::new()),
         }
     }
 
@@ -548,6 +504,7 @@ mod tests {
         assert_eq!(
             *accepted.sent.lock().unwrap(),
             [(
+                "/v1/byok/check".to_owned(),
                 "stogas_byok_check_v1.grant".to_owned(),
                 json!({ "encryption_keys": { "prod": encoded } })
             )]
@@ -622,6 +579,7 @@ mod tests {
         assert_eq!(
             *accepted.sent.lock().unwrap(),
             [(
+                "/v1/byok/check".to_owned(),
                 "stogas_byok_check_v1.grant".to_owned(),
                 json!({ "encryption_keys": { "prod": encoded } })
             )]
@@ -674,6 +632,7 @@ mod tests {
         assert_eq!(
             *accepted.sent.lock().unwrap(),
             [(
+                "/v1/byok/check".to_owned(),
                 "stogas_byok_check_v1.grant".to_owned(),
                 json!({ "encryption_keys": { "prod": encoded } })
             )]
@@ -749,7 +708,7 @@ mod tests {
         assert_eq!(sent.len(), 2);
         assert!(
             sent.iter()
-                .all(|(_, body)| body == &json!({ "encryption_keys": { "prod": encoded } }))
+                .all(|(_, _, body)| body == &json!({ "encryption_keys": { "prod": encoded } }))
         );
         // A credential that another key encrypted needs that key.
         let (_, _, other) = key_file(directory.path(), 8);

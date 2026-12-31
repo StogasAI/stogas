@@ -267,16 +267,37 @@ async fn edits_the_organization_policy(dashboard: &Dashboard) {
     );
 }
 
+/// One verified connection to staging's gateway, without a proxy.
+#[cfg(feature = "staging")]
+fn staging_gateway(
+    security: stogas::SecurityMode,
+    key_exchange: Option<stogas::KeyExchange>,
+) -> crate::route::VerifiedGateway {
+    crate::route::VerifiedGateway::new(stogas::TransportOptions {
+        environment: stogas::Environment::Staging,
+        security,
+        key_exchange,
+        base_url: None,
+        connections: 1,
+        proxy: None,
+        onion: false,
+        no_proxy: None,
+        encryption_keys: stogas::EncryptionKeys::default(),
+        requirements: None,
+        workload_identity: None,
+    })
+}
+
 /// `stogas byok check` on a customer-encrypted credential whose key the provider refuses, over each
 /// kind of verified connection: the staging gateway opens the credential with the organization key,
 /// asks the provider, and saves the refusal, which the dashboard then lists.
 #[cfg(feature = "staging")]
 async fn checks_an_encrypted_credential(dashboard: &Dashboard) {
     use crate::{
-        byok::{self, KeySource, Keys, Verified},
+        byok::{self, KeySource, Keys},
         customer_encryption,
     };
-    use stogas::{Environment, SecurityMode, TransportOptions};
+    use stogas::SecurityMode;
 
     const REFUSED: &str = "OpenAI did not accept this API key or configuration";
     let organization = organizations::default_organization(dashboard)
@@ -324,19 +345,7 @@ async fn checks_an_encrypted_credential(dashboard: &Dashboard) {
     let credential = created["id"].as_str().unwrap().to_owned();
     let api = byok::Remote::new(dashboard, &organization, &credential);
     for security in [SecurityMode::Tls, SecurityMode::E2ee] {
-        let gateway = Verified(crate::route::VerifiedGateway::new(TransportOptions {
-            environment: Environment::Staging,
-            security,
-            key_exchange: None,
-            base_url: None,
-            connections: 1,
-            proxy: None,
-            onion: false,
-            no_proxy: None,
-            encryption_keys: stogas::EncryptionKeys::default(),
-            requirements: None,
-            workload_identity: None,
-        }));
+        let gateway = staging_gateway(security, None);
         let refused = byok::check(&api, &gateway, &Keys::new(KeySource::File(key.clone())))
             .await
             .unwrap_err();
@@ -370,26 +379,14 @@ async fn checks_an_encrypted_credential(dashboard: &Dashboard) {
 /// settings that it refuses.
 #[cfg(feature = "staging")]
 async fn checks_policy_settings_before_encrypting_them(dashboard: &Dashboard) {
-    use crate::policy_check::{self, Verified};
-    use stogas::{Environment, SecurityMode, TransportOptions};
+    use crate::policy_check;
+    use stogas::SecurityMode;
 
     let organization = organizations::default_organization(dashboard)
         .await
         .unwrap();
     for security in [SecurityMode::Tls, SecurityMode::E2ee] {
-        let gateway = Verified(crate::route::VerifiedGateway::new(TransportOptions {
-            environment: Environment::Staging,
-            security,
-            key_exchange: None,
-            base_url: None,
-            connections: 1,
-            proxy: None,
-            onion: false,
-            no_proxy: None,
-            encryption_keys: stogas::EncryptionKeys::default(),
-            requirements: None,
-            workload_identity: None,
-        }));
+        let gateway = staging_gateway(security, None);
         let policy = |redaction| serde_json::json!({ "redaction": redaction });
         let valid = policy(serde_json::json!({
             "presets": ["email_address"],
@@ -415,8 +412,8 @@ async fn checks_policy_settings_before_encrypting_them(dashboard: &Dashboard) {
 /// that it leaves alone.
 #[cfg(feature = "staging")]
 async fn edits_a_policy_with_an_organization_key(dashboard: &Dashboard) {
-    use crate::{customer_encryption, policy::Opening, policy_check::Verified};
-    use stogas::{Environment, SecurityMode, TransportOptions};
+    use crate::{customer_encryption, policy::Opening};
+    use stogas::SecurityMode;
 
     let organization = organizations::default_organization(dashboard)
         .await
@@ -427,19 +424,7 @@ async fn edits_a_policy_with_an_organization_key(dashboard: &Dashboard) {
         .put(&registration, &json!({ "label": "live-edit" }))
         .await
         .unwrap();
-    let gateway = Verified(crate::route::VerifiedGateway::new(TransportOptions {
-        environment: Environment::Staging,
-        security: SecurityMode::E2ee,
-        key_exchange: Some(stogas::KeyExchange::MlKem1024P384),
-        base_url: None,
-        connections: 1,
-        proxy: None,
-        onion: false,
-        no_proxy: None,
-        encryption_keys: stogas::EncryptionKeys::default(),
-        requirements: None,
-        workload_identity: None,
-    }));
+    let gateway = staging_gateway(SecurityMode::E2ee, Some(stogas::KeyExchange::MlKem1024P384));
     let remote = policy::Remote::new(dashboard, &organization, "organization", &organization);
     let old = customer_encryption::parse_key(&key.encoded).unwrap();
     let opening = Opening::new(&remote, vec![key], &organization, dashboard, &gateway);

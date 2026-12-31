@@ -355,14 +355,22 @@ impl Failure {
             message: message.into(),
         }
     }
-    fn evidence(error: &crate::evidence_client::Error) -> Self {
+    /// A call to the gateway that failed, before the request was sent or after.
+    const fn gateway(submitted: bool, reason: &'static str, message: String) -> Self {
         Self {
             status: StatusCode::BAD_GATEWAY,
-            phase: "setup",
-            submission: "not_sent",
-            reason: error.code(),
-            message: error.to_string(),
+            phase: if submitted { "response" } else { "setup" },
+            submission: if submitted {
+                "execution_unknown"
+            } else {
+                "not_sent"
+            },
+            reason,
+            message,
         }
+    }
+    fn evidence(error: &crate::evidence_client::Error) -> Self {
+        Self::gateway(false, error.code(), error.to_string())
     }
     fn native(error: &native_http::Error) -> Self {
         let submitted = matches!(
@@ -376,17 +384,7 @@ impl Failure {
                         }
                 )
         );
-        Self {
-            status: StatusCode::BAD_GATEWAY,
-            phase: if submitted { "response" } else { "setup" },
-            submission: if submitted {
-                "execution_unknown"
-            } else {
-                "not_sent"
-            },
-            reason: error.code(),
-            message: error.to_string(),
-        }
+        Self::gateway(submitted, error.code(), error.to_string())
     }
     fn encrypted(error: &encrypted_client::Error) -> Self {
         let submitted = matches!(
@@ -400,17 +398,7 @@ impl Failure {
                         | encrypted_http::Error::Record(_)
                 )
         );
-        Self {
-            status: StatusCode::BAD_GATEWAY,
-            phase: if submitted { "response" } else { "setup" },
-            submission: if submitted {
-                "execution_unknown"
-            } else {
-                "not_sent"
-            },
-            reason: error.code(),
-            message: error.to_string(),
-        }
+        Self::gateway(submitted, error.code(), error.to_string())
     }
 }
 use crate::encrypted_http;

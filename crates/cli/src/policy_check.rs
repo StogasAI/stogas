@@ -4,30 +4,20 @@
 //! with a grant from the dashboard that lets the gateway check policy text for you.
 
 use crate::dashboard::{Dashboard, gateway_refusal};
-use crate::route::VerifiedGateway;
+use crate::route::CheckGateway;
 use anyhow::{Context as _, Result, bail};
 use http::{Method, StatusCode};
 use serde::Deserialize;
 use std::{future::Future, time::Duration};
-use stogas::gateway_request::GatewayResponse;
 use zeroize::Zeroizing;
 
-pub const CHECK_PATH: &str = "/v1/policies/validate";
+const CHECK_PATH: &str = "/v1/policies/validate";
 // Evidence, a new verified connection, and a check of up to 256 KiB of settings.
 const CHECK_BUDGET: Duration = Duration::from_secs(20);
 
 /// The dashboard's grant for a gateway to check policy text for the organization.
 pub trait GrantApi: Sync {
     fn grant(&self, organization: &str) -> impl Future<Output = Result<Zeroizing<String>>> + Send;
-}
-
-/// The gateway's check of policy text.
-pub trait CheckGateway: Sync {
-    fn check(
-        &self,
-        grant: &str,
-        body: Vec<u8>,
-    ) -> impl Future<Output = Result<GatewayResponse>> + Send;
 }
 
 impl GrantApi for Dashboard {
@@ -50,17 +40,6 @@ impl GrantApi for Dashboard {
     }
 }
 
-/// The verified gateway that the command's checks share.
-pub struct Verified(pub VerifiedGateway);
-
-impl CheckGateway for Verified {
-    async fn check(&self, grant: &str, body: Vec<u8>) -> Result<GatewayResponse> {
-        self.0
-            .post_json(CHECK_PATH, grant, body, CHECK_BUDGET)
-            .await
-    }
-}
-
 /// Asks the gateway to check an organization policy that holds the sections to encrypt, as they
 /// will open. A refusal is an error that says what is wrong.
 pub async fn check(
@@ -75,7 +54,9 @@ pub async fn check(
     }
     let grant = api.grant(organization).await?;
     let body = body(source)?;
-    let response = gateway.check(&grant, body.to_vec()).await?;
+    let response = gateway
+        .post_json(CHECK_PATH, &grant, body.to_vec(), CHECK_BUDGET)
+        .await?;
     if response.status != StatusCode::OK {
         // The gateway names a place in this request, and the policy's author knows only its own.
         let refusal = gateway_refusal(response.status, &response.body)
@@ -107,6 +88,7 @@ pub mod tests {
     use super::*;
     use serde_json::{Value, json};
     use std::sync::Mutex;
+    use stogas::gateway_request::GatewayResponse;
 
     pub struct Api(pub Mutex<Vec<String>>);
 
@@ -117,18 +99,26 @@ pub mod tests {
         }
     }
 
+    /// A gateway with one answer, which keeps the path, grant and body of each check.
     pub struct Gateway {
         status: StatusCode,
         body: Value,
-        pub sent: Mutex<Vec<(String, Value)>>,
+        pub sent: Mutex<Vec<(String, String, Value)>>,
     }
 
     impl CheckGateway for Gateway {
-        async fn check(&self, grant: &str, body: Vec<u8>) -> Result<GatewayResponse> {
-            self.sent
-                .lock()
-                .unwrap()
-                .push((grant.to_owned(), serde_json::from_slice(&body)?));
+        async fn post_json(
+            &self,
+            path: &str,
+            grant: &str,
+            body: Vec<u8>,
+            _: Duration,
+        ) -> Result<GatewayResponse> {
+            self.sent.lock().unwrap().push((
+                path.to_owned(),
+                grant.to_owned(),
+                serde_json::from_slice(&body)?,
+            ));
             Ok(GatewayResponse {
                 status: self.status,
                 body: serde_json::to_vec(&self.body)?.into(),
@@ -162,6 +152,7 @@ pub mod tests {
         assert_eq!(
             *valid.sent.lock().unwrap(),
             [(
+                "/v1/policies/validate".to_owned(),
                 "stogas_policy_check_v1.grant".to_owned(),
                 json!({ "policySources": [
                     { "scope": "organization", "config": { "redaction": {

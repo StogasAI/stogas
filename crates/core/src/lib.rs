@@ -102,12 +102,9 @@ pub fn amd_vcek_path(
     reported_tcb: &str,
 ) -> Result<String, Error> {
     fn bytes<const N: usize>(value: &str, label: &str) -> Result<[u8; N], Error> {
-        is_lower_hex(value, N)
-            .then(|| hex::decode(value).ok()?.try_into().ok())
-            .flatten()
-            .ok_or_else(|| {
-                Error::Node(format!("{label} is not {N} bytes of lowercase hexadecimal"))
-            })
+        lower_hex(value).ok_or_else(|| {
+            Error::Node(format!("{label} is not {N} bytes of lowercase hexadecimal"))
+        })
     }
     let node = |error: stogas_sev_snp::Error| Error::Node(error.to_string());
     let product: Product = product_name.parse().map_err(node)?;
@@ -189,12 +186,9 @@ fn platform_rule(policy: &AmdSevSnpPolicy) -> Result<PlatformRule, Error> {
             .chip_ids
             .iter()
             .map(|chip_id| {
-                hex::decode(chip_id)
-                    .ok()
-                    .and_then(|chip_id| chip_id.try_into().ok())
-                    .ok_or_else(|| {
-                        Error::InvalidEvidence("hardware policy chip id is invalid".into())
-                    })
+                lower_hex(chip_id).ok_or_else(|| {
+                    Error::InvalidEvidence("hardware policy chip id is invalid".into())
+                })
             })
             .collect::<Result<_, _>>()?,
         minimum_tcb: Some(policy.minimum_tcb),
@@ -385,6 +379,13 @@ fn is_lower_hex(value: &str, bytes: usize) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// The `N` bytes that lowercase hexadecimal states.
+fn lower_hex<const N: usize>(value: &str) -> Option<[u8; N]> {
+    is_lower_hex(value, N)
+        .then(|| hex::decode(value).ok()?.try_into().ok())
+        .flatten()
 }
 
 /// Up to 64 bytes of printable ASCII words separated by single spaces.

@@ -167,7 +167,7 @@ fn receipts_commit_freshly_salted_content_and_verify_under_the_boot_key() {
         .sign_receipt(&boot, &request, &response, metadata, None)
         .unwrap();
     assert_eq!(signed.receipt.boot_sha512, hex::encode(boot));
-    let salt = |salt: &Option<String>| receipt::decode_hex::<32>(salt.as_deref().unwrap()).unwrap();
+    let salt = |salt: &Option<String>| crate::lower_hex::<32>(salt.as_deref().unwrap()).unwrap();
     let salts = [salt(&signed.salts.request), salt(&signed.salts.response)];
     let commitments = Commitments::new(&salts, &request, &response);
     assert_eq!(

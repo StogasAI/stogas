@@ -4,6 +4,7 @@
 use anyhow::{Context as _, Result, bail};
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use std::{
+    future::Future,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -169,6 +170,19 @@ impl Route {
     }
 }
 
+/// The gateway that a command asks to check something.
+pub trait CheckGateway: Sync {
+    /// Sends `body` as JSON to `path`, with `grant` as its bearer token. `budget` is the time that
+    /// a direct connection gets, and a proxy gets more.
+    fn post_json(
+        &self,
+        path: &str,
+        grant: &str,
+        body: Vec<u8>,
+        budget: Duration,
+    ) -> impl Future<Output = Result<GatewayResponse>> + Send;
+}
+
 /// A verified gateway that a command connects to at its first request and then reuses.
 pub struct VerifiedGateway {
     options: TransportOptions,
@@ -183,12 +197,19 @@ impl VerifiedGateway {
         }
     }
 
-    /// Sends `body` as JSON to `path`, with `credential` as its bearer token. `budget` is the
-    /// time that a direct connection gets, and a proxy gets more.
-    pub async fn post_json(
+    /// Ends the session of a command that is done with its gateway.
+    pub async fn close(&self) {
+        if let Some(gateway) = self.connection.get() {
+            gateway.close(CLOSE_BUDGET).await;
+        }
+    }
+}
+
+impl CheckGateway for VerifiedGateway {
+    async fn post_json(
         &self,
         path: &str,
-        credential: &str,
+        grant: &str,
         body: Vec<u8>,
         budget: Duration,
     ) -> Result<GatewayResponse> {
@@ -197,14 +218,7 @@ impl VerifiedGateway {
             .connection
             .get_or_try_init(|| Gateway::connect(&self.options, timeout))
             .await?;
-        Ok(gateway.post_json(path, credential, body, timeout).await?)
-    }
-
-    /// Ends the session of a command that is done with its gateway.
-    pub async fn close(&self) {
-        if let Some(gateway) = self.connection.get() {
-            gateway.close(CLOSE_BUDGET).await;
-        }
+        Ok(gateway.post_json(path, grant, body, timeout).await?)
     }
 }
 

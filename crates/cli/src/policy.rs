@@ -9,8 +9,8 @@ use crate::{
     dashboard::{ApiError, Dashboard, printable},
     encryption_key::{self, parse_label},
     explain, organizations,
-    policy_check::{self, CheckGateway, GrantApi},
-    route::{GatewayOptions, Route, VerifiedGateway},
+    policy_check::{self, GrantApi},
+    route::{CheckGateway, GatewayOptions, Route, VerifiedGateway},
     topup::{parse_organization, uuid},
 };
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
@@ -169,7 +169,7 @@ pub async fn run(command: Command, route: &Route) -> Result<()> {
     }
     let several_keys = keys.len() > 1;
     let remote = Remote::new(&dashboard, &organization, scope, &id);
-    let gateway = policy_check::Verified(VerifiedGateway::new(gateway));
+    let gateway = VerifiedGateway::new(gateway);
     let opening = (!keys.is_empty())
         .then(|| Opening::new(&remote, keys, &organization, &dashboard, &gateway));
     let result = match (&command, &opening) {
@@ -181,7 +181,7 @@ pub async fn run(command: Command, route: &Route) -> Result<()> {
         (Command::Set(args), None) => report_set(&remote, scope, args, input).await,
         (Command::Hash(_), _) => unreachable!("a hash needs no account"),
     };
-    gateway.0.close().await;
+    gateway.close().await;
     result
 }
 
@@ -1533,7 +1533,7 @@ pub mod tests {
         assert_eq!(result.ok(), Some(Outcome::Saved(8)));
         // The gateway checked both sections in plain text.
         assert_eq!(
-            valid.sent.lock().unwrap()[0].1["policySources"][0]["config"],
+            valid.sent.lock().unwrap()[0].2["policySources"][0]["config"],
             json!({
                 "export": { "destinations": [
                     destination,

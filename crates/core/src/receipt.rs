@@ -498,14 +498,8 @@ pub(crate) fn metadata_digest(metadata: &serde_json::Value) -> Result<[u8; 64], 
     Ok(Sha512::digest(canonical).into())
 }
 
-/// Lowercase hex of exactly `N` bytes.
-pub(crate) fn decode_hex<const N: usize>(value: &str) -> Result<[u8; N], Error> {
-    if value.len() != 2 * N || value.bytes().any(|byte| byte.is_ascii_uppercase()) {
-        return Err(Error::Invalid);
-    }
-    let mut bytes = [0; N];
-    hex::decode_to_slice(value, &mut bytes).map_err(|_| Error::Invalid)?;
-    Ok(bytes)
+fn decode_hex<const N: usize>(value: &str) -> Result<[u8; N], Error> {
+    crate::lower_hex(value).ok_or(Error::Invalid)
 }
 
 #[cfg(test)]

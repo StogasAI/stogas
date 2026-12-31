@@ -126,10 +126,7 @@ fn launch_policy(
     report_data: &[u8; 64],
 ) -> Result<Policy, Error> {
     fn bytes<const N: usize>(value: &str, label: &str) -> Result<[u8; N], Error> {
-        hex::decode(value)
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or_else(|| attestation_error(format!("invalid {label}")))
+        crate::lower_hex(value).ok_or_else(|| attestation_error(format!("invalid {label}")))
     }
     let guest_policy = launch
         .policy

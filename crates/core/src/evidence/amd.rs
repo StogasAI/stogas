@@ -13,6 +13,7 @@ use sha2::{Digest, Sha512};
 use stogas_sev_snp::{Crl, Endorsement, Product, SigningKey};
 
 use super::{Error, Validity};
+use crate::lower_hex;
 
 /// What revocation state keeps of an authenticated AMD CRL.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -410,12 +411,6 @@ fn platform_key(chip_id: &str, reported_tcb: &str) -> String {
         chip_id.trim().to_lowercase(),
         reported_tcb.trim().to_lowercase()
     )
-}
-
-fn lower_hex<const N: usize>(value: &str) -> Option<[u8; N]> {
-    crate::is_lower_hex(value, N)
-        .then(|| hex::decode(value).ok()?.try_into().ok())
-        .flatten()
 }
 
 /// A validity interval in milliseconds, which excludes the instant of its end.
