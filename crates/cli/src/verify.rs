@@ -2,15 +2,16 @@
 //! against evidence that Stogas signed. The subcommand names what a file has to be, so a script
 //! that checks a receipt never accepts something else that Stogas signed in its place.
 
+mod proof_file;
 mod receipt;
 mod record;
 #[cfg(all(test, feature = "staging"))]
 mod tests;
 
 use crate::{
+    customer_encryption::refuse_existing,
     evidence_archive::{self, Archive},
     files::{read_bounded_file, read_bounded_input},
-    pretty_json,
     route::Route,
     sdk_release,
 };
@@ -24,7 +25,7 @@ use stogas::{Environment, network::Network};
 use stogas_core::{
     MAX_INPUT_BYTES,
     evidence::{Snapshot, Verifier, boot::VerifiedBoot},
-    receipt::{MAX_BUFFERED_BYTES, ResponseContent, canonical, stream_content},
+    receipt::{self as signed, MAX_BUFFERED_BYTES, ResponseContent, canonical},
 };
 
 #[derive(clap::Subcommand)]
@@ -80,29 +81,27 @@ impl Output {
     }
 }
 
-/// The evidence of the boot that signed a receipt or a batch of records.
-#[derive(clap::Args)]
-struct Evidence {
-    /// The directory to keep evidence in, which later checks need no network for
-    #[arg(id = "evidence", long, value_name = "DIR")]
-    directory: Option<PathBuf>,
+/// Where the evidence of the boot that signed something comes from.
+enum Evidence {
+    /// Our public archive.
+    Public(Network),
+    /// The proof itself.
+    Included(Archive),
 }
 
 /// The boot that signed something, and the archive that shows it.
 #[derive(Debug)]
 struct SigningBoot {
     verified: VerifiedBoot,
-    sha512: String,
     archive: Archive,
 }
 
-/// What a proof for others holds.
 #[derive(clap::Args)]
 struct Share {
-    /// The directory to write a proof in that others can verify
-    #[arg(id = "share", long, value_name = "DIR")]
-    directory: Option<PathBuf>,
-    /// Leave this side out of the shared proof
+    /// Write one file with everything that anyone needs to verify this offline
+    #[arg(id = "share", long, value_name = "FILE")]
+    file: Option<PathBuf>,
+    /// Leave this side out of the shared file
     #[arg(long, value_enum, value_name = "SIDE", requires = "share")]
     hide: Vec<Side>,
 }
@@ -114,6 +113,11 @@ enum Side {
 }
 
 impl Share {
+    /// Refuses a file that exists, before any work that it would wait for.
+    fn refuse_existing(&self) -> Result<()> {
+        self.file.as_deref().map_or(Ok(()), refuse_existing)
+    }
+
     fn reveals(&self, side: Side) -> bool {
         !self.hide.contains(&side)
     }
@@ -169,33 +173,21 @@ fn print_evidence(snapshot: &Snapshot, json: bool, now: i64) -> Result<()> {
 }
 
 /// The boot that signed a receipt or a batch of records, by the hash that the receipt or the batch
-/// names: from the directory that keeps its evidence, or else downloaded, and appraised against
-/// that evidence. The directory keeps what was downloaded and verified.
+/// names, appraised against the evidence that was valid when it was logged.
 async fn signing_boot(
     boot_sha512: &str,
-    evidence: &Evidence,
+    evidence: Evidence,
     output: &Output,
     verifier: &Verifier,
-    network: Network,
 ) -> Result<SigningBoot> {
-    let kept = match &evidence.directory {
-        Some(directory) => Archive::read(directory, boot_sha512).await?,
-        None => None,
+    let archive = match evidence {
+        Evidence::Included(archive) => archive,
+        Evidence::Public(network) => {
+            evidence_archive::download(output.environment, network, boot_sha512).await?
+        }
     };
-    let (archive, unsaved) = match kept {
-        Some(archive) => (archive, None),
-        None => (
-            evidence_archive::download(output.environment, network, boot_sha512).await?,
-            evidence.directory.as_deref(),
-        ),
-    };
-    let boot = verifier.verify_boot_archive(&archive.boot, &archive.evidence, output.now()?)?;
-    if let Some(directory) = unsaved {
-        archive.save(directory, boot_sha512).await?;
-    }
     Ok(SigningBoot {
-        verified: boot,
-        sha512: boot_sha512.to_owned(),
+        verified: verifier.verify_boot_archive(&archive.boot, &archive.evidence, output.now()?)?,
         archive,
     })
 }
@@ -206,8 +198,11 @@ const MAX_REQUEST_BYTES: usize = 128 * 1024 * 1024;
 /// A request body as a receipt and a request record commit it: without its `encryption_keys`,
 /// which hold the customer's keys.
 async fn read_request(path: &Path) -> Result<Value> {
-    let bytes = read_bounded_file(path, MAX_REQUEST_BYTES, "request body").await?;
-    let mut request = canonical::parse_object(json_text(&bytes))
+    parse_request(&read_bounded_file(path, MAX_REQUEST_BYTES, "request body").await?)
+}
+
+fn parse_request(bytes: &[u8]) -> Result<Value> {
+    let mut request = canonical::parse_object(json_text(bytes))
         .context("the request body is not JSON that a receipt can sign")?;
     if let Some(object) = request.as_object_mut() {
         object.remove("encryption_keys");
@@ -217,22 +212,45 @@ async fn read_request(path: &Path) -> Result<Value> {
 
 /// A response as a receipt and a request record commit it: a JSON body without its `stogas`
 /// object, or what a complete saved stream carries.
-async fn read_response(path: &Path) -> Result<ResponseContent> {
-    let bytes = read_bounded_file(path, MAX_BUFFERED_BYTES, "response").await?;
-    if is_stream(&bytes) {
-        let content = stream_content(&bytes).context(NOT_A_RESPONSE)?;
-        return Ok(saved_content(content, &bytes));
-    }
-    let mut response = parse_response(&bytes)?;
-    if let Some(object) = response.as_object_mut() {
-        object.remove("stogas");
-    }
-    Ok(response.into())
+struct SavedResponse {
+    content: ResponseContent,
+    /// The `stogas` object, when the response came with a receipt.
+    stogas: Option<Vec<u8>>,
 }
 
-fn parse_response(bytes: &[u8]) -> Result<Value> {
-    canonical::parse_object(json_text(bytes))
-        .context("the response is not JSON that a receipt can sign")
+impl SavedResponse {
+    async fn read(path: &Path) -> Result<Self> {
+        Self::parse(&read_bounded_file(path, MAX_BUFFERED_BYTES, "response").await?)
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Self> {
+        if is_stream(bytes) {
+            let (content, stogas) = match signed::stream_response(bytes) {
+                Ok((content, stogas)) => (content, Some(stogas)),
+                Err(_) => (signed::stream_content(bytes).context(NOT_A_RESPONSE)?, None),
+            };
+            return Ok(Self {
+                content: saved_content(content, bytes),
+                stogas,
+            });
+        }
+        let mut response = canonical::parse_object(json_text(bytes))
+            .context("the response is not JSON that a receipt can sign")?;
+        let stogas = response
+            .as_object_mut()
+            .and_then(|object| object.remove("stogas"));
+        Ok(Self {
+            content: response.into(),
+            stogas: stogas.as_ref().map(serde_json::to_vec).transpose()?,
+        })
+    }
+
+    /// The salts of the receipt that the response came with, which are those of the request's
+    /// record too.
+    fn salts(&self) -> Option<signed::Salts> {
+        let mut stogas: Value = serde_json::from_slice(self.stogas.as_deref()?).ok()?;
+        serde_json::from_value(stogas.get_mut("salts")?.take()).ok()
+    }
 }
 
 const NOT_A_RESPONSE: &str = "the response is neither JSON nor a complete saved stream";
@@ -261,61 +279,6 @@ fn is_stream(bytes: &[u8]) -> bool {
 /// Some Windows tools start UTF-8 with a byte order mark, which JSON does not allow.
 fn json_text(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
-}
-
-/// The files of a proof for others, and the command that verifies them.
-struct Shared {
-    directory: PathBuf,
-    command: Vec<String>,
-}
-
-impl Shared {
-    /// Starts the proof of something that the subcommand `kind` verifies.
-    async fn create(kind: &str, directory: &Path) -> Result<Self> {
-        tokio::fs::create_dir_all(directory)
-            .await
-            .with_context(|| format!("could not create {}", directory.display()))?;
-        Ok(Self {
-            directory: directory.to_owned(),
-            command: ["stogas", "verify", kind].map(str::to_owned).to_vec(),
-        })
-    }
-
-    /// Writes a file that the command takes as `option`, or without one as what it verifies.
-    async fn write(&mut self, option: Option<&str>, name: &str, bytes: &[u8]) -> Result<()> {
-        let path = self.directory.join(name);
-        tokio::fs::write(&path, bytes)
-            .await
-            .with_context(|| format!("could not write {}", path.display()))?;
-        self.command.extend(option.map(str::to_owned));
-        self.command.push(shell_word(&path));
-        Ok(())
-    }
-
-    async fn write_json(&mut self, option: Option<&str>, name: &str, value: &Value) -> Result<()> {
-        self.write(option, name, &pretty_json(value)?).await
-    }
-
-    /// Writes the evidence of the boot that signed what the proof shows, so that the command
-    /// needs no network.
-    async fn write_evidence(&mut self, boot: &SigningBoot) -> Result<()> {
-        let directory = self.directory.join("evidence");
-        boot.archive.save(&directory, &boot.sha512).await?;
-        self.command
-            .extend(["--evidence".to_owned(), shell_word(&directory)]);
-        Ok(())
-    }
-
-    /// The command that verifies the files. The recipient's CLI trusts production unless the
-    /// command names another environment.
-    fn command(mut self, environment: Environment) -> Result<String> {
-        if environment != Environment::Production {
-            let name = serde_json::to_value(environment)?;
-            let name = name.as_str().context("the environment has no name")?;
-            self.command.push(format!("--environment {name}"));
-        }
-        Ok(self.command.join(" "))
-    }
 }
 
 /// A path as one word of a command to paste into this platform's shell, quoted only when it

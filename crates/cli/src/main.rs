@@ -611,12 +611,6 @@ fn shutdown_signal(exit_on_stdin_close: bool) -> Result<impl Future<Output = ()>
 }
 
 /// JSON for a file that a person may open.
-fn pretty_json(value: &serde_json::Value) -> Result<Vec<u8>> {
-    let mut bytes = serde_json::to_vec_pretty(value)?;
-    bytes.push(b'\n');
-    Ok(bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -716,13 +710,14 @@ mod tests {
             "receipt response.json",
             "receipt response.json --request request.json --json",
             "receipt metadata.json --request request.json --response response.json",
-            "receipt response.json --record record.json --evidence saved",
-            "receipt response.json --share proof --hide request --hide response",
+            "receipt response.json --share proof.json --hide request --hide response",
+            "receipt proof.json",
             "record ID",
-            "record ID --organization ID --share proof --json",
+            "record ID --organization ID --share proof.json --json",
             "record record.json --policy one.json --policy two.json",
-            "record ID --proof-key-file proof.key --request request.json --response response.json",
-            "record record.json --salts salts.json --request request.json --share proof --hide request",
+            "record ID --request request.json --response response.json --share proof.json",
+            "record ID --proof-key-file proof.key --request request.json",
+            "record proof.json",
             "evidence latest.json --json",
             "evidence -",
             "release dist",
@@ -736,16 +731,13 @@ mod tests {
             "receipt",
             "receipt --request request.json",
             "record --organization ID",
-            // Hiding a side means something only in a shared proof.
+            // Hiding a side means something only in a file for others.
             "receipt response.json --hide request",
-            "receipt response.json --share proof --hide metadata",
-            // A record holds only salted commitments, so content and salts go together, and the
-            // salts have one source.
+            "receipt response.json --share proof.json --hide metadata",
+            // A record holds only salted commitments. A saved response can bring its salts, a
+            // request needs the proof key, and a key alone proves nothing.
             "record ID --request request.json",
-            "record ID --response response.json",
             "record ID --proof-key-file proof.key",
-            "record ID --salts salts.json",
-            "record ID --request request.json --salts salts.json --proof-key-file proof.key",
             // A policy belongs to a record.
             "receipt response.json --policy policy.json",
             "evidence latest.json --policy policy.json",
@@ -873,18 +865,8 @@ mod tests {
             (&["stogas", "serve"], true),
             (&["stogas", "verify", "evidence", "evidence.json"], false),
             (&["stogas", "verify", "receipt", "response.json"], true),
-            // The directory might not have the evidence of the boot that the file names.
-            (
-                &[
-                    "stogas",
-                    "verify",
-                    "record",
-                    "record.json",
-                    "--evidence",
-                    "kept",
-                ],
-                true,
-            ),
+            // Only a file that --share wrote holds the evidence.
+            (&["stogas", "verify", "record", "record.json"], true),
             (
                 &["stogas", "encryption-key", "create", "--output", "key"],
                 false,

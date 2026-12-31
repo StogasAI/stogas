@@ -36,7 +36,7 @@ keyring-core = "1.0.1"
 qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
 rpassword = "8.0.0"
 serde.workspace = true
-serde_json = { workspace = true, features = ["preserve_order"] }
+serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
 sha2.workspace = true
 stogas.workspace = true
 stogas-core.workspace = true

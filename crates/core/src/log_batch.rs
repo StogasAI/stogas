@@ -129,20 +129,6 @@ pub struct VerifiedRow {
 }
 
 impl VerifiedRow {
-    /// Whether this is the record of the request that a verified receipt answered, whose
-    /// verified metadata names `request_id`: one boot signed both, both name one request, and
-    /// the record holds the receipt's commitments, which are salted and so belong to one request.
-    #[must_use]
-    pub fn is_record_of(&self, request_id: &str, receipt: &receipt::VerifiedReceipt) -> bool {
-        self.boot_sha512 == receipt.boot_sha512
-            && self.request_id.as_deref() == Some(request_id)
-            && self.receipt_commitments.as_ref().is_some_and(|held| {
-                held.request == receipt.request_commitment
-                    && held.response == receipt.response_commitment
-                    && held.events == receipt.events_commitment
-            })
-    }
-
     /// Checks content against the commitments that the record holds, under the salts that a
     /// proof key gives the request or that its holder shared. Each side given checks the caller's
     /// own digest of that side's content; a side left out stays hidden.

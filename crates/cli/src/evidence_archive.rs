@@ -6,13 +6,8 @@
 //! share unchanged releases, keys and certificates. A reference can stand anywhere in the
 //! document, so this rebuilds every evidence format alike; `stogas verify` performs the appraisal.
 
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{collections::BTreeMap, time::Duration};
 
-use crate::files::read_bounded_file;
 use anyhow::{Context as _, Result, bail, ensure};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use http::{HeaderMap, StatusCode};
@@ -32,60 +27,14 @@ const ARCHIVE_SCHEMA: &str = "stogas.evidence-archive.v1";
 const MAX_INDEX_BYTES: usize = 288 * 1024;
 const ORIGIN_DEADLINE: Duration = Duration::from_secs(30);
 
-/// The files of a kept archive.
-const BOOT: &str = "boot.json";
-const EVIDENCE: &str = "evidence.json";
-
 /// A boot archive and the signed evidence it names.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Archive {
     pub boot: Vec<u8>,
     pub evidence: Vec<u8>,
 }
 
-impl Archive {
-    /// Keeps the archive in `directory`, for [`read`](Self::read) to find.
-    pub async fn save(&self, directory: &Path, boot_sha512: &str) -> Result<()> {
-        let folder = folder(directory, boot_sha512)?;
-        tokio::fs::create_dir_all(&folder)
-            .await
-            .with_context(|| format!("could not create {}", folder.display()))?;
-        // `read` takes a folder without the last file for one that was not saved.
-        for (name, bytes) in [(EVIDENCE, &self.evidence), (BOOT, &self.boot)] {
-            let path = folder.join(name);
-            tokio::fs::write(&path, bytes)
-                .await
-                .with_context(|| format!("could not write {}", path.display()))?;
-        }
-        Ok(())
-    }
-
-    /// The archive that `directory` keeps of a boot, or none before it is saved there.
-    pub async fn read(directory: &Path, boot_sha512: &str) -> Result<Option<Self>> {
-        let folder = folder(directory, boot_sha512)?;
-        let boot = folder.join(BOOT);
-        if !tokio::fs::try_exists(&boot)
-            .await
-            .with_context(|| format!("could not read {}", boot.display()))?
-        {
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            boot: read_bounded_file(&boot, MAX_ARCHIVE_BYTES, "boot archive").await?,
-            evidence: read_bounded_file(&folder.join(EVIDENCE), MAX_INPUT_BYTES, "evidence")
-                .await?,
-        }))
-    }
-}
-
-/// Where a directory keeps the archive of a boot: in a folder named after it, so that one
-/// directory serves the receipts and records of every boot.
-fn folder(directory: &Path, boot_sha512: &str) -> Result<PathBuf> {
-    named(boot_sha512)?;
-    Ok(directory.join(boot_sha512))
-}
-
-/// Checks the hash that a file names a boot by before it becomes part of a path or an address.
+/// Checks the hash that a file names a boot by before it becomes part of an address.
 fn named(boot_sha512: &str) -> Result<()> {
     ensure!(
         is_sha512(boot_sha512),
