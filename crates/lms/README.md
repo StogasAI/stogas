@@ -24,7 +24,7 @@ A key has one to eight trees above each other, and their leaves multiply. These 
 
 The feature `std` makes a key on all cores at once. No later signature waits for a tree, because each one also makes a leaf of the next tree. SHA-256 without SHA instructions takes four times as long, and SHAKE256 six times. The 192-bit hash functions make signatures 40% shorter.
 
-- **Tested** against the vectors of both RFCs, of NIST's validation program, and of Cisco's reference implementation, Bouncy Castle, Botan and liboqs, also with the signatures that must be refused. Where one of them publishes a key's secrets, the key and its signatures come out the same, byte for byte. A fuzzer compares the crate with another implementation.
+- **Tested** against the vectors of both RFCs, of NIST's validation program, and of Cisco's reference implementation, Bouncy Castle, Botan and liboqs, also with the signatures that must be refused. Where one of them publishes a key's secrets, the key and its signatures come out the same, byte for byte. Another Rust crate verifies its signatures, and a fuzzer looks for a changed key, message or signature that still verifies.
 - **Constant time:** no branch and no memory address depends on a secret, which a test under Valgrind checks.
 - **Not audited.**
 
