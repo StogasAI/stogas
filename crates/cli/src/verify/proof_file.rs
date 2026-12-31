@@ -123,7 +123,7 @@ pub(super) fn write(
 /// The command that verifies a proof file. The recipient's CLI trusts production unless the command
 /// names another environment.
 fn command(path: &Path, kind: &str, environment: Environment) -> Result<String> {
-    let mut command = format!("stogas verify {kind} {}", shell_word(path));
+    let mut command = ["stogas verify", kind, &shell_word(path)].join(" ");
     if environment != Environment::Production {
         let name = serde_json::to_value(environment)?;
         let name = name.as_str().context("the environment has no name")?;
