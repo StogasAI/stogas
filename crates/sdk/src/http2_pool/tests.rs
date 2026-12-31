@@ -871,6 +871,46 @@ async fn a_connection_that_fell_silent_fails_its_request_and_is_replaced() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn new_requests_avoid_a_connection_that_owes_an_answer_until_it_answers() {
+    let (pool, mut server) = harness(1, 100);
+    let (first, waiting) = long_request(&pool, &mut server).await;
+    server.send(0, Command::Silence(Duration::from_millis(8500)));
+    // The ping goes out after 5 seconds, and its answer has 2.5.
+    tokio::time::sleep(Duration::from_millis(7400)).await;
+    assert_eq!(*pool.acquire(deadline()).await.unwrap().metadata, 0);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Only one more opens, though the pool shares its requests over one connection.
+    for _ in 0..3 {
+        assert_eq!(*pool.acquire(deadline()).await.unwrap().metadata, 1);
+    }
+    assert_eq!(channels(&pool), 2);
+    // The request under way goes on, and the connection that answered takes the next ones again.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(*pool.acquire(deadline()).await.unwrap().metadata, 0);
+    waiting.respond(b"at last", true);
+    assert_eq!(text(first.await.unwrap().unwrap()).await, "at last");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rested_connection_has_the_time_of_an_answer_from_its_next_request_on() {
+    let (pool, mut server) = harness(1, 100);
+    let (call, started) = long_request(&pool, &mut server).await;
+    started.respond(b"", true);
+    text(call.await.unwrap().unwrap()).await;
+    server.send(0, Command::Silence(HOUR));
+    tokio::time::sleep(Duration::from_mins(1)).await;
+    let request = Request::get("https://gateway.test/")
+        .body(Bytes::new())
+        .unwrap();
+    let permit = pool.acquire(deadline()).await.unwrap();
+    let _call = tokio::spawn(permit.send(request, Instant::now() + HOUR));
+    for (waits, channel) in [(2400, 0), (200, 1)] {
+        tokio::time::sleep(Duration::from_millis(waits)).await;
+        assert_eq!(*pool.acquire(deadline()).await.unwrap().metadata, channel);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_slow_answer_keeps_a_connection_that_answers_pings() {
     let (pool, mut server) = harness(1, 2);
     let (call, started) = long_request(&pool, &mut server).await;

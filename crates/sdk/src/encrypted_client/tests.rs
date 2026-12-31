@@ -50,6 +50,14 @@ fn add_owner(
     context: &RequestContext,
     node_id: &str,
 ) -> (Arc<Owner>, SharedServer) {
+    add_owner_over(client, context, node_id, client.inner.evidence.carriage())
+}
+fn add_owner_over(
+    client: &Client,
+    context: &RequestContext,
+    node_id: &str,
+    http: HttpsClient,
+) -> (Arc<Owner>, SharedServer) {
     let (session, server) = session();
     let mut owner = Owner::new(
         encrypted_setup::Connection {
@@ -57,7 +65,7 @@ fn add_owner(
             snapshot: Arc::clone(&context.snapshot),
             appraisal: Arc::clone(&context.session),
         },
-        client.inner.evidence.carriage(),
+        http,
         Arc::clone(&client.inner.changed),
         SystemTime::now(),
     );
@@ -422,6 +430,38 @@ async fn a_full_session_opens_another_and_takes_every_request_until_then() {
         held.push(taken);
     }
     drop((held, others));
+}
+
+#[tokio::test]
+async fn a_session_whose_gateway_stopped_answering_takes_no_new_request_until_it_answers() {
+    use crate::https::tests::{Relay, tls_server, trusting, version};
+    let server = tls_server("localhost", &[b"h2"]).await;
+    let relay = Relay::new(server.address).await;
+    let url = format!("https://localhost:{}/", relay.port);
+    let (client, first, _, context) = fixture(1).await;
+    first.retire();
+    let https = trusting(crate::network::Network::direct(), &server.certificate);
+    version(&https, &url).await.unwrap();
+    let (owner, _) = add_owner_over(&client, &context, "node", https);
+    relay.pass(false);
+    let (http, _under_way) = owner.http.client();
+    let under_way = tokio::spawn({
+        let url = url.clone();
+        async move { version(&http, &url).await }
+    });
+    tokio::time::pause();
+    for (waits, takes) in [(7400, true), (200, false)] {
+        tokio::time::sleep(Duration::from_millis(waits)).await;
+        assert_eq!(matches!(client.next().unwrap(), Next::Send(..)), takes);
+    }
+    // A session through another gateway takes the requests meanwhile.
+    let (other, _) = add_owner(&client, &context, "other");
+    assert!(Arc::ptr_eq(&ready(&client).0.owner, &other));
+    tokio::time::resume();
+    relay.pass(true);
+    assert_eq!(under_way.await.unwrap().unwrap(), "HTTP/2.0");
+    assert!(Arc::ptr_eq(&ready(&client).0.owner, &owner));
+    assert_eq!(relay.connections(), 1);
 }
 
 #[tokio::test]

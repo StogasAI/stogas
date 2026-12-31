@@ -1,7 +1,9 @@
 //! HTTPS for evidence, E2EE and the dashboard. Connections open through the SDK's [`Network`],
 //! which is how a proxy and the onion addresses apply to these requests too.
 
-use crate::network::{self, CONNECTION_WINDOW, Network, PING_AFTER, REPLY_WINDOW, SETUP_BUDGET};
+use crate::network::{
+    self, CONNECTION_WINDOW, Network, PING_AFTER, Pulse, REPLY_WINDOW, SETUP_BUDGET,
+};
 use bytes::Bytes;
 use futures_util::{Stream, TryStreamExt as _};
 use http::{
@@ -211,10 +213,15 @@ impl HttpsClient {
     #[must_use]
     pub fn new(network: Network, tls: rustls::ClientConfig) -> Self {
         let tls = TlsConnector::from(Arc::new(tls));
-        Self::build(Connector { network, tls }, false)
+        Self::build(network, tls, false)
     }
 
-    fn build(connector: Connector, http2_only: bool) -> Self {
+    fn build(network: Network, tls: TlsConnector, http2_only: bool) -> Self {
+        let connector = Connector {
+            network,
+            tls,
+            pulse: Pulse::new(),
+        };
         Self {
             pool: Arc::new(Mutex::new(Pool {
                 client: connector.client(http2_only),
@@ -247,7 +254,12 @@ impl HttpsClient {
 
     /// A client of the same route and TLS that shares no connection with this one.
     pub(crate) fn separate(&self) -> Self {
-        Self::build(self.connector.clone(), false)
+        self.another(false)
+    }
+
+    fn another(&self, http2_only: bool) -> Self {
+        let Connector { network, tls, .. } = self.connector.clone();
+        Self::build(network, tls, http2_only)
     }
 
     /// Another client for the one server that this client reaches, once that server has answered
@@ -255,7 +267,19 @@ impl HttpsClient {
     pub(crate) fn beside(&self) -> Option<Self> {
         self.http2
             .load(Ordering::Relaxed)
-            .then(|| Self::build(self.connector.clone(), true))
+            .then(|| self.another(true))
+    }
+
+    /// The requests that its connection to the one server that it reaches carries, and whether that
+    /// one still answers.
+    pub(crate) const fn pulse(&self) -> &Arc<Pulse> {
+        &self.connector.pulse
+    }
+
+    /// Whether that connection stopped answering. Over HTTP/1.1 nobody can tell, because no pings
+    /// break the silence there.
+    pub(crate) fn is_silent(&self) -> bool {
+        self.http2.load(Ordering::Relaxed) && self.pulse().is_silent(self.connector.setup())
     }
 
     /// Checks servers against the Mozilla roots and the device's own authorities, over TLS 1.3 or
@@ -467,6 +491,7 @@ impl Decoder {
 struct Connector {
     network: Network,
     tls: TlsConnector,
+    pulse: Arc<Pulse>,
 }
 
 impl Connector {
@@ -483,8 +508,12 @@ impl Connector {
             .build(self.clone())
     }
 
+    fn setup(&self) -> Duration {
+        self.network.patient(SETUP_BUDGET)
+    }
+
     fn ping_limit(&self) -> Duration {
-        network::ping_limit(self.network.patient(SETUP_BUDGET))
+        network::ping_limit(self.setup())
     }
 }
 
@@ -520,6 +549,7 @@ impl tower_service::Service<Uri> for Connector {
                 _ => return Err(invalid("URL scheme must be https")),
             };
             let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
+            connector.pulse.heard();
             let tcp = connector.network.connect(host, port).await?;
             if !tls {
                 return Ok(Socket::Plain(TokioIo::new(tcp)));
@@ -532,7 +562,8 @@ impl tower_service::Service<Uri> for Connector {
             if session.alpn_protocol() != Some(b"h2") {
                 network::watch(tcp, connector.ping_limit());
             }
-            Ok(Socket::Tls(Box::new(TokioIo::new(stream))))
+            connector.pulse.heard();
+            Ok(Socket::Tls(Box::new(TokioIo::new(stream)), connector.pulse))
         })
     }
 }
@@ -541,13 +572,13 @@ impl tower_service::Service<Uri> for Connector {
 /// dashboard's onion address that verified evidence names; every compiled origin is HTTPS.
 enum Socket {
     Plain(TokioIo<TcpStream>),
-    Tls(Box<TokioIo<TlsStream<TcpStream>>>),
+    Tls(Box<TokioIo<TlsStream<TcpStream>>>, Arc<Pulse>),
 }
 
 impl Connection for Socket {
     fn connected(&self) -> Connected {
         match self {
-            Self::Tls(stream) if stream.inner().get_ref().1.alpn_protocol() == Some(b"h2") => {
+            Self::Tls(stream, _) if stream.inner().get_ref().1.alpn_protocol() == Some(b"h2") => {
                 Connected::new().negotiated_h2()
             }
             _ => Connected::new(),
@@ -563,7 +594,13 @@ impl hyper::rt::Read for Socket {
     ) -> Poll<io::Result<()>> {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_read(context, buffer),
-            Self::Tls(stream) => Pin::new(stream.as_mut()).poll_read(context, buffer),
+            Self::Tls(stream, pulse) => {
+                let read = Pin::new(stream.as_mut()).poll_read(context, buffer);
+                if read.is_ready() {
+                    pulse.heard();
+                }
+                read
+            }
         }
     }
 }
@@ -576,7 +613,7 @@ impl hyper::rt::Write for Socket {
     ) -> Poll<io::Result<usize>> {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_write(context, data),
-            Self::Tls(stream) => Pin::new(stream.as_mut()).poll_write(context, data),
+            Self::Tls(stream, _) => Pin::new(stream.as_mut()).poll_write(context, data),
         }
     }
 
@@ -587,31 +624,31 @@ impl hyper::rt::Write for Socket {
     ) -> Poll<io::Result<usize>> {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_write_vectored(context, data),
-            Self::Tls(stream) => Pin::new(stream.as_mut()).poll_write_vectored(context, data),
+            Self::Tls(stream, _) => Pin::new(stream.as_mut()).poll_write_vectored(context, data),
         }
     }
 
     fn is_write_vectored(&self) -> bool {
         match self {
             Self::Plain(stream) => stream.is_write_vectored(),
-            Self::Tls(stream) => stream.is_write_vectored(),
+            Self::Tls(stream, _) => stream.is_write_vectored(),
         }
     }
 
     fn poll_flush(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_flush(context),
-            Self::Tls(stream) => Pin::new(stream.as_mut()).poll_flush(context),
+            Self::Tls(stream, _) => Pin::new(stream.as_mut()).poll_flush(context),
         }
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_shutdown(context),
-            Self::Tls(stream) => Pin::new(stream.as_mut()).poll_shutdown(context),
+            Self::Tls(stream, _) => Pin::new(stream.as_mut()).poll_shutdown(context),
         }
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

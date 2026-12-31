@@ -15,8 +15,12 @@ use rustls::{
 use std::{net::SocketAddr, time::Duration};
 use stogas_core::authority::Environment;
 use tokio::{
-    net::TcpListener,
-    sync::{Notify, mpsc},
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    net::{
+        TcpListener,
+        tcp::{OwnedReadHalf, OwnedWriteHalf},
+    },
+    sync::{mpsc, watch},
     task::JoinHandle,
 };
 use tokio_rustls::TlsAcceptor;
@@ -371,9 +375,9 @@ impl axum::serve::Listener for TlsListener {
     }
 }
 
-struct TlsServer {
-    address: SocketAddr,
-    certificate: CertificateDer<'static>,
+pub struct TlsServer {
+    pub address: SocketAddr,
+    pub certificate: CertificateDer<'static>,
     names: mpsc::UnboundedReceiver<Option<String>>,
     groups: mpsc::UnboundedReceiver<Option<rustls::NamedGroup>>,
     /// Once for each large reply that has gone out in full.
@@ -388,7 +392,7 @@ impl Drop for TlsServer {
 
 /// An HTTPS server for `name` that offers `protocols` by ALPN and answers with the HTTP version
 /// of each request, or at `/large` with as many mebibytes as the query says.
-async fn tls_server(name: &str, protocols: &[&[u8]]) -> TlsServer {
+pub async fn tls_server(name: &str, protocols: &[&[u8]]) -> TlsServer {
     tls_server_with(
         name,
         protocols,
@@ -456,13 +460,13 @@ async fn tls_server_with(
 }
 
 /// [`HttpsClient::public`], trusting only `certificate`.
-fn trusting(network: Network, certificate: &CertificateDer<'static>) -> HttpsClient {
+pub fn trusting(network: Network, certificate: &CertificateDer<'static>) -> HttpsClient {
     let mut roots = RootCertStore::empty();
     roots.add(certificate.clone()).unwrap();
     HttpsClient::new(network, tls(roots).unwrap())
 }
 
-async fn version(client: &HttpsClient, url: &str) -> Result<String, Error> {
+pub async fn version(client: &HttpsClient, url: &str) -> Result<String, Error> {
     let response = client
         .get(&Url::parse(url).unwrap(), HeaderMap::new())
         .await?;
@@ -594,11 +598,11 @@ async fn tls_prefers_the_hybrid_key_exchange_and_accepts_classical_servers() {
     }
 }
 
-/// Passes connections on to `target`. Once cut, it holds those that are open and passes nothing
-/// more, as when a router has forgotten them. Later ones pass.
-struct Relay {
-    port: u16,
-    open: Arc<Mutex<Vec<Arc<Notify>>>>,
+/// Passes connections on to a server until it falls silent, as when a gateway dies or a router
+/// forgets the connections. Later ones pass.
+pub struct Relay {
+    pub port: u16,
+    passes: Arc<Mutex<Vec<watch::Sender<bool>>>>,
     task: JoinHandle<()>,
 }
 impl Drop for Relay {
@@ -607,33 +611,50 @@ impl Drop for Relay {
     }
 }
 impl Relay {
-    async fn new(target: SocketAddr) -> Self {
+    pub async fn new(target: SocketAddr) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let open = Arc::new(Mutex::new(Vec::new()));
-        let connections = Arc::clone(&open);
+        let passes = Arc::new(Mutex::new(Vec::new()));
+        let connections = Arc::clone(&passes);
         let task = tokio::spawn(async move {
             loop {
-                let (mut client, _) = listener.accept().await.unwrap();
-                let cut = Arc::new(Notify::new());
-                connections.lock().unwrap().push(Arc::clone(&cut));
+                let (client, _) = listener.accept().await.unwrap();
+                let (pass, passes) = watch::channel(true);
+                connections.lock().unwrap().push(pass);
                 tokio::spawn(async move {
-                    let mut server = TcpStream::connect(target).await.unwrap();
-                    tokio::select! {
-                        _ = tokio::io::copy_bidirectional(&mut client, &mut server) => {}
-                        () = cut.notified() => std::future::pending().await,
-                    }
+                    let server = TcpStream::connect(target).await.unwrap();
+                    let (from_client, to_client) = client.into_split();
+                    let (from_server, to_server) = server.into_split();
+                    tokio::join!(
+                        Self::copy(from_client, to_server, passes.clone()),
+                        Self::copy(from_server, to_client, passes),
+                    );
                 });
             }
         });
-        Self { port, open, task }
+        Self { port, passes, task }
     }
-    fn connections(&self) -> usize {
-        self.open.lock().unwrap().len()
+    async fn copy(
+        mut from: OwnedReadHalf,
+        mut to: OwnedWriteHalf,
+        mut passes: watch::Receiver<bool>,
+    ) {
+        let mut bytes = vec![0; 1 << 16];
+        while let Ok(read @ 1..) = from.read(&mut bytes).await {
+            if passes.wait_for(|passes| *passes).await.is_err()
+                || to.write_all(&bytes[..read]).await.is_err()
+            {
+                return;
+            }
+        }
     }
-    fn cut(&self) {
-        for connection in self.open.lock().unwrap().iter() {
-            connection.notify_one();
+    pub fn connections(&self) -> usize {
+        self.passes.lock().unwrap().len()
+    }
+    /// Lets the connections of this moment pass nothing, or everything again.
+    pub fn pass(&self, passes: bool) {
+        for connection in self.passes.lock().unwrap().iter() {
+            connection.send_replace(passes);
         }
     }
 }
@@ -645,7 +666,7 @@ async fn a_connection_that_fell_silent_is_closed_and_replaced() {
     let client = trusting(Network::direct(), &server.certificate);
     let url = format!("https://localhost:{}/", relay.port);
     assert_eq!(version(&client, &url).await.unwrap(), "HTTP/2.0");
-    relay.cut();
+    relay.pass(false);
     tokio::time::pause();
     let since = tokio::time::Instant::now();
     let error = tokio::time::timeout(Duration::from_hours(1), version(&client, &url))
@@ -676,7 +697,7 @@ async fn the_kernel_watches_connections_without_pings() {
     for (client, watched) in [(client, false), (http1, true)] {
         let uri = Uri::try_from(&url).unwrap();
         let socket = tower_service::Service::call(&mut client.connector.clone(), uri);
-        let Socket::Tls(stream) = socket.await.unwrap() else {
+        let Socket::Tls(stream, _) = socket.await.unwrap() else {
             panic!("no TLS");
         };
         let socket = socket2::SockRef::from(stream.inner().get_ref().0);

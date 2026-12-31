@@ -15,14 +15,14 @@ use std::{
     future::Future,
     io,
     net::SocketAddr,
-    sync::{Arc, PoisonError, RwLock},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock},
     time::{Duration, SystemTime},
 };
 use stogas_core::authority::{Environment, OnionServices};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::{TcpStream, lookup_host},
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout},
 };
 use url::Url;
 
@@ -30,10 +30,9 @@ use url::Url;
 pub(crate) const SETUP_BUDGET: Duration = Duration::from_secs(15);
 const DIRECT_CONNECT: Duration = Duration::from_secs(10);
 /// How long an HTTP/2 connection with a request under way may stay silent before it has to answer a
-/// ping. When a router forgets the connection or the network changes, nothing else tells this end
-/// for up to 15 minutes. The gateway itself sends something after 15 seconds of silence wherever a
-/// response can carry it, so a ping goes out only where that is missing.
-pub(crate) const PING_AFTER: Duration = Duration::from_secs(20);
+/// ping, the same as for the gateway's own connections to providers. When a gateway dies, a router
+/// forgets the connection or the network changes, nothing else tells this end for up to 15 minutes.
+pub(crate) const PING_AFTER: Duration = Duration::from_secs(5);
 /// How long a connection stays in use without a request. Azure's gateways forget one after four
 /// minutes, the soonest of the large clouds, and tell neither end.
 pub(crate) const MAX_IDLE: Duration = Duration::from_mins(3);
@@ -293,6 +292,76 @@ impl Network {
 /// network.
 pub(crate) const fn ping_limit(setup: Duration) -> Duration {
     setup.saturating_mul(2)
+}
+
+/// How long the answer to a ping takes at most while the way to the server works: 2.5 seconds on a
+/// direct route, which is four round trips over a geostationary satellite, so TCP has the time to
+/// send a lost packet again.
+fn answer_time(setup: Duration) -> Duration {
+    setup / 6
+}
+
+/// The requests under way on an HTTP/2 connection, and whether it still answers. New requests avoid
+/// one that does not, long before the end of its [`ping_limit`] fails those under way.
+pub(crate) struct Pulse(Mutex<Beats>);
+
+struct Beats {
+    requests: usize,
+    /// When a request last started without another one under way.
+    busy: Instant,
+    /// When the connection last brought something, or when it opened.
+    heard: Instant,
+}
+
+/// A request that a connection carries, until this is dropped.
+pub(crate) struct UnderWay(Arc<Pulse>);
+
+impl Pulse {
+    pub(crate) fn new() -> Arc<Self> {
+        let now = Instant::now();
+        Arc::new(Self(Mutex::new(Beats {
+            requests: 0,
+            busy: now,
+            heard: now,
+        })))
+    }
+
+    fn beats(&self) -> MutexGuard<'_, Beats> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn request(self: &Arc<Self>) -> UnderWay {
+        let mut beats = self.beats();
+        if beats.requests == 0 {
+            beats.busy = Instant::now();
+        }
+        beats.requests += 1;
+        drop(beats);
+        UnderWay(Arc::clone(self))
+    }
+
+    pub(crate) fn requests(&self) -> usize {
+        self.beats().requests
+    }
+
+    pub(crate) fn heard(&self) {
+        self.beats().heard = Instant::now();
+    }
+
+    /// Whether the connection owes the answer to a ping. The ping went out after [`PING_AFTER`] of
+    /// silence, or with the first request after a longer rest. A connection without requests sends
+    /// none.
+    pub(crate) fn is_silent(&self, setup: Duration) -> bool {
+        let beats = self.beats();
+        let asked = beats.busy.max(beats.heard + PING_AFTER);
+        beats.requests > 0 && asked.elapsed() > answer_time(setup)
+    }
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        self.0.beats().requests -= 1;
+    }
 }
 
 /// Has the kernel watch a connection over HTTP/1.1, which knows no pings, with the same patience:

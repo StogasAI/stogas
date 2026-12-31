@@ -449,7 +449,7 @@ impl Held {
         let request = || {
             let (carriage, endpoint) = (Arc::clone(carriage), endpoint.clone());
             async move {
-                let (http, _held) = carriage.client();
+                let (http, _under_way) = carriage.client();
                 let response =
                     http.fetch(Method::POST, &endpoint, HeaderMap::new(), https::empty());
                 let response = response.await.unwrap();
@@ -553,8 +553,9 @@ async fn requests_past_the_limit_of_one_http2_connection_open_another() {
     assert_eq!(held.connections.load(Ordering::SeqCst), 3);
     assert_eq!(held.finish(running).await, Version::HTTP_2);
     // The first connection takes the next requests, so the others go idle.
-    let (_, load) = carriage.client();
-    assert!(Arc::ptr_eq(&load, &carriage.0.lock().unwrap()[0].1));
+    let (client, _under_way) = carriage.client();
+    let first = &carriage.0.lock().unwrap()[0];
+    assert!(Arc::ptr_eq(client.pulse(), first.pulse()));
 }
 
 #[tokio::test]

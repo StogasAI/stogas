@@ -1,6 +1,6 @@
 //! HTTP/2 connections, as many as the requests need under the peer's stream limit. The connector
 //! owns authentication. Submitted requests are never replayed.
-use crate::network::{self, CONNECTION_WINDOW, PING_AFTER, REPLY_WINDOW};
+use crate::network::{self, CONNECTION_WINDOW, PING_AFTER, Pulse, REPLY_WINDOW, UnderWay};
 use axum::http::{Request, Response};
 use futures_util::{future::BoxFuture, task::AtomicWaker};
 use http_body_util::Full;
@@ -89,6 +89,7 @@ struct Activity {
     /// When its last stream ended, or when it opened.
     used: Mutex<SystemTime>,
     maximum: AtomicUsize,
+    pulse: Arc<Pulse>,
     retired: AtomicBool,
     finished: AtomicBool,
     force_close: AtomicBool,
@@ -195,9 +196,12 @@ impl<M: Send + Sync + 'static> Pool<M> {
         state.channels.retain(|channel| {
             !channel.activity.finished.load(Ordering::Acquire) && channel.activity.may_live()
         });
+        // A connection that stopped answering takes no new request until it answers again.
         let mut open = Vec::with_capacity(state.channels.len());
         for channel in &state.channels {
-            if let Some(sender) = channel.sender()? {
+            if let Some(sender) = channel.sender()?
+                && !channel.activity.pulse.is_silent(self.inner.setup)
+            {
                 open.push((channel, sender));
             }
         }
@@ -299,6 +303,7 @@ impl<M: Send + Sync + 'static> Channel<M> {
             lease: Lease {
                 activity: Arc::clone(&self.activity),
                 context: self.metadata.clone(),
+                under_way: None,
             },
         }
     }
@@ -313,6 +318,7 @@ impl<M: Send + Sync + 'static> Channel<M> {
             active: AtomicUsize::new(0),
             used: Mutex::new(SystemTime::now()),
             maximum: AtomicUsize::new(0),
+            pulse: Pulse::new(),
             retired: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             force_close: AtomicBool::new(false),
@@ -429,6 +435,7 @@ impl<T: AsyncRead + Unpin> AsyncRead for OwnedIo<T> {
         // The separate Hyper I/O task processes SETTINGS/GOAWAY. Wake the pool's
         // dispatcher observer after input so idle pools see the changed state too.
         if matches!(result, Poll::Ready(_)) && buffer.filled().len() != before {
+            self.activity.pulse.heard();
             self.activity.observer.wake();
         }
         result
@@ -502,6 +509,8 @@ impl<M> Drop for Opening<M> {
 struct Lease {
     activity: Arc<Activity>,
     context: Arc<dyn Send + Sync>,
+    /// Once its request went out.
+    under_way: Option<UnderWay>,
 }
 impl Drop for Lease {
     fn drop(&mut self) {
@@ -547,6 +556,7 @@ impl<M: Send + Sync + 'static> Permit<M> {
         if self.lease.activity.retired.load(Ordering::Acquire) {
             return Err(Error::Closed);
         }
+        self.lease.under_way = Some(self.lease.activity.pulse.request());
         let lease = Arc::new(self.lease);
         let request = request.map(|body| OwnedBody {
             body: Full::new(body),

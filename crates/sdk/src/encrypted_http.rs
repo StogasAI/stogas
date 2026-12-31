@@ -2,6 +2,7 @@
 use crate::{
     encrypted_setup::CONTENT_TYPE,
     https::{self, HttpsClient},
+    network::UnderWay,
 };
 use axum::{
     body::{Body, Bytes},
@@ -34,27 +35,37 @@ pub const CONNECTION_REQUESTS: usize = 100;
 /// An HTTPS client keeps one HTTP/2 connection to a server, where a request past the server's limit
 /// would wait for another one to end. So each client carries only as many as every server allows.
 /// Over HTTP/1.1 a client opens a connection for each request, and the first carries all.
-pub struct Carriage(Mutex<Vec<(HttpsClient, Arc<()>)>>);
+pub struct Carriage(Mutex<Vec<HttpsClient>>);
 
 impl Carriage {
     pub fn new(client: HttpsClient) -> Self {
-        Self(Mutex::new(vec![(client, Arc::default())]))
+        Self(Mutex::new(vec![client]))
     }
 
-    /// A client with room for a request, and a value that the request holds until it ends.
-    pub fn client(&self) -> (HttpsClient, Arc<()>) {
+    /// A client with room for a request, and what that request holds until it ends.
+    pub fn client(&self) -> (HttpsClient, UnderWay) {
         let mut clients = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        // The list holds each value too. The oldest client comes first, so that later ones go idle
-        // and lose their connections once the load falls.
+        // The oldest client comes first, so that later ones go idle and lose their connections once
+        // the load falls.
         let free =
-            (clients.iter()).position(|(_, held)| Arc::strong_count(held) <= CONNECTION_REQUESTS);
+            (clients.iter()).position(|client| client.pulse().requests() < CONNECTION_REQUESTS);
         let index = free.unwrap_or_else(|| {
-            clients[0].0.beside().map_or(0, |client| {
-                clients.push((client, Arc::default()));
+            clients[0].beside().map_or(0, |client| {
+                clients.push(client);
                 clients.len() - 1
             })
         });
-        clients[index].clone()
+        let client = clients[index].clone();
+        // Counted before the next request asks for room.
+        let under_way = client.pulse().request();
+        drop(clients);
+        (client, under_way)
+    }
+
+    /// Whether a connection stopped answering.
+    pub fn is_silent(&self) -> bool {
+        let clients = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        clients.iter().any(HttpsClient::is_silent)
     }
 }
 
@@ -118,7 +129,7 @@ pub async fn send(
             .seal(Kind::Metadata, &metadata)
             .map_err(|_| Error::Request)?,
     );
-    let (http, held) = carriage.client();
+    let (http, under_way) = carriage.client();
     let cancelled = Arc::new(AtomicBool::new(false));
     let upload = Upload {
         encoder,
@@ -169,7 +180,7 @@ pub async fn send(
         body_allowed: false,
         deadline,
         upload: guard,
-        _held: held,
+        _under_way: under_way,
     };
     while state.metadata.is_none() && state.decoder.is_some() {
         state.advance().await?;
@@ -340,7 +351,7 @@ struct Incoming {
     deadline: Instant,
     upload: CancelUpload,
     /// Counts this request on the connection that carries it.
-    _held: Arc<()>,
+    _under_way: UnderWay,
 }
 impl Incoming {
     async fn advance(&mut self) -> Result<(), Error> {

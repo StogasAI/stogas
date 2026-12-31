@@ -449,11 +449,12 @@ impl Client {
         let sessions = self.inner.sessions.get();
         let now = Instant::now();
         let (selected, grow) = loop {
-            // A retired session only finishes its responses, so it never holds back a new one.
+            // A retired session only finishes its responses, so it never holds back a new one. Nor
+            // does one whose gateway stopped answering, until it answers again.
             let mut open = Vec::with_capacity(state.owners.len());
             for owner in &state.owners {
                 let session = owner.state.lock().map_err(|_| Error::State)?;
-                if !session.retired {
+                if !session.retired && !owner.http.is_silent() {
                     open.push((owner, session.active));
                 }
             }
