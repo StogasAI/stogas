@@ -1,10 +1,10 @@
 #![no_main]
-//! Our LMS and HSS against another implementation, which must agree on every signature with SHA-256,
-//! and against the rule that only the signature which was made verifies. The first byte picks one
-//! of the keys, and the second what the changes apply to: its public key, the message or the
-//! signature. The changes can also take the place of the key and the signature.
+//! Of all inputs, only the signature that was made verifies. The first byte picks one of the keys,
+//! and the second what the changes apply to: its public key, the message or the signature. The
+//! changes can also take the place of the key and the signature. The crate's own tests compare our
+//! signatures with other implementations, which parse a changed one less strictly than RFC 8554.
 
-use std::{convert::Infallible, sync::LazyLock};
+use std::{convert::Infallible, sync::OnceLock};
 
 use libfuzzer_sys::fuzz_target;
 use stogas_lms::{HashFunction, Height::H5, SigningKey, Tree, VerifyingKey, Width};
@@ -12,22 +12,30 @@ use stogas_lms::{HashFunction, Height::H5, SigningKey, Tree, VerifyingKey, Width
 /// A public key, a message and its signature.
 type Signed = [Vec<u8>; 3];
 
-static SIGNED: LazyLock<Vec<Signed>> = LazyLock::new(|| {
-    let mut signed = Vec::new();
-    for hash in [
-        HashFunction::Sha256,
-        HashFunction::Sha256_192,
-        HashFunction::Shake256_256,
-        HashFunction::Shake256_192,
-    ] {
-        for width in [Width::W1, Width::W2, Width::W4, Width::W8] {
-            let tree = Tree { height: H5, width };
-            signed.push(sign(hash, [tree]));
-            signed.push(sign(hash, [tree; 2]));
+const HASHES: [HashFunction; 4] = [
+    HashFunction::Sha256,
+    HashFunction::Sha256_192,
+    HashFunction::Shake256_256,
+    HashFunction::Shake256_192,
+];
+const WIDTHS: [Width; 4] = [Width::W1, Width::W2, Width::W4, Width::W8];
+
+/// Each key's signature, made when an input first picks the key: all of them take about ten seconds
+/// on a small machine, and an input may take fifteen.
+static SIGNED: [OnceLock<Signed>; 32] = [const { OnceLock::new() }; 32];
+
+fn signed(choice: u8) -> &'static Signed {
+    let choice = usize::from(choice) % SIGNED.len();
+    SIGNED[choice].get_or_init(|| {
+        let hash = HASHES[choice / 8];
+        let width = WIDTHS[choice / 2 % 4];
+        let tree = Tree { height: H5, width };
+        match choice % 2 {
+            0 => sign(hash, [tree]),
+            _ => sign(hash, [tree; 2]),
         }
-    }
-    signed
-});
+    })
+}
 
 fn sign<const TREES: usize>(hash: HashFunction, trees: [Tree; TREES]) -> Signed {
     let fill = |bytes: &mut [u8]| {
@@ -45,7 +53,7 @@ fuzz_target!(|data: &[u8]| {
     let &[choice, part, ref changes @ ..] = data else {
         return;
     };
-    let original = &SIGNED[usize::from(choice) % SIGNED.len()];
+    let original = signed(choice);
     let mut changed = original.clone();
     match part % 4 {
         3 => {
@@ -72,12 +80,4 @@ fuzz_target!(|data: &[u8]| {
         key.verify(message, signature).is_ok()
     });
     assert_eq!(accepted, changed == *original);
-    // The other implementation knows the numbers of SHA-256 with 256 bits, which have one byte.
-    if public
-        .get(4..12)
-        .is_some_and(|types| matches!(types, [0, 0, 0, 5..=9, 0, 0, 0, 1..=4]))
-    {
-        let elsewhere = hbs_lms::verify::<hbs_lms::Sha256_256>(message, signature, public).is_ok();
-        assert_eq!(accepted, elsewhere);
-    }
 });
