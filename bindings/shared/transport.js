@@ -19,18 +19,19 @@ const KEYED = new Set([
 	'/v1/policies/validate'
 ]);
 /**
- * Whether a GET of the path reads the public catalog: the root, one part, the model list or one
- * model.
+ * Whether the path answers a GET: the limits of the request's key, or the public catalog, which is
+ * the root, one part, the model list and one model.
  */
-const isCatalogRead = (path) =>
+const isRead = (path) =>
+	path === '/v1/key/limits' ||
 	path === '/v1/catalog' ||
 	path === '/v1/models' ||
 	/^\/v1\/(models\/.+|catalog\/parts\/[0-9a-f]{128})$/.test(path);
-// The gateway ignores a catalog read's query, such as the `limit` that Anthropic's SDKs add to a
-// model list, and reads the `beta=true` that they add to a Messages request from their beta methods
-// as no query. The transport sends neither, since E2EE carries no query.
+// The gateway ignores a read's query, such as the `limit` that Anthropic's SDKs add to a model list,
+// and reads the `beta=true` that they add to a Messages request from their beta methods as no query.
+// The transport sends neither, since E2EE carries no query.
 const isIgnoredQuery = (url) =>
-	isCatalogRead(url.pathname) || (url.pathname === '/v1/messages' && url.search === '?beta=true');
+	isRead(url.pathname) || (url.pathname === '/v1/messages' && url.search === '?beta=true');
 const OPTIONS = new Set([
 	'environment',
 	'keyExchange',
@@ -324,7 +325,7 @@ export function createTransportClass({
 			const url = new URL(request.url);
 			if (
 				url.origin !== new URL(this.#baseURL).origin ||
-				request.method !== (isCatalogRead(url.pathname) ? 'GET' : 'POST') ||
+				request.method !== (isRead(url.pathname) ? 'GET' : 'POST') ||
 				(request.method === 'POST' && !PATHS.has(url.pathname)) ||
 				(url.search && !isIgnoredQuery(url)) ||
 				url.hash ||

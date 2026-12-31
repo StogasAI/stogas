@@ -249,7 +249,7 @@ fn only_queries_that_the_gateway_ignores_pass() {
 }
 
 #[test]
-fn catalog_reads_take_get_and_nothing_else_does() {
+fn reads_take_get_and_nothing_else_does() {
     let config = config(None);
     let at = |method: Method, path: &str| {
         let mut request = request(&config, &format!("/{}{path}", config.client_capability));
@@ -258,6 +258,7 @@ fn catalog_reads_take_get_and_nothing_else_does() {
     };
     let part = format!("/v1/catalog/parts/{}", "0a".repeat(64));
     for path in [
+        "/v1/key/limits",
         "/v1/catalog",
         "/v1/models",
         "/v1/models/provider%3Aopenai%20gpt-5.5",

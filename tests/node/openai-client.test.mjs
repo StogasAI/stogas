@@ -395,6 +395,7 @@ test('a query that the gateway ignores is left out', async () => {
 		});
 		assert.equal(messages.status, 200);
 		await state.transport.fetch('https://gateway.example/v1/models?limit=1000');
+		await state.transport.fetch('https://gateway.example/v1/key/limits');
 		const sent = state.exchanges.map((exchange) =>
 			JSON.parse(new TextDecoder().decode(exchange.sealed[0].bytes))
 		);
@@ -402,7 +403,8 @@ test('a query that the gateway ignores is left out', async () => {
 			sent.map(({ method, path }) => [method, path]),
 			[
 				['POST', '/v1/messages'],
-				['GET', '/v1/models']
+				['GET', '/v1/models'],
+				['GET', '/v1/key/limits']
 			]
 		);
 		assert.equal(sent[0].headers['x-api-key'], 'private-example-key');

@@ -211,10 +211,10 @@ pub async fn send(
     Ok(response)
 }
 
-/// Whether a GET of the path reads the public catalog: the root, one part by its SHA-512, the model
-/// list or one model by its name.
-pub fn is_catalog_read(path: &str) -> bool {
-    matches!(path, "/v1/catalog" | "/v1/models")
+/// Whether the path answers a GET: the limits of the request's key, or the public catalog, which is
+/// the root, one part by its SHA-512, the model list and one model by its name.
+pub fn is_read(path: &str) -> bool {
+    matches!(path, "/v1/key/limits" | "/v1/catalog" | "/v1/models")
         || path
             .strip_prefix("/v1/models/")
             .is_some_and(|name| !name.is_empty())
@@ -244,7 +244,7 @@ fn request_metadata(request: &Request<Bytes>) -> Result<Vec<u8>, Error> {
                     | "/v1/key/options"
             ))
             || (request.body().is_empty()
-                && ((request.method() == "GET" && is_catalog_read(path))
+                && ((request.method() == "GET" && is_read(path))
                     || (request.method() == "DELETE" && path == "/v1/session"))))
     {
         return Err(Error::Request);

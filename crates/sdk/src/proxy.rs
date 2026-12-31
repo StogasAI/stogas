@@ -1,6 +1,6 @@
 use crate::{
     ProofKey, SavedKeys, TransportOptions, encrypted_client,
-    encrypted_http::is_catalog_read,
+    encrypted_http::is_read,
     evidence_client::{self, EvidenceClient},
     http2_pool, native_http,
     network::SETUP_BUDGET,
@@ -445,13 +445,12 @@ fn route(config: &ServeConfig, request: &Request) -> Result<Route, Failure> {
             "invalid Host header",
         ));
     }
-    // The gateway ignores a catalog read's query, such as the `limit` that Anthropic's SDKs add to
-    // a model list, and reads the `beta=true` that they add to a Messages request from their beta
-    // methods as no query. The proxy sends neither, since E2EE carries no query.
+    // The gateway ignores a read's query, such as the `limit` that Anthropic's SDKs add to a model
+    // list, and reads the `beta=true` that they add to a Messages request from their beta methods
+    // as no query. The proxy sends neither, since E2EE carries no query.
     if let Some(query) = request.uri().query()
-        && !client_path(config, request).is_some_and(|path| {
-            is_catalog_read(path) || (path == "/v1/messages" && query == "beta=true")
-        })
+        && !client_path(config, request)
+            .is_some_and(|path| is_read(path) || (path == "/v1/messages" && query == "beta=true"))
     {
         return Err(Failure::before(
             StatusCode::BAD_REQUEST,
@@ -492,8 +491,8 @@ fn route(config: &ServeConfig, request: &Request) -> Result<Route, Failure> {
     let path = client_path(config, request)
         .ok_or_else(|| Failure::before(StatusCode::NOT_FOUND, "invalid_path", "invalid base URL"))?
         .to_owned();
-    // A catalog read is a GET; every other supported path takes a POST.
-    let method = if is_catalog_read(&path) {
+    // A read is a GET; every other supported path takes a POST.
+    let method = if is_read(&path) {
         Method::GET
     } else if matches!(
         path.as_str(),
@@ -509,7 +508,7 @@ fn route(config: &ServeConfig, request: &Request) -> Result<Route, Failure> {
         return Err(Failure::before(
             StatusCode::NOT_FOUND,
             "unsupported_path",
-            "only chat completions, responses, messages, policy validation, routing simulation and catalog reads are supported",
+            "only chat completions, responses, messages, policy validation, routing simulation, a key's limits and catalog reads are supported",
         ));
     };
     if request.method() == Method::OPTIONS && browser {
@@ -520,7 +519,7 @@ fn route(config: &ServeConfig, request: &Request) -> Result<Route, Failure> {
             StatusCode::METHOD_NOT_ALLOWED,
             "unsupported_method",
             if method == Method::GET {
-                "catalog reads require GET"
+                "reads require GET"
             } else {
                 "inference requires POST"
             },

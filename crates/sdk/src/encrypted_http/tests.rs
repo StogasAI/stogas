@@ -763,9 +763,10 @@ fn metadata_rejects_transport_overrides_and_unsupported_paths_before_submission(
         }
         assert!(request_metadata(&request.body(Bytes::new()).unwrap()).is_err());
     }
-    // A catalog read is a GET without content.
+    // A read is a GET without content.
     let part = format!("/v1/catalog/parts/{}", "0a".repeat(64));
     for path in [
+        "/v1/key/limits",
         "/v1/catalog",
         "/v1/models",
         "/v1/models/provider%3Aopenai%20gpt-5.5",
