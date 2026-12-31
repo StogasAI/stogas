@@ -191,6 +191,37 @@ fn padding_completes_content_to_the_next_size_of_a_small_set() {
     ] {
         assert_eq!(padded(size, block), expected, "{size}");
     }
+    // Without blocks the rule is Padmé, so it gives the sizes that other implementations of Padmé
+    // test: the reference in Go (dedis/purb), mls-rs and Borg.
+    for (size, expected) in [
+        (0, 0),
+        (1, 1),
+        (9, 10),
+        (67, 72),
+        (74, 80),
+        (100, 104),
+        (1_000, 1_024),
+        (10_000, 10_240),
+        (50_000, 51_200),
+        (100_000, 100_352),
+        (1_000_000, 1_015_808),
+        (5_000_000, 5_111_808),
+        (10_000_000, 10_223_616),
+        (100_000_000, 100_663_296),
+        (1_000_000_000, 1_006_632_960),
+        (441_181_141, 444_596_224),
+        (942_823_001, 956_301_312),
+        (1_017_891_638, 1_023_410_176),
+        (1_045_008_200, 1_056_964_608),
+        (2_068_479_553, 2_080_374_784),
+        (2_096_246_256, 2_113_929_216),
+        (2_523_113_277, 2_550_136_832),
+        (3_011_885_937, 3_019_898_880),
+        (3_212_797_841, 3_221_225_472),
+        (3_886_482_937, 3_892_314_112),
+    ] {
+        assert_eq!(padded(size, 1), expected, "{size}");
+    }
     // Each size grows by less than a block or a sixteenth, and never beyond a larger size's.
     let mut previous = 0;
     for size in (1..200_000).chain((200_000..MAX_REQUEST_BODY).step_by(99_991)) {
