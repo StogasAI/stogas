@@ -20,9 +20,13 @@ fn read_limited(reader: impl Read, maximum: usize) -> Result<Zeroizing<Vec<u8>>>
     let mut bytes = Zeroizing::new(Vec::new());
     reader.take((maximum + 1) as u64).read_to_end(&mut bytes)?;
     if bytes.len() > maximum {
-        bail!("Input exceeds its size limit");
+        bail!("{}", exceeds(maximum));
     }
     Ok(bytes)
+}
+
+fn exceeds(maximum: usize) -> String {
+    format!("the input exceeds {maximum} bytes")
 }
 
 fn exists(path: &Path) -> anyhow::Error {
@@ -88,16 +92,14 @@ pub struct OrganizationKey {
     root: Zeroizing<Vec<u8>>,
 }
 
+const NO_KEY: &str = "an organization key is 32 bytes in unpadded base64url, as `stogas encryption-key create` makes it";
+
 /// Reads a key as `stogas encryption-key` saves or writes it, ignoring surrounding whitespace.
 pub fn parse_key(text: &str) -> Result<OrganizationKey> {
     let text = text.trim();
-    let root = Zeroizing::new(
-        URL_SAFE_NO_PAD
-            .decode(text)
-            .context("Invalid key encoding")?,
-    );
+    let root = Zeroizing::new(URL_SAFE_NO_PAD.decode(text).ok().context(NO_KEY)?);
     if root.len() != 32 || URL_SAFE_NO_PAD.encode(root.as_slice()) != text {
-        bail!("Use a generated 32-byte organization key");
+        bail!(NO_KEY);
     }
     Ok(OrganizationKey {
         encoded: Zeroizing::new(text.to_owned()),
@@ -108,13 +110,17 @@ pub fn parse_key(text: &str) -> Result<OrganizationKey> {
 
 pub fn read_key(path: &Path) -> Result<OrganizationKey> {
     let encoded = read_private(path, 128)?;
-    parse_key(std::str::from_utf8(&encoded).context("Invalid key file")?)
+    std::str::from_utf8(&encoded)
+        .ok()
+        .context(NO_KEY)
+        .and_then(parse_key)
+        .with_context(|| format!("{} holds no organization key", path.display()))
 }
 
 /// A new organization key from this system's random number generator.
 pub fn generate() -> Result<OrganizationKey> {
     let mut root = Zeroizing::new(vec![0_u8; 32]);
-    getrandom::fill(&mut root).context("Cannot generate encryption key")?;
+    getrandom::fill(&mut root).context("could not generate a key")?;
     Ok(OrganizationKey {
         encoded: Zeroizing::new(URL_SAFE_NO_PAD.encode(&*root)),
         id: key_id(&root),
@@ -163,13 +169,13 @@ fn content_key(
     let info = [context.as_bytes()];
     let okm = prk
         .expand(&info, ContentKeyLength)
-        .map_err(|_| anyhow::anyhow!("Cannot derive encryption key"))?;
+        .map_err(|_| anyhow::anyhow!("could not derive the encryption key"))?;
     let mut material = Zeroizing::new([0_u8; 32]);
     okm.fill(material.as_mut())
-        .map_err(|_| anyhow::anyhow!("Cannot derive encryption key"))?;
+        .map_err(|_| anyhow::anyhow!("could not derive the encryption key"))?;
     let key = aead::LessSafeKey::new(
         aead::UnboundKey::new(&aead::AES_256_GCM, material.as_ref())
-            .map_err(|_| anyhow::anyhow!("Cannot initialize encryption"))?,
+            .map_err(|_| anyhow::anyhow!("could not start the encryption"))?,
     );
     Ok((key, context))
 }
@@ -194,7 +200,7 @@ fn seal(
         {
             4096
         }
-        _ => bail!("Unsupported encryption purpose"),
+        _ => bail!("nothing encrypts {purpose}"),
     };
     if root.len() != 32
         || organization.is_empty()
@@ -203,13 +209,13 @@ fn seal(
         || plaintext.is_empty()
         || plaintext.len() > maximum
     {
-        bail!("Invalid encryption input or size");
+        bail!("an encrypted value holds 1 to {maximum} bytes");
     }
     if part {
         serde_json::from_slice::<serde_json::Value>(plaintext)
-            .map_err(|_| anyhow::anyhow!("An encrypted part must hold JSON"))?;
+            .map_err(|_| anyhow::anyhow!("the value is not JSON"))?;
     } else if plaintext.iter().any(|b| !(0x21..=0x7e).contains(b)) {
-        bail!("Provider credentials must contain printable ASCII without whitespace");
+        bail!("a credential holds printable ASCII without spaces");
     }
     let id = key_id(root);
     let (key, context) = content_key(root, organization, purpose, &id, salt)?;
@@ -219,7 +225,7 @@ fn seal(
         aead::Aad::from(context.as_bytes()),
         &mut *encrypted,
     )
-    .map_err(|_| anyhow::anyhow!("Cannot encrypt content"))?;
+    .map_err(|_| anyhow::anyhow!("could not encrypt the value"))?;
     Ok(
         serde_json::json!({"version":1,"keyId":id,"salt":URL_SAFE_NO_PAD.encode(salt),"nonce":URL_SAFE_NO_PAD.encode(nonce),"blob":URL_SAFE_NO_PAD.encode(encrypted.as_slice())}),
     )
@@ -245,6 +251,8 @@ fn holds_sealed(value: &serde_json::Value) -> bool {
         }
 }
 
+const DAMAGED: &str = "the encrypted value is damaged";
+
 /// The plaintext of an encrypted value, which opens only for its organization, purpose and key.
 fn open(
     key: &OrganizationKey,
@@ -256,15 +264,15 @@ fn open(
         envelope[name]
             .as_str()
             .and_then(|text| URL_SAFE_NO_PAD.decode(text).ok())
-            .context("Invalid encrypted value")
+            .context(DAMAGED)
     };
     let salt = field("salt")?;
     let nonce: [u8; 12] = field("nonce")?
         .try_into()
-        .map_err(|_| anyhow::anyhow!("Invalid encrypted value"))?;
+        .map_err(|_| anyhow::anyhow!(DAMAGED))?;
     let mut blob = Zeroizing::new(field("blob")?);
     if envelope["version"] != 1 || salt.len() != 32 {
-        bail!("Invalid encrypted value");
+        bail!(DAMAGED);
     }
     let (cipher, context) = content_key(&key.root, organization, purpose, &key.id, &salt)?;
     let length = cipher
@@ -328,9 +336,9 @@ pub fn open_policy(
             let key = keys.iter().find(|key| envelope["keyId"] == key.id.as_str());
             if let Some(key) = key {
                 let plaintext = open(key, organization, purpose, &envelope)
-                    .with_context(|| format!("Cannot open {at}"))?;
+                    .with_context(|| format!("could not decrypt {at}"))?;
                 let plain: serde_json::Value = serde_json::from_slice(&plaintext)
-                    .with_context(|| format!("Cannot open {at}"))?;
+                    .with_context(|| format!("could not decrypt {at}"))?;
                 opened.push(Opened {
                     purpose: purpose.to_owned(),
                     value: plain.clone(),
@@ -500,7 +508,7 @@ pub fn policy_parts(policy: &serde_json::Value, paths: &[String]) -> Result<Vec<
     for path in if paths.is_empty() { &all[..] } else { paths } {
         let tokens = pointer_tokens(path)?;
         if policy.pointer(path).is_none() {
-            bail!("The policy has nothing at {path}");
+            bail!("the policy has nothing at {path}");
         }
         let holders = match tokens.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             [] => section_holders(policy),
@@ -514,8 +522,12 @@ pub fn policy_parts(policy: &serde_json::Value, paths: &[String]) -> Result<Vec<
             let sections = encryptable_sections(policy, holders);
             if sections.is_empty() {
                 bail!(
-                    "The policy has no export, instructions, redaction or screening at {}",
-                    if path.is_empty() { "/" } else { path }
+                    "the policy has no export, instructions, redaction or screening{}",
+                    if path.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" at {path}")
+                    }
                 );
             }
             sections
@@ -576,7 +588,7 @@ fn policy_part(policy: &serde_json::Value, tokens: &[String]) -> Result<PolicyPa
         [section, ..] if ENCRYPTABLE_SECTIONS.contains(&section) => 0,
         ["rules", _, section, ..] if ENCRYPTABLE_SECTIONS.contains(&section) => 2,
         _ => bail!(
-            "Encrypt only export, instructions, redaction or screening, or a value inside one, such as /export or /rules/night/redaction, not {at}"
+            "{at} cannot be encrypted. Name export, instructions, redaction, screening or a value in one of them, such as /export or /rules/night/redaction"
         ),
     };
     let mut purpose = String::from("policy");
@@ -594,7 +606,7 @@ fn policy_part(policy: &serde_json::Value, tokens: &[String]) -> Result<PolicyPa
             serde_json::Value::Object(members) => members.get(token),
             _ => None,
         }
-        .with_context(|| format!("The policy has nothing at {at}"))?;
+        .with_context(|| format!("the policy has nothing at {at}"))?;
     }
     if RECEIVER_HEADERS
         .iter()
@@ -605,7 +617,7 @@ fn policy_part(policy: &serde_json::Value, tokens: &[String]) -> Result<PolicyPa
             .position(|token| token == "headers")
             .unwrap_or(tokens.len());
         bail!(
-            "Encrypt headers together with the URL that they go to: encrypt {}",
+            "headers can only be encrypted together with their URL, so encrypt {}",
             pointer(&tokens[..receiver])
         );
     }
@@ -647,7 +659,7 @@ pub fn seal_policy(
     for part in parts {
         let target = policy
             .pointer_mut(&part.pointer)
-            .with_context(|| format!("The policy has nothing at {}", part.pointer))?;
+            .with_context(|| format!("the policy has nothing at {}", part.pointer))?;
         let unchanged = opened.iter().enumerate().position(|(index, before)| {
             !kept[index]
                 && before.sealed_by(key)
@@ -674,7 +686,7 @@ pub fn seal_policy(
             &salt,
             nonce,
         )
-        .with_context(|| format!("Cannot encrypt {}", part.pointer))?;
+        .with_context(|| format!("could not encrypt {}", part.pointer))?;
         *target = serde_json::json!({ "encrypted": envelope });
     }
     Ok(policy)
@@ -683,8 +695,7 @@ pub fn seal_policy(
 /// Reads a policy file as JSON.
 pub fn read_policy(path: &Path) -> Result<serde_json::Value> {
     let bytes = read_private(path, MAX_POLICY_FILE)?;
-    serde_json::from_slice(&bytes)
-        .with_context(|| format!("{} must hold a policy's JSON", path.display()))
+    serde_json::from_slice(&bytes).with_context(|| format!("{} holds no JSON", path.display()))
 }
 
 /// Reads the credential to encrypt for the provider: the file, or without one what is piped in. On
@@ -708,7 +719,7 @@ pub fn read_credential(provider: &str, input: Option<&Path>) -> Result<Zeroizing
         provider_name(provider)
     ))?);
     if typed.len() > maximum {
-        bail!("Input exceeds its size limit");
+        bail!("{}", exceeds(maximum));
     }
     Ok(Zeroizing::new(typed.as_bytes().to_vec()))
 }
@@ -900,11 +911,11 @@ mod tests {
         for (path, message) in [
             (
                 "/routing",
-                "Encrypt only export, instructions, redaction or screening",
+                "cannot be encrypted. Name export, instructions, redaction, screening",
             ),
             (
                 "/textExtraction",
-                "Encrypt only export, instructions, redaction or screening",
+                "cannot be encrypted. Name export, instructions, redaction, screening",
             ),
             (
                 "/export/destinations/0/headers",

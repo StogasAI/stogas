@@ -69,7 +69,7 @@ fn lines(identity: Value) -> Result<Vec<String>> {
         account,
         token,
         organization,
-    } = serde_json::from_value(identity).context("the dashboard's answer is not understood")?;
+    } = serde_json::from_value(identity).context("the dashboard sent an unexpected response")?;
     let mut lines = Vec::new();
     if let Some(Account { id, display_name }) = account {
         lines.push(format!(

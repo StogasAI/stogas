@@ -2,8 +2,8 @@
 //! receipt in that object.
 
 use super::{
-    Evidence, Output, SavedResponse, Share, Side, SigningBoot, is_stream, json_text, proof_file,
-    proof_file::ProofFile, side_line,
+    Content, Evidence, Output, SavedResponse, Share, Side, SigningBoot, content_line, is_stream,
+    json_text, proof_file, proof_file::ProofFile,
 };
 use crate::{dashboard::printable, files::read_bounded_file, route::Route};
 use anyhow::{Context as _, Result, bail};
@@ -39,6 +39,8 @@ pub(super) struct Proof {
     stogas: Value,
     pub(super) request: Option<Value>,
     pub(super) response: Option<ResponseContent>,
+    /// Whether it came in a file that --share wrote.
+    shared: bool,
     boot: SigningBoot,
 }
 
@@ -70,17 +72,20 @@ pub(super) async fn verify(args: &Args, verifier: &Verifier, evidence: Evidence)
         stogas,
         request: given.request,
         response: given.response,
+        shared: given.shared,
         boot,
     })
 }
 
-const NO_RECEIPT: &str = "the response has no Stogas receipt";
+pub(super) const NO_RECEIPT: &str =
+    "the response has no receipt. A request asks for one with the header Stogas-Metadata: v1";
 
 /// What the command verifies.
 struct Given {
     stogas: Vec<u8>,
     request: Option<Value>,
     response: Option<ResponseContent>,
+    shared: bool,
 }
 
 impl Given {
@@ -90,16 +95,17 @@ impl Given {
         let bytes = read_bounded_file(&args.receipt, proof_file::MAX_BYTES, "file").await?;
         if let Some(proof) = ProofFile::read(&bytes)? {
             if args.request.is_some() || args.response.is_some() {
-                usage!("the file holds what it proves, so leave out --request and --response");
+                usage!("{}", proof_file::holds_content(&args.receipt));
             }
             let Some(stogas) = &proof.stogas else {
-                bail!("the file proves a request's record, which `stogas verify record` checks");
+                bail!("this file proves a request's record; check it with `stogas verify record`");
             };
             let (request, response) = proof.content()?;
             let given = Self {
                 stogas: stogas.get().into(),
                 request,
                 response,
+                shared: true,
             };
             return Ok((given, Evidence::Included(proof.archive())));
         }
@@ -113,7 +119,7 @@ impl Given {
             let saved = SavedResponse::parse(&bytes)?;
             if args.response.is_some() {
                 usage!(
-                    "{} holds the response too, so leave out --response",
+                    "{} already holds the response, so leave out --response",
                     args.receipt.display()
                 );
             }
@@ -127,6 +133,7 @@ impl Given {
             stogas,
             request,
             response,
+            shared: false,
         };
         Ok((given, evidence))
     }
@@ -163,9 +170,7 @@ pub(super) fn share(proof: &Proof, args: &Args) -> Result<Option<String>> {
         .as_ref()
         .filter(|_| args.share.reveals(Side::Response));
     let mut stogas = proof.stogas.clone();
-    let object = stogas
-        .as_object_mut()
-        .context("the `stogas` object is not an object")?;
+    let object = stogas.as_object_mut().context("`stogas` holds no object")?;
     if let Some(Value::Object(salts)) = object.get_mut("salts") {
         if request.is_none() {
             salts.remove("request");
@@ -204,18 +209,18 @@ fn print(proof: &Proof, shared: Option<&str>, json: bool) -> Result<()> {
         out!("{output}")?;
         return Ok(());
     }
-    let side = |name: &str, verified: bool| side_line(name, verified, "receipt");
+    let line = |content, verified: bool| content_line(content, verified, "receipt", proof.shared);
     match proof.stogas.get("request_id").and_then(Value::as_str) {
         Some(id) => out!("Verified the receipt of request {}", printable(id))?,
         None => out!("Verified a receipt")?,
     }
-    out!("  node: {}", receipt.node_id)?;
-    out!("  boot: {}", receipt.boot_sha512)?;
-    out!("  metadata: matches the receipt")?;
-    out!("{}", side("request", receipt.request_verified))?;
-    out!("{}", side("response", receipt.response_verified))?;
+    out!("{}", line(Content::Request, receipt.request_verified))?;
+    out!("{}", line(Content::Response, receipt.response_verified))?;
     if let Some(verified) = receipt.events_verified {
-        out!("{}", side("events", verified))?;
+        out!("{}", line(Content::Events, verified))?;
     }
+    out!("  stogas object: matches the receipt")?;
+    out!("  gateway: {}", receipt.node_id)?;
+    out!("  boot: {}", receipt.boot_sha512)?;
     super::print_shared(shared)
 }

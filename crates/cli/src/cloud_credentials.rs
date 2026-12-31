@@ -67,7 +67,7 @@ fn object(input: &[u8]) -> Result<Map<String, Value>> {
     };
     match decoded.map(|bytes| serde_json::from_slice(&bytes)) {
         Some(Ok(Value::Object(map))) => Ok(map),
-        _ => bail!("The credential must be a JSON object"),
+        _ => bail!("the credential must be a JSON object"),
     }
 }
 
@@ -223,7 +223,7 @@ fn aws(map: &Map<String, Value>) -> Result<Registration> {
         bail!("workspaceRegion must be a commercial AWS Region, such as us-east-1");
     }
     if workspace_id.is_some() != workspace_region.is_some() {
-        bail!("Give workspaceId and workspaceRegion together");
+        bail!("give workspaceId and workspaceRegion together");
     }
     let mut document = Map::new();
     document.insert("schema".into(), AWS_SCHEMA.into());
@@ -281,7 +281,7 @@ fn aws(map: &Map<String, Value>) -> Result<Registration> {
                 last4(api_key),
             )
         }
-        _ => bail!("Give one of roleArn, accessKeyId with secretAccessKey, or apiKey"),
+        _ => bail!("give roleArn, accessKeyId with secretAccessKey, or apiKey"),
     };
     if let (Some(id), Some(region)) = (workspace_id, workspace_region) {
         document.insert("workspaceId".into(), id.into());
@@ -431,7 +431,7 @@ fn google(map: &Map<String, Value>) -> Result<Registration> {
             .iter()
             .any(|name| map.contains_key(*name))
         {
-            bail!("Give either workloadIdentityProvider, or the fields of a key file");
+            bail!("give either workloadIdentityProvider or the fields of a key file");
         }
         if !google_provider(provider) {
             bail!(
@@ -710,7 +710,7 @@ mod tests {
         for broken in [b"\xff\xfe\x00".as_slice(), b"\xff\xfe\x00\xd8", b"[]"] {
             assert_eq!(
                 prepare("byok/azure", broken).err().unwrap().to_string(),
-                "The credential must be a JSON object"
+                "the credential must be a JSON object"
             );
         }
     }

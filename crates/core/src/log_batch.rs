@@ -43,23 +43,23 @@ pub type Hash = [u8; 64];
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("invalid request record proof")]
+    #[error("the record's proof is malformed")]
     Invalid,
-    #[error("the request record is not JSON that a batch can sign")]
+    #[error("the record is not a JSON object that a gateway can sign")]
     Row,
-    #[error("the request record does not name this batch and leaf")]
+    #[error("the record names another batch or leaf than its proof")]
     Place,
-    #[error("the request record does not match its signed batch")]
+    #[error("the record does not match its signed batch, so the gateway wrote a different one")]
     Inclusion,
-    #[error("the batch does not name the verified boot")]
+    #[error("the batch names another gateway boot than the verified one")]
     Identity,
-    #[error("the batch signature failed")]
+    #[error("the batch's signature is not valid, so the gateway did not sign this batch")]
     Signature,
     #[error(
-        "the request sent neither Stogas-Proof-Key nor Stogas-Metadata, so its record holds no commitments"
+        "the request sent neither Stogas-Metadata nor Stogas-Proof-Key, so its record cannot prove its content"
     )]
     Commitments,
-    #[error("the record does not match the {0}")]
+    #[error("{}", .0.mismatch("record"))]
     Content(Side),
     #[error("no {0} salt was given, so the {0} cannot be checked")]
     Salt(Side),

@@ -25,7 +25,7 @@ use stogas::{Environment, network::Network};
 use stogas_core::{
     MAX_INPUT_BYTES,
     evidence::{Snapshot, Verifier, boot::VerifiedBoot},
-    receipt::{self as signed, MAX_BUFFERED_BYTES, ResponseContent, canonical},
+    receipt::{self as signed, MAX_BUFFERED_BYTES, ResponseContent, Side as Content, canonical},
 };
 
 #[derive(clap::Subcommand)]
@@ -166,7 +166,7 @@ fn print_evidence(snapshot: &Snapshot, json: bool, now: i64) -> Result<()> {
         return Ok(());
     }
     let document = snapshot.evidence().document();
-    out!("Verified evidence revision {}", document.revision)?;
+    out!("Verified revision {} of the evidence", document.revision)?;
     out!("  gateway releases: {}", document.gateways.len())?;
     out!("  catalogs: {}", document.catalogs.len())?;
     Ok(())
@@ -203,7 +203,7 @@ async fn read_request(path: &Path) -> Result<Value> {
 
 fn parse_request(bytes: &[u8]) -> Result<Value> {
     let mut request = canonical::parse_object(json_text(bytes))
-        .context("the request body is not JSON that a receipt can sign")?;
+        .context("no receipt can cover this request body")?;
     if let Some(object) = request.as_object_mut() {
         object.remove("encryption_keys");
     }
@@ -235,7 +235,7 @@ impl SavedResponse {
             });
         }
         let mut response = canonical::parse_object(json_text(bytes))
-            .context("the response is not JSON that a receipt can sign")?;
+            .context("no receipt can cover this response")?;
         let stogas = response
             .as_object_mut()
             .and_then(|object| object.remove("stogas"));
@@ -253,7 +253,7 @@ impl SavedResponse {
     }
 }
 
-const NOT_A_RESPONSE: &str = "the response is neither JSON nor a complete saved stream";
+const NOT_A_RESPONSE: &str = "the response is neither JSON nor a complete stream. Save a stream as it arrives, up to its last event";
 
 /// What a saved stream proves. The last event of a Responses stream repeats the whole response, so a
 /// file of that event alone proves the response, and nothing about the events before it.
@@ -309,17 +309,19 @@ pub fn wall_clock_ms() -> Result<i64> {
         .context("this computer's clock is set before 1970; set it and run the command again")
 }
 
-/// Says whether the command checked a side of the content against its commitment in `holder`, which
-/// is a receipt or a record.
-fn side_line(side: &str, verified: bool, holder: &str) -> String {
-    let (matches, its) = match side {
-        "events" => ("match", "their"),
-        _ => ("matches", "its"),
+/// Says that a part of the content matches `holder`, which is a receipt or a record, or what a
+/// check of it takes. A file that --share wrote can leave a side out.
+fn content_line(content: Content, verified: bool, holder: &str, shared: bool) -> String {
+    let (name, matches) = match content {
+        Content::Request => ("request", "matches"),
+        Content::Response => ("response", "matches"),
+        Content::Events => ("stream events", "match"),
     };
-    if verified {
-        format!("  {side}: {matches} the {holder}")
-    } else {
-        format!("  {side}: not checked; the {holder} holds only {its} commitment")
+    match content {
+        _ if verified => format!("  {name}: {matches} the {holder}"),
+        Content::Events => format!("  {name}: not checked. Only the whole stream proves them"),
+        _ if shared => format!("  {name}: left out of this file"),
+        _ => format!("  {name}: not checked. To check it, add --{name} <file>"),
     }
 }
 

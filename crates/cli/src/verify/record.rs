@@ -2,8 +2,8 @@
 //! request, the response and the policies against the record.
 
 use super::{
-    Evidence, Output, SavedResponse, Share, Side, SigningBoot, json_text, proof_file,
-    proof_file::ProofFile, side_line,
+    Content as Part, Evidence, Output, SavedResponse, Share, Side, SigningBoot, content_line,
+    json_text, proof_file, proof_file::ProofFile,
 };
 use crate::{
     account, dashboard::printable, files::read_bounded_file, organizations, proof_key,
@@ -79,6 +79,8 @@ pub(super) struct Record {
     proof: Value,
     policies: Vec<NamedPolicy>,
     pub(super) content: Option<CheckedContent>,
+    /// Whether it came in a file that --share wrote.
+    shared: bool,
     boot: SigningBoot,
 }
 
@@ -106,17 +108,21 @@ pub(super) async fn verify(
     let (bytes, content, evidence) = match &shared {
         Some(file) => {
             let Some(record) = &file.record else {
-                bail!("the file proves a receipt, which `stogas verify receipt` checks");
+                bail!("this file proves a receipt; check it with `stogas verify receipt`");
             };
             if args.request.is_some() || args.response.is_some() {
-                usage!("the file holds what it proves, so leave out --request and --response");
+                let file = match &args.record {
+                    Source::File(path) => path.as_path(),
+                    Source::Request(_) => Path::new("the proof"),
+                };
+                usage!("{}", proof_file::holds_content(file));
             }
             let evidence = Evidence::Included(file.archive());
             (record.get().as_bytes(), Content::shared(file)?, evidence)
         }
         None => (json_text(bytes), Content::read(args).await?, evidence),
     };
-    let proof = log_batch::Proof::parse(bytes).context("the record's proof is malformed")?;
+    let proof = log_batch::Proof::parse(bytes)?;
     // A row that does not reach its batch's root fails before any evidence is read.
     proof.verify_inclusion()?;
     let boot = &proof.batch.boot_sha512;
@@ -127,6 +133,7 @@ pub(super) async fn verify(
         content: content.map(|content| content.verify(&row)).transpose()?,
         row,
         proof: serde_json::from_slice(bytes)?,
+        shared: shared.is_some(),
         boot,
     })
 }
@@ -162,7 +169,7 @@ pub(super) async fn read_file(args: &Args, path: &Path) -> Result<Vec<u8>> {
         .await
         .map_err(|error| match error.downcast_ref::<io::Error>() {
             Some(cause) if cause.kind() == io::ErrorKind::NotFound => {
-                error.context("neither the UUID of a request nor a file")
+                anyhow::anyhow!("{} is neither a request ID nor a file", path.display())
             }
             _ => error,
         })
@@ -256,8 +263,8 @@ impl Content {
             None => match saved.as_ref().and_then(SavedResponse::salts) {
                 Some(salts) => Salts::Known(salts),
                 None => usage!(
-                    "the response has no `stogas` object with salts, so name the request's proof \
-                     key with --proof-key-file"
+                    "the response has no `stogas` object with salts, so add --proof-key-file with \
+                     the proof key that the request sent"
                 ),
             },
         };
@@ -297,7 +304,7 @@ impl Content {
                     .request_id
                     .as_deref()
                     .and_then(|id| key.salts(id))
-                    .context("the record names no request ID that a proof key gives salts")?;
+                    .context("the record names no request ID, which a proof key needs")?;
                 receipt::Salts {
                     request: Some(hex::encode(request)),
                     response: Some(hex::encode(response)),
@@ -366,7 +373,7 @@ pub(super) async fn named_policies(files: &[PathBuf], row: &Value) -> Result<Vec
         }
         if named.len() == found {
             bail!(
-                "the request applied no policy with the content of {}",
+                "no policy with the content of {} applied to the request",
                 path.display()
             );
         }
@@ -379,6 +386,7 @@ fn print(record: &Record, shared: Option<&str>, json: bool) -> Result<()> {
         row,
         policies,
         content,
+        shared: from_shared,
         ..
     } = record;
     let content = content.as_ref();
@@ -410,32 +418,12 @@ fn print(record: &Record, shared: Option<&str>, json: bool) -> Result<()> {
         Some(id) => out!("Verified the record of request {}", printable(id))?,
         None => out!("Verified a request record")?,
     }
-    out!("  node: {}", row.node_id)?;
-    out!("  boot: {}", row.boot_sha512)?;
-    out!(
-        "  batch: {}, leaf index {} of {}",
-        row.sequence,
-        row.index,
-        row.leaf_count
-    )?;
-    out!("  opened: {}", row.opened_at)?;
-    out!("  signed: {}", row.sealed_at)?;
-    if let Some(commitments) = &row.receipt_commitments {
-        out!("  request commitment: {}", printable(&commitments.request))?;
-        out!(
-            "  response commitment: {}",
-            printable(&commitments.response)
-        )?;
-        if let Some(events) = &commitments.events {
-            out!("  events commitment: {}", printable(events))?;
-        }
-    }
     if content.is_some() {
-        let side = |name: &str, verified: bool| side_line(name, verified, "record");
-        out!("{}", side("request", request_verified))?;
-        out!("{}", side("response", response.is_some()))?;
+        let line = |part, verified: bool| content_line(part, verified, "record", *from_shared);
+        out!("{}", line(Part::Request, request_verified))?;
+        out!("{}", line(Part::Response, response.is_some()))?;
         if let Some(verified) = events_verified {
-            out!("{}", side("events", verified))?;
+            out!("{}", line(Part::Events, verified))?;
         }
     }
     for policy in policies {
@@ -453,5 +441,15 @@ fn print(record: &Record, shared: Option<&str>, json: bool) -> Result<()> {
             )?,
         }
     }
+    out!("  gateway: {}", row.node_id)?;
+    out!("  boot: {}", row.boot_sha512)?;
+    out!(
+        "  batch: {}, leaf index {} of {}",
+        row.sequence,
+        row.index,
+        row.leaf_count
+    )?;
+    out!("  batch opened: {}", row.opened_at)?;
+    out!("  batch signed: {}", row.sealed_at)?;
     super::print_shared(shared)
 }

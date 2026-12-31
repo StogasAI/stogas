@@ -24,36 +24,30 @@ pub async fn proof_of_work(dashboard: &Dashboard) -> Result<String> {
     tokio::task::spawn_blocking(move || solve(&challenge)).await?
 }
 
+const UNKNOWN: &str = "this version of the CLI cannot solve the dashboard's proof of work. Update it: https://stogas.ai/docs/cli#install";
+
 /// Returns the value the dashboard expects: the challenge and its solution as base64 JSON.
 pub fn solve(challenge: &Value) -> Result<String> {
     let parameters = &challenge["parameters"];
     if parameters["algorithm"] != "PBKDF2/SHA-256" {
-        bail!("the dashboard asked for an unsupported proof of work");
+        bail!(UNKNOWN);
     }
-    let field = |name: &str| {
-        parameters[name]
-            .as_str()
-            .with_context(|| format!("the proof of work has no {name}"))
-    };
-    let nonce = hex::decode(field("nonce")?).context("the proof of work nonce is not hex")?;
-    let salt = hex::decode(field("salt")?).context("the proof of work salt is not hex")?;
+    let field = |name: &str| parameters[name].as_str().context(UNKNOWN);
+    let nonce = hex::decode(field("nonce")?).ok().context(UNKNOWN)?;
+    let salt = hex::decode(field("salt")?).ok().context(UNKNOWN)?;
     let prefix = field("keyPrefix")?;
     let cost = parameters["cost"]
         .as_u64()
         .and_then(|cost| u32::try_from(cost).ok())
         .and_then(NonZeroU32::new)
-        .context("the proof of work has no cost")?;
+        .context(UNKNOWN)?;
     let key_length = parameters["keyLength"]
         .as_u64()
         .and_then(|length| usize::try_from(length).ok())
         .filter(|length| (1..=64).contains(length))
-        .context("the proof of work has no key length")?;
-    let expires_at = UNIX_EPOCH
-        + Duration::from_secs(
-            parameters["expiresAt"]
-                .as_u64()
-                .context("the proof of work has no expiry")?,
-        );
+        .context(UNKNOWN)?;
+    let expires_at =
+        UNIX_EPOCH + Duration::from_secs(parameters["expiresAt"].as_u64().context(UNKNOWN)?);
 
     let threads = thread::available_parallelism().map_or(1, usize::from);
     let step = u32::try_from(threads)?;

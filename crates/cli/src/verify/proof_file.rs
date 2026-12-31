@@ -45,6 +45,14 @@ pub(super) struct ProofFile {
     evidence: Box<RawValue>,
 }
 
+/// Why nothing else can name the content of a file that --share wrote.
+pub(super) fn holds_content(path: &Path) -> String {
+    format!(
+        "{} already holds the content that it proves, so leave out --request and --response",
+        path.display()
+    )
+}
+
 impl ProofFile {
     /// Reads a file that --share wrote, or returns none for any other.
     pub(super) fn read(bytes: &[u8]) -> Result<Option<Self>> {

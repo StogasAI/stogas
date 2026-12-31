@@ -338,15 +338,90 @@ async fn offline_files_verify_buffered_streamed_and_detached_content_by_meaning(
     for (text, reason) in [
         (&stream[..stream.len() - 1], NOT_A_RESPONSE),
         ("", NOT_A_RESPONSE),
-        (&without_receipt, "the response has no Stogas receipt"),
-        (r#"{"choices":[]}"#, "the response has no Stogas receipt"),
+        (&without_receipt, receipt_command::NO_RECEIPT),
+        (r#"{"choices":[]}"#, receipt_command::NO_RECEIPT),
         (
             r#"{"schema":"stogas.log-proof.v1"}"#,
-            "the response has no Stogas receipt",
+            receipt_command::NO_RECEIPT,
         ),
     ] {
         files.write_response(text);
         assert_eq!(files.verify().await.unwrap_err().to_string(), reason);
+    }
+}
+
+/// Each part of the content says that it matches, or what a check of it takes.
+#[test]
+fn a_part_that_was_not_checked_says_what_a_check_takes() {
+    for (part, verified, holder, shared, line) in [
+        (
+            Content::Request,
+            true,
+            "receipt",
+            false,
+            "request: matches the receipt",
+        ),
+        (
+            Content::Response,
+            true,
+            "record",
+            true,
+            "response: matches the record",
+        ),
+        (
+            Content::Events,
+            true,
+            "receipt",
+            false,
+            "stream events: match the receipt",
+        ),
+        (
+            Content::Request,
+            false,
+            "receipt",
+            false,
+            "request: not checked. To check it, add --request <file>",
+        ),
+        (
+            Content::Response,
+            false,
+            "record",
+            false,
+            "response: not checked. To check it, add --response <file>",
+        ),
+        (
+            Content::Request,
+            false,
+            "receipt",
+            true,
+            "request: left out of this file",
+        ),
+        (
+            Content::Response,
+            false,
+            "record",
+            true,
+            "response: left out of this file",
+        ),
+        (
+            Content::Events,
+            false,
+            "receipt",
+            false,
+            "stream events: not checked. Only the whole stream proves them",
+        ),
+        (
+            Content::Events,
+            false,
+            "receipt",
+            true,
+            "stream events: not checked. Only the whole stream proves them",
+        ),
+    ] {
+        assert_eq!(
+            content_line(part, verified, holder, shared),
+            format!("  {line}")
+        );
     }
 }
 
@@ -366,7 +441,11 @@ async fn a_saved_responses_stream_proves_every_event() {
 
     files.write_response(responses_stream("Howdy", Some(&bag)));
     let error = files.verify().await.unwrap_err().to_string();
-    assert_eq!(error, "the receipt does not match the stream's events");
+    assert_eq!(
+        error,
+        "the stream's events do not match the receipt, so the gateway sent different ones. The \
+         final response matches"
+    );
 
     // A shared file holds the response alone, which reads as such.
     files.input.share = Files::share(Some(files.path("proof.json")));
@@ -375,23 +454,6 @@ async fn a_saved_responses_stream_proves_every_event() {
     assert_eq!(sides(&shared), (true, true));
     assert_eq!(shared.verified.events_verified, Some(false));
     assert_eq!(shared.response, Some(content.response.into()));
-    assert_eq!(
-        side_line("events", true, "receipt"),
-        "  events: match the receipt"
-    );
-    assert_eq!(
-        side_line("events", false, "receipt"),
-        "  events: not checked; the receipt holds only their commitment"
-    );
-    assert_eq!(
-        side_line("response", true, "receipt"),
-        "  response: matches the receipt"
-    );
-    assert_eq!(
-        side_line("response", false, "record"),
-        "  response: not checked; the record holds only its commitment"
-    );
-
     // The saved stream may stand beside its `stogas` object too, and so may its last event, which
     // proves the response alone.
     std::fs::write(files.path("metadata.json"), bag.to_string()).unwrap();
@@ -468,7 +530,7 @@ async fn a_shared_file_reveals_only_the_sides_it_keeps() {
         let mut reader = files.shared(&name);
         reader.request = Some(files.path("request"));
         let error = files.check(&reader).await.unwrap_err().to_string();
-        assert!(error.contains("holds what it proves"), "{error}");
+        assert!(error.contains("already holds the content"), "{error}");
         if !shown.0 {
             std::fs::write(files.path("bag"), shared["stogas"].to_string()).unwrap();
             reader.receipt = files.path("bag");
@@ -542,7 +604,7 @@ async fn a_changed_shared_file_proves_nothing() {
     }
     for (name, part, reason) in [
         ("policy", json!({}), "the proof is malformed"),
-        ("stogas", Value::Null, "the file proves a request's record"),
+        ("stogas", Value::Null, "this file proves a request's record"),
         ("evidence", Value::Null, ""),
     ] {
         let mut changed = whole.clone();
@@ -560,7 +622,7 @@ async fn a_changed_shared_file_proves_nothing() {
         .await
         .unwrap_err()
         .to_string();
-    assert!(error.contains("the file proves a receipt"), "{error}");
+    assert!(error.contains("this file proves a receipt"), "{error}");
 }
 
 #[tokio::test]
@@ -593,7 +655,7 @@ async fn offline_files_fail_closed_on_changed_evidence_content_and_oversized_rec
     padded["padding"] = "x".repeat(receipt::MAX_METADATA_BYTES).into();
     std::fs::write(&proof, padded.to_string()).unwrap();
     let error = files.verify().await.unwrap_err().to_string();
-    assert_eq!(error, "invalid content receipt");
+    assert_eq!(error, "the receipt is malformed");
     std::fs::write(&proof, original).unwrap();
     let archive = files.archive.clone();
     files.archive.evidence = b"{}".into();
@@ -743,27 +805,27 @@ async fn a_saved_response_brings_the_salts_of_its_record() {
         (
             &other,
             stream.clone(),
-            "the record does not match the request",
+            "the request does not match the record",
         ),
         (
             &Value::Null,
             stream.clone(),
-            "its record holds no commitments",
+            "so its record cannot prove its content",
         ),
         (
             &other_events,
             stream,
-            "the record does not match the stream's events",
+            "the stream's events do not match the record",
         ),
         (
             &held,
             responses_stream("Hello", Some(&without_salts)),
-            "name the request's proof key",
+            "so add --proof-key-file",
         ),
         (
             &held,
             responses_stream("Hello", None),
-            "name the request's proof key",
+            "so add --proof-key-file",
         ),
     ] {
         let error = verify(commitments, response).await.unwrap_err().to_string();
@@ -854,7 +916,10 @@ async fn a_record_is_a_requests_id_or_a_file() {
         .await
         .unwrap_err()
         .to_string();
-    assert_eq!(error, "neither the UUID of a request nor a file");
+    assert!(
+        error.ends_with(" is neither a request ID nor a file"),
+        "{error}"
+    );
     input.organization = Some(RECORDED_REQUEST.into());
     let error = record_command::read_file(&input, &missing)
         .await
@@ -917,10 +982,7 @@ async fn a_policy_file_is_found_among_a_records_policies_by_its_content() {
             .await
             .unwrap_err()
             .to_string();
-        assert!(
-            error.contains("applied no policy with the content"),
-            "{error}"
-        );
+        assert!(error.contains("no policy with the content of"), "{error}");
     }
 }
 
@@ -1008,7 +1070,10 @@ async fn a_proof_key_proves_a_records_content_without_its_receipt() {
     // Changed content, another key and a record without commitments each fail.
     files.write_response(json!({"object": "chat.completion", "choices": []}).to_string());
     let error = verify(&input).await.unwrap_err().to_string();
-    assert_eq!(error, "the record does not match the response");
+    assert_eq!(
+        error,
+        "the response does not match the record, so the gateway sent a different one"
+    );
     files.write_response(completion.to_string());
     std::fs::write(
         files.path("other.key"),
@@ -1017,12 +1082,15 @@ async fn a_proof_key_proves_a_records_content_without_its_receipt() {
     .unwrap();
     input.proof_key_file = Some(files.path("other.key"));
     let error = verify(&input).await.unwrap_err().to_string();
-    assert_eq!(error, "the record does not match the request");
+    assert_eq!(
+        error,
+        "the request does not match the record, so the gateway received a different one"
+    );
     input.proof_key_file = Some(files.path("proof.key"));
     write_record(&Value::Null);
     let error = verify(&input).await.unwrap_err().to_string();
     assert!(
-        error.contains("so its record holds no commitments"),
+        error.contains("so its record cannot prove its content"),
         "{error}"
     );
     write_record(&held);
@@ -1043,7 +1111,11 @@ async fn a_proof_key_proves_a_records_content_without_its_receipt() {
     assert!(!events_verified(&record));
     files.write_response(responses_stream("Howdy", None));
     let error = verify(&input).await.unwrap_err().to_string();
-    assert_eq!(error, "the record does not match the stream's events");
+    assert_eq!(
+        error,
+        "the stream's events do not match the record, so the gateway sent different ones. The \
+         final response matches"
+    );
     files.write_response(completion.to_string());
     write_record(&held);
 
@@ -1066,7 +1138,7 @@ async fn a_proof_key_proves_a_records_content_without_its_receipt() {
     reader.response = Some(files.path("response"));
     let error = check(&files, &reader, nothing()).await.unwrap_err();
     assert!(
-        error.to_string().contains("holds what it proves"),
+        error.to_string().contains("already holds the content"),
         "{error}"
     );
     reader.response = None;
@@ -1081,9 +1153,9 @@ async fn a_proof_key_proves_a_records_content_without_its_receipt() {
         (
             "request",
             json!({"messages": [1]}),
-            "the record does not match the request",
+            "the request does not match the record",
         ),
-        ("record", Value::Null, "the file proves a receipt"),
+        ("record", Value::Null, "this file proves a receipt"),
     ] {
         let mut changed = shared.clone();
         changed[name] = part;

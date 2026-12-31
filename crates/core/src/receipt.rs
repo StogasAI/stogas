@@ -34,15 +34,17 @@ pub const MAX_BUFFERED_BYTES: usize = 64 * 1024 * 1024 + MAX_METADATA_BYTES + 16
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("invalid content receipt")]
+    #[error("the receipt is malformed")]
     Invalid,
-    #[error("the receipt does not match the {0}")]
+    #[error("{}", .0.mismatch("receipt"))]
     Content(Side),
-    #[error("the stogas object has no {0} salt, so the {0} cannot be checked")]
+    #[error("the `stogas` object has no {0} salt, so the {0} cannot be checked")]
     Salt(Side),
-    #[error("receipt does not identify the verified boot")]
+    #[error("the receipt names another gateway boot than the verified one")]
     Identity,
-    #[error("receipt signature failed")]
+    #[error(
+        "the receipt's signature is not valid, so the gateway did not sign this `stogas` object"
+    )]
     Signature,
     #[error(transparent)]
     Canonical(#[from] CanonicalError),
@@ -190,10 +192,11 @@ impl Receipt {
             &self.response_commitment,
             self.events_commitment.as_deref(),
         )?;
-        commitments.check(request, response, salts)?;
+        // The signature comes first, so that an error about content speaks of a genuine receipt.
         public_key
             .verify_lasting(&message(&commitments, metadata), &self.signature)
-            .map_err(|_| Error::Signature)
+            .map_err(|_| Error::Signature)?;
+        commitments.check(request, response, salts)
     }
 }
 

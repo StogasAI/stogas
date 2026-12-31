@@ -294,28 +294,23 @@ fn the_streamed_sample_binds_every_event() {
         check(signed, &with(changed)),
         Err(Error::Content(Side::Events))
     ));
-    // Without its commitment the receipt vouches for no events, and its signature is broken for
-    // what is left.
+    // A receipt that lost its commitment to the events is not the signed one, whether or not the
+    // caller has events.
     let mut without = signed.clone();
     without
         .as_object_mut()
         .unwrap()
         .remove("events_commitment")
         .unwrap();
-    assert!(matches!(
-        check(&without, &digest),
-        Err(Error::Content(Side::Events))
-    ));
-    assert!(matches!(
-        check(&without, &digest.response.into()),
-        Err(Error::Signature)
-    ));
+    for response in [digest, digest.response.into()] {
+        assert!(matches!(check(&without, &response), Err(Error::Signature)));
+    }
     // The three commitments are not interchangeable, although two share a salt.
     let mut moved = signed.clone();
     moved["events_commitment"] = signed["response_commitment"].clone();
     assert!(matches!(
         check(&moved, &with(digest.response)),
-        Err(Error::Content(Side::Events))
+        Err(Error::Signature)
     ));
     // The receipt of the buffered sample has no events to vouch for.
     assert!(matches!(

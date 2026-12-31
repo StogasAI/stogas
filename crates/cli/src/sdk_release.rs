@@ -60,10 +60,10 @@ pub async fn verify_directory(
     let mut verified = verify_artifacts(directory, &manifest).await?;
     verified.sort();
     out!(
-        "Verified SDK {} with build provenance from GitHub and GitLab and the Stogas signature: {} of {} artifacts",
-        manifest.version,
+        "Verified {} of the {} files of SDK {}, with its GitHub and GitLab build attestations and its Stogas signature",
         verified.len(),
-        manifest.artifacts.len()
+        manifest.artifacts.len(),
+        manifest.version
     )?;
     for name in verified {
         out!("  {name}")?;
@@ -119,7 +119,7 @@ async fn verify_artifacts(
         let name = entry
             .file_name()
             .into_string()
-            .map_err(|_| anyhow::anyhow!("invalid file name in the release directory"))?;
+            .map_err(|name| anyhow::anyhow!("{} is not part of the release", name.display()))?;
         if METADATA.contains(&name.as_str()) {
             continue;
         }
@@ -132,20 +132,27 @@ async fn verify_artifacts(
         };
         let metadata = std::fs::symlink_metadata(entry.path())?;
         if !metadata.is_file() || metadata.len() != artifact.size {
-            bail!("SDK artifact type or size differs: {name}");
+            bail!("{}", differs(&name, manifest));
         }
         if sha512(&entry.path()).await? != artifact.sha512 {
-            bail!("SDK artifact digest differs: {name}");
+            bail!("{}", differs(&name, manifest));
         }
         verified.push(name);
     }
     if verified.is_empty() {
         bail!(
-            "Add at least one SDK {} artifact beside its proofs",
+            "the directory holds only the proofs of SDK {}; download at least one of its files into it",
             manifest.version
         );
     }
     Ok(verified)
+}
+
+fn differs(name: &str, manifest: &sdk_release::Manifest) -> String {
+    format!(
+        "{name} is not the file that SDK {} was released with; download it again",
+        manifest.version
+    )
 }
 
 async fn sha512(path: &Path) -> Result<String> {

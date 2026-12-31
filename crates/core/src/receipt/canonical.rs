@@ -97,6 +97,24 @@ impl Side {
             Self::Events => b"events",
         }
     }
+
+    /// The error for content that differs from what `holder` signs, which is a receipt or a
+    /// record. A stream's events are checked after the response that they end with, so that one is
+    /// right.
+    pub(crate) fn mismatch(self, holder: &str) -> String {
+        match self {
+            Self::Request => format!(
+                "the request does not match the {holder}, so the gateway received a different one"
+            ),
+            Self::Response => format!(
+                "the response does not match the {holder}, so the gateway sent a different one"
+            ),
+            Self::Events => format!(
+                "the stream's events do not match the {holder}, so the gateway sent different \
+                 ones. The final response matches"
+            ),
+        }
+    }
 }
 
 impl core::fmt::Display for Side {
