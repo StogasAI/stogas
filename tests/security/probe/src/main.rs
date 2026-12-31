@@ -10,6 +10,7 @@ use aes_gcm::{
 };
 use libcrux_ml_kem::mlkem1024;
 use std::hint::black_box;
+use stogas_lms::{HashFunction, Height, SigningKey, Tree, Width};
 
 extern crate sha2 as sha2_v11;
 
@@ -56,7 +57,7 @@ fn main() {
     );
     let case = std::env::args()
         .nth(1)
-        .expect("aes|hkdf|sha256|records|mlkem|sntrup|x448|hybrid|p384|control");
+        .expect("aes|hkdf|lms|records|mlkem|sntrup|x448|hybrid|p384|control");
     match case.as_str() {
         "aes" => {
             let mut key = [42; 32];
@@ -91,15 +92,26 @@ fn main() {
             public(&mut key);
             black_box(output);
         }
-        "sha256" => {
-            // The secrets of HSS/LMS enter this function and nothing else.
-            let mut blocks = [[42; 64]; 3];
-            secret(blocks.as_flattened_mut());
-            let mut state = [7; 8];
-            sha2::block_api::compress256(&mut state, &blocks);
-            public(bytes_of(&mut state));
-            public(blocks.as_flattened_mut());
-            black_box(state);
+        "lms" => {
+            // Every value of a tree comes from tainted bytes. A signature takes the same steps from
+            // the same secrets, as many as the hash that it signs says, which is public.
+            let random = |bytes: &mut [u8]| {
+                getrandom::fill(bytes)?;
+                secret(bytes);
+                Ok::<_, getrandom::Error>(())
+            };
+            for hash in [HashFunction::Sha256, HashFunction::Shake256_192] {
+                for width in [Width::W4, Width::W8] {
+                    let tree = Tree {
+                        height: Height::H5,
+                        width,
+                    };
+                    let key = SigningKey::generate(hash, [tree], random).unwrap();
+                    let mut own = key.verifying_key().to_bytes();
+                    public(&mut own);
+                    black_box(own);
+                }
+            }
         }
         "mlkem" => {
             let pair = mlkem1024::generate_key_pair([3; 64]);

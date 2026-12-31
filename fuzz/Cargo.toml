@@ -9,6 +9,8 @@ cargo-fuzz = true
 
 [dependencies]
 base64 = "0.23.1"
+# Another implementation of HSS/LMS, against which the lms target compares.
+hbs-lms = "0.1.1"
 hex = "0.4.3"
 serde_json = "1"
 libfuzzer-sys = "0.4.13"
@@ -18,6 +20,7 @@ rand_core = "0.10.0"
 sha2 = "0.11.1"
 # Another implementation of sntrup1277, against which the sntrup target compares.
 sntrup = "=0.4.0"
+stogas-lms = { path = "../crates/lms" }
 stogas-sev-snp = { path = "../crates/sev-snp", features = ["serde"] }
 stogas-sigstore = { path = "../crates/sigstore" }
 stogas-sntrup = { path = "../crates/sntrup" }
@@ -83,6 +86,13 @@ bench = false
 [[bin]]
 name = "ratchet"
 path = "fuzz_targets/ratchet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lms"
+path = "fuzz_targets/lms.rs"
 test = false
 doc = false
 bench = false

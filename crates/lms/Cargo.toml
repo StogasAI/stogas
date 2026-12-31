@@ -1,0 +1,40 @@
+[package]
+name = "stogas-lms"
+description = "The hash-based signatures LMS and HSS (RFC 8554, RFC 9858, NIST SP 800-208) in safe Rust, for no_std, native and WebAssembly"
+readme = "README.md"
+documentation = "https://docs.rs/stogas-lms"
+keywords = ["lms", "hss", "hash-based", "post-quantum", "signature"]
+categories = ["cryptography", "no-std", "wasm"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["shake", "std"]
+# The parameters that hash with SHAKE256 instead of SHA-256.
+shake = ["dep:shake"]
+# Makes a key's trees on all processors at once.
+std = []
+
+[dependencies]
+# Declared here rather than inherited, so that a no_std build gets no std features.
+sha2 = { version = "0.11.1", default-features = false, features = ["zeroize"] }
+shake = { version = "0.1.0", default-features = false, features = ["zeroize"], optional = true }
+zeroize = { version = "1.9.1", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+base64.workspace = true
+getrandom.workspace = true
+# Another implementation, for signatures with SHA-256.
+hbs-lms = "0.1.1"
+serde.workspace = true
+serde_json.workspace = true
+
+[[test]]
+name = "vectors"
+required-features = ["shake"]
+
+[lints]
+workspace = true

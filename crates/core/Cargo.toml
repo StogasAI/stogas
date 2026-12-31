@@ -43,6 +43,7 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true, features = ["zeroize"] }
 slh-dsa = { version = "0.2.0", default-features = false, features = ["zeroize"] }
+stogas-lms = { workspace = true, features = ["std"] }
 stogas-sev-snp = { workspace = true, features = ["serde"] }
 stogas-sigstore.workspace = true
 stogas-sntrup.workspace = true
@@ -52,8 +53,6 @@ x509-cert = { version = "0.3.0", default-features = false }
 zeroize.workspace = true
 
 [dev-dependencies]
-# Another implementation of HSS/LMS, which must accept what this crate signs.
-hbs-lms = "0.1.1"
 # hpke's own hybrid KEM, on RustCrypto's ML-KEM, checks kem.rs.
 hpke = { version = "0.15.3", default-features = false, features = ["mlkem"] }
 ml-kem = { version = "=0.3.8", default-features = false, features = ["zeroize"] }

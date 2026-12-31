@@ -28,18 +28,34 @@ use p384::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha384};
 use slh_dsa::Sha2_256s;
+use stogas_lms::{HashFunction, Height, Tree, Width};
 
-mod lms;
 pub mod mldsa;
 
 /// An uncompressed point: `0x04`, then both coordinates.
 const ECDSA_PUBLIC_KEY_BYTES: usize = 97;
 const SLHDSA_PUBLIC_KEY_BYTES: usize = 64;
-const HSS_PUBLIC_KEY_BYTES: usize = lms::PUBLIC_KEY_BYTES;
+const HSS_PUBLIC_KEY_BYTES: usize = 60;
 /// `r` and `s`.
 const ECDSA_SIGNATURE_BYTES: usize = 96;
 const SLHDSA_SIGNATURE_BYTES: usize = 29_792;
-const HSS_SIGNATURE_BYTES: usize = lms::SIGNATURE_BYTES;
+const HSS_SIGNATURE_BYTES: usize = stogas_lms::signature_bytes(HashFunction::Sha256, &HSS_TREES);
+
+/// The trees of a gateway's HSS/LMS key from the top. It makes 2^35 signatures, which last more
+/// than a year at a thousand each second. The upper trees sign only the keys of the trees below
+/// them, with the kind of one-time key that is short and slow, and the lowest one signs messages
+/// with the fast kind.
+const HSS_TREES: [Tree; 3] = {
+    let upper = Tree {
+        height: Height::H10,
+        width: Width::W8,
+    };
+    let lowest = Tree {
+        height: Height::H15,
+        width: Width::W4,
+    };
+    [upper, upper, lowest]
+};
 
 /// ML-DSA-87's 32-byte seed and the 48-byte P-384 scalar.
 #[cfg(any(feature = "gateway", test))]
@@ -47,7 +63,7 @@ const FIRST_SECRET_BYTES: usize = mldsa::SEED_BYTES + 48;
 /// The secrets of a gateway's signer: those of the first two keys, and the 32 bytes that HSS/LMS
 /// starts from.
 #[cfg(any(feature = "gateway", test))]
-pub const SECRET_BYTES: usize = FIRST_SECRET_BYTES + lms::SECRET_BYTES;
+pub const SECRET_BYTES: usize = FIRST_SECRET_BYTES + stogas_lms::SECRET_BYTES;
 /// The two parts that every signature holds: ML-DSA-87, then `r` and `s` of ECDSA.
 pub const SIGNATURE_BYTES: usize = mldsa::SIGNATURE_BYTES + ECDSA_SIGNATURE_BYTES;
 
@@ -123,7 +139,8 @@ impl HashKey {
                     .is_ok()
             }
             (Self::HssLms(key), HashSignature::HssLms(signature)) => {
-                lms::verify(key, message, signature)
+                stogas_lms::VerifyingKey::from_bytes(key)
+                    .is_ok_and(|key| key.verify(message, signature.as_slice()).is_ok())
             }
             _ => false,
         }
@@ -260,7 +277,7 @@ impl Signature {
 pub struct SigningKey {
     first: FirstKeys,
     /// Counts its signatures, so it makes one at a time.
-    hss_lms: std::sync::Mutex<lms::SigningKey>,
+    hss_lms: std::sync::Mutex<stogas_lms::SigningKey>,
     public: PublicKey,
 }
 
@@ -274,11 +291,18 @@ impl SigningKey {
     /// Rejects a P-384 scalar that is zero or not below the order, which random bytes are with a
     /// chance below 2^-190.
     pub fn from_secrets(secrets: &[u8; SECRET_BYTES]) -> Result<Self, Error> {
-        let (first, hss_lms) = secrets.split_at(FIRST_SECRET_BYTES);
+        let (first, secret) = secrets.split_at(FIRST_SECRET_BYTES);
         let first = FirstKeys::from_secrets(first.try_into().map_err(|_| Error::Secret)?)?;
-        let hss_lms = lms::SigningKey::new(hss_lms.try_into().map_err(|_| Error::Secret)?);
+        let Ok(hss_lms) =
+            stogas_lms::SigningKey::generate(HashFunction::Sha256, HSS_TREES, |bytes| {
+                bytes.copy_from_slice(secret);
+                Ok::<_, std::convert::Infallible>(())
+            });
+        let public = hss_lms.verifying_key().to_bytes();
         Ok(Self {
-            public: first.public_key(HashKey::HssLms(hss_lms.public_key())),
+            public: first.public_key(HashKey::HssLms(
+                public.try_into().map_err(|_| Error::PublicKey)?,
+            )),
             first,
             hss_lms: std::sync::Mutex::new(hss_lms),
         })
@@ -312,7 +336,7 @@ impl SigningKey {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .sign(message)
             .ok_or(Error::Signing)?;
-        signature.hashes = Some(HashSignature::HssLms(hss_lms));
+        signature.hashes = Some(HashSignature::HssLms(boxed(&hss_lms)?));
         Ok(signature)
     }
 }

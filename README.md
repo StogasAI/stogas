@@ -57,7 +57,7 @@ Two parts of the core also work without Stogas, as crates and as WebAssembly pac
 | AMD SEV-SNP attestation reports      | [`stogas-sev-snp`](https://github.com/StogasAI/stogas/tree/main/crates/sev-snp)   | [`@stogas/sev-snp`](https://github.com/StogasAI/stogas/tree/main/packages/sev-snp)   |
 | GitHub and GitLab build attestations | [`stogas-sigstore`](https://github.com/StogasAI/stogas/tree/main/crates/sigstore) | [`@stogas/sigstore`](https://github.com/StogasAI/stogas/tree/main/packages/sigstore) |
 
-The core's implementation of the key exchange NTRU Prime is a crate as well: [`stogas-sntrup`](https://github.com/StogasAI/stogas/tree/main/crates/sntrup).
+Two algorithms of the core are crates as well: the key exchange NTRU Prime, [`stogas-sntrup`](https://github.com/StogasAI/stogas/tree/main/crates/sntrup), and the hash-based signatures LMS and HSS, [`stogas-lms`](https://github.com/StogasAI/stogas/tree/main/crates/lms).
 
 ## Verify a release
 

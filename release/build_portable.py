@@ -130,6 +130,8 @@ def build(output, epoch):
         "-p",
         "stogas-sigstore",
         "-p",
+        "stogas-lms",
+        "-p",
         "stogas-sntrup",
         "-p",
         "stogas-core",

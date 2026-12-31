@@ -40,6 +40,7 @@ NPM_RUNTIMES = ("node", "node-minimum", "bun", "deno", "worker", "chromium", "fi
 CRATES = (
     "stogas-sev-snp",
     "stogas-sigstore",
+    "stogas-lms",
     "stogas-sntrup",
     "stogas-core",
     "stogas",

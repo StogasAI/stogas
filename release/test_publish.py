@@ -119,6 +119,7 @@ class CrateManifestTests(unittest.TestCase):
         exact = {
             "stogas",
             "stogas-core",
+            "stogas-lms",
             "stogas-sev-snp",
             "stogas-sigstore",
             "stogas-sntrup",
@@ -856,6 +857,7 @@ class CratesOwnerTests(unittest.TestCase):
             [
                 "stogas-sev-snp",
                 "stogas-sigstore",
+                "stogas-lms",
                 "stogas-sntrup",
                 "stogas",
                 "stogas-cli",

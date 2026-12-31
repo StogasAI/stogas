@@ -224,6 +224,7 @@ def qualify(source, packages, version, requested, cases):
             crates = (
                 "stogas-sev-snp",
                 "stogas-sigstore",
+                "stogas-lms",
                 "stogas-sntrup",
                 "stogas-core",
                 "stogas",

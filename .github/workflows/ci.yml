@@ -63,10 +63,11 @@ jobs:
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo clippy --locked --package stogas --package stogas-cli --all-targets --features staging -- -D warnings
           cargo clippy --locked --package stogas-sev-snp --lib -- -D warnings
+          cargo clippy --locked --package stogas-lms --lib --no-default-features -- -D warnings
           cargo clippy --locked --package stogas-core --all-targets --features staging,gateway -- -D warnings
           cargo clippy --locked --package stogas-ffi --all-targets --no-default-features --features staging,gateway -- -D warnings
           cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
-      # Two crates are no_std. These targets have no standard library, so a build fails when a
+      # Three crates are no_std. These targets have no standard library, so a build fails when a
       # crate or one of its dependencies needs it. Guest firmware, such as an SVSM, builds for
       # x86_64-unknown-none.
       - name: Build the no_std crates without the standard library
@@ -76,6 +77,8 @@ jobs:
           cargo build --locked --package stogas-sev-snp --target thumbv7em-none-eabihf
           cargo build --locked --package stogas-sev-snp --features serde --target thumbv7em-none-eabihf
           cargo build --locked --package stogas-sev-snp --target x86_64-unknown-none
+          cargo build --locked --package stogas-lms --no-default-features --target thumbv7em-none-eabihf
+          cargo build --locked --package stogas-lms --no-default-features --features shake --target thumbv7em-none-eabihf
           cargo build --locked --package stogas-sntrup --target thumbv7em-none-eabihf
       # deny.toml sets the advisories, licenses and sources that shipped crates may have. The
       # example's own sets the advisories of the client that it shows, which we do not ship.
@@ -323,7 +326,7 @@ jobs:
           for flags in '' '-C target-cpu=x86-64-v3' '--cfg aes_backend="soft"'; do
             RUSTFLAGS="$flags --cfg p384_backend=\"fiat\"" cargo build --locked --release --manifest-path tests/security/probe/Cargo.toml
             probe=tests/security/probe/target/release/stogas-constant-time-probe
-            for primitive in aes hkdf sha256 records mlkem sntrup x448 hybrid p384; do
+            for primitive in aes hkdf lms records mlkem sntrup x448 hybrid p384; do
               valgrind --tool=memcheck --error-exitcode=99 --track-origins=yes --leak-check=no \
                 --suppressions=tests/security/probe/valgrind.supp "$probe" "$primitive"
             done

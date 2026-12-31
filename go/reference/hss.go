@@ -6,6 +6,7 @@ import (
 	"crypto/sha512"
 	"encoding/binary"
 	"errors"
+	"slices"
 	"sync"
 )
 
@@ -93,7 +94,6 @@ func verifyHSS(public, message, signature []byte) error {
 	}
 	key := public[4:]
 	for level, tree := range bootTrees {
-		types := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, tree.lmsType), tree.otsType)
 		leaf, otsType, randomizer := number(), number(), take(sha256.Size)
 		values := take(tree.chains * sha256.Size)
 		lmsType, path := number(), take(tree.height*sha256.Size)
@@ -101,7 +101,7 @@ func verifyHSS(public, message, signature []byte) error {
 		if level < len(bootTrees)-1 {
 			signed = take(lmsKeyBytes)
 		}
-		if short || !bytes.Equal(key[:8], types) || lmsType != tree.lmsType || otsType != tree.otsType || leaf >= 1<<tree.height {
+		if short || !bytes.Equal(key[:8], tree.types()) || lmsType != tree.lmsType || otsType != tree.otsType || leaf >= 1<<tree.height {
 			return errHSS
 		}
 		id := key[8:24]
@@ -131,11 +131,16 @@ func verifyHSS(public, message, signature []byte) error {
 	return nil
 }
 
+// types are the registered numbers of the tree's parameters and of its one-time keys'.
+func (tree lmsTree) types() []byte {
+	return binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, tree.lmsType), tree.otsType)
+}
+
 // hssPublicKey is the key that a gateway derives from its secret: the root of its first tree, whose
 // seed and identifier come from the secret and the tree's place, which is level 0 and number 0.
 func hssPublicKey(secret []byte) []byte {
 	tree := bootTrees[0]
-	secrets := sha512.Sum512(append(append([]byte("stogas.lms-tree.v1\x00"), secret...), 0, 0, 0, 0, 0))
+	secrets := sha512.Sum512(slices.Concat([]byte("stogas.lms-tree.v1\x00"), secret, make([]byte, 5)))
 	seed, id := secrets[:32], secrets[32:48]
 	leaves := uint32(1) << tree.height
 	nodes := make([][]byte, 2*leaves)
