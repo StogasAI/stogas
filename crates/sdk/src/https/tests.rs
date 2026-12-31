@@ -1,5 +1,5 @@
 use super::*;
-use crate::network::tests::forwarding;
+use crate::network::tests::{closed_port, forwarding};
 use axum::{
     Router,
     extract::Request as Incoming,
@@ -742,9 +742,8 @@ async fn a_pause_in_wall_time_opens_a_new_connection() {
 
 #[tokio::test]
 async fn a_server_that_nobody_reaches_is_no_lost_connection() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
-    drop(listener);
+    let (_closed, address) = closed_port();
+    let url = Url::parse(&format!("http://{address}/")).unwrap();
     let error = direct().get(&url, HeaderMap::new()).await.err().unwrap();
     assert!(!error.lost_connection(), "{error}");
 }

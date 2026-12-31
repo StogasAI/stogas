@@ -1,6 +1,10 @@
 use super::*;
 use std::net::SocketAddr;
-use tokio::{net::TcpListener, sync::mpsc, task::JoinHandle};
+use tokio::{
+    net::{TcpListener, TcpSocket},
+    sync::mpsc,
+    task::JoinHandle,
+};
 
 const PROXY: &str = "socks5h://127.0.0.1:9050";
 
@@ -8,6 +12,14 @@ fn refusal_of(environment: Environment, proxy: Option<&str>, onion: bool) -> Str
     Network::new(environment, proxy, onion)
         .unwrap_err()
         .to_string()
+}
+
+/// An address where nothing listens. The socket keeps its port from every other test.
+pub fn closed_port() -> (TcpSocket, SocketAddr) {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = socket.local_addr().unwrap();
+    (socket, address)
 }
 
 /// A SOCKS5 proxy that connects every request to `target`. It sends each requested host and port
@@ -562,9 +574,7 @@ async fn other_proxies_fail_clearly() {
 
 #[tokio::test]
 async fn a_missing_proxy_names_its_address() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
+    let (_closed, address) = closed_port();
     let network = Network::new(
         Environment::Production,
         Some(&format!("socks5h://{address}")),

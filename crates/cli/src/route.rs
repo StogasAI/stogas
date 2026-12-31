@@ -367,7 +367,7 @@ fn authority(host: &str, port: u16) -> String {
 mod tests {
     use super::*;
     use std::collections::HashMap;
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpSocket};
 
     fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let map: HashMap<String, String> = pairs
@@ -590,13 +590,10 @@ mod tests {
 
     #[tokio::test]
     async fn the_first_socks5_proxy_that_needs_no_login_is_tor() {
-        let closed = {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            (
-                "127.0.0.1".to_owned(),
-                listener.local_addr().unwrap().port(),
-            )
-        };
+        // A socket that never listens keeps its port closed and from the listeners below.
+        let silent = TcpSocket::new_v4().unwrap();
+        silent.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let closed = ("127.0.0.1".to_owned(), silent.local_addr().unwrap().port());
         let http = answering(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
         let login = answering(&[5, 2]).await;
         let tor = answering(&[5, 0]).await;
