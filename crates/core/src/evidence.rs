@@ -41,7 +41,6 @@ pub enum VerificationStep {
     Signature,
     GatewayRelease,
     CatalogRelease,
-    HardwarePolicy,
     VendorCollateral,
     /// The evidence signs onion addresses, each a valid version 3 address.
     OnionServices,
@@ -134,8 +133,6 @@ pub struct Snapshot {
     key_state: Arc<authority::KeyState>,
     gateways: BTreeMap<String, Cached<VerifiedRelease>>,
     catalogs: BTreeMap<String, Cached<VerifiedCatalogRelease>>,
-    /// The signed hardware policy's groups, as rules that reports must meet.
-    platforms: Vec<stogas_sev_snp::PlatformRule>,
     /// The caller's own requirements, which every report must also meet.
     requirements: Option<Arc<Requirements>>,
     collateral: collateral::Store,
@@ -254,7 +251,7 @@ impl Snapshot {
     /// Rejects a platform without verified collateral.
     pub fn accepts_platform(&self, chip_id: &str, reported_tcb: &str) -> Result<bool, Error> {
         let endorsement = self.collateral.endorsement(chip_id, reported_tcb)?;
-        Ok(self.platforms.iter().any(|rule| {
+        Ok(self.evidence.platform_rules().iter().any(|rule| {
             endorsement
                 .chip_id()
                 .is_some_and(|chip_id| rule.chip_ids.contains(chip_id))
@@ -532,8 +529,6 @@ impl Verifier {
             checked(VerificationStep::CatalogRelease, Some(id.as_str()), reused);
             catalogs.insert(id, entry);
         }
-        let platforms = evidence.verify_hardware_policies()?;
-        checked(VerificationStep::HardwarePolicy, None, false);
         let collateral = collateral::Store::verify(
             evidence.document().platforms.vendor_collateral(),
             prior.map(|snapshot| &snapshot.collateral),
@@ -550,7 +545,6 @@ impl Verifier {
             key_state: self.authority.key_state(),
             gateways,
             catalogs,
-            platforms,
             requirements: self.requirements.clone(),
             collateral,
         })

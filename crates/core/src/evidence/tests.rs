@@ -92,7 +92,6 @@ pub(super) mod staging {
             VerificationStep::Signature,
             VerificationStep::GatewayRelease,
             VerificationStep::CatalogRelease,
-            VerificationStep::HardwarePolicy,
             VerificationStep::VendorCollateral,
         ] {
             assert!(checks.iter().any(|check| check.0 == step));
@@ -145,8 +144,8 @@ pub(super) mod staging {
         assert!(second.compatible_catalog(&"0".repeat(128)).is_none());
 
         let mut altered = next;
-        let sev_snp = &mut altered["document"]["platforms"]["sev_snp"];
-        sev_snp["hardware_policies"][0]["minimum_tcb"]["snp"] = json!(0);
+        let collateral = &mut altered["document"]["platforms"]["sev_snp"]["vendor_collateral"];
+        collateral.as_array_mut().unwrap().clear();
         checks.clear();
         assert!(
             verifier
@@ -450,7 +449,7 @@ pub(super) mod staging {
         let (mut verifier, evidence, now) = fixture();
         for pointer in [
             "/document/gateways/0/document/sequence",
-            "/document/platforms/sev_snp/hardware_policies/0/cpuid_family",
+            "/document/keys/document/platforms/sev_snp/hardware_policies/0/cpuid_family",
             "/document/revision",
         ] {
             let mut bad = evidence.clone();
@@ -608,37 +607,40 @@ pub(super) mod staging {
 
     #[test]
     fn a_platform_is_accepted_while_a_policy_names_its_chip_at_its_tcb() {
-        let (verifier, evidence, now) = fixture();
+        let (mut verifier, evidence, now) = fixture();
         let report = registered_report();
         let chip = hex::encode(&report[0x1a0..0x1e0]);
         let tcb = hex::encode(&report[0x180..0x188]);
-        let accepted = |edit: &dyn Fn(&mut Value)| {
-            let mut document = evidence["document"].clone();
-            edit(&mut document["platforms"]["sev_snp"]["hardware_policies"][0]);
-            verifier
-                .check_unsigned(&encode(&document), now)
-                .unwrap()
-                .accepts_platform(&chip, &tcb)
-                .unwrap()
+        let snapshot = verifier.refresh(&encode(&evidence), now).unwrap();
+        drop(verifier);
+        let mut snapshot = Arc::try_unwrap(snapshot).unwrap();
+        let signed = snapshot.evidence.clone();
+        let mut accepted = |edit: &dyn Fn(&mut crate::AmdSevSnpPolicy)| {
+            snapshot.evidence = signed.clone().edited(|document| {
+                let platforms = &mut document.keys.document.platforms;
+                edit(&mut platforms.sev_snp.as_mut().unwrap().hardware_policies[0]);
+            });
+            snapshot.accepts_platform(&chip, &tcb).unwrap()
         };
         assert!(accepted(&|_| {}));
-        assert!(accepted(&|policy| {
-            let chips = policy["chip_ids"].as_array_mut().unwrap();
-            chips.insert(0, json!("0".repeat(128)));
-        }));
-        assert!(!accepted(
-            &|policy| policy["chip_ids"] = json!(["0".repeat(128)])
-        ));
-        for component in ["bootloader", "tee", "snp", "microcode"] {
+        assert!(accepted(&|policy| policy
+            .chip_ids
+            .insert(0, "0".repeat(128))));
+        assert!(!accepted(&|policy| policy.chip_ids = vec!["0".repeat(128)]));
+        let stricter: [fn(&mut stogas_sev_snp::TcbVersion); 4] = [
+            |tcb| tcb.bootloader = u8::MAX,
+            |tcb| tcb.tee = u8::MAX,
+            |tcb| tcb.snp = u8::MAX,
+            |tcb| tcb.microcode = u8::MAX,
+        ];
+        for (component, edit) in stricter.into_iter().enumerate() {
             assert!(
-                !accepted(&|policy| policy["minimum_tcb"][component] = json!(u8::MAX)),
+                !accepted(&|policy| edit(&mut policy.minimum_tcb)),
                 "{component}"
             );
         }
 
-        let snapshot = verifier
-            .check_unsigned(&encode(&evidence["document"]), now)
-            .unwrap();
+        assert!(accepted(&|_| {}));
         for (chip, tcb) in [("0".repeat(128), tcb.clone()), (chip, "0".repeat(16))] {
             assert!(matches!(
                 snapshot.accepts_platform(&chip, &tcb),

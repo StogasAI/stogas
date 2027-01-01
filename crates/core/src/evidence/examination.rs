@@ -206,9 +206,6 @@ impl Verifier {
             });
         }
         // Whatever these parts hold, only the evidence's signature says that Stogas chose it.
-        report.check(Step::HardwarePolicy, None, || {
-            Ok(needed(signed.as_ref(), Step::Signature)?.verify_hardware_policies()?)
-        });
         report.check(Step::VendorCollateral, None, || {
             needed(proven, Step::Signature)?;
             needed(revoked, Step::VendorRevocations)?;

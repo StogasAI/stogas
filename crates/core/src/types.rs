@@ -26,7 +26,7 @@ pub struct ReleaseEvidence<T> {
     pub gitlab_provenance: Value,
 }
 
-/// One group of the signed hardware policy: chips that share a location, a processor and
+/// One hardware policy that the root signed: chips that share a location, a processor and
 /// firmware requirements. Masks are `0x` and 16 lowercase hexadecimal digits.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -45,6 +45,36 @@ pub struct AmdSevSnpPolicy {
     pub required_current_mitigation_mask: String,
     pub required_launch_mitigation_mask: String,
     pub required_platform_info_mask: String,
+}
+
+impl AmdSevSnpPolicy {
+    /// What the policy says of every chip that it lists.
+    pub(crate) fn rules(&self) -> impl PartialEq {
+        // Naming each field makes a new one fail to compile until it is compared too.
+        let Self {
+            chip_ids: _,
+            provider,
+            region,
+            cpuid_family,
+            cpuid_model,
+            cpuid_stepping,
+            forbidden_platform_info_mask,
+            minimum_tcb,
+            required_current_mitigation_mask,
+            required_launch_mitigation_mask,
+            required_platform_info_mask,
+        } = self;
+        (
+            (provider, region),
+            (cpuid_family, cpuid_model, cpuid_stepping),
+            minimum_tcb,
+            (forbidden_platform_info_mask, required_platform_info_mask),
+            (
+                required_current_mitigation_mask,
+                required_launch_mitigation_mask,
+            ),
+        )
+    }
 }
 
 pub type AllowedCatalog = ReleaseEvidence<CatalogReleaseManifest>;

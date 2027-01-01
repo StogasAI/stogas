@@ -400,7 +400,7 @@ impl Snapshot {
             .ok_or_else(|| invalid("registered facts lack the processor's CPUID"))?;
         let product = stogas_sev_snp::Product::from_cpuid(family, model).map_err(invalid)?;
         stogas_sev_snp::PlatformRule::find(
-            &self.platforms,
+            self.evidence.platform_rules(),
             product,
             &lower_hex::<64>(&facts.chip_id)?,
             hardware,

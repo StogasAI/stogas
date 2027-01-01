@@ -8,7 +8,7 @@ use crate::evidence::tests::staging::{encode, fixture, revised};
 type Step = VerificationStep;
 
 /// Every check of the fixture's evidence, which lists one gateway and two catalogs.
-const CHECKS: [Step; 10] = [
+const CHECKS: [Step; 9] = [
     Step::Decode,
     Step::Sigstore,
     Step::KeyManifest,
@@ -17,16 +17,14 @@ const CHECKS: [Step; 10] = [
     Step::GatewayRelease,
     Step::CatalogRelease,
     Step::CatalogRelease,
-    Step::HardwarePolicy,
     Step::VendorCollateral,
 ];
 
 /// The parts that only the evidence's signature vouches for, with a staging build's releases.
-const SIGNED: [Step; 5] = [
+const SIGNED: [Step; 4] = [
     Step::GatewayRelease,
     Step::CatalogRelease,
     Step::CatalogRelease,
-    Step::HardwarePolicy,
     Step::VendorCollateral,
 ];
 
@@ -190,9 +188,6 @@ fn no_signature_of_the_evidence_vouches_for_it_without_the_others() {
         *revision = json!(2);
     });
     assert_eq!(failures(&revision, now), expected);
-    let policy = "/document/platforms/sev_snp/hardware_policies/0/minimum_tcb/snp";
-    let weaker = changed(&evidence, policy, |minimum| *minimum = json!(0));
-    assert_eq!(failures(&weaker, now), expected);
 }
 
 #[test]
@@ -221,6 +216,20 @@ fn a_key_manifest_without_valid_authority_leaves_nothing_signed() {
         failures(&changed(&evidence, entry, flip), now),
         expected("invalid_evidence")
     );
+    // Hardware that the root did not sign, and policies that are none at all.
+    let policies = "/document/keys/document/platforms/sev_snp/hardware_policies";
+    for (pointer, value) in [
+        (format!("{policies}/0/minimum_tcb/snp"), json!(0)),
+        (format!("{policies}/0/chip_ids/0"), json!("ab".repeat(64))),
+        (policies.to_owned(), json!([])),
+    ] {
+        let evidence = changed(&evidence, &pointer, |part| *part = value);
+        assert_eq!(
+            failures(&evidence, now),
+            expected("invalid_evidence"),
+            "{pointer}"
+        );
+    }
     // The same bytes lose the manifest's authority when it expires.
     let expiry = evidence["document"]["keys"]["document"]["expires_at"]
         .as_str()
@@ -268,11 +277,6 @@ fn a_part_of_signed_evidence_fails_alone() {
         examination.failures[0].reference.as_ref(),
         Some(&examination.catalogs[1].release_id)
     );
-
-    let (policy, now) = refused(&evidence, |document| {
-        document["platforms"]["sev_snp"]["hardware_policies"] = json!([]);
-    });
-    assert_eq!(failures(&policy, now), [(Step::HardwarePolicy, invalid)]);
 
     let (collateral, now) = refused(&evidence, |document| {
         document["platforms"]["sev_snp"]["vendor_collateral"]

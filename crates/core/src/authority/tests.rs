@@ -45,6 +45,10 @@ fn keys(generation: u64, seed: u8, retired: &[u8]) -> KeyManifest {
         expires_at: "2100-01-01T00:00:00Z".into(),
         active_key: key(seed),
         retired_keys,
+        platforms: serde_json::from_value(json!({ "sev_snp": {
+            "hardware_policies": hardware_policies()
+        } }))
+        .unwrap(),
     }
 }
 
@@ -68,11 +72,8 @@ fn document(keys: &KeyManifest, revision: u64) -> EvidenceDocument {
         sigstore: sigstore_fixture().0.clone(),
         gateways: vec![crate::tests::release_fixture()],
         catalogs: vec![crate::tests::catalog_fixture()],
-        platforms: serde_json::from_value(serde_json::json!({ "sev_snp": {
-            "hardware_policies": hardware_policies(),
-            "vendor_collateral": []
-        } }))
-        .unwrap(),
+        platforms: serde_json::from_value(json!({ "sev_snp": { "vendor_collateral": [] } }))
+            .unwrap(),
         onion_services: None,
     }
 }
@@ -115,6 +116,7 @@ fn unchecked(seed: u8) -> StogasSignature {
 fn verified_keys(keys: &KeyManifest) -> VerifiedKeys {
     VerifiedKeys {
         digest: payload_sha512(keys).unwrap(),
+        platform_rules: keys.platforms.rules().unwrap(),
         document: keys.clone(),
         published_unix_ms: 0,
     }
@@ -165,6 +167,7 @@ impl VerifiedEvidence {
     /// Appraisal tests vary already authenticated content without a signing authority.
     pub(crate) fn edited(mut self, edit: impl FnOnce(&mut EvidenceDocument)) -> Self {
         edit(&mut self.document);
+        self.platform_rules = self.keys().platforms.rules().unwrap();
         self
     }
 }
@@ -620,7 +623,8 @@ fn signatures_are_bound_to_the_active_key_document_and_purpose() {
     let edits: [fn(&mut EvidenceDocument); 4] = [
         |document| document.revision += 1,
         |document| {
-            let sev_snp = document.platforms.sev_snp.as_mut().unwrap();
+            let platforms = &mut document.keys.document.platforms;
+            let sev_snp = platforms.sev_snp.as_mut().unwrap();
             sev_snp.hardware_policies[0].minimum_tcb.snp -= 1;
         },
         |document| document.gateways.clear(),
@@ -655,39 +659,88 @@ fn signatures_are_bound_to_the_active_key_document_and_purpose() {
 
 #[test]
 fn platforms_that_this_version_does_not_know_are_signed_and_never_used() {
-    let keys = keys(1, 2, &[]);
-    let known = document(&keys, 1);
-    let tdx = serde_json::json!({ "hardware_policies": [{ "any": [1, null] }] });
+    let mut known = document(&keys(1, 2, &[]), 1);
+    let tdx = json!({ "any": [1, null] });
     let mut beside = known.clone();
-    beside.platforms.others.insert("tdx".into(), tdx.clone());
+    for others in [
+        &mut beside.platforms.others,
+        &mut beside.keys.document.platforms.others,
+    ] {
+        others.insert("tdx".into(), tdx.clone());
+    }
     let mut alone = beside.clone();
     alone.platforms.sev_snp = None;
+    alone.keys.document.platforms.sev_snp = None;
     let rules = |document: &EvidenceDocument| {
-        check(document.clone())
-            .unwrap()
-            .verify_hardware_policies()
-            .unwrap()
-            .len()
+        let evidence = check(document.clone()).unwrap();
+        evidence.platform_rules().len()
     };
     assert_eq!(rules(&beside), rules(&known));
     // Without rules no AMD SEV-SNP report passes.
     assert_eq!(rules(&alone), 0);
+    // Evidence that carries AMD's certificates approves no hardware by them.
+    known.keys.document.platforms.sev_snp = None;
+    assert_eq!(rules(&known), 0);
     for original in [beside, alone] {
         // What arrives and what the digest covers are the same, whatever this version reads.
         let value = serde_json::to_value(&original).unwrap();
         assert_eq!(value["platforms"]["tdx"], tdx);
+        assert_eq!(value["keys"]["document"]["platforms"]["tdx"], tdx);
         let received: EvidenceDocument = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(&received).unwrap(), value);
-        let mut tampered = received.clone();
-        tampered.platforms.others.clear();
         let signed = sign(&value, 2);
         let verify = |document| {
             verify_proof(&mut check(document).unwrap(), signed.clone(), Value::Null).unwrap_err()
         };
+        let strip: [fn(&mut EvidenceDocument); 2] = [
+            |document| document.platforms.others.clear(),
+            |document| document.keys.document.platforms.others.clear(),
+        ];
+        for strip in strip {
+            let mut tampered = received.clone();
+            strip(&mut tampered);
+            assert_eq!(verify(tampered), Error::Signature);
+        }
         // The signature passes; only the absent unit-test log entry remains.
         assert!(matches!(verify(received), Error::Transparency(_)));
-        assert_eq!(verify(tampered), Error::Signature);
     }
+}
+
+#[test]
+fn only_the_root_approves_hardware() {
+    let authority = authority();
+    let observe = |keys: KeyManifest, signature: StogasSignature| {
+        let signed = SignedKeyManifest {
+            signature,
+            document: keys,
+            inclusion: json!({}),
+        };
+        authority
+            .observe_keys(
+                &serde_json::to_vec(&signed).unwrap(),
+                sigstore_fixture().1.trusted_root(),
+            )
+            .unwrap_err()
+    };
+    let approved = keys(1, 2, &[]);
+    let signature = sign(&serde_json::to_value(&approved).unwrap(), 1);
+    // The signature passes; only the absent unit-test log entry remains.
+    assert!(matches!(
+        observe(approved.clone(), signature.clone()),
+        Error::Transparency(_)
+    ));
+    let mut another_chip = approved.clone();
+    let sev_snp = another_chip.platforms.sev_snp.as_mut().unwrap();
+    sev_snp.hardware_policies[0].chip_ids = vec!["ab".repeat(64)];
+    assert_eq!(observe(another_chip, signature.clone()), Error::Signature);
+    // Policies that say nothing definite make the whole manifest invalid, whoever signed it.
+    let mut empty = approved;
+    empty.platforms.sev_snp.as_mut().unwrap().hardware_policies = Vec::new();
+    assert!(matches!(observe(empty, signature), Error::Evidence(_)));
+    // Evidence has no place for hardware policies, so the online key cannot add one.
+    let mut evidence = serde_json::to_value(document(&keys(1, 2, &[]), 1)).unwrap();
+    evidence["platforms"]["sev_snp"]["hardware_policies"] = hardware_policies();
+    assert!(serde_json::from_value::<EvidenceDocument>(evidence).is_err());
 }
 
 #[test]

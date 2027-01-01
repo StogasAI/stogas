@@ -1,10 +1,13 @@
 use super::{Error, KeyManifest, invalid};
 use std::sync::Mutex;
+use stogas_sev_snp::PlatformRule;
 
 #[derive(Clone, Debug)]
 pub struct VerifiedKeys {
     pub(super) document: KeyManifest,
     pub(super) digest: String,
+    /// The document's hardware policies, as rules that reports must meet.
+    pub(super) platform_rules: Vec<PlatformRule>,
     /// When Rekor logged the manifest, in Unix milliseconds.
     pub(super) published_unix_ms: i64,
 }
@@ -74,7 +77,8 @@ impl KeyState {
             // that carries it. Keep existing work eligible until its original
             // deadline; never accept the older document as a new candidate. A renewal
             // that omits a retired key is a retirement, which takes effect at once: the
-            // older document would still accept that key's boot proofs.
+            // older document would still accept that key's boot proofs. So is one that
+            // stops approving a chip or changes what its policy requires.
             if keys.generation > current.generation
                 || !keys.active_key.same_signer(&current.active_key)
                 || keys.expires_at > current.expires_at
@@ -84,6 +88,7 @@ impl KeyState {
                         .iter()
                         .any(|kept| kept.same_signer(retired))
                 })
+                || !keys.platforms.kept_by(&current.platforms)
             {
                 return Err(Error::Rollback);
             }
@@ -119,9 +124,12 @@ mod tests {
         // the staging sample under the production environment name.
         let mut document = session["evidence"]["document"]["keys"]["document"].clone();
         document["environment"] = "prod".into();
+        let digest = crate::authority::payload_sha512(&document).unwrap();
+        let document: KeyManifest = serde_json::from_value(document).unwrap();
         VerifiedKeys {
-            digest: crate::authority::payload_sha512(&document).unwrap(),
-            document: serde_json::from_value(document).unwrap(),
+            digest,
+            platform_rules: document.platforms.rules().unwrap(),
+            document,
             published_unix_ms: 0,
         }
     }
@@ -192,6 +200,95 @@ mod tests {
             Error::Rollback
         );
         state.require_current(&removed.document).unwrap();
+    }
+
+    #[test]
+    fn a_renewal_ends_old_snapshots_when_it_withdraws_hardware_and_not_when_it_adds_some() {
+        type Edit = fn(&mut crate::AmdSevSnpPolicy);
+        fn policies(keys: &mut VerifiedKeys) -> &mut Vec<crate::AmdSevSnpPolicy> {
+            let sev_snp = keys.document.platforms.sev_snp.as_mut().unwrap();
+            &mut sev_snp.hardware_policies
+        }
+        let mut original = sample_keys();
+        let (first, second, third) = ("11".repeat(64), "22".repeat(64), "33".repeat(64));
+        let mut elsewhere = policies(&mut original)[0].clone();
+        policies(&mut original)[0].chip_ids = vec![first, second];
+        elsewhere.chip_ids = vec![third];
+        elsewhere.region = "US-OR".into();
+        policies(&mut original).push(elsewhere);
+
+        let after = |edit: &dyn Fn(&mut Vec<crate::AmdSevSnpPolicy>)| {
+            let state = KeyState::default();
+            state.learn(original.clone()).unwrap();
+            let mut renewal = original.clone();
+            renewal.document.generation += 1;
+            renewal.digest = "a later root decision".into();
+            edit(policies(&mut renewal));
+            state.learn(renewal).unwrap();
+            state.require_current(&original.document)
+        };
+        assert_eq!(after(&|_| {}), Ok(()));
+        assert_eq!(after(&|policies| policies.reverse()), Ok(()));
+        // More chips under the same policy, and more policies.
+        assert_eq!(
+            after(&|policies| policies[0].chip_ids.insert(1, "12".repeat(64))),
+            Ok(())
+        );
+        assert_eq!(
+            after(&|policies| {
+                let mut more = policies[1].clone();
+                more.chip_ids = vec!["44".repeat(64)];
+                policies.push(more);
+            }),
+            Ok(())
+        );
+
+        let edits: [Edit; 12] = [
+            |policy| drop(policy.chip_ids.remove(0)),
+            |policy| policy.chip_ids[0] = "10".repeat(64),
+            |policy| policy.provider = "Another provider".into(),
+            |policy| policy.region = "US-CA".into(),
+            |policy| policy.cpuid_family += 1,
+            |policy| policy.cpuid_model += 1,
+            |policy| policy.cpuid_stepping += 1,
+            |policy| policy.minimum_tcb.snp += 1,
+            |policy| policy.required_platform_info_mask = "0xffffffffffffffff".into(),
+            |policy| policy.forbidden_platform_info_mask = "0xffffffffffffffff".into(),
+            |policy| policy.required_launch_mitigation_mask = "0xffffffffffffffff".into(),
+            |policy| policy.required_current_mitigation_mask = "0xffffffffffffffff".into(),
+        ];
+        for (index, edit) in edits.into_iter().enumerate() {
+            assert_eq!(
+                after(&|policies| edit(&mut policies[0])),
+                Err(Error::Rollback),
+                "edit {index}"
+            );
+        }
+        assert_eq!(
+            after(&|policies| drop(policies.remove(1))),
+            Err(Error::Rollback)
+        );
+        // A chip that moved to another policy is no longer approved under its own.
+        assert_eq!(
+            after(&|policies| {
+                let moved = policies[0].chip_ids.remove(1);
+                policies[1].chip_ids.insert(0, moved);
+            }),
+            Err(Error::Rollback)
+        );
+
+        let state = KeyState::default();
+        state.learn(original.clone()).unwrap();
+        let mut none = original.clone();
+        none.document.generation += 1;
+        none.document.platforms.sev_snp = None;
+        none.digest = "a root decision without AMD SEV-SNP".into();
+        state.learn(none.clone()).unwrap();
+        assert_eq!(
+            state.require_current(&original.document),
+            Err(Error::Rollback)
+        );
+        state.require_current(&none.document).unwrap();
     }
 
     #[test]

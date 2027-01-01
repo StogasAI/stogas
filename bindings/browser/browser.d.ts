@@ -93,7 +93,6 @@ export interface StogasVerificationCheck {
 		| 'signature'
 		| 'gateway_release'
 		| 'catalog_release'
-		| 'hardware_policy'
 		| 'vendor_collateral'
 		| 'onion_services'
 		| 'accepted';

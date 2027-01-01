@@ -89,7 +89,7 @@ impl Snapshot {
             .map_err(rejected)?;
         let facts = verified.facts();
         PlatformRule::find(
-            &self.platforms,
+            self.evidence.platform_rules(),
             verified.product(),
             verified.report().chip_id(),
             &facts,

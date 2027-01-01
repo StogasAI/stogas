@@ -1,7 +1,8 @@
 //! Offline authorization of current evidence.
 //!
-//! The root-signed key manifest authorizes an online key, and that key signs each evidence
-//! revision. Release, hardware and vendor appraisal remain in `evidence`.
+//! The root-signed key manifest authorizes an online key and the hardware that gateways may run
+//! on. The online key signs each evidence revision. Release and vendor appraisal remain in
+//! `evidence`.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,6 +12,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha512};
+use stogas_sev_snp::PlatformRule;
 use stogas_sigstore::{DocumentEntry, TrustedRoot};
 use thiserror::Error;
 
@@ -19,7 +21,7 @@ use crate::{
     STOGAS_SIGNATURE_DOMAIN, StogasSignature, VerifiedCatalogRelease, VerifiedRelease,
     canonical_json,
     format::{self, FormatError},
-    platform::EvidencePlatforms,
+    platform::{ApprovedPlatforms, EvidencePlatforms},
     signing::PublicKey,
     strict_json,
 };
@@ -175,6 +177,8 @@ pub struct KeyManifest {
     pub expires_at: String,
     pub active_key: OnlineKey,
     pub retired_keys: Vec<OnlineKey>,
+    /// The hardware that gateways may run on, which the online key therefore cannot change.
+    pub platforms: ApprovedPlatforms,
 }
 
 impl KeyManifest {
@@ -196,7 +200,10 @@ fn utc_seconds(value: &str, label: &str) -> Result<i64, Error> {
 pub type SignedKeyManifest = crate::LoggedDocument<KeyManifest>;
 
 /// Everything Stogas currently approves, with the keys and vendor material that verify it, under
-/// one online-key signature. The embedded root-signed key manifest's expiry bounds the document.
+/// one online-key signature.
+///
+/// The embedded key manifest, which the root signs, approves the hardware, and its expiry bounds
+/// the document.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EvidenceDocument {
@@ -434,6 +441,8 @@ pub struct VerifiedEvidence {
     keys_logged_unix_ms: i64,
     digest: String,
     expires_unix_ms: i64,
+    /// The key manifest's hardware policies, as rules that reports must meet.
+    platform_rules: Vec<PlatformRule>,
     /// The Rekor v2 scope of the root that checked it, which the entries it authorizes need.
     rekor_v2: RekorV2Scope,
 }
@@ -487,19 +496,9 @@ impl VerifiedEvidence {
         &self.rekor_v2
     }
 
-    /// The hardware policy's groups as platform rules. Evidence without AMD SEV-SNP has none, and
-    /// a report that no rule names fails.
-    ///
-    /// # Errors
-    /// Rejects invalid hardware rules.
-    pub(crate) fn verify_hardware_policies(
-        &self,
-    ) -> Result<Vec<stogas_sev_snp::PlatformRule>, Error> {
-        self.document
-            .platforms
-            .hardware_policies()
-            .map_or_else(|| Ok(Vec::new()), crate::validate_hardware_policies)
-            .map_err(|error| Error::Evidence(error.to_string()))
+    /// The rules that a gateway's hardware report must meet one of.
+    pub(crate) fn platform_rules(&self) -> &[PlatformRule] {
+        &self.platform_rules
     }
 }
 
@@ -577,7 +576,7 @@ impl Authority {
         let keys = strict_json::from_slice(bytes).map_err(invalid)?;
         format::check(&keys["document"], KEY_MANIFEST_SCHEMA)?;
         let keys: SignedKeyManifest = serde_json::from_value(keys).map_err(invalid)?;
-        validate_keys(&keys.document, self.environment, &self.root)?;
+        let platform_rules = validate_keys(&keys.document, self.environment, &self.root)?;
         let document = serde_json::to_value(&keys.document).map_err(invalid)?;
         verify_signature(
             &document,
@@ -601,6 +600,7 @@ impl Authority {
         Ok(VerifiedKeys {
             digest: payload_sha512(&keys.document)?,
             document: keys.document,
+            platform_rules,
             published_unix_ms: published,
         })
     }
@@ -804,6 +804,7 @@ fn check_document(
         sigstore,
         keys_digest: keys.digest,
         keys_logged_unix_ms: keys.published_unix_ms,
+        platform_rules: keys.platform_rules,
         rekor_v2,
     })
 }
@@ -840,11 +841,12 @@ fn increasing(mut sequences: impl Iterator<Item = u64>) -> bool {
     sequences.all(|sequence| std::mem::replace(&mut previous, sequence) < sequence)
 }
 
+/// Check what a manifest says, whoever signed it, and return its hardware policies as rules.
 fn validate_keys(
     keys: &KeyManifest,
     environment: Environment,
     root: &RootKey,
-) -> Result<(), Error> {
+) -> Result<Vec<PlatformRule>, Error> {
     if keys.schema != KEY_MANIFEST_SCHEMA || !valid_revision(keys.generation) {
         return Err(Error::Invalid("key manifest schema or generation".into()));
     }
@@ -878,7 +880,9 @@ fn validate_keys(
         }
         public_keys.push(&key.public_key);
     }
-    Ok(())
+    keys.platforms
+        .rules()
+        .map_err(|error| Error::Evidence(error.to_string()))
 }
 
 /// Verify a document's signature by the key that the caller names.

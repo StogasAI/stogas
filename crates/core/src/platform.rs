@@ -1,10 +1,11 @@
 //! The hardware platforms that gateways run on.
 //!
-//! Evidence, a release, a boot and a session each say which platform their hardware data belongs
-//! to, by the same name. A platform is what one implementation verifies, so new hardware that this
-//! version cannot verify, of another vendor or of a new processor generation, gets a name of its
-//! own, and adding it changes no format's version. This version refuses a gateway on a platform
-//! that it does not know as `newer_format`, and still verifies every other gateway.
+//! The key manifest, evidence, a release, a boot and a session each say which platform their
+//! hardware data belongs to, by the same name. A platform is what one implementation verifies, so
+//! new hardware that this version cannot verify, of another vendor or of a new processor
+//! generation, gets a name of its own, and adding it changes no format's version. This version
+//! refuses a gateway on a platform that it does not know as `newer_format`, and still verifies
+//! every other gateway.
 
 use crate::{
     format::FormatError,
@@ -13,6 +14,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use stogas_sev_snp::PlatformRule;
 
 /// A platform that this version verifies.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -80,8 +82,59 @@ impl Platform {
     }
 }
 
-/// What evidence says about each platform's hardware. A platform's part only names hardware that
-/// gateways may run on, so leaving out one that this version does not know accepts nothing more.
+/// The hardware that the root approves on each platform. A platform's part only names hardware
+/// that gateways may run on, so leaving out one that this version does not know accepts nothing
+/// more.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ApprovedPlatforms {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sev_snp: Option<SevSnpApproval>,
+    /// Platforms that this version does not know, as they came, because the signature covers them.
+    #[serde(flatten)]
+    pub others: BTreeMap<String, Value>,
+}
+
+/// The rules that AMD SEV-SNP reports must meet.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SevSnpApproval {
+    pub hardware_policies: Vec<AmdSevSnpPolicy>,
+}
+
+impl ApprovedPlatforms {
+    /// The hardware policies as platform rules. An approval without AMD SEV-SNP has none, and a
+    /// report that no rule names fails.
+    ///
+    /// # Errors
+    /// Rejects invalid hardware policies.
+    pub(crate) fn rules(&self) -> Result<Vec<PlatformRule>, crate::Error> {
+        self.sev_snp.as_ref().map_or_else(
+            || Ok(Vec::new()),
+            |platform| crate::validate_hardware_policies(&platform.hardware_policies),
+        )
+    }
+
+    /// Whether `later` still approves every chip that this approval does, under the same rules.
+    pub(crate) fn kept_by(&self, later: &Self) -> bool {
+        fn policies(approval: &ApprovedPlatforms) -> &[AmdSevSnpPolicy] {
+            approval
+                .sev_snp
+                .as_ref()
+                .map_or(&[], |platform| &platform.hardware_policies)
+        }
+        policies(self).iter().all(|policy| {
+            policies(later).iter().any(|other| {
+                policy.rules() == other.rules()
+                    && policy
+                        .chip_ids
+                        .iter()
+                        .all(|chip_id| other.chip_ids.binary_search(chip_id).is_ok())
+            })
+        })
+    }
+}
+
+/// What evidence carries to verify each platform's reports. None of it approves hardware.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct EvidencePlatforms {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,21 +144,14 @@ pub struct EvidencePlatforms {
     pub others: BTreeMap<String, Value>,
 }
 
-/// The rules that AMD SEV-SNP reports must meet, and AMD's certificates that verify them.
+/// AMD's certificates and revocation lists, which verify AMD SEV-SNP reports.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SevSnpEvidence {
-    pub hardware_policies: Vec<AmdSevSnpPolicy>,
     pub vendor_collateral: Vec<AmdCollateral>,
 }
 
 impl EvidencePlatforms {
-    pub(crate) fn hardware_policies(&self) -> Option<&[AmdSevSnpPolicy]> {
-        self.sev_snp
-            .as_ref()
-            .map(|platform| platform.hardware_policies.as_slice())
-    }
-
     pub(crate) fn vendor_collateral(&self) -> &[AmdCollateral] {
         self.sev_snp
             .as_ref()
@@ -181,21 +227,24 @@ mod tests {
 
     #[test]
     fn unknown_platforms_come_back_as_they_came() {
-        for value in [
-            json!({}),
-            json!({ "tdx": { "any": [1, null, { "nested": 1.5 }] } }),
-            json!({ "sev_snp": { "hardware_policies": [], "vendor_collateral": [] }, "tdx": 1 }),
-        ] {
-            let platforms: EvidencePlatforms = serde_json::from_value(value.clone()).unwrap();
-            assert_eq!(json!(platforms), value);
-            assert_eq!(platforms.sev_snp.is_some(), value.get("sev_snp").is_some());
+        fn read<T: serde::de::DeserializeOwned + Serialize>(part: &str) {
+            for value in [
+                json!({}),
+                json!({ "tdx": { "any": [1, null, { "nested": 1.5 }] } }),
+                json!({ "sev_snp": { part: [] }, "tdx": 1 }),
+            ] {
+                let platforms: T = serde_json::from_value(value.clone()).unwrap();
+                assert_eq!(json!(platforms), value);
+            }
+            // A known platform's part keeps its strict shape.
+            for value in [
+                json!({ "sev_snp": {} }),
+                json!({ "sev_snp": { part: [], "more": 1 } }),
+            ] {
+                assert!(serde_json::from_value::<T>(value).is_err());
+            }
         }
-        // A known platform's part keeps its strict shape.
-        for value in [
-            json!({ "sev_snp": { "hardware_policies": [] } }),
-            json!({ "sev_snp": { "hardware_policies": [], "vendor_collateral": [], "more": 1 } }),
-        ] {
-            assert!(serde_json::from_value::<EvidencePlatforms>(value).is_err());
-        }
+        read::<ApprovedPlatforms>("hardware_policies");
+        read::<EvidencePlatforms>("vendor_collateral");
     }
 }
