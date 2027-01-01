@@ -4,15 +4,7 @@ package main
 import (
 	"bytes"
 	"crypto"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/ecdh"
-	"crypto/hkdf"
-	"crypto/hpke"
 	"crypto/mldsa"
-	"crypto/mlkem"
-	"crypto/mlkem/mlkemtest"
-	"crypto/sha3"
 	"crypto/sha512"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -206,8 +198,19 @@ func (key deterministic) Sign(_ io.Reader, message []byte, opts crypto.SignerOpt
 // node signs as the boots of the vectors, whose secrets are all bytes of 42.
 var node = ref.NewSigner(bytes.Repeat([]byte{42}, ref.SecretBytes))
 
+// evidence binds one leaf, which is its whole batch, to a synthetic SNP report that no hardware
+// signed.
+func evidence(boot, leaf [64]byte) []byte {
+	data := sha512.Sum512(append([]byte("stogas.quote-batch.v1\x00\x00\x01"), leaf[:]...))
+	report := make([]byte, ref.ReportBytes)
+	binary.LittleEndian.PutUint32(report, 3)
+	binary.LittleEndian.PutUint32(report[0x34:], 1)
+	copy(report[0x50:0x90], data[:])
+	return ref.SessionEvidence{Report: report, BootSHA512: boot, BootSignature: node.SignBatch(data), Proof: []byte{0, 1, 0, 0}}.Bytes()
+}
+
 // A native TLS certificate as the gateway issues it, under the public test key of
-// mldsa87-v1.json, with a synthetic SNP report, boot and inclusion.
+// mldsa87-v1.json.
 func certificate(out string) {
 	var signer struct {
 		Seed string `json:"seed"`
@@ -228,21 +231,8 @@ func certificate(out string) {
 	if err != nil {
 		panic(err)
 	}
-	boot, inclusion := `{"schema":"synthetic.boot.test"}`, `{"synthetic":true,"not_a_trusted_log_proof":true}`
-	signerHash := sha512.Sum512(spki)
-	leaf := ref.TLSLeaf(1, sha512.Sum512([]byte(boot)), [32]byte{1}, signerHash)
-	batch := sha512.New()
-	batch.Write([]byte("stogas.quote-batch.v1\x00"))
-	batch.Write([]byte{0, 1})
-	batch.Write(leaf[:])
-	report, reportData := make([]byte, ref.ReportBytes), [64]byte(batch.Sum(nil))
-	copy(report[0x50:0x90], reportData[:])
-	payload := append(ref.PlatformReport(report), node.SignBatch(reportData)...)
-	payload = append(payload, 0, 4, 0, 1, 0, 0)
-	for _, field := range []string{boot, inclusion} {
-		payload = binary.BigEndian.AppendUint32(payload, uint32(len(field)))
-		payload = append(payload, field...)
-	}
+	boot, challenge, signerHash := [64]byte(digest(17)), [32]byte{1}, sha512.Sum512(spki)
+	payload := evidence(boot, ref.TLSLeaf(1, boot, challenge, signerHash))
 	cmw := append([]byte{0x82, 0x78, byte(len(ref.MediaType))}, ref.MediaType...)
 	cmw = binary.BigEndian.AppendUint16(append(cmw, 0x59), uint16(len(payload)))
 	extension, err := asn1.Marshal(append(cmw, payload...))
@@ -251,7 +241,7 @@ func certificate(out string) {
 	}
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1), DNSNames: []string{"gateway.test"},
-		NotBefore: time.Date(2025, 6, 15, 15, 6, 40, 0, time.UTC), NotAfter: time.Date(2031, 10, 17, 10, 40, 0, 0, time.UTC),
+		NotBefore: time.Date(2025, 6, 15, 15, 6, 40, 0, time.UTC), NotAfter: time.Date(2099, 12, 31, 23, 59, 59, 0, time.UTC),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		ExtraExtensions: []pkix.Extension{{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 1, 35}, Value: extension}},
 	}
@@ -260,8 +250,9 @@ func certificate(out string) {
 		panic(err)
 	}
 	b64 := base64.RawURLEncoding.EncodeToString
-	write(out, "native-certificate-v1.json", map[string]any{"boot_document": boot, "boot_inclusion": inclusion, "certificate": b64(der), "extension": b64(extension), "signer_spki_sha512": hx(signerHash[:])})
+	write(out, "native-certificate-v1.json", map[string]any{"boot_sha512": hx(boot[:]), "challenge": hx(challenge[:]), "certificate": b64(der), "extension": b64(extension), "signer_spki_sha512": hx(signerHash[:])})
 }
+
 func codec(out string, header []byte) {
 	root, id := make([]byte, 32), make([]byte, 32)
 	for i := range root {
@@ -302,112 +293,16 @@ func codec(out string, header []byte) {
 	write(out, "channel-records.json", map[string]any{"description": "Independent Go HKDF-SHA512 one-way per-record chains and AES-256-GCM vectors with a fixed encrypted ratchet header; root_hex is the supplied message secret. Each body lists the lengths of the records that follow the metadata of its message: its content, the padding of the whole and completion.", "root_hex": hx(root), "session_id_hex": hx(id), "header_hex": hx(header), "streams": streams, "invalid_firsts": invalid, "bodies": bodies})
 }
 
-// Length-prefixed session evidence with a synthetic, unsigned SNP report.
-func sessionEvidence(boot, inclusion []byte, bootHash, transcript [64]byte) []byte {
-	leaf := ref.E2EELeaf(1, bootHash, transcript)
-	batch := sha512.New()
-	batch.Write([]byte("stogas.quote-batch.v1\x00"))
-	batch.Write([]byte{0, 1})
-	batch.Write(leaf[:])
-	report, reportData := make([]byte, ref.ReportBytes), [64]byte(batch.Sum(nil))
-	binary.LittleEndian.PutUint32(report, 3)
-	binary.LittleEndian.PutUint32(report[0x34:], 1)
-	copy(report[0x50:0x90], reportData[:])
-	evidence := append(ref.PlatformReport(report), node.SignBatch(reportData)...)
-	evidence = append(evidence, 0, 4, 0, 1, 0, 0)
-	for _, field := range [][]byte{boot, inclusion} {
-		evidence = binary.BigEndian.AppendUint32(evidence, uint32(len(field)))
-		evidence = append(evidence, field...)
-	}
-	return append(binary.BigEndian.AppendUint32(nil, uint32(len(evidence))), evidence...)
-}
-
-// An HPKE context in the base mode with HKDF-SHA512, by RFC 9180's key schedule. Go's HPKE draws
-// its own randomness, so the vectors derive theirs here.
-type hpkeContext struct {
-	suite            string
-	secret, schedule []byte
-}
-
-func labeledExtract(suite string, salt []byte, label string, input []byte) []byte {
-	prk, err := hkdf.Extract(sha512.New, append([]byte("HPKE-v1"+suite+label), input...), salt)
-	if err != nil {
-		panic(err)
-	}
-	return prk
-}
-func labeledExpand(suite string, prk []byte, label string, info []byte, length int) []byte {
-	out, err := hkdf.Expand(sha512.New, prk, string(binary.BigEndian.AppendUint16(nil, uint16(length)))+"HPKE-v1"+suite+label+string(info), length)
-	if err != nil {
-		panic(err)
-	}
-	return out
-}
-func schedule(kem hpke.KEM, aead hpke.AEAD, shared, info []byte) hpkeContext {
-	suite := []byte("HPKE")
-	for _, id := range []uint16{kem.ID(), hpke.HKDFSHA512().ID(), aead.ID()} {
-		suite = binary.BigEndian.AppendUint16(suite, id)
-	}
-	name := string(suite)
-	context := append([]byte{0}, labeledExtract(name, nil, "psk_id_hash", nil)...)
-	context = append(context, labeledExtract(name, nil, "info_hash", info)...)
-	return hpkeContext{name, labeledExtract(name, shared, "secret", nil), context}
-}
-
-// seal is the context's first message, with AES-256-GCM.
-func (c hpkeContext) seal(aad, plaintext []byte) []byte {
-	block, err := aes.NewCipher(labeledExpand(c.suite, c.secret, "key", c.schedule, 32))
-	if err != nil {
-		panic(err)
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		panic(err)
-	}
-	return aead.Seal(nil, labeledExpand(c.suite, c.secret, "base_nonce", c.schedule, 12), plaintext, aad)
-}
-
-// encapsulate is ML-KEM-1024 with an ephemeral P-384 exchange (draft-ietf-hpke-pq), with fixed
-// randomness.
-func encapsulate(public []byte) (enc, shared []byte) {
-	lattice, err := mlkem.NewEncapsulationKey1024(public[:1568])
-	if err != nil {
-		panic(err)
-	}
-	shared, enc, err = mlkemtest.Encapsulate1024(lattice, filled(7))
-	if err != nil {
-		panic(err)
-	}
-	ephemeral, err := ecdh.P384().NewPrivateKey(bytes.Repeat([]byte{9}, 48))
-	if err != nil {
-		panic(err)
-	}
-	recipient, err := ecdh.P384().NewPublicKey(public[1568:])
-	if err != nil {
-		panic(err)
-	}
-	curve, err := ephemeral.ECDH(recipient)
-	if err != nil {
-		panic(err)
-	}
-	combined := sha3.New256()
-	for _, part := range [][]byte{shared, curve, ephemeral.PublicKey().Bytes(), public[1568:], []byte("MLKEM1024-P384")} {
-		combined.Write(part)
-	}
-	return append(enc, ephemeral.PublicKey().Bytes()...), combined.Sum(nil)
-}
-
 // One setup of each key exchange, with the first record of the client's first request.
 func setups(out string) {
-	boot, inclusion := []byte(`{"fixture":"synthetic boot record"}`), []byte(`{"fixture":"synthetic inclusion"}`)
-	bootHash := sha512.Sum512(boot)
+	boot := [64]byte(digest(17))
 	var vectors []map[string]any
 	for _, exchange := range exchanges {
 		clientSeed, serverSeed := []byte("client "+exchange.Name()), []byte("server "+exchange.Name())
 		random := ref.Stream(clientSeed)
 		setup := ref.NewSetup(exchange, 1, random)
-		prefix, answered := ref.Answer(setup.Hello, 600, bootHash, ref.Stream(serverSeed))
-		completed, err := setup.Complete(prefix, bootHash)
+		prefix, answered := ref.Answer(setup.Hello, 600, boot, ref.Stream(serverSeed))
+		completed, err := setup.Complete(prefix, boot)
 		if err != nil || completed.Transcript != answered.Transcript {
 			panic("reference disagreement")
 		}
@@ -416,13 +311,13 @@ func setups(out string) {
 			panic("reference disagreement")
 		}
 		start := ref.NewRecordWriter(request.Secret, completed.ID[:], 0, 1, request.Header).Seal(1, []byte("credentials"))
-		response := append(bytes.Clone(prefix), sessionEvidence(boot, inclusion, bootHash, answered.Transcript)...)
+		response := append(bytes.Clone(prefix), evidence(boot, ref.E2EELeaf(1, boot, answered.Transcript))...)
 		vectors = append(vectors, map[string]any{
 			"exchange": exchange.Name(), "client_seed_hex": hx(clientSeed), "server_seed_hex": hx(serverSeed),
 			"hello_hex": hx(setup.Hello), "response_hex": hx(response), "start_hex": hx(start),
 		})
 	}
-	write(out, "channel-setup.json", map[string]any{"description": "One setup of each key exchange, from the same independent implementation as channel-ratchet.json. Each side draws its random bytes from its own seed, as there: the client its keys, and the server the session ID, its keys and the randomness of its ciphertexts. The start is the first record of the client's first request. The SNP report is synthetic and unsigned, so the vectors test the framing and the keys only.", "setups": vectors})
+	write(out, "channel-setup.json", map[string]any{"boot_sha512": hx(boot[:]), "description": "One setup of each key exchange, from the same independent implementation as channel-ratchet.json. Each side draws its random bytes from its own seed, as there: the client its keys, and the server the session ID, its keys and the randomness of its ciphertexts. The start is the first record of the client's first request. The SNP report is synthetic and unsigned, so the vectors test the framing and the keys only.", "setups": vectors})
 }
 
 // canonical is RFC 8785 for the fixtures' objects, whose strings are ASCII with no escapes.
@@ -435,23 +330,20 @@ func canonical(value any) []byte {
 }
 
 // A boot record and a certificate renewal that a node with public test keys signs, and a
-// provisioning envelope sealed to that node. Rust reads both and Go alone makes them.
+// provisioning envelope sealed to that node.
 func boot(out string) {
 	b64 := base64.RawURLEncoding.EncodeToString
 	seed := make([]byte, 32)
 	for i := range seed {
 		seed[i] = byte(i)
 	}
-	recipient, err := hpke.MLKEM1024P384().NewPrivateKey(seed)
-	if err != nil {
-		panic(err)
-	}
+	recipient := ref.ProvisioningKeys(seed)
 	data := map[string]any{
 		"environment": "prod", "schema": "stogas.node-report.v1",
-		"hpke_public_key":        b64(recipient.PublicKey().Bytes()),
-		"signing_public_key":     node.Public,
-		"registration_challenge": hx(filled(0x44)),
-		"tls_spki_sha512":        map[string]string{"ecdsa_p256": hx(digest(0x22)), "ecdsa_p384": hx(digest(0x33))},
+		"provisioning_public_key": b64(recipient.Public),
+		"signing_public_key":      node.Public,
+		"registration_challenge":  hx(filled(0x44)),
+		"tls_spki_sha512":         map[string]string{"ecdsa_p256": hx(digest(0x22)), "ecdsa_p384": hx(digest(0x33))},
 	}
 	commitment := sha512.Sum512(canonical(data))
 	report := make([]byte, ref.ReportBytes)
@@ -472,21 +364,14 @@ func boot(out string) {
 		"certificate_pem": "public test certificate", "region": "US-VA",
 		"secrets": []map[string]string{{"key_id": "fixture-key", "name": "DATABASE_URL", "plaintext": "postgres://test:fixture-only@localhost/test", "version": "1"}},
 	}
-	bootHash := hx(digest(0x42))
-	aad := `{"boot_sha512":"` + bootHash + `","schema":"stogas.boot-provisioning.v1"}` + "\n"
-	info := []byte("stogas.secret-release.v1")
-	enc, shared := encapsulate(recipient.PublicKey().Bytes())
-	ciphertext := schedule(recipient.KEM(), hpke.AES256GCM(), shared, info).seal([]byte(aad), canonical(plaintext))
-	opener, err := hpke.NewRecipient(enc, recipient, hpke.HKDFSHA512(), hpke.AES256GCM(), info)
-	if err != nil {
-		panic(err)
-	}
-	if opened, err := opener.Open([]byte(aad), ciphertext); err != nil || !bytes.Equal(opened, canonical(plaintext)) {
-		panic("Go's HPKE does not open the provisioning")
+	bootHash, senderSeed := [64]byte(digest(0x42)), []byte("control")
+	encapsulated, sealed := ref.SealBootSecrets(recipient.Public, bootHash, canonical(plaintext), ref.Stream(senderSeed))
+	if opened, err := ref.OpenBootSecrets(recipient, bootHash, encapsulated, sealed); err != nil || !bytes.Equal(opened, canonical(plaintext)) {
+		panic("reference disagreement")
 	}
 	write(out, "boot-provisioning-v1.json", map[string]any{
-		"description": "Boot provisioning, sealed by HPKE with MLKEM1024-P384, HKDF-SHA512 and AES-256-GCM, which Go's own HPKE opens; public deterministic recipient seed, never service credentials.",
-		"seed_hex":    hx(seed), "plaintext": plaintext,
-		"sealed": map[string]string{"schema": "stogas.boot-provisioning.v1", "boot_sha512": bootHash, "encapsulated_key": b64(enc), "ciphertext": b64(ciphertext)},
+		"description": "One delivery of a boot's secrets, from the same independent implementation as channel-setup.json. The boot derives its keys and the sender draws its random bytes from a public seed, as there. It holds no service credentials.",
+		"seed_hex":    hx(seed), "sender_seed_hex": hx(senderSeed), "plaintext": plaintext,
+		"sealed": map[string]string{"schema": "stogas.boot-provisioning.v1", "boot_sha512": hx(bootHash[:]), "encapsulated_key": b64(encapsulated), "ciphertext": b64(sealed)},
 	})
 }

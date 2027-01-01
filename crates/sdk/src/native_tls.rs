@@ -13,12 +13,15 @@ use rustls::{
     crypto::SupportedKxGroup,
     pki_types::{CertificateDer, ServerName, UnixTime},
 };
-use stogas_core::evidence::{self, Snapshot, VerifiedSession};
+use stogas_core::{
+    authority::Environment,
+    evidence::{self, ChannelEvidence, Snapshot, VerifiedSession},
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    time::Instant,
+    time::{Instant, timeout_at},
 };
-use tokio_rustls::TlsConnector;
+use tokio_rustls::{TlsConnector, client::TlsStream};
 
 mod traffic;
 pub use traffic::TrafficStream;
@@ -31,17 +34,11 @@ pub enum Error {
     Deadline,
     #[error("could not create an attestation challenge")]
     Entropy,
+    /// The certificate does not show that the hardware of a gateway made it for this handshake.
     #[error("attested TLS verification failed: {0}")]
-    Verification(Arc<VerificationFailure>),
-    #[error("attested TLS evidence acquisition failed: {0}")]
+    Verification(evidence::Error),
+    #[error(transparent)]
     Evidence(#[from] evidence_client::Error),
-    #[error(
-        "attested TLS evidence recovery failed: {acquisition}; original failure: {verification}"
-    )]
-    Recovery {
-        verification: Arc<VerificationFailure>,
-        acquisition: evidence_client::Error,
-    },
     #[error("attested TLS handshake failed: {0}. On a network that inspects TLS, use E2EE")]
     Tls(#[from] std::io::Error),
     #[error("could not configure attested TLS: {0}")]
@@ -54,46 +51,15 @@ pub enum Error {
 
 impl Error {
     #[must_use]
-    pub fn code(&self) -> &'static str {
+    pub const fn code(&self) -> &'static str {
         match self {
-            Self::Verification(error)
-            | Self::Recovery {
-                verification: error,
-                ..
-            } => error.reason().code(),
+            Self::Verification(error) => error.code(),
             Self::Evidence(error) => error.code(),
             Self::Profile => "unsupported_profile",
             Self::Deadline => "setup_deadline",
             Self::Tls(_) => "tls_failed",
             _ => "verification_unavailable",
         }
-    }
-}
-
-/// Retains the rejected public certificate and its challenge only for bounded setup recovery.
-#[derive(Debug, thiserror::Error)]
-#[error("{reason}")]
-pub struct VerificationFailure {
-    reason: evidence::Error,
-    certificate: Option<(CertificateDer<'static>, [u8; 32])>,
-}
-
-impl VerificationFailure {
-    #[must_use]
-    pub const fn reason(&self) -> &evidence::Error {
-        &self.reason
-    }
-
-    fn check(&self, snapshot: &Snapshot) -> Result<(), evidence::Error> {
-        snapshot.require_current_keys()?;
-        if let Some((certificate, challenge)) = &self.certificate {
-            let now = i64::try_from(UnixTime::now().as_secs())
-                .ok()
-                .and_then(|seconds| seconds.checked_mul(1000))
-                .ok_or_else(|| evidence::Error::Attestation("invalid local time".into()))?;
-            snapshot.verify_native_certificate(certificate, *challenge, now)?;
-        }
-        Ok(())
     }
 }
 
@@ -104,22 +70,20 @@ pub struct Connection<T> {
     pub snapshot: Arc<Snapshot>,
 }
 
-/// Set up a verified channel with at most one evidence recovery and one fresh redial.
-/// The dialer opens only a byte stream. Credentials and inference remain the caller's next step.
+/// Set up a verified channel over the byte stream that `dial` opens. Credentials and inference
+/// remain the caller's next step.
 ///
 /// # Errors
-/// The original deadline covers initial evidence, both dials, handshakes and replica recovery.
-pub async fn connect_with_evidence<T, F, Fut>(
+/// The deadline covers the dial, the handshake and the evidence.
+pub async fn connect_with_evidence<T>(
     evidence: &Arc<EvidenceClient>,
-    mut dial: F,
+    dial: impl Future<Output = std::io::Result<T>>,
     server_name: ServerName<'static>,
     exchange: &'static dyn SupportedKxGroup,
     deadline: Instant,
 ) -> Result<Connection<T>, Error>
 where
     T: AsyncRead + AsyncWrite + Unpin,
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = std::io::Result<T>>,
 {
     if Instant::now() >= deadline {
         return Err(Error::Deadline);
@@ -128,70 +92,54 @@ where
         evidence.recover(deadline, |_| Ok(())).await?;
     }
     // Evidence that a pause left old is renewed while the connection opens.
-    let (stream, ()) = tokio::time::timeout_at(deadline, async {
-        tokio::try_join!(dial(), async {
+    let (stream, ()) = timeout_at(deadline, async {
+        tokio::try_join!(dial, async {
             evidence.keep_recent(deadline).await;
             Ok(())
         })
     })
     .await
     .map_err(|_| Error::Deadline)??;
-    let snapshot = evidence.current()?.ok_or(evidence_client::Error::State)?;
-    match connect(stream, server_name.clone(), exchange, snapshot, deadline).await {
-        Ok(connection) => Ok(connection),
-        Err(Error::Verification(failure)) => {
-            let retained = Arc::clone(&failure);
-            let snapshot = evidence
-                .recover(deadline, move |candidate| retained.check(candidate))
-                .await
-                .map_err(|acquisition| Error::Recovery {
-                    verification: failure,
-                    acquisition,
-                })?;
-            let stream = tokio::time::timeout_at(deadline, dial())
-                .await
-                .map_err(|_| Error::Deadline)??;
-            connect(stream, server_name, exchange, snapshot, deadline).await
-        }
-        Err(error) => Err(error),
-    }
+    let environment = evidence.environment();
+    let (stream, channel) = shake(stream, server_name, exchange, environment, deadline).await?;
+    let (snapshot, session) = evidence.verify_channel(channel, deadline).await?;
+    Ok(Connection {
+        stream: TrafficStream::new(stream),
+        session,
+        snapshot,
+    })
 }
 
-/// Establish one fresh TLS 1.3 connection that offers `exchange` alone. No application bytes are
-/// sent here.
-/// Evidence acquisition and any retry belong to the asynchronous connector outside this function.
-///
-/// # Errors
-/// Returns the original appraisal failure, negotiation/transport error or absolute deadline.
-pub async fn connect<T>(
+/// Complete one fresh TLS 1.3 handshake that offers `exchange` alone, and read what the other
+/// end's hardware reported of it. Nothing says yet whose hardware that is, so nothing may be sent.
+async fn shake<T>(
     stream: T,
     server_name: ServerName<'static>,
     exchange: &'static dyn SupportedKxGroup,
-    snapshot: Arc<Snapshot>,
+    environment: Environment,
     deadline: Instant,
-) -> Result<Connection<T>, Error>
+) -> Result<(TlsStream<T>, Arc<ChannelEvidence>), Error>
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
     if Instant::now() >= deadline {
         return Err(Error::Deadline);
     }
-    let handshake = Handshake::new(snapshot, exchange)?;
-    let result = tokio::time::timeout_at(
+    let handshake = Handshake::new(environment, exchange)?;
+    let result = timeout_at(
         deadline,
         TlsConnector::from(Arc::clone(&handshake.config)).connect(server_name, stream),
     )
     .await
     .map_err(|_| Error::Deadline)?;
-    let appraised = handshake
+    let read = handshake
         .verifier
         .result
         .lock()
         .map_err(|_| Error::State)?
-        .take();
-    if let Some(Err(error)) = appraised.as_ref() {
-        return Err(Error::Verification(Arc::clone(error)));
-    }
+        .take()
+        .transpose()
+        .map_err(Error::Verification)?;
     let stream = result?;
     let tls = &stream.get_ref().1;
     if tls.protocol_version() != Some(ProtocolVersion::TLSv1_3)
@@ -205,25 +153,7 @@ where
     {
         return Err(Error::Profile);
     }
-    // The callback result alone never authorizes a stream: the peer must finish TLS first.
-    let session = appraised
-        .ok_or(Error::State)?
-        .map_err(Error::Verification)?;
-    handshake
-        .verifier
-        .snapshot
-        .check_session(&session, evidence_client::wall_clock_ms()?)
-        .map_err(|reason| {
-            Error::Verification(Arc::new(VerificationFailure {
-                reason,
-                certificate: None,
-            }))
-        })?;
-    Ok(Connection {
-        stream: TrafficStream::new(stream),
-        session,
-        snapshot: Arc::clone(&handshake.verifier.snapshot),
-    })
+    Ok((stream, Arc::new(read.ok_or(Error::State)?)))
 }
 
 struct Handshake {
@@ -233,15 +163,9 @@ struct Handshake {
 
 impl Handshake {
     fn new(
-        snapshot: Arc<Snapshot>,
+        environment: Environment,
         exchange: &'static dyn SupportedKxGroup,
     ) -> Result<Self, Error> {
-        snapshot.require_current_keys().map_err(|reason| {
-            Error::Verification(Arc::new(VerificationFailure {
-                reason,
-                certificate: None,
-            }))
-        })?;
         let mut challenge = [0; 32];
         getrandom::fill(&mut challenge).map_err(|_| Error::Entropy)?;
         let mut provider = rustls::crypto::aws_lc_rs::default_provider();
@@ -250,7 +174,7 @@ impl Handshake {
             vec![rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384];
         provider.kx_groups = vec![exchange];
         let verifier = Arc::new(CertificateVerifier {
-            snapshot,
+            environment,
             challenge,
             result: Mutex::new(None),
         });
@@ -273,11 +197,13 @@ impl Handshake {
     }
 }
 
+/// Accepts a certificate whose hardware report commits to this handshake's challenge and to the key
+/// that signs the handshake. Who owns the hardware is verified after the handshake.
 #[derive(Debug)]
 struct CertificateVerifier {
-    snapshot: Arc<Snapshot>,
+    environment: Environment,
     challenge: [u8; 32],
-    result: Mutex<Option<Result<Arc<VerifiedSession>, Arc<VerificationFailure>>>>,
+    result: Mutex<Option<Result<ChannelEvidence, evidence::Error>>>,
 }
 
 impl ServerCertVerifier for CertificateVerifier {
@@ -298,16 +224,8 @@ impl ServerCertVerifier for CertificateVerifier {
             .ok()
             .and_then(|n| n.checked_mul(1000))
             .ok_or_else(rejected)?;
-        let result = self
-            .snapshot
-            .verify_native_certificate(end_entity.as_ref(), self.challenge, now_ms)
-            .map(Arc::new)
-            .map_err(|reason| {
-                Arc::new(VerificationFailure {
-                    reason,
-                    certificate: Some((end_entity.clone().into_owned(), self.challenge)),
-                })
-            });
+        let result =
+            ChannelEvidence::of_certificate(self.environment, end_entity, self.challenge, now_ms);
         let accepted = result.is_ok();
         *self.result.lock().map_err(|_| rejected())? = Some(result);
         if accepted {

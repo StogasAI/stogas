@@ -284,7 +284,11 @@ fn seals_the_shared_log_vectors(boot: &Boot) {
 
 fn opens_its_provisioning_into_an_erasable_buffer(boot: &Boot) {
     let recipient = URL_SAFE_NO_PAD
-        .decode(boot.report_data["hpke_public_key"].as_str().unwrap())
+        .decode(
+            boot.report_data["provisioning_public_key"]
+                .as_str()
+                .unwrap(),
+        )
         .unwrap();
     let sealed = secret_release::seal_provisioning(&recipient, &boot.sha512, b"{}").unwrap();
     let envelope = serde_json::to_vec(&sealed).unwrap();
@@ -348,20 +352,17 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
     let signature: Signature =
         serde_json::from_value(vectors["batch"]["signature"].clone()).unwrap();
     let signature = signature.to_bytes();
-    let evidence = |proof: &[u8], document_len| {
+    let evidence = |proof: &[u8], report_len| {
         let mut output = StogasBuffer::EMPTY;
         // SAFETY: inputs address their declared lengths or fail before any read.
         let status = unsafe {
             stogas_session_evidence(
                 report.as_ptr(),
-                report.len(),
+                report_len,
+                [3; 64].as_ptr(),
                 signature.as_ptr(),
                 proof.as_ptr(),
                 proof.len(),
-                b"{}".as_ptr(),
-                document_len,
-                b"{}".as_ptr(),
-                2,
                 0,
                 &raw mut output,
             )
@@ -373,14 +374,15 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
         let length = usize::from(u16::from_be_bytes([rest[0], rest[1]]));
         let (proof, next) = rest[2..].split_at(length);
         rest = next;
-        let (status, output) = evidence(proof, 2);
+        let (status, output) = evidence(proof, report.len());
         assert_eq!(status, 0);
         let payload = take(output);
         let parsed = SessionEvidence::from_bytes(&payload).unwrap();
         assert_eq!(parsed.proof.to_bytes(), proof);
+        assert_eq!(parsed.boot_sha512, [3; 64]);
         let binding = Binding::E2eeSession {
             environment: Environment::Production,
-            boot_evidence_sha512: [index; 64],
+            boot_sha512: [index; 64],
             transcript_sha512: [7; 64],
         };
         assert!(
@@ -399,7 +401,7 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
 fn signs_quote_batches(boot: &Boot) {
     let report_data = [6; 64];
     let mut signature = [0; SIGNATURE_BYTES];
-    // SAFETY: the keys are live, report data addresses 64 bytes and the output 4,837.
+    // SAFETY: the keys are live, report data addresses 64 bytes and the output 10,411.
     unsafe {
         assert_eq!(
             stogas_node_sign_quote_batch(boot.keys, report_data.as_ptr(), signature.as_mut_ptr()),

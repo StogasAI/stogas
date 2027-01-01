@@ -61,11 +61,12 @@ type BootIdentity struct {
 	BootSHA512       string    `json:"boot_sha512"`
 	GatewayReleaseID string    `json:"gateway_release_id"`
 	SigningPublicKey PublicKey `json:"signing_public_key"`
-	HPKEPublicKey    string    `json:"hpke_public_key"`
-	TLSSPKISHA512    TLSKeys   `json:"tls_spki_sha512"`
-	ValidFromUnixMS  int64     `json:"valid_from_unix_ms"`
-	ValidUntilUnixMS int64     `json:"valid_until_unix_ms"`
-	LoggedAtUnixMS   *int64    `json:"logged_at_unix_ms"`
+	// ProvisioningPublicKey receives the boot's secrets. It is in base64url.
+	ProvisioningPublicKey string  `json:"provisioning_public_key"`
+	TLSSPKISHA512         TLSKeys `json:"tls_spki_sha512"`
+	ValidFromUnixMS       int64   `json:"valid_from_unix_ms"`
+	ValidUntilUnixMS      int64   `json:"valid_until_unix_ms"`
+	LoggedAtUnixMS        *int64  `json:"logged_at_unix_ms"`
 }
 
 // TLSKeys holds the SHA-512 of the SubjectPublicKeyInfo of each key that a gateway has a public

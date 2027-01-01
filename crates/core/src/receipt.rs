@@ -194,7 +194,7 @@ impl Receipt {
         )?;
         // The signature comes first, so that an error about content speaks of a genuine receipt.
         public_key
-            .verify_lasting(&message(&commitments, metadata), &self.signature)
+            .verify(&message(&commitments, metadata), &self.signature)
             .map_err(|_| Error::Signature)?;
         commitments.check(request, response, salts)
     }

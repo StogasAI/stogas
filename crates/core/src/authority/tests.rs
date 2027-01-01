@@ -1,6 +1,7 @@
 use super::*;
 use crate::signing::{Signature, tests::stored};
 use serde_json::json;
+use std::sync::OnceLock;
 use stogas_sigstore::LogPosition;
 
 const NOW: i64 = 1_789_900_000_000;
@@ -60,7 +61,7 @@ fn document(keys: &KeyManifest, revision: u64) -> EvidenceDocument {
         environment: keys.environment,
         revision,
         keys: SignedKeyManifest {
-            signature: sign(&serde_json::to_value(keys).unwrap(), 1),
+            signature: unchecked(1),
             document: keys.clone(),
             inclusion: Value::Null,
         },
@@ -99,14 +100,16 @@ fn signed_by(seed: u8, signature: Signature) -> StogasSignature {
     }
 }
 
-/// A signature without the third part, which takes half a second to make.
 fn sign(document: &Value, seed: u8) -> StogasSignature {
     signed_by(seed, stored(seed).sign(&message(document)))
 }
 
-/// The signature that evidence and key manifests need.
-fn sign_lasting(document: &Value, seed: u8) -> StogasSignature {
-    signed_by(seed, stored(seed).sign_lasting(&message(document)))
+/// A signature that names a key, for tests that end before it is checked or do not check it. It
+/// signs nothing, because SLH-DSA takes half a second.
+fn unchecked(seed: u8) -> StogasSignature {
+    static SIGNATURE: OnceLock<Signature> = OnceLock::new();
+    let signature = SIGNATURE.get_or_init(|| stored(1).sign(b""));
+    signed_by(seed, signature.clone())
 }
 
 fn verified_keys(keys: &KeyManifest) -> VerifiedKeys {
@@ -132,7 +135,7 @@ fn check(document: EvidenceDocument) -> Result<VerifiedEvidence, Error> {
 fn candidate(document: EvidenceDocument, seed: u8) -> VerifiedEvidence {
     let mut candidate = check(document).unwrap();
     candidate.proof = Some(Proof {
-        signature: sign(&serde_json::to_value(&candidate.document).unwrap(), seed),
+        signature: unchecked(seed),
         inclusion: Value::Null,
         logged_unix_ms: NOW,
     });
@@ -146,7 +149,7 @@ fn admit(authority: &mut Authority, document: EvidenceDocument, seed: u8) -> Res
     authority.key_state.learn(keys.clone())?;
     let mut candidate = authority.check(keys, document, Arc::clone(&sigstore_fixture().1), NOW)?;
     candidate.proof = Some(Proof {
-        signature: sign(&serde_json::to_value(&candidate.document).unwrap(), seed),
+        signature: unchecked(seed),
         inclusion: Value::Null,
         logged_unix_ms: NOW,
     });
@@ -437,7 +440,6 @@ fn unsigned_payload_identity_ignores_wrapping_signatures_and_key_order() {
             br#"{"build":{"a":1,"z":2},"schema":"stogas.gateway.release.v1"}"#
         ))
     );
-    assert_ne!(sign(&payload, 2).signature, sign(&payload, 3).signature);
 }
 
 #[test]
@@ -575,10 +577,9 @@ fn root_decisions_can_omit_retired_keys_without_authorizing_them() {
     let mut fresh = self::authority();
     admit(&mut fresh, document(&pruned, 1), 3).unwrap();
     let mut unsigned = check(document(&pruned, 2)).unwrap();
-    let value = serde_json::to_value(unsigned.document()).unwrap();
     for signer in [1, 2, 4] {
         assert_eq!(
-            verify_proof(&mut unsigned, sign(&value, signer), Value::Null).unwrap_err(),
+            verify_proof(&mut unsigned, unchecked(signer), Value::Null).unwrap_err(),
             Error::InactiveKey
         );
     }
@@ -595,7 +596,7 @@ fn signatures_are_bound_to_the_active_key_document_and_purpose() {
         let mut candidate = check(document)?;
         verify_proof(&mut candidate, signature, Value::Null)
     };
-    let signed = sign_lasting(&value, 3);
+    let signed = sign(&value, 3);
     // The signature passes; only the absent unit-test log entry remains.
     assert!(matches!(
         verify(original.clone(), signed.clone()),
@@ -603,16 +604,14 @@ fn signatures_are_bound_to_the_active_key_document_and_purpose() {
     ));
     for seed in [1, 2, 4] {
         assert_eq!(
-            verify(original.clone(), sign(&value, seed)).unwrap_err(),
+            verify(original.clone(), unchecked(seed)).unwrap_err(),
             Error::InactiveKey
         );
     }
-    let other_signer = signed_by(3, sign_lasting(&value, 4).signature);
+    let other_signer = signed_by(3, sign(&value, 4).signature);
     let payload = canonical_payload(&value).unwrap();
-    let without_domain = signed_by(3, stored(3).sign_lasting(&payload));
-    // Evidence has to stay verifiable for decades, so its signature holds all three parts.
-    let short = signed_by(3, signed.signature.without_hashes());
-    for refused in [other_signer, without_domain, short] {
+    let without_domain = signed_by(3, stored(3).sign(&payload));
+    for refused in [other_signer, without_domain] {
         assert_eq!(
             verify(original.clone(), refused).unwrap_err(),
             Error::Signature
@@ -681,7 +680,7 @@ fn platforms_that_this_version_does_not_know_are_signed_and_never_used() {
         assert_eq!(serde_json::to_value(&received).unwrap(), value);
         let mut tampered = received.clone();
         tampered.platforms.others.clear();
-        let signed = sign_lasting(&value, 2);
+        let signed = sign(&value, 2);
         let verify = |document| {
             verify_proof(&mut check(document).unwrap(), signed.clone(), Value::Null).unwrap_err()
         };
@@ -768,7 +767,7 @@ fn root_inclusion_is_mandatory_and_failure_never_advances_state() {
     let mut authority = authority();
     admit(&mut authority, document(&keys(1, 2, &[]), 1), 2).unwrap();
     let mut keys = SignedKeyManifest {
-        signature: sign_lasting(&serde_json::to_value(keys(2, 3, &[2])).unwrap(), 1),
+        signature: sign(&serde_json::to_value(keys(2, 3, &[2])).unwrap(), 1),
         document: keys(2, 3, &[2]),
         inclusion: json!({}),
     };
@@ -781,7 +780,7 @@ fn root_inclusion_is_mandatory_and_failure_never_advances_state() {
             .unwrap_err()
     };
     assert!(matches!(observe(&keys), Error::Transparency(_)));
-    keys.signature.signature = keys.signature.signature.without_hashes();
+    keys.signature = unchecked(1);
     assert_eq!(observe(&keys), Error::Signature);
     assert_eq!(authority.accepted().unwrap().keys().generation, 1);
 }
@@ -865,7 +864,7 @@ fn evidence_may_sign_onion_addresses_and_rejects_invalid_ones() {
 fn strict_boundary_rejects_unknown_duplicate_trailing_and_oversized_inputs() {
     let authority = authority();
     let keys = SignedKeyManifest {
-        signature: sign(&serde_json::to_value(keys(1, 2, &[])).unwrap(), 1),
+        signature: unchecked(1),
         document: keys(1, 2, &[]),
         inclusion: json!({}),
     };

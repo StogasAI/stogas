@@ -1,47 +1,35 @@
-//! Synthetic, unsigned session evidence for transport tests. The report has no
-//! hardware signature and the boot signature is a placeholder, so every genuine appraisal path
-//! rejects it.
+//! Synthetic session evidence for transport tests. No hardware signed the report and the boot
+//! signature is a placeholder, so every genuine appraisal path rejects it.
+#![allow(dead_code, reason = "Each test uses a part.")]
 use sha2::{Digest as _, Sha512};
 
-/// The length-prefixed evidence that follows a production E2EE setup prefix.
-pub fn framed(boot: &[u8], transcript: &[u8]) -> Vec<u8> {
-    let boot_digest = Sha512::digest(boot);
-    let leaf = Sha512::digest(
-        [
-            b"\x00stogas.e2ee-session.v1\0\x01".as_slice(),
-            &boot_digest,
-            transcript,
-        ]
-        .concat(),
-    );
-    let report_data = Sha512::digest(
-        [
-            b"stogas.quote-batch.v1\0".as_slice(),
-            &1_u16.to_be_bytes(),
-            &leaf,
-        ]
-        .concat(),
-    );
+/// The report data of a batch that holds one channel alone.
+pub fn report_data(channel: &[&[u8]]) -> [u8; 64] {
+    let leaf = Sha512::digest([&[0], channel.concat().as_slice()].concat());
+    let domain = b"stogas.quote-batch.v1\0".as_slice();
+    Sha512::digest([domain, &1_u16.to_be_bytes(), &leaf].concat()).into()
+}
+
+/// The evidence that ends the answer to an encrypted setup.
+pub fn synthetic(boot_sha512: &[u8; 64], transcript: &[u8; 64]) -> Vec<u8> {
     let mut report = vec![0_u8; 1184];
-    report[0x50..0x90].copy_from_slice(&report_data);
-    let mut evidence = b"\x07sev_snp\0\0\x04\xa0".to_vec();
-    evidence.extend_from_slice(&report);
-    // The shape of a boot key's signature: ML-DSA-87, then `r` and `s` of ECDSA, both 1 here.
-    let mut signature = [0; 4627 + 96];
+    report[0x50..0x90].copy_from_slice(&report_data(&[
+        b"stogas.e2ee-session.v1\0\x01",
+        boot_sha512,
+        transcript,
+    ]));
+    // The shape of a boot key's signature: ML-DSA-87, then `r` and `s` of ECDSA, both 1 here, then
+    // HSS/LMS.
+    let mut signature = [0; 4627 + 96 + 5688];
     signature[4627 + 47] = 1;
     signature[4627 + 95] = 1;
-    evidence.extend_from_slice(&signature);
-    evidence.extend_from_slice(&[0, 4, 0, 1, 0, 0]);
-    for field in [boot, b"test inclusion"] {
-        evidence.extend_from_slice(&u32::try_from(field.len()).unwrap().to_be_bytes());
-        evidence.extend_from_slice(field);
-    }
     [
-        u32::try_from(evidence.len())
-            .unwrap()
-            .to_be_bytes()
-            .as_slice(),
-        &evidence,
+        b"\x07sev_snp\0\0\x04\xa0".as_slice(),
+        &report,
+        boot_sha512,
+        &signature,
+        // The proof of a batch with one leaf.
+        &[0, 1, 0, 0],
     ]
     .concat()
 }

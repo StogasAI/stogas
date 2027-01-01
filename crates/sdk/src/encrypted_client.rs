@@ -4,7 +4,7 @@
 use crate::{
     encrypted_http::{self, CONNECTION_REQUESTS, Carriage},
     encrypted_setup,
-    evidence_client::{self, EvidenceClient, wall_clock_ms},
+    evidence_client::{self, EvidenceClient},
     https::HttpsClient,
     native_http::{self, Channel, RequestContext},
     network::SETUP_BUDGET,
@@ -403,7 +403,7 @@ impl Client {
         let context = lease
             .owner
             .channel
-            .prepare(&self.inner.evidence, deadline, wall_clock_ms)
+            .prepare(&self.inner.evidence, deadline)
             .await;
         let context = match context {
             Ok(context) => context,

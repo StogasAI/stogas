@@ -1,5 +1,4 @@
 //! Synthetic channel setup for public transport tests. Never used by shipped clients.
-use sha2::{Digest as _, Sha512};
 use stogas_core::{
     authority::Environment,
     channel::{
@@ -9,27 +8,22 @@ use stogas_core::{
 };
 
 #[path = "evidence.rs"]
-mod evidence;
+pub mod evidence;
 
-// The real server setup with synthetic, unsigned hardware evidence for transport
-// tests. Managed setup uses complete_verified; its genuine-SNP tests reject this.
+// The real server setup with synthetic evidence, which no verifier accepts.
 pub fn session(exchange: KeyExchange) -> (ClientSession, ServerSession) {
     let mut pending = PendingSetup::new(Environment::Production, exchange).unwrap();
-    let boot = br#"{"synthetic":"HTTP transport test"}"#;
-    let prepared = prepare_server_setup(
-        Environment::Production,
-        pending.hello(),
-        600,
-        &Sha512::digest(boot).into(),
-    )
-    .unwrap();
+    let boot = [17; 64];
+    let prepared =
+        prepare_server_setup(Environment::Production, pending.hello(), 600, &boot).unwrap();
     let response = [
         prepared.response_prefix.as_slice(),
-        &evidence::framed(boot, &prepared.transcript),
+        &evidence::synthetic(&boot, &prepared.transcript),
     ]
     .concat();
+    let answer = pending.read(&response).unwrap();
     (
-        pending.complete(&response, |_| Ok(())).unwrap(),
+        pending.complete(answer, |_| true).unwrap(),
         prepared.session,
     )
 }

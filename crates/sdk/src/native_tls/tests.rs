@@ -17,29 +17,11 @@ use std::{
 use tokio::io::AsyncReadExt as _;
 use tokio_rustls::TlsAcceptor;
 
-fn snapshot() -> Arc<Snapshot> {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/hardware-session-v1.json"
-    ))
-    .unwrap();
-    evidence::Verifier::new(
-        stogas_core::authority::Environment::Staging,
-        serde_json::from_value(fixture["root"].clone()).unwrap(),
-    )
-    .unwrap()
-    .refresh(
-        &serde_json::to_vec(&fixture["evidence"]).unwrap(),
-        fixture["verified_at_ms"].as_i64().unwrap(),
-    )
-    .unwrap()
-}
-
 #[test]
 fn every_attempt_has_a_fresh_nonce_and_offers_only_the_chosen_tls13_profile() {
-    let snapshot = snapshot();
     for exchange in [SECP384R1MLKEM1024, MLKEM1024] {
-        let first = Handshake::new(Arc::clone(&snapshot), exchange).unwrap();
-        let second = Handshake::new(Arc::clone(&snapshot), exchange).unwrap();
+        let first = Handshake::new(Environment::Staging, exchange).unwrap();
+        let second = Handshake::new(Environment::Staging, exchange).unwrap();
         assert_ne!(first.verifier.challenge, second.verifier.challenge);
         for handshake in [first, second] {
             let config = handshake.config;
@@ -74,15 +56,14 @@ fn every_attempt_has_a_fresh_nonce_and_offers_only_the_chosen_tls13_profile() {
 
 #[tokio::test(start_paused = true)]
 async fn absolute_setup_deadline_closes_an_unresponsive_peer_without_blocking_the_runtime() {
-    let snapshot = snapshot();
     for duration in [Duration::ZERO, Duration::from_secs(1)] {
         let (client, mut peer) = tokio::io::duplex(16 * 1024);
         let start = Instant::now();
-        let result = connect(
+        let result = shake(
             client,
             ServerName::try_from("api.example.test").unwrap(),
             SECP384R1MLKEM1024,
-            Arc::clone(&snapshot),
+            Environment::Staging,
             start + duration,
         )
         .await;
@@ -110,7 +91,7 @@ impl ResolvesServerCert for CertificateResolver {
     }
 }
 
-/// A genuine ML-DSA certificate and key, but deliberately synthetic boot evidence.
+/// A genuine ML-DSA certificate and its key. Its synthetic evidence names another handshake.
 fn unattested_key() -> Arc<CertifiedKey> {
     let certificate: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/native-certificate-v1.json"
@@ -135,10 +116,7 @@ fn unattested_key() -> Arc<CertifiedKey> {
 }
 
 #[tokio::test]
-async fn real_tls_rejects_unsupported_profiles_and_unattested_certificates_before_any_application_data()
- {
-    let snapshot = snapshot();
-    // A completed wire handshake must reach and fail hardware appraisal.
+async fn real_tls_rejects_unsupported_profiles_and_certificates_of_another_handshake() {
     let key = unattested_key();
     let tls13 = &rustls::version::TLS13;
     for (offered, version, group, suite, certificate_expected) in [
@@ -202,11 +180,11 @@ async fn real_tls_rejects_unsupported_profiles_and_unattested_certificates_befor
         let acceptor = TlsAcceptor::from(Arc::new(config));
         let (client, server) = tokio::io::duplex(16 * 1024);
         let (client, server) = tokio::join!(
-            connect(
+            shake(
                 client,
                 ServerName::try_from("api.example.test").unwrap(),
                 offered,
-                Arc::clone(&snapshot),
+                Environment::Staging,
                 Instant::now() + Duration::from_secs(2)
             ),
             acceptor.accept(server)
@@ -215,7 +193,7 @@ async fn real_tls_rejects_unsupported_profiles_and_unattested_certificates_befor
         if certificate_expected {
             assert_eq!(calls.load(Ordering::SeqCst), 1);
             assert!(
-                matches!(client, Err(Error::Verification(error)) if error.reason().code() == "invalid_attestation")
+                matches!(client, Err(Error::Verification(error)) if error.code() == "invalid_attestation")
             );
         } else {
             assert!(matches!(client, Err(Error::Tls(_))));

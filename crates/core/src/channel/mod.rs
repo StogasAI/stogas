@@ -4,7 +4,7 @@
 pub mod cipher;
 mod exchange;
 mod plaintext;
-mod ratchet;
+pub(crate) mod ratchet;
 mod record;
 mod server;
 mod session;

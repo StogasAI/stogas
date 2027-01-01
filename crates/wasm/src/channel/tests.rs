@@ -1,45 +1,13 @@
 //! Test-only peer and prepared sessions for exercising the shipped Fetch adapter
 //! with real Wasm records and `WebCrypto`. Fresh hardware appraisal is out of scope.
 use super::*;
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::Value;
-use stogas_core::{
-    authority::Environment,
-    channel::{self, Kind},
-    evidence,
-};
+use stogas_core::channel::{self, Kind};
 
 #[path = "../../../../tests/support/channel.rs"]
 mod channel_fixture;
-
-fn appraisal() -> (Arc<Snapshot>, Arc<VerifiedSession>) {
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/hardware-session-v1.json"
-    ))
-    .unwrap();
-    let mut verifier = evidence::Verifier::new(
-        Environment::Staging,
-        serde_json::from_value(fixture["root"].clone()).unwrap(),
-    )
-    .unwrap();
-    let now = fixture["verified_at_ms"].as_i64().unwrap();
-    let snapshot = verifier
-        .refresh(&serde_json::to_vec(&fixture["evidence"]).unwrap(), now)
-        .unwrap();
-    let appraisal = snapshot
-        .verify_native_certificate(
-            &URL_SAFE_NO_PAD
-                .decode(fixture["certificate"].as_str().unwrap())
-                .unwrap(),
-            hex::decode(fixture["challenge"].as_str().unwrap())
-                .unwrap()
-                .try_into()
-                .unwrap(),
-            now,
-        )
-        .unwrap();
-    (snapshot, Arc::new(appraisal))
-}
+#[path = "../../../../tests/support/hardware.rs"]
+mod hardware;
 
 #[wasm_bindgen]
 pub struct TestChannel {
@@ -54,7 +22,9 @@ impl TestChannel {
     #[wasm_bindgen(constructor)]
     pub fn create() -> Self {
         let (client, server) = channel_fixture::session(KeyExchange::default());
-        let (snapshot, appraisal) = appraisal();
+        let mut hardware = hardware::load();
+        let snapshot = hardware.snapshot();
+        let appraisal = Arc::new(hardware.session(&snapshot).unwrap());
         Self {
             client,
             server,

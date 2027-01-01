@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math/bits"
+	"slices"
 )
 
 // Independent quote-batch, session-evidence and node-identity decoding. Gateway
@@ -100,48 +101,36 @@ func depth(count, index uint16) int {
 	return levels
 }
 
-// SessionEvidence is the decoded payload of a certificate or encrypted setup.
+// SessionEvidence is the decoded payload of a certificate or encrypted setup. BootSHA512 is the hash
+// of the gateway's boot document, which is public under this name.
 type SessionEvidence struct {
-	Report, BootSignature, Proof, Document, Inclusion []byte
+	Report        []byte
+	BootSHA512    [sha512.Size]byte
+	BootSignature []byte
+	Proof         []byte
 }
 
-// PlatformReport starts session evidence: the platform's name after its length in one byte, and
-// the report after its length in four.
-func PlatformReport(report []byte) []byte {
-	start := append([]byte{byte(len(Platform))}, Platform...)
-	return append(binary.BigEndian.AppendUint32(start, uint32(len(report))), report...)
+// evidencePrefix is the platform's name after its length in one byte, and the report's length in
+// four.
+func evidencePrefix() []byte {
+	prefix := append([]byte{byte(len(Platform))}, Platform...)
+	return binary.BigEndian.AppendUint32(prefix, ReportBytes)
 }
 
-// ParseSessionEvidence decodes the platform's report, boot signature, proof and the two
-// length-prefixed boot fields.
+// Bytes frames evidence. Only the proof has no fixed size, and nothing follows it.
+func (e SessionEvidence) Bytes() []byte {
+	return slices.Concat(evidencePrefix(), e.Report, e.BootSHA512[:], e.BootSignature, e.Proof)
+}
+
+// ParseSessionEvidence reads what Bytes writes. VerifyBatchProof checks the length of the proof.
 func ParseSessionEvidence(payload []byte) (SessionEvidence, error) {
-	start := PlatformReport(make([]byte, ReportBytes))
-	prefix := start[:len(start)-ReportBytes]
-	if len(payload) < len(start) || !bytes.HasPrefix(payload, prefix) {
+	rest, found := bytes.CutPrefix(payload, evidencePrefix())
+	if !found || len(rest) < ReportBytes+sha512.Size+SignatureBytes {
 		return SessionEvidence{}, errors.New("truncated evidence or another platform")
 	}
-	evidence := SessionEvidence{Report: payload[len(prefix):len(start)]}
-	payload = payload[len(start):]
-	if len(payload) < SignatureBytes+2 {
-		return SessionEvidence{}, errors.New("truncated evidence")
-	}
-	evidence.BootSignature, payload = payload[:SignatureBytes], payload[SignatureBytes:]
-	length := int(binary.BigEndian.Uint16(payload))
-	if len(payload) < 2+length {
-		return SessionEvidence{}, errors.New("truncated proof")
-	}
-	evidence.Proof, payload = payload[2:2+length], payload[2+length:]
-	for _, field := range []*[]byte{&evidence.Document, &evidence.Inclusion} {
-		if len(payload) < 4 || len(payload)-4 < int(binary.BigEndian.Uint32(payload)) {
-			return SessionEvidence{}, errors.New("truncated boot field")
-		}
-		size := 4 + int(binary.BigEndian.Uint32(payload))
-		*field, payload = payload[4:size], payload[size:]
-	}
-	if len(payload) != 0 {
-		return SessionEvidence{}, errors.New("trailing evidence bytes")
-	}
-	return evidence, nil
+	report, rest := rest[:ReportBytes], rest[ReportBytes:]
+	boot, rest := rest[:sha512.Size], rest[sha512.Size:]
+	return SessionEvidence{report, [sha512.Size]byte(boot), rest[:SignatureBytes], rest[SignatureBytes:]}, nil
 }
 
 // VerifyBatchSignature checks the boot key's signature over a batch's report data.

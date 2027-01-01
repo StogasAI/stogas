@@ -11,20 +11,20 @@ import (
 	"encoding/asn1"
 	"errors"
 	"math/big"
+	"slices"
 )
 
 // The signatures of a gateway's boot key: ML-DSA-87 and ECDSA P-384 with SHA-384 over the whole
-// message, both from Go's standard library, and HSS/LMS from hss.go on what someone may check years
-// later.
+// message, both from Go's standard library, and HSS/LMS from hss.go.
 
 const (
 	mldsaSignatureBytes = 4627
 	ecdsaSignatureBytes = 96
+	hssSignatureBytes   = 5688
 	// SecretBytes holds the ML-DSA-87 seed, the P-384 scalar and the secret that HSS/LMS starts from.
 	SecretBytes = 32 + 48 + hssSecretBytes
-	// SignatureBytes is the length of the two parts that every signature holds, as session evidence
-	// frames them.
-	SignatureBytes = mldsaSignatureBytes + ecdsaSignatureBytes
+	// SignatureBytes is the length of the three parts as session evidence frames them.
+	SignatureBytes = mldsaSignatureBytes + ecdsaSignatureBytes + hssSignatureBytes
 )
 
 var (
@@ -45,16 +45,16 @@ type PublicKey struct {
 // Signature holds the parts of one signature. ECDSA is DER.
 type Signature struct {
 	ECDSAP384 []byte `json:"ecdsa_p384"`
-	HSS       []byte `json:"hss_lms,omitempty"`
+	HSS       []byte `json:"hss_lms"`
 	MLDSA87   []byte `json:"mldsa87"`
 }
 
-// Signer holds the private keys of one boot. It signs only what is checked at once, without
-// HSS/LMS.
+// Signer holds the private keys of one boot, and makes one signature at a time.
 type Signer struct {
 	Public PublicKey
 	mldsa  *mldsa.PrivateKey
 	ecdsa  *ecdsa.PrivateKey
+	hss    *hssSigner
 }
 
 // NewSigner derives the three keys from their secrets.
@@ -78,18 +78,19 @@ func NewSigner(secrets []byte) *Signer {
 	if err != nil {
 		panic(err)
 	}
+	hashes := newHSSSigner(secrets[80:])
 	return &Signer{
 		Public: PublicKey{
 			MLDSA87:   spki(oidMLDSA87, nil, lattice.PublicKey().Bytes()),
 			ECDSAP384: spki(oidECKey, parameters, point),
-			HSS:       spki(oidHSS, nil, hssPublicKey(secrets[80:])),
+			HSS:       spki(oidHSS, nil, hashes.publicKey()),
 		},
-		mldsa: lattice, ecdsa: curve,
+		mldsa: lattice, ecdsa: curve, hss: hashes,
 	}
 }
 
-// Sign makes the two parts that every signature holds. Both are deterministic, so the same message
-// gives the same signature.
+// Sign makes all three parts. The first two are deterministic, and the third depends on how many
+// messages the signer signed before, so the same run gives the same signatures.
 func (s *Signer) Sign(message []byte) Signature {
 	lattice, err := s.mldsa.SignDeterministic(message, nil)
 	if err != nil {
@@ -107,16 +108,16 @@ func (s *Signer) Sign(message []byte) Signature {
 	if curve, err = asn1.Marshal(struct{ R, S *big.Int }{r, value}); err != nil {
 		panic(err)
 	}
-	return Signature{MLDSA87: lattice, ECDSAP384: curve}
+	return Signature{MLDSA87: lattice, ECDSAP384: curve, HSS: s.hss.sign(message)}
 }
 
-// Bytes frames the two parts that every signature holds: ML-DSA-87, then r and s of ECDSA.
+// Bytes frames the three parts: ML-DSA-87, then r and s of ECDSA, then HSS/LMS.
 func (s Signature) Bytes() []byte {
 	r, value := points(s.ECDSAP384)
-	framed := append(append([]byte{}, s.MLDSA87...), make([]byte, ecdsaSignatureBytes)...)
-	r.FillBytes(framed[mldsaSignatureBytes:][:48])
-	value.FillBytes(framed[mldsaSignatureBytes+48:])
-	return framed
+	curve := make([]byte, ecdsaSignatureBytes)
+	r.FillBytes(curve[:48])
+	value.FillBytes(curve[48:])
+	return slices.Concat(s.MLDSA87, curve, s.HSS)
 }
 
 // ParseSignature reads what Bytes writes.
@@ -128,11 +129,10 @@ func ParseSignature(framed []byte) (Signature, error) {
 	curve, err := asn1.Marshal(struct{ R, S *big.Int }{
 		new(big.Int).SetBytes(parts[:48]), new(big.Int).SetBytes(parts[48:ecdsaSignatureBytes]),
 	})
-	return Signature{MLDSA87: framed[:mldsaSignatureBytes], ECDSAP384: curve}, err
+	return Signature{MLDSA87: framed[:mldsaSignatureBytes], ECDSAP384: curve, HSS: parts[ecdsaSignatureBytes:]}, err
 }
 
-// Verify requires every part that the signature holds. ECDSA has one accepted encoding: canonical
-// DER with the lower s.
+// Verify requires all three parts. ECDSA has one accepted encoding: canonical DER with the lower s.
 func (k PublicKey) Verify(message []byte, signature Signature) error {
 	raw, err := publicKey(k.MLDSA87, oidMLDSA87)
 	if err != nil {
@@ -164,21 +164,10 @@ func (k PublicKey) Verify(message []byte, signature Signature) error {
 	if parts.S.Cmp(half) > 0 || !ecdsa.Verify(curve, digest[:], parts.R, parts.S) {
 		return errors.New("invalid ECDSA signature")
 	}
-	if signature.HSS == nil {
-		return nil
-	}
 	if raw, err = publicKey(k.HSS, oidHSS); err != nil {
 		return err
 	}
 	return verifyHSS(raw, message, signature.HSS)
-}
-
-// VerifyLasting verifies what someone may check years later, which holds all three parts.
-func (k PublicKey) VerifyLasting(message []byte, signature Signature) error {
-	if signature.HSS == nil {
-		return errors.New("the signature has no HSS part")
-	}
-	return k.Verify(message, signature)
 }
 
 type publicKeyInfo struct {

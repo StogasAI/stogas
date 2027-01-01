@@ -5,7 +5,6 @@
 use std::{collections::BTreeMap, hint::black_box, time::Instant};
 
 use serde_json::json;
-use sha2::{Digest as _, Sha512};
 use stogas_core::{
     authority::Environment,
     channel::{
@@ -66,24 +65,24 @@ fn setup(
     steps: &mut Steps,
     bytes: &mut BTreeMap<&'static str, usize>,
 ) -> (ClientSession, ServerSession) {
-    let boot = br#"{"synthetic":"benchmark"}"#;
+    let boot = [17; 64];
     let mut pending = steps.time("setup 1, client", || {
         PendingSetup::new(Environment::Production, exchange).unwrap()
     });
     bytes.insert("setup 1, client", pending.hello().len());
-    let boot_hash = Sha512::digest(boot).into();
     let prepared = steps.time("setup 2, server", || {
-        prepare_server_setup(Environment::Production, pending.hello(), 600, &boot_hash).unwrap()
+        prepare_server_setup(Environment::Production, pending.hello(), 600, &boot).unwrap()
     });
     bytes.insert("setup 2, server", prepared.response_prefix.len());
     let reply = [
         prepared.response_prefix.as_slice(),
-        &evidence::framed(boot, &prepared.transcript),
+        &evidence::synthetic(&boot, &prepared.transcript),
     ]
     .concat();
     // Without the evidence, whose checks are the same for every key exchange.
     let client = steps.time("setup 3, client", || {
-        pending.complete(&reply, |_| Ok(())).unwrap()
+        let answer = pending.read(&reply).unwrap();
+        pending.complete(answer, |_| true).unwrap()
     });
     (client, prepared.session)
 }

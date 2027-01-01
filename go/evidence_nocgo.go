@@ -29,16 +29,16 @@ func (*Evidence) VerifyReceiptArchive([]byte, []byte, []byte, ContentDigest, Con
 }
 func (*Evidence) Close() error                              { return nil }
 func (*EvidenceSnapshot) Summary() (json.RawMessage, error) { return nil, ErrNativeLibraryUnavailable }
-func (*EvidenceSnapshot) VerifyLoggedBoot([]byte, []byte) (BootIdentity, error) {
+func (*EvidenceSnapshot) VerifyLoggedBoot([]byte) (BootIdentity, error) {
 	return BootIdentity{}, ErrNativeLibraryUnavailable
 }
-func (*EvidenceSnapshot) VerifyLoggedBootAt([]byte, []byte, time.Time) (BootIdentity, error) {
+func (*EvidenceSnapshot) VerifyLoggedBootAt([]byte, time.Time) (BootIdentity, error) {
 	return BootIdentity{}, ErrNativeLibraryUnavailable
 }
-func (*EvidenceSnapshot) VerifyReceipt([]byte, []byte, []byte, ContentDigest, ContentDigest) (VerifiedReceipt, error) {
+func (*EvidenceSnapshot) VerifyReceipt([]byte, []byte, ContentDigest, ContentDigest) (VerifiedReceipt, error) {
 	return VerifiedReceipt{}, ErrNativeLibraryUnavailable
 }
-func (*EvidenceSnapshot) VerifyReceiptAt([]byte, []byte, []byte, ContentDigest, ContentDigest, time.Time) (VerifiedReceipt, error) {
+func (*EvidenceSnapshot) VerifyReceiptAt([]byte, []byte, ContentDigest, ContentDigest, time.Time) (VerifiedReceipt, error) {
 	return VerifiedReceipt{}, ErrNativeLibraryUnavailable
 }
 func (*EvidenceSnapshot) Close() error { return nil }

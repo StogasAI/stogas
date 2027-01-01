@@ -615,26 +615,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hpke"
-version = "0.15.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b4701beb608543585b5bfe6bb8e8b3cad9ed9164146917f438d40bd02878b38"
-dependencies = [
- "aead",
- "aes-gcm",
- "getrandom 0.4.4",
- "hkdf",
- "hybrid-array",
- "p256",
- "p384",
- "p521",
- "rand_core",
- "sha2",
- "subtle",
- "zeroize",
-]
-
-[[package]]
 name = "hybrid-array"
 version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -876,18 +856,6 @@ dependencies = [
  "primefield",
  "primeorder",
  "sha2",
-]
-
-[[package]]
-name = "p521"
-version = "0.14.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e6634cd83c1e13e476d1ffefb06c9c070ec60c3f556cd6f5191fe495759dc08"
-dependencies = [
- "base16ct",
- "elliptic-curve",
- "primefield",
- "primeorder",
 ]
 
 [[package]]
@@ -1356,8 +1324,6 @@ dependencies = [
  "fiat-crypto",
  "getrandom 0.4.4",
  "hkdf",
- "hpke",
- "hybrid-array",
  "libcrux-ml-kem",
  "libcrux-sha3",
  "p384",
@@ -1373,19 +1339,15 @@ dependencies = [
 name = "stogas-core"
 version = "0.1.0-alpha.18"
 dependencies = [
- "aes",
  "aes-gcm",
  "base64",
  "const-oid",
  "der",
  "fiat-crypto",
  "getrandom 0.4.4",
- "ghash",
  "hex",
  "hkdf",
  "hmac",
- "hpke",
- "hybrid-array",
  "libcrux-ml-dsa",
  "libcrux-ml-kem",
  "libcrux-sha3",

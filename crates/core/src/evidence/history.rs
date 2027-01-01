@@ -6,47 +6,32 @@ use serde_json::Value;
 
 use super::{
     Error, Snapshot, Verifier,
-    boot::{BOOT_PUBLICATION_SCHEMA, BOOT_SCHEMA, BootInclusion, VerifiedBoot},
+    boot::{BootArchive, VerifiedBoot},
 };
-use crate::{format, platform::Platform};
-
-/// Maximum encoded boot archive size, including its signature and inclusion proof.
-pub const MAX_ARCHIVE_BYTES: usize = 128 * 1024;
-
-type Archive = crate::LoggedDocument<super::boot::BootPublication>;
 
 #[cfg(all(test, feature = "staging"))]
 mod tests {
-    use super::*;
-    use crate::authority::Environment;
+    use super::{
+        super::{
+            MAX_ARCHIVE_BYTES,
+            hardware::{self, Hardware, bytes},
+        },
+        *,
+    };
     use serde_json::json;
-
-    fn fixture() -> (Verifier, Value, Value, i64) {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/hardware-session-v1.json"
-        ))
-        .unwrap();
-        let verifier = Verifier::new(
-            Environment::Staging,
-            serde_json::from_value(fixture["root"].clone()).unwrap(),
-        )
-        .unwrap();
-        (
-            verifier,
-            fixture["boot_archive"].clone(),
-            fixture["evidence"].clone(),
-            fixture["verified_at_ms"].as_i64().unwrap(),
-        )
-    }
-
-    fn bytes(value: &Value) -> Vec<u8> {
-        serde_json::to_vec(value).unwrap()
-    }
 
     #[test]
     fn history_survives_expiry_and_cannot_restore_current_key_authorization() {
-        let (mut verifier, archive, evidence, now) = fixture();
-        let current = verifier.refresh(&bytes(&evidence), now).unwrap();
+        let mut hardware = hardware::load();
+        let current = hardware.snapshot();
+        let Hardware {
+            fixture,
+            mut verifier,
+            evidence,
+            archive,
+            now,
+            ..
+        } = hardware;
         let rotated: Value = serde_json::from_str(include_str!(
             "../../../../tests/fixtures/hardware-session-rotated-v1.json"
         ))
@@ -60,35 +45,38 @@ mod tests {
             )
             .unwrap();
         assert!(current.require_current_keys().is_err());
-        let summary = verifier
-            .verify_evidence_archive(&bytes(&evidence), later)
-            .unwrap();
+        let summary = verifier.verify_evidence_archive(&evidence, later).unwrap();
         assert_eq!(summary["evidence_sha512"], current.evidence_sha512());
-        assert_eq!(summary["document"], evidence["document"]);
+        assert_eq!(summary["document"], fixture["evidence"]["document"]);
         let boot = verifier
-            .verify_boot_archive(&bytes(&archive), &bytes(&evidence), later)
+            .verify_boot_archive(&archive, &evidence, later)
             .unwrap();
         assert!(boot.hardware().validity().not_after_unix_ms < later);
         assert!(Arc::ptr_eq(verifier.current().unwrap(), &current));
         assert!(current.require_current_keys().is_err());
-        assert!(verifier.refresh(&bytes(&evidence), later).is_err());
+        assert!(verifier.refresh(&evidence, later).is_err());
         // A clock may run behind Rekor's by what live checks allow, and no further.
         let behind = boot.logged_at_unix_ms() - crate::MAX_CLOCK_LAG_MS;
         assert!(
             verifier
-                .verify_boot_archive(&bytes(&archive), &bytes(&evidence), behind)
+                .verify_boot_archive(&archive, &evidence, behind)
                 .is_ok()
         );
         assert!(
             verifier
-                .verify_boot_archive(&bytes(&archive), &bytes(&evidence), behind - 1)
+                .verify_boot_archive(&archive, &evidence, behind - 1)
                 .is_err()
         );
     }
 
     #[test]
     fn archived_evidence_outlives_its_key_authorization() {
-        let (mut verifier, _, evidence, _) = fixture();
+        let Hardware {
+            fixture,
+            mut verifier,
+            ..
+        } = hardware::load();
+        let evidence = &fixture["evidence"];
         let expired = crate::rfc3339::unix_time(
             evidence["document"]["keys"]["document"]["expires_at"]
                 .as_str()
@@ -97,9 +85,9 @@ mod tests {
         .map(|time| i64::try_from(time.as_millis()).unwrap())
         .unwrap();
         // Live use ends with the key authorization; the record that the key signed does not.
-        assert!(verifier.refresh(&bytes(&evidence), expired).is_err());
+        assert!(verifier.refresh(&bytes(evidence), expired).is_err());
         let summary = verifier
-            .verify_evidence_archive(&bytes(&evidence), expired)
+            .verify_evidence_archive(&bytes(evidence), expired)
             .unwrap();
         assert_eq!(summary["document"], evidence["document"]);
         // The appraisal runs at the authenticated log time, never one the bundle merely claims.
@@ -115,7 +103,7 @@ mod tests {
         );
         assert!(
             verifier
-                .verify_evidence_archive(&bytes(&evidence), logged - crate::MAX_CLOCK_LAG_MS - 1)
+                .verify_evidence_archive(&bytes(evidence), logged - crate::MAX_CLOCK_LAG_MS - 1)
                 .is_err()
         );
         assert!(verifier.current().is_none());
@@ -123,10 +111,18 @@ mod tests {
 
     #[test]
     fn history_rejects_substituted_dependencies_signatures_times_and_hardware() {
-        let (verifier, archive, evidence, now) = fixture();
-        verifier
-            .verify_boot_archive(&bytes(&archive), &bytes(&evidence), now)
-            .unwrap();
+        let Hardware {
+            fixture,
+            verifier,
+            evidence,
+            now,
+            ..
+        } = hardware::load();
+        let archive = &fixture["boot_archive"];
+        let verify = |file: &Value, evidence: &[u8]| {
+            verifier.verify_boot_archive(&BootArchive::parse(&bytes(file))?, evidence, now)
+        };
+        verify(archive, &evidence).unwrap();
         for (pointer, replacement) in [
             ("/document/evidence_sha512", json!("0".repeat(128))),
             (
@@ -149,12 +145,7 @@ mod tests {
         ] {
             let mut changed = archive.clone();
             *changed.pointer_mut(pointer).unwrap() = replacement;
-            assert!(
-                verifier
-                    .verify_boot_archive(&bytes(&changed), &bytes(&evidence), now)
-                    .is_err(),
-                "{pointer}"
-            );
+            assert!(verify(&changed, &evidence).is_err(), "{pointer}");
             assert!(verifier.current().is_none());
         }
         for (pointer, schema) in [
@@ -164,49 +155,27 @@ mod tests {
         ] {
             let mut changed = archive.clone();
             *changed.pointer_mut(pointer).unwrap() = json!(schema);
-            let error = verifier
-                .verify_boot_archive(&bytes(&changed), &bytes(&evidence), now)
-                .unwrap_err();
+            let error = verify(&changed, &evidence).unwrap_err();
             assert_eq!(error.code(), "newer_format", "{pointer}");
         }
-        let mut changed = evidence.clone();
+        let mut changed = fixture["evidence"].clone();
         changed["document"]["gateways"] = json!([]);
-        assert!(
-            verifier
-                .verify_boot_archive(&bytes(&archive), &bytes(&changed), now)
-                .is_err()
-        );
+        assert!(verify(archive, &bytes(&changed)).is_err());
         let mut extra = archive.clone();
         extra["current"] = json!(true);
-        assert!(
-            verifier
-                .verify_boot_archive(&bytes(&extra), &bytes(&evidence), now)
-                .is_err()
-        );
-        // The two parts that a session carries verify, and an archive needs the third.
-        let mut session = archive;
-        let part = session["signature"]
-            .as_object_mut()
-            .unwrap()
-            .remove("slhdsa_sha2_256s");
-        assert!(part.is_some());
-        let error = verifier
-            .verify_boot_archive(&bytes(&session), &bytes(&evidence), now)
-            .unwrap_err();
-        assert!(
-            error.to_string().contains("lacks its hash-based signature"),
-            "{error}"
-        );
+        assert!(BootArchive::parse(&bytes(&extra)).is_err());
+        for part in ["mldsa87", "ecdsa_p384", "slhdsa_sha2_256s"] {
+            let mut short = archive.clone();
+            let signature = short["signature"].as_object_mut().unwrap();
+            signature.remove(part).unwrap();
+            assert!(BootArchive::parse(&bytes(&short)).is_err(), "{part}");
+        }
         for malformed in [
             b"{}".as_slice(),
-            br#"{"boot":{},"boot":{}}"#,
+            br#"{"document":{},"document":{}}"#,
             &vec![b' '; MAX_ARCHIVE_BYTES + 1],
         ] {
-            assert!(
-                verifier
-                    .verify_boot_archive(malformed, &bytes(&evidence), now)
-                    .is_err()
-            );
+            assert!(BootArchive::parse(malformed).is_err());
         }
         assert!(verifier.current().is_none());
     }
@@ -277,49 +246,21 @@ impl Verifier {
     /// or that any particular HTTPS connection reached the node.
     ///
     /// # Errors
-    /// Rejects malformed archives, substituted evidence, future/forged log times, failed
-    /// hardware/signature checks or collateral invalid at the logged time.
+    /// Rejects substituted evidence, future/forged log times, failed hardware/signature checks or
+    /// collateral invalid at the logged time.
     pub fn verify_boot_archive(
         &self,
-        archive: &[u8],
+        archive: &BootArchive,
         evidence: &[u8],
         now_unix_ms: i64,
     ) -> Result<VerifiedBoot, Error> {
-        if archive.len() > MAX_ARCHIVE_BYTES || evidence.len() > crate::MAX_INPUT_BYTES {
-            return Err(Error::TooLarge);
-        }
-        let archive = crate::strict_json::from_slice(archive).map_err(super::invalid)?;
-        format::check(&archive["document"], BOOT_PUBLICATION_SCHEMA)?;
-        format::check(&archive["document"]["boot"], BOOT_SCHEMA)?;
-        Platform::check(&archive["document"]["boot"])?;
-        let archive: Archive = serde_json::from_value(archive).map_err(super::invalid)?;
         // verify_logged_boot authenticates this exact time before returning anything.
-        let at = logged_time(&archive.inclusion, now_unix_ms)?;
+        let at = logged_time(archive.inclusion(), now_unix_ms)?;
         let snapshot = self.historical_verifier()?.refresh(evidence, at)?;
-        if archive.document.schema != BOOT_PUBLICATION_SCHEMA
-            || snapshot.evidence_sha512() != archive.document.evidence_sha512
-        {
+        if snapshot.evidence_sha512() != archive.evidence_sha512() {
             return Err(super::invalid("boot archive evidence identity differs"));
         }
-        // An archived boot has to stay verifiable for as long as the records that its key signed.
-        if !archive.signature.signature.is_lasting() {
-            return Err(super::invalid(
-                "boot archive lacks its hash-based signature",
-            ));
-        }
-        let document = crate::canonical_json(
-            &serde_json::to_value(&archive.document.boot).map_err(super::invalid)?,
-        )
-        .map_err(super::invalid)?;
-        let boot = snapshot.verify_published_boot(
-            document.as_bytes(),
-            BootInclusion {
-                evidence_sha512: archive.document.evidence_sha512,
-                signature: archive.signature,
-                inclusion: archive.inclusion,
-            },
-            at,
-        )?;
+        let boot = snapshot.verify_logged_boot(archive, at)?;
         if boot.logged_at_unix_ms() != at {
             return Err(super::invalid("boot archive log time differs"));
         }

@@ -234,16 +234,12 @@ fn shared_vectors_hold() {
         hex::encode(vectors.batch.message().unwrap())
     );
     vectors.batch.verify_key(&vectors.public_key).unwrap();
-    let mut short = vectors.batch.clone();
-    short.signature = short.signature.without_hashes();
     let mut other = vectors.batch;
     other.sequence += 1;
-    for refused in [short, other] {
-        assert!(matches!(
-            refused.verify_key(&vectors.public_key),
-            Err(Error::Signature)
-        ));
-    }
+    assert!(matches!(
+        other.verify_key(&vectors.public_key),
+        Err(Error::Signature)
+    ));
 }
 
 /// Writes the vectors' derived fields from their rows. Run it after changing the rows:
@@ -367,39 +363,19 @@ fn a_proof_reads_strictly() {
 /// The boot of the hardware session sample, appraised as the sample's session saw it.
 #[cfg(feature = "staging")]
 fn with_sample_boot<T>(check: impl FnOnce(&VerifiedBoot) -> T) -> T {
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/hardware-session-v1.json"
-    ))
-    .unwrap();
-    let mut verifier = crate::evidence::Verifier::new(
-        crate::authority::Environment::Staging,
-        serde_json::from_value(fixture["root"].clone()).unwrap(),
+    let mut sample = crate::evidence::hardware::load();
+    let snapshot = sample.snapshot();
+    check(
+        &snapshot
+            .verify_logged_boot(&sample.archive, sample.now)
+            .unwrap(),
     )
-    .unwrap();
-    let now = fixture["verified_at_ms"].as_i64().unwrap();
-    let snapshot = verifier
-        .refresh(&serde_json::to_vec(&fixture["evidence"]).unwrap(), now)
-        .unwrap();
-    let session = snapshot
-        .verify_native_certificate(
-            &URL_SAFE_NO_PAD
-                .decode(fixture["certificate"].as_str().unwrap())
-                .unwrap(),
-            hex::decode(fixture["challenge"].as_str().unwrap())
-                .unwrap()
-                .try_into()
-                .unwrap(),
-            now,
-        )
-        .unwrap();
-    check(session.boot())
 }
 
 /// The signature of the guest that produced the hardware samples, whose secrets are public.
 #[cfg(feature = "staging")]
 fn sign_sample(batch: &Batch) -> Signature {
-    signer(42).sign_lasting(&batch.message().unwrap()).unwrap()
+    signer(42).sign(&batch.message().unwrap()).unwrap()
 }
 
 /// The commitments of the receipt sample's Responses stream.
@@ -482,7 +458,7 @@ fn a_proof_verifies_under_the_boot_that_signed_its_batch() {
         assert!(matches!(proof(&later).verify(boot), Err(Error::Signature)));
         let mut other_key = batch;
         let message = other_key.message().unwrap();
-        other_key.signature = signer(43).sign_lasting(&message).unwrap();
+        other_key.signature = signer(43).sign(&message).unwrap();
         assert!(matches!(
             proof(&other_key).verify(boot),
             Err(Error::Signature)

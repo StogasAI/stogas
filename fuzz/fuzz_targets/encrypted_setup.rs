@@ -16,7 +16,7 @@ fuzz_target!(|data: &[u8]| {
         KeyExchange::ALL.map(|exchange| PendingSetup::new(Environment::Staging, exchange).unwrap())
     });
     for setup in setups {
-        let _ = setup.inspect(data);
+        let _ = setup.read(data);
     }
     let _ = prepare_server_setup(Environment::Staging, data, 600, &[0; 64]);
     let _ = record_size(data);

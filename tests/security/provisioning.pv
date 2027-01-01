@@ -1,0 +1,78 @@
+(* ProVerif 2.05. Symbolic abstraction of secret_release.rs with the step in
+   channel/ratchet/keys.rs, not a proof of SNP appraisal, byte encoding,
+   erasure or computational bounds.
+   A gateway makes the keys that receive its secrets, and the hardware signs
+   them together with its boot. Control checks that report. Then it makes keys
+   for this one delivery, and encrypts the secrets with a key that derives from
+   the secrets of ML-KEM-1024, X448 and sntrup1277, from both sides' public
+   keys, the ciphertexts and the boot. The network is hostile, and it learns the
+   keys of a boot that Control delivers nothing to.
+   The gateway's private key of the curve is disclosed, as a quantum computer
+   would: the lattices must suffice. Whoever records the delivery can wait for
+   that, and the secrets serve for as long as the gateway runs.
+   The queries are, in order: the secrecy of the secrets, and that a gateway
+   which reads Control's secrets read them under the keys and for the boot that
+   Control chose.
+   run-models.py also breaks ML-KEM, sntrup1277 and both, keeps the curve while
+   both are broken, and breaks the hardware signature, which is the one
+   signature that a delivery rests on: Control then seals to anybody's keys. *)
+free net: channel.
+type sk.
+type pk.
+type coins.
+fun public(sk): pk.
+fun dh(sk,sk): bitstring [private].
+reduc forall a:sk,b:sk; sending(a,public(b)) = dh(a,b).
+reduc forall a:sk,b:sk; receiving(b,public(a)) = dh(a,b).
+fun encaps(pk,coins): bitstring.
+fun shared(pk,coins): bitstring.
+reduc forall s:sk,r:coins; decaps(encaps(public(s),r),s) = shared(public(s),r).
+fun keys(pk,pk,pk): bitstring [data].
+fun ciphertexts(bitstring,bitstring): bitstring [data].
+fun mix(bitstring,bitstring,bitstring,bitstring,bitstring,bitstring,bitstring): bitstring.
+fun signature(bitstring,sk): bitstring.
+reduc forall t:bitstring,s:sk; check(signature(t,s),public(s)) = t.
+fun report(bitstring,bitstring): bitstring.
+fun seal(bitstring,bitstring): bitstring.
+reduc forall m:bitstring,k:bitstring; open(seal(m,k),k) = m.
+free secrets: bitstring [private].
+event sealed(bitstring,bitstring,bitstring).
+event opened(bitstring,bitstring,bitstring).
+query attacker(secrets).
+query b:bitstring,own:bitstring,sender:bitstring;
+  event(opened(b,own,sender)) ==> event(sealed(b,own,sender)).
+
+let gateway(attestation:sk) =
+  new boot:bitstring; new kem:sk; new curve:sk; new ntru:sk;
+  let own = keys(public(kem),public(curve),public(ntru)) in
+  out(net,(boot,own,signature(report(boot,own),attestation)));
+  (* BREAK_MLKEM *)
+  out(net,curve);
+  (* BREAK_SNTRUP *)
+  in(net,(sender:bitstring,ct:bitstring,envelope:bitstring));
+  let keys(senderkem,sendercurve,senderntru) = sender in
+  let ciphertexts(ck,cn) = ct in
+  let key = mix(decaps(ck,kem),receiving(curve,sendercurve),decaps(cn,ntru),sender,own,ct,boot) in
+  if open(envelope,key) = secrets then
+  event opened(boot,own,sender).
+
+(* A boot of another measurement, whose keys the network has. *)
+let other(attestation:sk) =
+  new boot:bitstring; new kem:sk; new curve:sk; new ntru:sk;
+  out(net,(boot,kem,curve,ntru)).
+
+let control(attestation:pk) =
+  in(net,(boot:bitstring,own:bitstring,quote:bitstring));
+  if check(quote,attestation) = report(boot,own) then
+  let keys(kem,curve,ntru) = own in
+  new senderkem:sk; new sendercurve:sk; new senderntru:sk; new r:coins; new q:coins;
+  let sender = keys(public(senderkem),public(sendercurve),public(senderntru)) in
+  let ct = ciphertexts(encaps(kem,r),encaps(ntru,q)) in
+  let key = mix(shared(kem,r),sending(sendercurve,curve),shared(ntru,q),sender,own,ct,boot) in
+  event sealed(boot,own,sender);
+  out(net,(sender,ct,seal(secrets,key))).
+
+process new attestation:sk;
+  out(net,public(attestation));
+  (* BREAK_HARDWARE *)
+  ((!gateway(attestation)) | (!other(attestation)) | (!control(public(attestation))))

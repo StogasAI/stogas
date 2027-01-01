@@ -1,7 +1,7 @@
 //! Reusable native HTTP/2 over fresh attested TLS. Evidence changes reappraise live channels;
 //! they do not re-execute requests or discard evidence already owned by a response.
 use crate::{
-    evidence_client::{self, EvidenceClient, wall_clock_ms},
+    evidence_client::{self, EvidenceClient},
     http2_pool::{self, Pool},
     native_tls, receipt_http,
 };
@@ -25,11 +25,6 @@ pub enum Error {
     Pool(#[from] http2_pool::Error),
     #[error(transparent)]
     Evidence(#[from] evidence_client::Error),
-    #[error("session evidence recovery failed: {acquisition}; original failure: {verification}")]
-    Recovery {
-        verification: stogas_core::evidence::Error,
-        acquisition: evidence_client::Error,
-    },
     #[error("Stogas-Metadata must be v1")]
     Metadata,
     #[error("the request cannot carry a receipt: {0}")]
@@ -44,7 +39,9 @@ impl Error {
     pub(crate) const fn refuses_gateway(&self) -> bool {
         matches!(
             self,
-            Self::Recovery { .. } | Self::Evidence(evidence_client::Error::Verification(_))
+            Self::Evidence(
+                evidence_client::Error::Verification(_) | evidence_client::Error::Recovery { .. }
+            )
         )
     }
 
@@ -52,7 +49,6 @@ impl Error {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Evidence(error) => error.code(),
-            Self::Recovery { verification, .. } => verification.code(),
             Self::Pool(http2_pool::Error::Connect(error)) => error
                 .downcast_ref::<native_tls::Error>()
                 .map_or("connection_failed", native_tls::Error::code),
@@ -104,7 +100,7 @@ impl Client {
             async move {
                 let connection = native_tls::connect_with_evidence(
                     &evidence,
-                    move || dial(),
+                    dial(),
                     server_name,
                     exchange,
                     deadline,
@@ -186,7 +182,7 @@ impl Client {
         let mut permit = self.pool.acquire(deadline).await?;
         let context = permit
             .metadata
-            .prepare(&self.evidence, deadline, wall_clock_ms)
+            .prepare(&self.evidence, deadline)
             .await
             .inspect_err(|error| {
                 if error.refuses_gateway() {
@@ -272,7 +268,6 @@ impl Channel {
         &self,
         evidence: &Arc<EvidenceClient>,
         deadline: Instant,
-        now: impl Fn() -> Result<i64, evidence_client::Error> + Copy + Send + Sync + 'static,
     ) -> Result<Arc<RequestContext>, Error> {
         if Instant::now() >= deadline {
             return Err(Error::Evidence(evidence_client::Error::Deadline));
@@ -280,54 +275,17 @@ impl Channel {
         timeout_at(deadline, async {
             evidence.keep_recent(deadline).await;
             let mut retained = self.current.lock().await;
-            let latest = evidence.current()?.ok_or(evidence_client::Error::State)?;
-            if Arc::ptr_eq(&latest, &retained.snapshot)
-                && latest.check_session(&retained.session, now()?).is_ok()
-            {
+            if evidence.stands(&retained.snapshot, &retained.session)? {
                 return Ok(Arc::clone(&retained));
             }
-            let appraised = evidence
-                .reappraise_session(
-                    Arc::clone(&latest),
-                    Arc::clone(&retained.session),
-                    deadline,
-                    now()?,
-                )
-                .await;
-            let (snapshot, session) = match appraised {
-                Ok(session) => (latest, session),
-                Err(evidence_client::Error::Verification(verification)) => {
-                    let session = Arc::clone(&retained.session);
-                    let snapshot = evidence
-                        .recover(deadline, move |snapshot| {
-                            let time = now().map_err(|_| {
-                                stogas_core::evidence::Error::Invalid("local time".into())
-                            })?;
-                            snapshot.reappraise_session(&session, time).map(|_| ())
-                        })
-                        .await
-                        .map_err(|acquisition| Error::Recovery {
-                            verification,
-                            acquisition,
-                        })?;
-                    let session = evidence
-                        .reappraise_session(
-                            Arc::clone(&snapshot),
-                            Arc::clone(&retained.session),
-                            deadline,
-                            now()?,
-                        )
-                        .await?;
-                    (snapshot, session)
-                }
-                Err(error) => return Err(error.into()),
-            };
+            let session = Arc::clone(&retained.session);
+            let (snapshot, session) = evidence
+                .appraise(deadline, move |snapshot, now| {
+                    snapshot.reappraise_session(&session, now)
+                })
+                .await?;
             let context = Arc::new(RequestContext { snapshot, session });
-            context
-                .snapshot
-                .check_session(&context.session, now()?)
-                .map_err(evidence_client::Error::from)?;
-            *retained = Arc::clone(&context);
+            retained.clone_from(&context);
             drop(retained);
             Ok(context)
         })

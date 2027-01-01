@@ -4,6 +4,7 @@ import {
 	initSync,
 	EvidenceVerifier,
 	EncryptedSetup,
+	boot_archive_path,
 	transport_configuration
 } from '../../pkg/browser/stogas.js';
 import { createTransportClass } from '../shared/transport.js';
@@ -35,6 +36,7 @@ const platform = {
 export const StogasTransport = createTransportClass({
 	EvidenceVerifier,
 	EncryptedSetup,
+	boot_archive_path,
 	transport_configuration,
 	platform
 });
@@ -49,6 +51,7 @@ export {
 
 export {
 	EncryptedSetup,
+	SetupAnswer,
 	EncryptedSession,
 	EncryptedRequest,
 	ResponseReceipt

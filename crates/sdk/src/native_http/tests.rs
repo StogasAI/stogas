@@ -1,5 +1,5 @@
 use super::*;
-use crate::encrypted_http::tests::hardware_session;
+use crate::evidence_client::tests::{hardware_session, holding};
 use std::{
     num::NonZeroUsize,
     sync::atomic::{AtomicUsize, Ordering},
@@ -199,9 +199,7 @@ async fn a_connection_that_current_evidence_refuses_takes_no_later_request() {
         "../../../../tests/fixtures/key-omission-v1.json"
     ))
     .unwrap();
-    client.evidence = crate::encrypted_http::tests::evidence_client(&pruned["evidence"])
-        .await
-        .0;
+    client.evidence = holding(&pruned["evidence"]).await.0;
     for opened in [1, 2] {
         let error = client.send(request(), deadline()).await.unwrap_err();
         assert!(error.refuses_gateway(), "{error}");

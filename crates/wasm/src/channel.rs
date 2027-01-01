@@ -3,12 +3,15 @@ pub use request::EncryptedRequest;
 use std::sync::Arc;
 
 use stogas_core::{
-    channel::{ClientSession, Error, KeyExchange, setup::PendingSetup},
-    evidence::{Snapshot, VerifiedSession},
+    channel::{
+        ClientSession, Error, KeyExchange,
+        setup::{Answer, PendingSetup, SetupError},
+    },
+    evidence::{BootArchive, Snapshot, VerifiedSession},
 };
 use wasm_bindgen::prelude::*;
 
-use crate::evidence::{EvidenceSnapshot, verification_error};
+use crate::evidence::{EvidenceSnapshot, boot_archive, coded_error, verification_error};
 
 #[cfg(all(test, target_arch = "wasm32", feature = "staging"))]
 mod tests;
@@ -77,29 +80,81 @@ impl EncryptedSetup {
         self.core.hello().to_vec()
     }
 
+    /// Read the gateway's answer, which names the boot whose public file `complete` needs.
+    ///
     /// # Errors
-    /// No session is returned before the fixed hardware, boot log, evidence and
-    /// possession checks pass. An evidence miss preserves the pending setup for
-    /// one bounded refresh by the asynchronous transport.
+    /// Rejects malformed answers and hardware that did not commit to this exact setup.
+    pub fn read(&self, response: &[u8]) -> Result<SetupAnswer, JsValue> {
+        self.core
+            .read(response)
+            .map(|core| SetupAnswer {
+                boot_sha512: hex::encode(core.evidence().boot_sha512()),
+                core: Some(core),
+            })
+            .map_err(|error| setup_error(&error))
+    }
+
+    /// Open the session once `snapshot` verifies the gateway that answered, with the public file of
+    /// its boot. Evidence that refuses the gateway keeps the setup and its answer for another try
+    /// with newer evidence. Everything else ends both.
+    ///
+    /// # Errors
+    /// No session is returned before the hardware, the boot's log entry, the evidence and the
+    /// gateway's possession of the session's keys are verified.
     pub fn complete(
         &mut self,
-        response: &[u8],
+        answer: &mut SetupAnswer,
+        boot: &[u8],
         snapshot: &EvidenceSnapshot,
     ) -> Result<EncryptedSession, JsValue> {
-        let (core, appraisal) = self
+        let refused = |error| verification_error(&error);
+        let evidence = answer.core.as_ref().ok_or_else(used)?.evidence();
+        let verified = snapshot
             .core
-            .complete_verified(response, &snapshot.core, crate::wall_clock_ms()?)
-            .map_err(|error| match error {
-                stogas_core::channel::setup::SetupError::Appraisal(error) => {
-                    verification_error(&error)
-                }
-                error => js_sys::Error::new(&error.to_string()).into(),
-            })?;
+            .verify_session(
+                evidence,
+                &Arc::new(boot_archive(boot)?),
+                crate::wall_clock_ms()?,
+            )
+            .map_err(refused)?;
+        let answer = answer.core.take().ok_or_else(used)?;
+        let core = self
+            .core
+            .complete(answer, |evidence| verified.covers(evidence))
+            .map_err(|error| setup_error(&error))?;
         Ok(EncryptedSession {
             core,
-            appraisal: Arc::new(appraisal),
+            appraisal: Arc::new(verified),
             snapshot: Arc::clone(&snapshot.core),
         })
+    }
+}
+
+/// A gateway's answer to one setup. It proves the hardware that answered, and the public file of
+/// the boot that it names says which gateway that is.
+#[wasm_bindgen(js_name = SetupAnswer)]
+pub struct SetupAnswer {
+    core: Option<Answer>,
+    boot_sha512: String,
+}
+
+#[wasm_bindgen(js_class = SetupAnswer)]
+impl SetupAnswer {
+    /// Where the evidence hosts serve the public file of the boot that answered.
+    #[wasm_bindgen(getter, js_name = bootPath)]
+    pub fn boot_path(&self) -> String {
+        BootArchive::path(&self.boot_sha512)
+    }
+}
+
+fn used() -> JsValue {
+    js_sys::Error::new("the answer already opened a session").into()
+}
+
+fn setup_error(error: &SetupError) -> JsValue {
+    match error {
+        SetupError::Protocol(_) => js_sys::Error::new(&error.to_string()).into(),
+        error => coded_error(&error.to_string(), error.code()),
     }
 }
 

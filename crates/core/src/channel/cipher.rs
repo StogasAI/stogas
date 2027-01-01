@@ -39,7 +39,7 @@ pub trait Cipher: Sized {
 pub struct SoftwareCipher(Aes256Gcm);
 
 impl SoftwareCipher {
-    pub(super) fn new(key: &[u8]) -> Result<Self, Error> {
+    pub(crate) fn new(key: &[u8]) -> Result<Self, Error> {
         Aes256Gcm::new_from_slice(key)
             .map(Self)
             .map_err(|_| Error::Crypto)

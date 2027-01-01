@@ -1,6 +1,7 @@
 import {
 	EvidenceVerifier,
 	EncryptedSetup,
+	boot_archive_path,
 	transport_configuration
 } from '../../pkg/browser/stogas.js';
 import { createTransportClass, onionHost } from '../shared/transport.js';
@@ -10,6 +11,7 @@ export {
 	EvidenceVerifier,
 	EvidenceSnapshot,
 	EncryptedSetup,
+	SetupAnswer,
 	EncryptedSession,
 	EncryptedRequest,
 	ResponseReceipt,
@@ -33,6 +35,7 @@ function onOnionAddress() {
 export const StogasTransport = createTransportClass({
 	EvidenceVerifier,
 	EncryptedSetup,
+	boot_archive_path,
 	transport_configuration,
 	proxied: onOnionAddress()
 });

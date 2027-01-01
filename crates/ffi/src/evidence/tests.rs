@@ -34,8 +34,6 @@ fn output_handles_are_cleared_and_inputs_bounded_before_reading() {
                 ptr::null(),
                 ptr::null(),
                 0,
-                ptr::null(),
-                0,
                 1
             ))["code"],
             "invalid_operation"
@@ -43,8 +41,6 @@ fn output_handles_are_cleared_and_inputs_bounded_before_reading() {
         assert_eq!(
             take_json(stogas_evidence_verify_receipt(
                 ptr::null(),
-                ptr::null(),
-                0,
                 ptr::null(),
                 0,
                 ptr::null(),
@@ -117,17 +113,14 @@ fn compiled_authorities_never_substitute_another_environment() {
     reason = "Keep one ABI ownership lifecycle and its matching frees together."
 )]
 fn real_boot_verifies_and_snapshot_outlives_refresh_and_verifier() {
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    use stogas_core::attestation::certificate::ParsedNativeCertificate;
-    let fixture = hardware_fixture();
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/hardware-session-v1.json"
+    ))
+    .unwrap();
     let configuration =
         serde_json::to_vec(&json!({"environment":"staging", "root":fixture["root"]})).unwrap();
     let signed_evidence = serde_json::to_vec(&fixture["evidence"]).unwrap();
     let now = fixture["verified_at_ms"].as_i64().unwrap();
-    let certificate = URL_SAFE_NO_PAD
-        .decode(fixture["certificate"].as_str().unwrap())
-        .unwrap();
-    let parsed = ParsedNativeCertificate::parse(&certificate).unwrap();
     let mut handle = ptr::null_mut();
     let mut snapshot = ptr::null_mut();
     // SAFETY: every slice and handle remains live through the call; handles are freed once below.
@@ -153,7 +146,6 @@ fn real_boot_verifies_and_snapshot_outlives_refresh_and_verifier() {
             0,
             "{refreshed}"
         );
-        let evidence = parsed.evidence;
         let mut rejected = ptr::dangling_mut();
         assert_eq!(
             take_json(stogas_evidence_refresh(
@@ -228,33 +220,34 @@ fn real_boot_verifies_and_snapshot_outlives_refresh_and_verifier() {
             "invalid_operation"
         );
         stogas_evidence_free(handle);
-        let logged = take_json(stogas_evidence_verify_logged_boot(
-            snapshot,
-            evidence.boot_document.as_ptr(),
-            evidence.boot_document.len(),
-            evidence.boot_inclusion.as_ptr(),
-            evidence.boot_inclusion.len(),
-            now,
-        ));
+        let logged_boot = |len, now| {
+            take_json(stogas_evidence_verify_logged_boot(
+                snapshot,
+                archive.as_ptr(),
+                len,
+                now,
+            ))
+        };
+        let logged = logged_boot(archive.len(), now);
         assert_eq!(logged["ok"], true, "{logged}");
         assert_eq!(logged["value"]["node_id"], archived["value"]["node_id"]);
         assert!(logged["value"]["logged_at_unix_ms"].as_i64().unwrap() <= now);
         let expired = logged["value"]["valid_until_unix_ms"].as_i64().unwrap();
         assert_eq!(
-            take_json(stogas_evidence_verify_logged_boot(
-                snapshot,
-                evidence.boot_document.as_ptr(),
-                evidence.boot_document.len(),
-                evidence.boot_inclusion.as_ptr(),
-                evidence.boot_inclusion.len(),
-                expired
-            ))["code"],
+            logged_boot(archive.len(), expired)["code"],
             "expired_collateral"
         );
+        assert_eq!(
+            logged_boot(archive.len() - 1, now)["code"],
+            "invalid_evidence"
+        );
+        let oversized = logged_boot(evidence::MAX_ARCHIVE_BYTES + 1, now);
+        assert_eq!(oversized["code"], "invalid_operation");
         // A booting gateway checks its own registration quote.
         #[cfg(feature = "gateway")]
         {
-            let boot: Value = serde_json::from_slice(evidence.boot_document).unwrap();
+            let boot = &fixture["boot_archive"]["document"]["boot"];
+            let document = [serde_json::to_vec(boot).unwrap().as_slice(), b"\n"].concat();
             let challenge = hex::decode(
                 boot["report_data"]["registration_challenge"]
                     .as_str()
@@ -263,8 +256,8 @@ fn real_boot_verifies_and_snapshot_outlives_refresh_and_verifier() {
             .unwrap();
             let registered = take_json(stogas_evidence_verify_registration(
                 snapshot,
-                evidence.boot_document.as_ptr(),
-                evidence.boot_document.len(),
+                document.as_ptr(),
+                document.len(),
                 challenge.as_ptr(),
                 challenge.len(),
                 now,
@@ -274,8 +267,8 @@ fn real_boot_verifies_and_snapshot_outlives_refresh_and_verifier() {
             assert_eq!(
                 take_json(stogas_evidence_verify_registration(
                     snapshot,
-                    evidence.boot_document.as_ptr(),
-                    evidence.boot_document.len(),
+                    document.as_ptr(),
+                    document.len(),
                     challenge.as_ptr(),
                     31,
                     now
@@ -296,10 +289,8 @@ fn real_boot_verifies_and_snapshot_outlives_refresh_and_verifier() {
             assert_eq!(
                 take_json(stogas_evidence_verify_receipt(
                     snapshot,
-                    evidence.boot_document.as_ptr(),
-                    evidence.boot_document.len(),
-                    evidence.boot_inclusion.as_ptr(),
-                    evidence.boot_inclusion.len(),
+                    archive.as_ptr(),
+                    archive.len(),
                     ptr::null(),
                     receipt_len,
                     bytes.as_ptr(),
@@ -313,12 +304,4 @@ fn real_boot_verifies_and_snapshot_outlives_refresh_and_verifier() {
         }
         stogas_evidence_snapshot_free(snapshot);
     }
-}
-
-#[cfg(feature = "staging")]
-fn hardware_fixture() -> Value {
-    serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/hardware-session-v1.json"
-    ))
-    .unwrap()
 }

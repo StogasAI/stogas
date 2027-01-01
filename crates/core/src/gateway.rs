@@ -6,18 +6,16 @@ use crate::{
     attestation::{BatchProof, Binding, MAX_BATCH_LEAVES, evidence::SessionEvidence},
     authority::Environment,
     evidence::boot::{self, BootRecord, BootReportData, BootRequestPurpose, TlsKeyDigests},
-    kem::{MlKem1024P384, PrivateKey},
     log_batch::{self, Batch},
     platform::Platform,
     receipt::{
         self, Commitments, ContentDigest, Receipt, ResponseDigest, Salt, Salts, SignedReceipt,
         canonical,
     },
-    secret_release,
+    secret_release::{self, Recipient},
     signing::{self, Signature, SigningKey, mldsa},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use hpke::{Kem as _, Serializable as _};
 use std::sync::Mutex;
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -46,33 +44,30 @@ impl From<secret_release::Error> for Error {
     }
 }
 
-/// One boot's signing key and one-time provisioning key.
+/// One boot's signing key and one-time provisioning keys.
 ///
-/// Private keys never leave this value. The provisioning key is erased after its
+/// Private keys never leave this value. The provisioning keys are erased after their
 /// one successful open; the signing key when this value drops.
 pub struct NodeKeys {
     signing: SigningKey,
-    recipient: Mutex<Option<PrivateKey>>,
-    recipient_public: String,
+    recipient: Mutex<Option<Recipient>>,
+    provisioning_public_key: String,
 }
 
 impl NodeKeys {
-    /// Derive both keys from independent random secrets: those of the signing key, and the
-    /// MLKEM1024-P384 seed for provisioning. The caller erases its copies.
+    /// Derive all keys from independent random secrets: those of the signing key, and the seed of
+    /// the provisioning keys. The caller erases its copies.
     ///
     /// # Errors
-    /// Rejects a P-384 scalar that is zero or not below the order, from the signing secrets or
-    /// from the provisioning seed's expansion.
+    /// Rejects a P-384 scalar that is zero or not below the order.
     pub fn from_secrets(
         signing: &[u8; signing::SECRET_BYTES],
         provisioning: &[u8; 32],
     ) -> Result<Self, Error> {
-        let recipient = PrivateKey::from_seed(Zeroizing::new(*provisioning))
-            .map_err(|_| Error::Input("provisioning seed"))?;
+        let recipient = Recipient::from_seed(provisioning)?;
         Ok(Self {
             signing: SigningKey::from_secrets(signing)?,
-            recipient_public: URL_SAFE_NO_PAD
-                .encode(MlKem1024P384::sk_to_pk(&recipient).to_bytes()),
+            provisioning_public_key: recipient.public_key(),
             recipient: Mutex::new(Some(recipient)),
         })
     }
@@ -194,7 +189,7 @@ impl NodeKeys {
         let commitments = Commitments::new(salts, request, response);
         let signature = self
             .signing
-            .sign_lasting(&receipt::message(&commitments, &digest))?;
+            .sign(&receipt::message(&commitments, &digest))?;
         Ok(SignedReceipt {
             receipt: Receipt {
                 schema: receipt::SCHEMA.into(),
@@ -254,7 +249,7 @@ impl NodeKeys {
             leaf_count,
             &root,
         );
-        let signature = self.signing.sign_lasting(&message)?;
+        let signature = self.signing.sign(&message)?;
         Ok(Batch {
             schema: log_batch::SCHEMA.into(),
             node_id: node_id.into(),
@@ -269,11 +264,11 @@ impl NodeKeys {
     }
 
     /// Open Control's provisioning envelope for this exact boot, then erase the
-    /// provisioning key. A rejected envelope leaves the key in place.
+    /// provisioning keys. A rejected envelope leaves them in place.
     ///
     /// # Errors
-    /// Rejects another boot, a malformed envelope, failed authentication or a
-    /// provisioning key that has already opened its envelope.
+    /// Rejects another boot, a malformed envelope, failed authentication or
+    /// provisioning keys that have already opened their envelope.
     pub fn open_provisioning(
         &self,
         boot_sha512: &[u8; 64],
@@ -283,13 +278,10 @@ impl NodeKeys {
             .recipient
             .lock()
             .map_err(|_| Error::Input("provisioning key state"))?;
-        let opened = secret_release::open_provisioning(
-            recipient
-                .as_ref()
-                .ok_or(Error::Input("provisioning key already used"))?,
-            boot_sha512,
-            envelope,
-        )?;
+        let opened = recipient
+            .as_ref()
+            .ok_or(Error::Input("provisioning key already used"))?
+            .open(boot_sha512, envelope)?;
         *recipient = None;
         drop(recipient);
         Ok(opened)
@@ -305,7 +297,7 @@ impl NodeKeys {
             schema: boot::REPORT_DATA_SCHEMA.into(),
             environment,
             signing_public_key: self.signing.public_key().clone(),
-            hpke_public_key: self.recipient_public.clone(),
+            provisioning_public_key: self.provisioning_public_key.clone(),
             tls_spki_sha512: tls_spki_sha512.clone(),
             registration_challenge: hex::encode(challenge),
         }
@@ -347,7 +339,7 @@ pub fn tls_leaf(
 ) -> [u8; 64] {
     Binding::NativeTls {
         environment,
-        boot_evidence_sha512: *boot_sha512,
+        boot_sha512: *boot_sha512,
         challenge: *challenge,
         signer_spki_sha512: *signer_spki_sha512,
     }
@@ -363,7 +355,7 @@ pub fn e2ee_leaf(
 ) -> [u8; 64] {
     Binding::E2eeSession {
         environment,
-        boot_evidence_sha512: *boot_sha512,
+        boot_sha512: *boot_sha512,
         transcript_sha512: *transcript_sha512,
     }
     .leaf_hash()
@@ -398,20 +390,18 @@ pub fn quote_batch(leaves: &[[u8; 64]]) -> Result<([u8; 64], Vec<BatchProof>), E
 /// Rejects invalid fields and evidence beyond the transport limit.
 pub fn session_evidence(
     report: &[u8],
+    boot_sha512: &[u8; 64],
     boot_signature: &[u8; signing::SIGNATURE_BYTES],
     proof: &[u8],
-    boot_document: &[u8],
-    boot_inclusion: &[u8],
     certificate: bool,
 ) -> Result<Vec<u8>, Error> {
     let proof = BatchProof::from_bytes(proof).map_err(|_| Error::Input("quote proof"))?;
     let payload = SessionEvidence::encode(
         Platform::SevSnp,
         report,
+        boot_sha512,
         boot_signature,
         &proof,
-        boot_document,
-        boot_inclusion,
     )
     .map_err(|_| Error::Input("session evidence"))?;
     if certificate {

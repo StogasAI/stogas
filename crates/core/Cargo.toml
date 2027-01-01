@@ -17,22 +17,16 @@ staging = []
 gateway = []
 
 [dependencies]
-# These existing transitive dependencies do not inherit aes-gcm/hpke erasure features.
-aes = { version = "0.9.3", features = ["zeroize"] }
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 base64.workspace = true
 const-oid = { version = "0.10.3", features = ["db"] }
 der = { version = "0.8.3", features = ["derive", "oid"] }
 fiat-crypto = { version = "0.3.0", default-features = false }
 getrandom = { workspace = true, features = ["sys_rng"] }
-ghash = { version = "0.6.0", default-features = false, features = ["zeroize"] }
 hex.workspace = true
 hkdf = "0.13.0"
 # Enable erasure for HKDF's HMAC state through Cargo feature unification.
 hmac = { version = "0.13.0", features = ["zeroize"] }
-# hpke requires one built-in KEM feature; kem.rs supplies the hybrid KEM over libcrux's ML-KEM.
-hpke = { version = "0.15.3", default-features = false, features = ["alloc", "getrandom", "aes", "nistp"] }
-hybrid-array = { version = "0.4.15", features = ["extra-sizes"] }
 libcrux-ml-dsa = { version = "0.0.13", default-features = false, features = ["mldsa87"] }
 libcrux-ml-kem = { version = "0.0.13", default-features = false, features = ["mlkem1024"] }
 libcrux-sha3 = { version = "0.0.13", default-features = false }
@@ -53,8 +47,6 @@ x509-cert = { version = "0.3.0", default-features = false }
 zeroize.workspace = true
 
 [dev-dependencies]
-# hpke's own hybrid KEM, on RustCrypto's ML-KEM, checks kem.rs.
-hpke = { version = "0.15.3", default-features = false, features = ["mlkem"] }
 ml-kem = { version = "=0.3.8", default-features = false, features = ["zeroize"] }
 # Signs as the Rekor submitter in tests; the Sigstore crate verifies that key.
 p256 = { version = "0.14.0", default-features = false, features = ["pkcs8"] }
@@ -69,7 +61,7 @@ name = "sessions"
 harness = false
 
 [package.metadata.cargo-machete]
-ignored = ["ghash", "hmac"]
+ignored = ["hmac"]
 
 [lints]
 workspace = true

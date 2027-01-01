@@ -125,7 +125,7 @@ pub fn verify(
         trust,
         published,
     )?;
-    authority::verify_lasting_signature(
+    authority::verify_signature(
         &document,
         &signed.signature,
         &keys.active_key.key_id,

@@ -12,8 +12,10 @@ use super::{
 use crate::{
     attestation::{Binding, evidence::SessionEvidence},
     authority::Environment,
+    evidence::ChannelEvidence,
 };
 use sha2::{Digest as _, Sha512};
+use std::sync::Arc;
 use subtle::ConstantTimeEq as _;
 use thiserror::Error as ThisError;
 
@@ -110,26 +112,35 @@ pub enum SetupError {
     Protocol(#[from] Error),
     #[error("encrypted setup evidence failed: {0}")]
     Evidence(crate::attestation::evidence::Error),
-    #[error("encrypted setup binding failed: {0}")]
-    Binding(#[from] crate::attestation::Error),
-    #[error("encrypted setup verification failed: {0}")]
-    Verification(#[from] crate::Error),
-    #[error("encrypted setup appraisal failed: {0}")]
-    Appraisal(#[from] crate::evidence::Error),
+    /// The gateway runs on a platform that this version does not know.
+    #[error("encrypted setup evidence failed: {0}")]
+    Platform(crate::format::FormatError),
+    #[error("the gateway of the encrypted setup is not verified")]
+    Unverified,
+}
+
+impl SetupError {
+    /// Stable reason for bindings; callers never classify failures by parsing display text.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            // Tells callers to update.
+            Self::Platform(error) => error.code(),
+            _ => "invalid_attestation",
+        }
+    }
 }
 
 impl From<crate::attestation::evidence::Error> for SetupError {
     fn from(error: crate::attestation::evidence::Error) -> Self {
         match error {
-            // Keeps the code that tells callers to update.
-            crate::attestation::evidence::Error::Platform(error) => Self::Appraisal(error.into()),
+            crate::attestation::evidence::Error::Platform(error) => Self::Platform(error),
             error => Self::Evidence(error),
         }
     }
 }
 
-/// One fresh client key pair and its hello. Successful completion consumes the private keys;
-/// failed evidence appraisal may recover without sending another hello.
+/// One fresh client key pair and its hello. Successful completion consumes the private keys.
 pub struct PendingSetup {
     keys: Option<KeyPair>,
     hello: Vec<u8>,
@@ -167,168 +178,101 @@ impl PendingSetup {
         &self.hello
     }
 
-    /// Inspect retained setup evidence during asynchronous evidence recovery.
-    /// Parsing and Merkle binding alone never authorize a session.
+    /// Read the gateway's answer, whose hardware must have committed to this exact exchange. This
+    /// does not say which gateway answered: verify its evidence, then [`Self::complete`] the setup.
     ///
     /// # Errors
-    /// Rejects malformed response framing or a changed setup transcript.
-    pub fn inspect<'a>(&self, response: &'a [u8]) -> Result<SetupEvidence<'a>, SetupError> {
+    /// Rejects malformed framing, a changed exchange and a setup that is complete already.
+    pub fn read(&self, response: &[u8]) -> Result<Answer, SetupError> {
         if self.keys.is_none() {
             return Err(Error::Closed.into());
         }
-        let parsed = SetupEvidence::parse(response, self.exchange)?;
-        let transcript = self.transcript(&parsed);
-        parsed.evidence.proof.verify(
-            &Binding::E2eeSession {
-                environment: self.environment,
-                boot_evidence_sha512: Sha512::digest(parsed.evidence.boot_document).into(),
-                transcript_sha512: transcript,
-            },
-            parsed.evidence.report_data()?,
-        )?;
-        Ok(parsed)
+        let end = self.exchange.server_prefix_bytes();
+        if response.len() > self.exchange.max_server_setup_bytes()
+            || !response.starts_with(&self.exchange.header(SERVER_MESSAGE))
+        {
+            return Err(Error::Record.into());
+        }
+        let (prefix, rest) = response.split_at_checked(end).ok_or(Error::Record)?;
+        let (confirmation, evidence) = rest.split_first_chunk().ok_or(Error::Record)?;
+        let evidence = SessionEvidence::from_bytes(evidence)?;
+        let (session_id, rest) = prefix[HEADER_BYTES..]
+            .split_first_chunk()
+            .ok_or(Error::Record)?;
+        let (idle_seconds, rest) = rest.split_first_chunk().ok_or(Error::Record)?;
+        let idle_seconds = u32::from_be_bytes(*idle_seconds);
+        if idle_seconds == 0 {
+            return Err(Error::Record.into());
+        }
+        let (keys, ciphertexts) = rest.split_at(self.exchange.public_key_bytes());
+        let transcript = transcript_hash(&self.hello, prefix, &evidence.boot_sha512);
+        let binding = Binding::E2eeSession {
+            environment: self.environment,
+            boot_sha512: evidence.boot_sha512,
+            transcript_sha512: transcript,
+        };
+        Ok(Answer {
+            server: PublicKeys::new(self.exchange, keys)?,
+            ciphertexts: ciphertexts.into(),
+            confirmation: *confirmation,
+            transcript,
+            session_id: *session_id,
+            idle_seconds,
+            evidence: Arc::new(ChannelEvidence::bound(evidence, &binding)?),
+        })
     }
 
-    /// Finish setup only after the caller's hardware, boot-inclusion and current
-    /// evidence verifier accepts this exact evidence. The public SDK supplies its
-    /// fixed verifier here; this primitive is not an SDK option to skip checks.
+    /// Open the session, before any application data, once the gateway that answered is verified:
+    /// `verified` says whether the caller's verifier accepted exactly this evidence, as
+    /// [`VerifiedSession::covers`](crate::evidence::VerifiedSession::covers) does.
     ///
     /// # Errors
-    /// Preserves the verifier's actual error. Framing, channel binding and
-    /// possession failures cannot be converted into an established session.
+    /// Rejects unverified evidence, and a gateway that does not show that it has the session's keys.
     pub fn complete(
         &mut self,
-        response: &[u8],
-        verify: impl FnOnce(&SessionEvidence<'_>) -> Result<(), crate::Error>,
+        answer: Answer,
+        verified: impl FnOnce(&Arc<ChannelEvidence>) -> bool,
     ) -> Result<ClientSession, SetupError> {
-        let parsed = self.inspect(response)?;
-        verify(&parsed.evidence)?;
-        self.finish(&parsed)
-    }
-
-    /// Establish a session using the current evidence verifier, before releasing application data.
-    ///
-    /// # Errors
-    /// Preserves hardware and evidence failures and rejects another environment or incomplete setup.
-    pub fn complete_verified(
-        &mut self,
-        response: &[u8],
-        snapshot: &crate::evidence::Snapshot,
-        now_unix_ms: i64,
-    ) -> Result<(ClientSession, crate::evidence::VerifiedSession), SetupError> {
-        let (parsed, verified) = self.inspect_verified(response, snapshot, now_unix_ms)?;
-        Ok((self.finish(&parsed)?, verified))
-    }
-
-    /// Recheck this exact setup during evidence recovery without consuming its private key.
-    /// This does not establish a session or prove possession; `complete_verified` must follow.
-    ///
-    /// # Errors
-    /// Preserves binding, environment and appraisal failures for the asynchronous connector.
-    pub fn check_evidence(
-        &self,
-        response: &[u8],
-        snapshot: &crate::evidence::Snapshot,
-        now_unix_ms: i64,
-    ) -> Result<crate::evidence::VerifiedSession, SetupError> {
-        self.inspect_verified(response, snapshot, now_unix_ms)
-            .map(|(_, verified)| verified)
-    }
-
-    fn inspect_verified<'a>(
-        &self,
-        response: &'a [u8],
-        snapshot: &crate::evidence::Snapshot,
-        now_unix_ms: i64,
-    ) -> Result<(SetupEvidence<'a>, crate::evidence::VerifiedSession), SetupError> {
-        if self.environment != snapshot.evidence().document().environment {
-            return Err(
-                crate::evidence::Error::Authority(crate::authority::Error::Authority).into(),
-            );
+        if !verified(&answer.evidence) {
+            return Err(SetupError::Unverified);
         }
-        let parsed = self.inspect(response)?;
-        let verified = snapshot.verify_session_identity(&parsed.evidence, now_unix_ms)?;
-        Ok((parsed, verified))
-    }
-
-    fn finish(&mut self, parsed: &SetupEvidence<'_>) -> Result<ClientSession, SetupError> {
         let keys = self.keys.take().ok_or(Error::Closed)?;
-        let server = PublicKeys::new(self.exchange, parsed.keys)?;
-        let label = label(&self.transcript(parsed));
         // A changed ciphertext or key gives another secret, which the confirmation refuses. The
         // comparison takes the same time wherever the two differ.
-        let step = keys.receive(None, &server, parsed.ciphertexts, &label)?;
-        if !bool::from(step.secret.as_slice().ct_eq(parsed.confirmation)) {
+        let step = keys.receive(
+            None,
+            &answer.server,
+            &answer.ciphertexts,
+            &label(&answer.transcript),
+        )?;
+        if !bool::from(step.secret.as_slice().ct_eq(&answer.confirmation)) {
             return Err(Error::Authentication.into());
         }
         Ok(ClientSession::new(
             step,
-            parsed.session_id,
-            parsed.idle_seconds,
-            server,
+            answer.session_id,
+            answer.idle_seconds,
+            answer.server,
         ))
     }
-
-    fn transcript(&self, parsed: &SetupEvidence<'_>) -> [u8; 64] {
-        transcript_hash(
-            &self.hello,
-            parsed.prefix,
-            &Sha512::digest(parsed.evidence.boot_document).into(),
-        )
-    }
 }
 
-pub struct SetupEvidence<'a> {
-    prefix: &'a [u8],
-    keys: &'a [u8],
-    ciphertexts: &'a [u8],
-    confirmation: &'a [u8],
-    pub session_id: [u8; 32],
-    pub idle_seconds: u32,
-    pub evidence: SessionEvidence<'a>,
+/// A gateway's answer to one setup, which [`PendingSetup::read`] checked against that setup.
+pub struct Answer {
+    server: PublicKeys,
+    ciphertexts: Box<[u8]>,
+    confirmation: [u8; 32],
+    transcript: [u8; 64],
+    session_id: [u8; 32],
+    idle_seconds: u32,
+    evidence: Arc<ChannelEvidence>,
 }
 
-impl<'a> SetupEvidence<'a> {
-    fn parse(response: &'a [u8], exchange: KeyExchange) -> Result<Self, SetupError> {
-        let end = exchange.server_prefix_bytes();
-        if response.len() < end + 36
-            || response.len() > exchange.max_server_setup_bytes()
-            || response[..HEADER_BYTES] != exchange.header(SERVER_MESSAGE)
-        {
-            return Err(Error::Record.into());
-        }
-        let session = HEADER_BYTES + 32;
-        let idle = session + 4;
-        let session_id = response[HEADER_BYTES..session]
-            .try_into()
-            .map_err(|_| Error::Record)?;
-        let idle_seconds = u32::from_be_bytes(
-            response[session..idle]
-                .try_into()
-                .map_err(|_| Error::Record)?,
-        );
-        if idle_seconds == 0 {
-            return Err(Error::Record.into());
-        }
-        let length = u32::from_be_bytes(
-            response[end + 32..end + 36]
-                .try_into()
-                .map_err(|_| Error::Record)?,
-        ) as usize;
-        let payload = &response[end + 36..];
-        if length != payload.len() {
-            return Err(Error::Record.into());
-        }
-        let (keys, ciphertexts) = response[idle..end].split_at(exchange.public_key_bytes());
-        Ok(Self {
-            prefix: &response[..end],
-            keys,
-            ciphertexts,
-            confirmation: &response[end..end + 32],
-            session_id,
-            idle_seconds,
-            evidence: SessionEvidence::from_bytes(payload)?,
-        })
+impl Answer {
+    /// What proves who answered.
+    #[must_use]
+    pub const fn evidence(&self) -> &Arc<ChannelEvidence> {
+        &self.evidence
     }
 }
 

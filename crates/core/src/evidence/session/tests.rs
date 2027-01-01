@@ -1,34 +1,20 @@
-use super::*;
+use super::{
+    super::{
+        hardware::{self, Hardware, bytes},
+        tests::logged,
+    },
+    *,
+};
 use crate::receipt::{Commitments, ResponseDigest};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::Digest as _;
 
-fn fixture() -> (super::super::Verifier, Value, Vec<u8>, [u8; 32], i64) {
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/hardware-session-v1.json"
+fn registration() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/hardware-registration-v1.json"
     ))
-    .unwrap();
-    let verifier = super::super::Verifier::new(
-        crate::authority::Environment::Staging,
-        serde_json::from_value(fixture["root"].clone()).unwrap(),
-    )
-    .unwrap();
-    let certificate = URL_SAFE_NO_PAD
-        .decode(fixture["certificate"].as_str().unwrap())
-        .unwrap();
-    let challenge = hex::decode(fixture["challenge"].as_str().unwrap())
-        .unwrap()
-        .try_into()
-        .unwrap();
-    let now = fixture["verified_at_ms"].as_i64().unwrap();
-    (
-        verifier,
-        fixture["evidence"].clone(),
-        certificate,
-        challenge,
-        now,
-    )
+    .unwrap()
 }
 
 const fn hardware_policies(
@@ -50,15 +36,9 @@ fn install(snapshot: &mut Snapshot, evidence: crate::authority::VerifiedEvidence
 
 #[test]
 fn genuine_registration_binds_csr_possession_to_the_quoted_key() {
-    let (mut verifier, evidence, _, _, _) = fixture();
-    let registration: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/hardware-registration-v1.json"
-    ))
-    .unwrap();
+    let (mut hardware, registration) = (hardware::load(), registration());
     let now = registration["verified_at_ms"].as_i64().unwrap();
-    let snapshot = verifier
-        .refresh(&serde_json::to_vec(&evidence).unwrap(), now)
-        .unwrap();
+    let snapshot = hardware.snapshot();
     let document = crate::canonical_json(&registration["boot"]).unwrap();
     let challenge = hex::decode(
         registration["boot"]["report_data"]["registration_challenge"]
@@ -108,16 +88,11 @@ fn genuine_registration_binds_csr_possession_to_the_quoted_key() {
 
 #[test]
 fn registered_facts_recheck_current_policy_collateral_and_release_membership() {
-    let (mut verifier, evidence, _, _, now) = fixture();
-    let registration: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/hardware-registration-v1.json"
-    ))
-    .unwrap();
+    let mut hardware = hardware::load();
+    let now = hardware.now;
     let facts: super::super::boot::RegisteredBootFacts =
-        serde_json::from_value(registration["policy_facts"].clone()).unwrap();
-    let snapshot = verifier
-        .refresh(&serde_json::to_vec(&evidence).unwrap(), now)
-        .unwrap();
+        serde_json::from_value(registration()["policy_facts"].clone()).unwrap();
+    let snapshot = hardware.snapshot();
     snapshot.appraise_registered_boot(&facts, now).unwrap();
     let validity = snapshot
         .collateral_validity(
@@ -143,9 +118,8 @@ fn registered_facts_recheck_current_policy_collateral_and_release_membership() {
     assert!(snapshot.appraise_registered_boot(&unknown, now).is_err());
     // Signature tests own acquisition. Here an already authenticated stricter
     // policy must appraise the retained facts through the same hardware engine.
-    drop(verifier);
-    let mut snapshot = std::sync::Arc::try_unwrap(snapshot)
-        .unwrap_or_else(|_| panic!("exclusive fixture snapshot"));
+    drop(hardware);
+    let mut snapshot = Arc::try_unwrap(snapshot).ok().unwrap();
     let original = snapshot.evidence.clone();
     install(
         &mut snapshot,
@@ -168,22 +142,18 @@ fn registered_facts_recheck_current_policy_collateral_and_release_membership() {
 
 #[test]
 fn hardware_alternatives_apply_to_quotes_registered_facts_and_fresh_sessions() {
-    let (mut verifier, evidence, certificate, challenge, now) = fixture();
-    let registration: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/hardware-registration-v1.json"
-    ))
-    .unwrap();
+    let (mut hardware, registration) = (hardware::load(), registration());
+    let now = hardware.now;
     let facts: super::super::boot::RegisteredBootFacts =
         serde_json::from_value(registration["policy_facts"].clone()).unwrap();
     let document = crate::canonical_json(&registration["boot"]).unwrap();
     let digest = sha2::Sha512::digest(document.as_bytes()).into();
-    let snapshot = verifier
-        .refresh(&serde_json::to_vec(&evidence).unwrap(), now)
-        .unwrap();
+    let snapshot = hardware.snapshot();
+    let (channel, archive) = (hardware.channel(), Arc::clone(&hardware.archive));
     // Acquisition/signature tests own policy authenticity. Exercise the complete
     // appraisal paths with genuine hardware evidence and validated alternatives.
-    drop(verifier);
-    let mut snapshot = std::sync::Arc::try_unwrap(snapshot).ok().unwrap();
+    drop(hardware);
+    let mut snapshot = Arc::try_unwrap(snapshot).ok().unwrap();
     let original = snapshot.evidence.clone();
     let alternatives = |policies: Vec<crate::AmdSevSnpPolicy>| {
         original.clone().edited(|document| {
@@ -203,9 +173,7 @@ fn hardware_alternatives_apply_to_quotes_registered_facts_and_fresh_sessions() {
         .verify_registered_boot(document.as_bytes(), &digest, now)
         .unwrap();
     snapshot.appraise_registered_boot(&facts, now).unwrap();
-    snapshot
-        .verify_native_certificate(&certificate, challenge, now)
-        .unwrap();
+    snapshot.verify_session(&channel, &archive, now).unwrap();
 
     // Retiring the SMT-on alternative immediately rejects that configuration in
     // all three paths. Another chip's matching configuration grants no permission.
@@ -217,25 +185,15 @@ fn hardware_alternatives_apply_to_quotes_registered_facts_and_fresh_sessions() {
             .is_err()
     );
     assert!(snapshot.appraise_registered_boot(&facts, now).is_err());
-    assert!(
-        snapshot
-            .verify_native_certificate(&certificate, challenge, now)
-            .is_err()
-    );
+    assert!(snapshot.verify_session(&channel, &archive, now).is_err());
 }
 
 #[test]
 fn registered_boot_reappraisal_requires_its_digest_and_an_approved_release() {
     use sha2::{Digest as _, Sha512};
-    let (mut verifier, evidence, _, _, _) = fixture();
-    let registration: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/hardware-registration-v1.json"
-    ))
-    .unwrap();
+    let (mut hardware, registration) = (hardware::load(), registration());
     let now = registration["verified_at_ms"].as_i64().unwrap();
-    let snapshot = verifier
-        .refresh(&serde_json::to_vec(&evidence).unwrap(), now)
-        .unwrap();
+    let snapshot = hardware.snapshot();
     // The genuine SNP report must still satisfy today's policy, and the registered
     // document cannot change.
     let mut boot = registration["boot"].clone();
@@ -295,13 +253,17 @@ fn registered_boot_reappraisal_requires_its_digest_and_an_approved_release() {
 
 #[test]
 fn genuine_hardware_boot_and_fresh_native_evidence_verify_as_one_guest() {
-    let (mut verifier, evidence, certificate, challenge, now) = fixture();
-    let snapshot = verifier
-        .refresh(&serde_json::to_vec(&evidence).unwrap(), now)
-        .unwrap();
+    let mut hardware = hardware::load();
+    let now = hardware.now;
+    let snapshot = hardware.snapshot();
+    let channel = hardware.channel();
     let peer = snapshot
-        .verify_native_certificate(&certificate, challenge, now)
+        .verify_session(&channel, &hardware.archive, now)
         .unwrap();
+    assert!(peer.covers(&channel));
+    // The same bytes, read for another connection.
+    assert!(!peer.covers(&hardware.channel()));
+    assert_eq!(channel.boot_sha512(), peer.boot().document_sha512());
     assert_eq!(snapshot.check_session(&peer, now).unwrap(), peer.validity());
     // AMD dates its revocation lists at their signature, so a clock may run behind that.
     let slowest = peer.validity().not_before_unix_ms - crate::MAX_CLOCK_LAG_MS;
@@ -314,15 +276,16 @@ fn genuine_hardware_boot_and_fresh_native_evidence_verify_as_one_guest() {
         snapshot.check_session(&peer, peer.validity().not_after_unix_ms),
         Err(Error::CollateralExpired)
     ));
-    let parsed = ParsedNativeCertificate::parse(&certificate).unwrap();
     let boot = peer.boot();
     let expected_challenge: [u8; 32] =
         hex::decode(&boot.record().report_data.registration_challenge)
             .unwrap()
             .try_into()
             .unwrap();
+    let document =
+        crate::canonical_json(&hardware.fixture["boot_archive"]["document"]["boot"]).unwrap();
     let registration = snapshot
-        .verify_registration(parsed.evidence.boot_document, &expected_challenge, now)
+        .verify_registration(document.as_bytes(), &expected_challenge, now)
         .unwrap();
     assert_eq!(registration.hardware().node_id(), boot.hardware().node_id());
     assert_eq!(registration.document_sha512(), boot.document_sha512());
@@ -330,42 +293,73 @@ fn genuine_hardware_boot_and_fresh_native_evidence_verify_as_one_guest() {
     assert_eq!(peer.validity(), boot.hardware().validity());
     assert!(
         snapshot
-            .verify_registration(parsed.evidence.boot_document, &[0; 32], now)
+            .verify_registration(document.as_bytes(), &[0; 32], now)
             .is_err()
     );
-    assert!(
-        snapshot
-            .verify_native_certificate(&certificate, [0; 32], now)
-            .is_err()
-    );
-    // The certificate ends an hour after its issue.
+    // The certificate ends an hour after its issue, and answers one challenge.
     let expired = now + 2 * 60 * 60_000;
-    assert!(
-        snapshot
-            .verify_native_certificate(&certificate, challenge, expired)
-            .is_err()
-    );
+    for (challenge, now) in [([0; 32], now), (hardware.challenge, expired)] {
+        let environment = Environment::Staging;
+        assert!(
+            ChannelEvidence::of_certificate(environment, &hardware.certificate, challenge, now)
+                .is_err()
+        );
+    }
     // A fresh connection needs a valid certificate; an already-established channel does not
     // repeat that handshake just because its short-lived certificate subsequently expires.
     let retained = snapshot.reappraise_session(&peer, expired).unwrap();
-    assert!(Arc::ptr_eq(&retained.artifacts, &peer.artifacts));
+    assert!(retained.covers(&channel));
     snapshot.check_session(&retained, expired).unwrap();
-    let mut damaged = parsed.evidence.boot_inclusion.to_vec();
-    damaged[0] ^= 1;
-    assert!(
-        snapshot
-            .verify_logged_boot(parsed.evidence.boot_document, &damaged, now)
-            .is_err()
-    );
+}
+
+// An evidence host may answer with anything. It can refuse a session, and start none that the
+// online key and the log do not vouch for.
+#[test]
+fn a_session_needs_the_public_file_of_exactly_its_boot() {
+    let mut hardware = hardware::load();
+    let now = hardware.now;
+    let snapshot = hardware.snapshot();
+    let channel = hardware.channel();
+    let file = hardware.fixture["boot_archive"].clone();
+    let verify = |file: &Value| {
+        let archive = Arc::new(BootArchive::parse(&bytes(file)).unwrap());
+        snapshot.verify_session(&channel, &archive, now)
+    };
+    verify(&file).unwrap();
+    // The file of another boot, also a genuine one of this release, is not this gateway's.
+    let mut other = file.clone();
+    other["document"]["boot"]["report_data"]["registration_challenge"] = json!("00".repeat(32));
+    let refused = verify(&other).unwrap_err().to_string();
+    assert!(refused.contains("another gateway's"), "{refused}");
+    // The file of this boot, whose signature, log entry or other fields are not genuine.
+    let other = logged(&hardware.fixture["evidence"]["document"]);
+    for (part, value) in [
+        ("signature", other["signature"].clone()),
+        ("inclusion", other["inclusion"].clone()),
+    ] {
+        let mut changed = file.clone();
+        changed[part] = value;
+        assert!(
+            matches!(verify(&changed), Err(Error::Authority(_))),
+            "{part}"
+        );
+    }
+    let mut changed = file;
+    changed["document"]["evidence_sha512"] = json!("0".repeat(128));
+    assert!(matches!(
+        verify(&changed),
+        Err(Error::Authority(crate::authority::Error::Signature))
+    ));
 }
 
 #[test]
 fn a_gateway_on_another_platform_asks_for_a_newer_version() {
-    let (mut verifier, evidence, certificate, challenge, now) = fixture();
-    let snapshot = verifier
-        .refresh(&serde_json::to_vec(&evidence).unwrap(), now)
-        .unwrap();
-    // The first place that names a platform is the session evidence's own.
+    let Hardware {
+        certificate,
+        challenge,
+        now,
+        ..
+    } = hardware::load();
     let name = b"sev_snp";
     let place = certificate
         .windows(name.len())
@@ -374,9 +368,7 @@ fn a_gateway_on_another_platform_asks_for_a_newer_version() {
     let with = |name: &[u8]| {
         let mut changed = certificate.clone();
         changed[place..place + name.len()].copy_from_slice(name);
-        snapshot
-            .verify_native_certificate(&changed, challenge, now)
-            .unwrap_err()
+        ChannelEvidence::of_certificate(Environment::Staging, &changed, challenge, now).unwrap_err()
     };
     assert_eq!(with(b"tdx_1_5").code(), "newer_format");
     assert_eq!(with(b"SEV_SNP").code(), "invalid_attestation");
@@ -384,22 +376,16 @@ fn a_gateway_on_another_platform_asks_for_a_newer_version() {
 
 #[test]
 fn a_quote_needs_its_platform_in_the_release_and_in_the_evidence() {
-    let (mut verifier, evidence, certificate, challenge, now) = fixture();
-    let snapshot = verifier
-        .refresh(&serde_json::to_vec(&evidence).unwrap(), now)
-        .unwrap();
-    let peer = snapshot
-        .verify_native_certificate(&certificate, challenge, now)
-        .unwrap();
+    let mut hardware = hardware::load();
+    let snapshot = hardware.snapshot();
+    let peer = hardware.session(&snapshot).unwrap();
     let id = peer.boot().record().gateway_release_id.clone();
-    drop((verifier, peer));
+    let (channel, archive) = (hardware.channel(), Arc::clone(&hardware.archive));
+    let now = hardware.now;
+    drop((hardware, peer));
     let mut snapshot = Arc::try_unwrap(snapshot).ok().unwrap();
-    let refused = |snapshot: &Snapshot| {
-        snapshot
-            .verify_native_certificate(&certificate, challenge, now)
-            .unwrap_err()
-            .to_string()
-    };
+    let verify = |snapshot: &Snapshot| snapshot.verify_session(&channel, &archive, now);
+    let refused = |snapshot: &Snapshot| verify(snapshot).unwrap_err().to_string();
     let signed = snapshot.evidence.clone();
     let elsewhere = signed.clone().edited(|document| {
         let sev_snp = document.platforms.sev_snp.take().unwrap();
@@ -409,9 +395,7 @@ fn a_quote_needs_its_platform_in_the_release_and_in_the_evidence() {
     install(&mut snapshot, elsewhere);
     assert!(refused(&snapshot).contains("no platform rule names this platform"));
     install(&mut snapshot, signed);
-    snapshot
-        .verify_native_certificate(&certificate, challenge, now)
-        .unwrap();
+    verify(&snapshot).unwrap();
     let release = snapshot.gateways.get_mut(&id).unwrap();
     Arc::get_mut(&mut release.value).unwrap().platforms.sev_snp = None;
     assert!(refused(&snapshot).contains("the gateway release has no AMD SEV-SNP launch"));
@@ -419,14 +403,12 @@ fn a_quote_needs_its_platform_in_the_release_and_in_the_evidence() {
 
 #[test]
 fn online_key_rotation_keeps_the_same_hardware_boot_and_release_verifiable() {
-    let (mut verifier, evidence, certificate, challenge, now) = fixture();
-    let before = verifier
-        .refresh(&serde_json::to_vec(&evidence).unwrap(), now)
-        .unwrap();
-    let original = before
-        .verify_native_certificate(&certificate, challenge, now)
-        .unwrap();
-    let after = verifier
+    let mut hardware = hardware::load();
+    let now = hardware.now;
+    let before = hardware.snapshot();
+    let original = hardware.session(&before).unwrap();
+    let after = hardware
+        .verifier
         .refresh(
             include_bytes!("../../../../../tests/fixtures/hardware-session-rotated-v1.json"),
             now,
@@ -437,7 +419,7 @@ fn online_key_rotation_keeps_the_same_hardware_boot_and_release_verifiable() {
     assert!(after.check_session(&original, now).is_err());
     let updated = after.reappraise_session(&original, now).unwrap();
     after.check_session(&updated, now).unwrap();
-    assert!(Arc::ptr_eq(&original.artifacts, &updated.artifacts));
+    assert!(Arc::ptr_eq(&original.channel, &updated.channel));
     assert_eq!(
         original.boot().document_sha512(),
         updated.boot().document_sha512()
@@ -455,8 +437,8 @@ fn online_key_rotation_keeps_the_same_hardware_boot_and_release_verifiable() {
         "../../../../../tests/fixtures/key-omission-v1.json"
     ))
     .unwrap();
-    let bytes = serde_json::to_vec(&pruning["evidence"]).unwrap();
-    let pruned = verifier.refresh(&bytes, now).unwrap();
+    let bytes = bytes(&pruning["evidence"]);
+    let pruned = hardware.verifier.refresh(&bytes, now).unwrap();
     assert_eq!(pruned.evidence().keys().retired_keys, []);
     // Omitting a retired key is a retirement, so it ends the snapshots that still
     // list the key at once, as a change of the active key does. A session of such a
@@ -468,55 +450,38 @@ fn online_key_rotation_keeps_the_same_hardware_boot_and_release_verifiable() {
         Err(Error::Authority(crate::authority::Error::InactiveKey))
     ));
 
-    let (mut fresh, historical, _, _, _) = fixture();
-    let cold = fresh.refresh(&bytes, now).unwrap();
-    let parsed = ParsedNativeCertificate::parse(&certificate).unwrap();
+    let mut fresh = hardware::load();
+    let cold = fresh.verifier.refresh(&bytes, now).unwrap();
     // The verifier accepts the new manifest without knowing fleet membership.
     // Operators must remove boots still depending on an omitted public key.
     assert!(matches!(
-        cold.verify_logged_boot(
-            parsed.evidence.boot_document,
-            parsed.evidence.boot_inclusion,
-            now
-        ),
+        cold.verify_logged_boot(&fresh.archive, now),
         Err(Error::Authority(crate::authority::Error::InactiveKey))
     ));
-    let sample: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/hardware-session-v1.json"
-    ))
-    .unwrap();
-    let historical_bytes = serde_json::to_vec(&historical).unwrap();
     let archived = fresh
-        .verify_boot_archive(
-            &serde_json::to_vec(&sample["boot_archive"]).unwrap(),
-            &historical_bytes,
-            now,
-        )
+        .verifier
+        .verify_boot_archive(&fresh.archive, &fresh.evidence, now)
         .unwrap();
     assert_eq!(
         archived.document_sha512(),
         original.boot().document_sha512()
     );
     cold.require_current_keys().unwrap();
-    assert!(fresh.refresh(&historical_bytes, now).is_err());
+    assert!(fresh.verifier.refresh(&fresh.evidence, now).is_err());
 }
 
 #[test]
 fn learned_release_withdrawal_blocks_warm_reappraisal_but_keeps_owned_request_evidence() {
-    use serde_json::json;
-    let (mut verifier, evidence, certificate, challenge, now) = fixture();
-    let original = verifier
-        .refresh(&serde_json::to_vec(&evidence).unwrap(), now)
-        .unwrap();
-    let session = original
-        .verify_native_certificate(&certificate, challenge, now)
-        .unwrap();
-    let mut document = evidence["document"].clone();
+    let mut hardware = hardware::load();
+    let now = hardware.now;
+    let original = hardware.snapshot();
+    let session = hardware.session(&original).unwrap();
+    let mut document = hardware.fixture["evidence"]["document"].clone();
     document["revision"] = json!(document["revision"].as_u64().unwrap() + 1);
     document["gateways"] = json!([]);
-    let withdrawal = super::super::tests::logged_evidence(&document);
-    let current = verifier
-        .refresh(&serde_json::to_vec(&withdrawal).unwrap(), now)
+    let current = hardware
+        .verifier
+        .refresh(&bytes(&logged(&document)), now)
         .unwrap();
     assert!(matches!(
         current.reappraise_session(&session, now),
@@ -530,7 +495,6 @@ fn learned_release_withdrawal_blocks_warm_reappraisal_but_keeps_owned_request_ev
             .gateway(&session.boot().record().gateway_release_id)
             .is_some()
     );
-    assert!(!session.artifacts.boot_document.is_empty());
     // An evidence update must not replace the retained identity of an admitted request.
     let (request, response) = ([1; 64], ResponseDigest::from([2; 64]));
     let salts = crate::receipt::Salts {
@@ -547,9 +511,7 @@ fn learned_release_withdrawal_blocks_warm_reappraisal_but_keeps_owned_request_ev
         request_commitment: hex::encode(commitments.request),
         response_commitment: hex::encode(commitments.response),
         events_commitment: None,
-        signature: crate::signing::tests::signer(42)
-            .sign_lasting(&message)
-            .unwrap(),
+        signature: crate::signing::tests::signer(42).sign(&message).unwrap(),
     };
     receipt
         .verify(
@@ -567,21 +529,23 @@ fn learned_release_withdrawal_blocks_warm_reappraisal_but_keeps_owned_request_ev
 #[test]
 fn a_session_needs_the_boot_keys_signature_over_its_own_report_data() {
     use crate::signing::{SIGNATURE_BYTES, Signature, SigningKey, tests::signer};
-    let (mut verifier, evidence, certificate, challenge, now) = fixture();
-    let snapshot = verifier
-        .refresh(&serde_json::to_vec(&evidence).unwrap(), now)
-        .unwrap();
-    let parsed = ParsedNativeCertificate::parse(&certificate).unwrap();
-    let report_data: [u8; 64] = parsed.evidence.report[0x50..0x90].try_into().unwrap();
+    let mut hardware = hardware::load();
+    let (snapshot, now) = (hardware.snapshot(), hardware.now);
+    let certificate = &hardware.certificate;
+    let parsed = ParsedNativeCertificate::parse(certificate).unwrap();
+    let report_data = *parsed.evidence.report_data().unwrap();
     let original = parsed.evidence.boot_signature.to_bytes();
     let offset = certificate
         .windows(SIGNATURE_BYTES)
         .position(|window| window == original)
         .unwrap();
-    let with = |signature: &[u8; SIGNATURE_BYTES]| {
+    let with = |signature: &[u8]| {
         let mut changed = certificate.clone();
         changed[offset..offset + SIGNATURE_BYTES].copy_from_slice(signature);
-        snapshot.verify_native_certificate(&changed, challenge, now)
+        let environment = Environment::Staging;
+        let channel =
+            ChannelEvidence::of_certificate(environment, &changed, hardware.challenge, now)?;
+        snapshot.verify_session(&Arc::new(channel), &hardware.archive, now)
     };
     let refused = |signature: &Signature| matches!(with(&signature.to_bytes()), Err(Error::Attestation(reason)) if reason.contains("boot key"));
     // The guest that produced the sample had public secrets.
@@ -589,9 +553,9 @@ fn a_session_needs_the_boot_keys_signature_over_its_own_report_data() {
     let sign =
         |key: &SigningKey, data: &[u8; 64]| key.sign(&batch_signature_message(data)).unwrap();
     assert!(with(&sign(boot_key, &report_data).to_bytes()).is_ok());
-    // No part may differ: the first byte of ML-DSA-87's and of ECDSA's.
-    for index in [0, SIGNATURE_BYTES - 96] {
-        let mut changed = original;
+    // No part may differ: the first and last byte of ML-DSA-87's, of ECDSA's and of HSS/LMS's.
+    for index in [0, 4626, 4627, 4722, 4723, SIGNATURE_BYTES - 1] {
+        let mut changed = original.clone();
         changed[index] ^= 1;
         assert!(with(&changed).is_err(), "{index}");
     }
@@ -603,18 +567,13 @@ fn a_session_needs_the_boot_keys_signature_over_its_own_report_data() {
     assert!(refused(&boot_key.sign(&report_data).unwrap()));
     let request = crate::evidence::boot::request_message(
         crate::evidence::boot::BootRequestPurpose::Complete,
-        peer_node_id(&snapshot, &certificate, challenge, now).as_str(),
+        hardware
+            .session(&snapshot)
+            .unwrap()
+            .boot()
+            .hardware()
+            .node_id(),
         now,
     );
     assert!(refused(&boot_key.sign(&request).unwrap()));
-}
-
-fn peer_node_id(snapshot: &Snapshot, certificate: &[u8], challenge: [u8; 32], now: i64) -> String {
-    snapshot
-        .verify_native_certificate(certificate, challenge, now)
-        .unwrap()
-        .boot()
-        .hardware()
-        .node_id()
-        .to_owned()
 }

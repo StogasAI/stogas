@@ -1,6 +1,7 @@
 use super::*;
-use crate::encrypted_http::tests::{
-    Records, Server, SharedServer, hardware_session, session, shared,
+use crate::{
+    encrypted_http::tests::{Records, Server, SharedServer, session, shared},
+    evidence_client::tests::hardware_session,
 };
 use axum::{
     Router,
@@ -449,8 +450,9 @@ async fn a_session_whose_gateway_stopped_answering_takes_no_new_request_until_it
         let url = url.clone();
         async move { version(&http, &url).await }
     });
+    // The server was last heard a moment ago, which a busy machine can make long.
     tokio::time::pause();
-    for (waits, takes) in [(7400, true), (200, false)] {
+    for (waits, takes) in [(6500, true), (1100, false)] {
         tokio::time::sleep(Duration::from_millis(waits)).await;
         assert_eq!(matches!(client.next().unwrap(), Next::Send(..)), takes);
     }

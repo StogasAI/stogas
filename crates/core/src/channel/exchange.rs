@@ -113,10 +113,10 @@ impl KeyExchange {
         HEADER_BYTES + 32 + 4 + self.public_key_bytes() + self.ciphertext_bytes()
     }
 
-    /// The prefix, the confirmation, and the evidence after its length.
+    /// The prefix, the confirmation and the evidence.
     #[must_use]
     pub const fn max_server_setup_bytes(self) -> usize {
-        self.server_prefix_bytes() + 32 + 4 + MAX_EVIDENCE_BYTES
+        self.server_prefix_bytes() + 32 + MAX_EVIDENCE_BYTES
     }
 
     /// The key exchange that a hello names, when the hello has that exchange's size.

@@ -9,8 +9,7 @@ pub const CIPHERTEXT_BYTES: usize = 1568;
 
 /// An expanded private key, erased when dropped. It comes only from a seed of our own, so it needs
 /// no check.
-#[derive(Clone)]
-pub struct PrivateKey(pub(crate) mlkem::MlKem1024PrivateKey);
+pub struct PrivateKey(mlkem::MlKem1024PrivateKey);
 
 impl Drop for PrivateKey {
     fn drop(&mut self) {

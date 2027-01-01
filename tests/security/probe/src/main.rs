@@ -19,14 +19,7 @@ extern crate sha2 as sha2_v11;
 #[allow(dead_code)]
 #[path = "../../../../crates/core/src/curves.rs"]
 mod curves;
-#[allow(dead_code)]
-#[path = "../../../../crates/core/src/kem.rs"]
-mod kem;
-#[allow(dead_code)]
-#[path = "../../../../crates/core/src/mlkem.rs"]
-mod mlkem;
 mod records;
-mod setup;
 #[path = "../../../../crates/core/src/x448.rs"]
 mod x448;
 
@@ -57,7 +50,7 @@ fn main() {
     );
     let case = std::env::args()
         .nth(1)
-        .expect("aes|hkdf|lms|records|mlkem|sntrup|x448|hybrid|p384|control");
+        .expect("aes|hkdf|lms|records|mlkem|sntrup|x448|p384|control");
     match case.as_str() {
         "aes" => {
             let mut key = [42; 32];
@@ -184,7 +177,6 @@ fn main() {
             public(&mut key);
         }
         "records" => records::audit(),
-        "hybrid" => setup::audit(),
         "p384" => {
             use p384::{
                 ProjectivePoint, Scalar,

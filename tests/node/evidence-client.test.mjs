@@ -361,15 +361,12 @@ test('measured checks follow actual verification and observer failures cannot re
 		return snapshot;
 	};
 	let snapshot;
-	const client = new EvidenceClient(
-		core,
-		origins,
-		async () => response(7),
-		(value) => {
+	const client = new EvidenceClient(core, origins, async () => response(7), {
+		onSnapshot(value) {
 			snapshot = value;
 			throw new Error('display failed');
 		}
-	);
+	});
 	assert.deepEqual(await client.acquire(), { revision: 7 });
 	assert.deepEqual(
 		snapshot.verificationChecks.map((check) => check.step),
@@ -412,7 +409,7 @@ test('fetch and verification timings include fallback work, and a repeated deliv
 			}
 			return response(revision, 'accepted');
 		},
-		(snapshot) => snapshots.push(snapshot)
+		{ onSnapshot: (snapshot) => snapshots.push(snapshot) }
 	);
 	await client.acquire();
 	assert.equal(snapshots[0].fetchDurationMs, 40);
@@ -457,7 +454,7 @@ test('a failed candidate never replaces accepted evidence while the replica is v
 			if (url === origins[1]) retained.push(client.check((current) => current.revision));
 			return response(revision, undefined, { invalid: invalid && url === origins[0] });
 		},
-		(snapshot) => accepted.push(snapshot)
+		{ onSnapshot: (snapshot) => accepted.push(snapshot) }
 	);
 	await client.acquire();
 	invalid = true;
@@ -473,6 +470,157 @@ test('a failed candidate never replaces accepted evidence while the replica is v
 		['decode', 'accepted']
 	);
 	client.close();
+});
+
+// The file of one gateway's boot, whose path the binding reads from it.
+const bootPath = (bytes) => {
+	const { path } = JSON.parse(new TextDecoder().decode(bytes));
+	if (!path) throw refused('invalid evidence');
+	return path;
+};
+const pathOf = (name) => `/ledger/boots/${name}.json`;
+const bootFile = (name) => Response.json({ path: pathOf(name) });
+
+test(
+	'the file of a gateway comes from the first host that has it',
+	{ timeout: 30_000 },
+	async () => {
+		const behaviors = [
+			'own',
+			'another',
+			'corrupt',
+			'missing',
+			'unavailable',
+			'oversized',
+			'refused',
+			'slow',
+			'hung'
+		];
+		const answer = (behavior, signal) => {
+			if (behavior === 'own') return bootFile('own');
+			if (behavior === 'another') return bootFile('another');
+			if (behavior === 'corrupt') return Response.json({});
+			if (behavior === 'oversized')
+				return new Response(new Uint8Array(1), {
+					headers: { 'content-length': String(128 * 1024 + 1) }
+				});
+			if (behavior === 'slow')
+				return new Promise((resolve, reject) => {
+					const timer = setTimeout(() => resolve(bootFile('own')), SLOW_MS);
+					signal.addEventListener(
+						'abort',
+						() => {
+							clearTimeout(timer);
+							reject(signal.reason);
+						},
+						{ once: true }
+					);
+				});
+			return serve(behavior, null, signal);
+		};
+		// When a host answers, and whether its answer is the file.
+		const timing = (behavior) => [
+			{ slow: SLOW_MS, hung: ORIGIN_MS }[behavior] ?? 0,
+			behavior === 'own' || behavior === 'slow'
+		];
+		await Promise.all(
+			behaviors.flatMap((primary) =>
+				behaviors.map(async (replica) => {
+					const asked = [];
+					const client = new EvidenceClient(
+						verifier(),
+						origins,
+						async (url, options) => {
+							const { origin, pathname } = new URL(url);
+							assert.equal(pathname, pathOf('own'));
+							assert.deepEqual(options.headers, { accept: 'application/json' });
+							assert.deepEqual([options.credentials, options.redirect], ['omit', 'manual']);
+							const index = origins.findIndex((host) => new URL(host).origin === origin);
+							asked.push(index);
+							return answer([primary, replica][index], options.signal);
+						},
+						{ bootPath }
+					);
+					const [first, firstHas] = timing(primary);
+					const [second, secondHas] = timing(replica);
+					const starts = firstHas && first < HEDGE_MS ? Infinity : Math.min(first, HEDGE_MS);
+					const ends = Math.min(
+						firstHas ? first : Infinity,
+						secondHas ? starts + second : Infinity,
+						Math.max(first, starts + second)
+					);
+					const started = performance.now();
+					const label = `${primary}, ${replica}`;
+					const loading = client.boot(pathOf('own'));
+					if (firstHas || secondHas) assert.equal(bootPath(await loading), pathOf('own'), label);
+					else await assert.rejects(loading, label);
+					const took = performance.now() - started;
+					assert.deepEqual(asked, starts === Infinity ? [0] : [0, 1], label);
+					assert.ok(took >= ends - 2 && took < ends + 1_500, `${label} took ${took} ms`);
+					// Only a file that arrived is kept.
+					asked.length = 0;
+					const again = client.boot(pathOf('own'));
+					if (!firstHas && !secondHas) client.close();
+					await again.catch(() => {});
+					assert.equal(asked.length, firstHas || secondHas ? 0 : 1, label);
+					client.close();
+				})
+			)
+		);
+	}
+);
+
+test('one download serves every session with a gateway, and the last gateways stay known', async () => {
+	const asked = [];
+	const client = new EvidenceClient(
+		verifier(),
+		origins,
+		async (url) => {
+			const name = /([^/]+)\.json$/.exec(url)[1];
+			asked.push(name);
+			return bootFile(name);
+		},
+		{ bootPath }
+	);
+	const names = Array.from({ length: 33 }, (_, index) => `gateway-${index}`);
+	const files = await Promise.all(Array.from({ length: 20 }, () => client.boot(pathOf(names[0]))));
+	assert.equal(new Set(files).size, 1);
+	assert.deepEqual(asked, [names[0]]);
+	for (const name of names.slice(1)) await client.boot(pathOf(name));
+	assert.deepEqual(asked, names);
+	for (const name of names.slice(1)) await client.boot(pathOf(name));
+	assert.deepEqual(asked, names, 'the last 32 are kept');
+	await client.boot(pathOf(names[0]));
+	assert.deepEqual(asked, [...names, names[0]]);
+	client.close();
+});
+
+test('whoever stops waiting for a file leaves the download to the others, and closing ends it', async () => {
+	const pending = [];
+	const client = new EvidenceClient(
+		verifier(),
+		origins,
+		(_url, { signal }) =>
+			new Promise((resolve, reject) => {
+				signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+				pending.push(resolve);
+			}),
+		{ bootPath }
+	);
+	const canceled = new AbortController();
+	const first = client.boot(pathOf('own'), canceled.signal);
+	const second = client.boot(pathOf('own'), new AbortController().signal);
+	canceled.abort();
+	await assert.rejects(first, { name: 'AbortError' });
+	pending[0](bootFile('own'));
+	assert.equal(bootPath(await second), pathOf('own'));
+	assert.equal(pending.length, 1);
+
+	const waiting = client.boot(pathOf('another'));
+	client.close();
+	await assert.rejects(waiting, { name: 'AbortError' });
+	await assert.rejects(client.boot(pathOf('own')), { name: 'AbortError' });
+	assert.equal(pending.length, 2);
 });
 
 // What each origin does with every request of a case. The fake verifier takes no time, so real
@@ -688,8 +836,7 @@ test('patience stretches the hedge delay', { timeout: 15_000 }, async () => {
 			requests.push([index, performance.now() - started]);
 			return serve(index === 0 ? 'hung' : 'fresh', headers['if-none-match'] ?? null, signal);
 		},
-		undefined,
-		4
+		{ patience: 4 }
 	);
 	assert.equal((await client.acquire()).revision, 2);
 	assert.deepEqual(

@@ -84,7 +84,6 @@ hashbrown 0.17.2                         MIT OR Apache-2.0
 hex 0.4.3                                MIT OR Apache-2.0
 hkdf 0.13.0                              MIT OR Apache-2.0
 hmac 0.13.0                              MIT OR Apache-2.0
-hpke 0.15.3                              MIT/Apache-2.0
 http 1.6.0                               MIT OR Apache-2.0
 http-body 1.1.0                          MIT
 http-body-util 0.1.5                     MIT
@@ -138,7 +137,6 @@ openssl-probe 0.2.2                      MIT OR Apache-2.0
 ordered-stream 0.2.1                     MIT OR Apache-2.0
 p256 0.14.0                              Apache-2.0 OR MIT
 p384 0.14.0                              Apache-2.0 OR MIT
-p521 0.14.1                              Apache-2.0 OR MIT
 pem 4.0.1                                MIT
 pem-rfc7468 1.0.0                        Apache-2.0 OR MIT
 percent-encoding 2.3.2                   MIT OR Apache-2.0
@@ -227,19 +225,15 @@ windows-link 0.101.0                     MIT OR Apache-2.0
 windows-link 0.2.1                       MIT OR Apache-2.0
 windows-native-keyring-store 1.1.0       MIT OR Apache-2.0
 windows-sys 0.101.0                      MIT OR Apache-2.0
-windows-sys 0.52.0                       MIT OR Apache-2.0
 windows-sys 0.61.2                       MIT OR Apache-2.0
-windows-targets 0.52.6                   MIT OR Apache-2.0
-windows_aarch64_gnullvm 0.52.6           MIT OR Apache-2.0
-windows_x86_64_gnullvm 0.52.6            MIT OR Apache-2.0
 winnow 1.0.5                             MIT
 wnaf 0.14.1                              Apache-2.0 OR MIT
 writeable 0.6.4                          Unicode-3.0
 x509-cert 0.3.2                          Apache-2.0 OR MIT
 yoke 0.8.4                               Unicode-3.0
-zbus 6.10.0                              MIT
+zbus 6.11.1                              MIT
 zbus-secret-service-keyring-store 2.0.0  MIT OR Apache-2.0
-zbus_utils 6.2.1                         MIT
+zbus_utils 6.2.2                         MIT
 zcheapstr 1.4.0                          MIT
 zerocopy 0.8.66                          BSD-2-Clause OR Apache-2.0 OR MIT
 zerofrom 0.1.8                           Unicode-3.0
@@ -247,7 +241,6 @@ zeroize 1.9.2                            Apache-2.0 OR MIT
 zerotrie 0.2.5                           Unicode-3.0
 zerovec 0.11.9                           Unicode-3.0
 zmij 1.0.23                              MIT
-zocket 0.2.2                             MIT
 zocket 0.3.0                             MIT
 zruntime 0.2.5                           MIT
 zruntime 0.3.1                           MIT
@@ -559,7 +552,7 @@ js-sys 0.3.108, keccak 0.2.4, libcrux-intrinsics 0.0.11, libcrux-ml-dsa 0.0.13, 
 0.0.13, libcrux-platform 0.0.5, libcrux-secrets 0.0.9, libcrux-sha3 0.0.13, libcrux-traits 0.0.11,
 linux-raw-sys 0.12.1, log 0.4.35, mime 0.3.18, num 0.4.3, num-bigint 0.4.8, num-complex 0.4.6,
 num-integer 0.1.47, num-iter 0.1.46, num-rational 0.4.2, num-traits 0.2.19, once_cell 1.21.4,
-openssl-probe 0.2.2, ordered-stream 0.2.1, p256 0.14.0, p384 0.14.0, p521 0.14.1, pem-rfc7468 1.0.0,
+openssl-probe 0.2.2, ordered-stream 0.2.1, p256 0.14.0, p384 0.14.0, pem-rfc7468 1.0.0,
 percent-encoding 2.3.2, pkcs1 0.8.0, pkcs8 0.11.0, polyval 0.7.3, primefield 0.14.0, primeorder
 0.14.0, qrcode 0.15.0, rsa 0.10.0, rustix 1.1.7, rustls 0.23.49, rustls-native-certs 0.8.5,
 rustls-platform-verifier 0.7.1, sec1 0.8.1, secret-service 6.0.0, security-framework 3.7.0,
@@ -3290,7 +3283,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ====================================================================================================
-elliptic-curve 0.14.3, p256 0.14.0, p521 0.14.1
+elliptic-curve 0.14.3, p256 0.14.0
 
 Copyright (c) 2020-2026 RustCrypto Developers
 
@@ -4224,43 +4217,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
-====================================================================================================
-hpke 0.15.3
-
-Copyright 2020 Michael Rosenberg
-
-Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in
-compliance with the License. You may obtain a copy of the License at
-
-    https://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software distributed under the License is
-distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-implied. See the License for the specific language governing permissions and limitations under the
-License.
-
-====================================================================================================
-hpke 0.15.3
-
-The MIT License (MIT)
-
-Copyright (c) 2020 Michael Rosenberg
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
-associated documentation files (the "Software"), to deal in the Software without restriction,
-including without limitation the rights to use, copy, modify, merge, publish, distribute,
-sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or substantial
-portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
-NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES
-OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
-CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
 http 1.6.0
@@ -8103,8 +8059,7 @@ of Data, including for example machine learning models and models'
 insights.
 
 ====================================================================================================
-windows-link 0.101.0, windows-link 0.2.1, windows-sys 0.101.0, windows-sys 0.52.0, windows-sys
-0.61.2, windows-targets 0.52.6, windows_aarch64_gnullvm 0.52.6, windows_x86_64_gnullvm 0.52.6
+windows-link 0.101.0, windows-link 0.2.1, windows-sys 0.101.0, windows-sys 0.61.2
 
 Apache License
                            Version 2.0, January 2004
@@ -8309,8 +8264,7 @@ Apache License
    limitations under the License.
 
 ====================================================================================================
-windows-link 0.101.0, windows-link 0.2.1, windows-sys 0.101.0, windows-sys 0.52.0, windows-sys
-0.61.2, windows-targets 0.52.6, windows_aarch64_gnullvm 0.52.6, windows_x86_64_gnullvm 0.52.6
+windows-link 0.101.0, windows-link 0.2.1, windows-sys 0.101.0, windows-sys 0.61.2
 
 MIT License
 
@@ -8365,7 +8319,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-zbus 6.10.0, zbus_utils 6.2.1
+zbus 6.11.1, zbus_utils 6.2.2
 
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 
@@ -8685,7 +8639,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-zocket 0.2.2, zocket 0.3.0
+zocket 0.3.0
 
 Copyright (c) 2026 Zeeshan Ali Khan & zocket contributors
 

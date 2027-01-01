@@ -1,6 +1,5 @@
 use super::*;
 use axum::{Router, body::to_bytes, http::Version, routing::post};
-use sha2::{Digest as _, Sha512};
 use std::{sync::atomic::AtomicUsize, time::Duration};
 use stogas_core::{authority::Environment, channel::setup::PendingSetup};
 use tokio::{sync::Notify, task::JoinSet};
@@ -8,7 +7,7 @@ use tokio::{sync::Notify, task::JoinSet};
 mod clients;
 
 #[path = "../../../../tests/support/channel.rs"]
-mod channel_fixture;
+pub mod channel_fixture;
 
 // These tests exercise HTTP carriage against the real server implementation.
 // Independent primitive and wire interoperability lives in the core/Go suites.
@@ -120,73 +119,6 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.task.abort();
     }
-}
-
-/// An evidence client that holds `evidence`, signed under the recorded hardware session's root,
-/// as its snapshot. Its origin answers only this first download.
-#[cfg(feature = "staging")]
-pub async fn evidence_client(
-    evidence: &Value,
-) -> (
-    Arc<crate::evidence_client::EvidenceClient>,
-    Arc<stogas_core::evidence::Snapshot>,
-) {
-    use axum::routing::get;
-    let evidence = serde_json::to_vec(evidence).unwrap();
-    let origin = Server::new(Router::new().route(
-        "/evidence",
-        get(move || {
-            let evidence = evidence.clone();
-            async move { evidence }
-        }),
-    ))
-    .await;
-    let endpoint = origin.endpoint.join("/evidence").unwrap();
-    let client = Arc::new(
-        crate::evidence_client::EvidenceClient::from_parts(
-            HttpsClient::public(crate::network::Network::direct()).unwrap(),
-            [endpoint.clone(), endpoint],
-            Environment::Staging,
-            serde_json::from_value(hardware_fixture()["root"].clone()).unwrap(),
-        )
-        .unwrap(),
-    );
-    let snapshot = client.refresh(deadline()).await.unwrap();
-    (client, snapshot)
-}
-
-#[cfg(feature = "staging")]
-fn hardware_fixture() -> Value {
-    serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/hardware-session-v1.json"
-    ))
-    .unwrap()
-}
-
-/// The recorded hardware session: an evidence client holding the fixture's snapshot, and the
-/// session that snapshot appraised. Requests check their session against current evidence.
-#[cfg(feature = "staging")]
-pub async fn hardware_session() -> (
-    Arc<crate::evidence_client::EvidenceClient>,
-    Arc<stogas_core::evidence::Snapshot>,
-    Arc<stogas_core::evidence::VerifiedSession>,
-) {
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    let fixture = hardware_fixture();
-    let (evidence, snapshot) = evidence_client(&fixture["evidence"]).await;
-    let session = snapshot
-        .verify_native_certificate(
-            &URL_SAFE_NO_PAD
-                .decode(fixture["certificate"].as_str().unwrap())
-                .unwrap(),
-            hex::decode(fixture["challenge"].as_str().unwrap())
-                .unwrap()
-                .try_into()
-                .unwrap(),
-            fixture["verified_at_ms"].as_i64().unwrap(),
-        )
-        .unwrap();
-    (evidence, snapshot, Arc::new(session))
 }
 
 #[tokio::test]
@@ -814,7 +746,7 @@ fn metadata_rejects_transport_overrides_and_unsupported_paths_before_submission(
 }
 
 // External client serializers use this test-only HTTP bridge. Production clients
-// always call complete_verified; this fixture pins synthetic boot bytes instead.
+// always verify who answered; this fixture pins the digest of a synthetic boot instead.
 async fn client_fixture_proxy<F, Fut>(acquire: F, endpoint: Url, node_id: String) -> Server
 where
     F: Fn() -> Fut + Clone + Send + Sync + 'static,
@@ -902,16 +834,12 @@ async fn client_fixture_request(
     }
     let response = response.bytes().await.unwrap();
     assert!(response.len() <= channel::KeyExchange::MlKem1024P384.max_server_setup_bytes());
-    let session = pending
-        .complete(&response, |evidence| {
-            assert_eq!(
-                hex::encode(Sha512::digest(evidence.boot_document)),
-                fixture["document_sha512"]
-            );
-            assert_eq!(evidence.boot_inclusion, b"{}");
-            Ok(())
-        })
-        .unwrap();
+    let answer = pending.read(&response).unwrap();
+    assert_eq!(
+        hex::encode(answer.evidence().boot_sha512()),
+        fixture["document_sha512"]
+    );
+    let session = pending.complete(answer, |_| true).unwrap();
     Ok(session.request().unwrap())
 }
 

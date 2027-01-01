@@ -224,6 +224,7 @@ export class SessionTransport {
 	async #open(signal) {
 		const started = Date.now();
 		const setup = new this.#Setup(this.#environment, this.#keyExchange);
+		let answer;
 		try {
 			// Initialize evidence before setup. Acquiring it does not release any
 			// application credentials and shares the same absolute setup deadline.
@@ -261,15 +262,16 @@ export class SessionTransport {
 						: `the gateway or a reverse proxy refused the encrypted setup with ${answered(response)}`
 				);
 			}
-			const bytes = await readBoundedBody(response, setup.maxResponseBytes, signal);
+			answer = setup.read(await readBoundedBody(response, setup.maxResponseBytes, signal));
+			const boot = await this.#evidence.boot(answer.bootPath, signal);
 			await recent;
-			const verify = (snapshot) => setup.complete(bytes, snapshot);
+			const verify = (snapshot) => setup.complete(answer, boot, snapshot);
 			let core;
 			try {
 				core = this.#evidence.check(verify);
 			} catch (error) {
 				// Only evidence appraisal preserves the pending setup secret. Failed
-				// possession/framing is terminal and cannot become a refresh loop.
+				// possession is terminal and cannot become a refresh loop.
 				if (error.name !== 'EvidenceVerificationError') throw error;
 				core = await this.#evidence.acquire(signal, verify);
 			}
@@ -281,6 +283,7 @@ export class SessionTransport {
 			}
 			this.#sessions.push({ core, active: 0, retired: false, dispatched: started });
 		} finally {
+			answer?.free();
 			setup.free();
 		}
 	}

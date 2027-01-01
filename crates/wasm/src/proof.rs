@@ -7,7 +7,7 @@ use stogas_core::{
 };
 use wasm_bindgen::prelude::*;
 
-use crate::evidence::{EvidenceVerifier, coded_error, verification_error};
+use crate::evidence::{EvidenceVerifier, boot_archive, coded_error, verification_error};
 
 #[wasm_bindgen(typescript_custom_section)]
 const SAVED_STREAM: &str = r"
@@ -118,7 +118,7 @@ impl EvidenceVerifier {
         evidence: &[u8],
     ) -> Result<evidence::boot::VerifiedBoot, JsValue> {
         self.core
-            .verify_boot_archive(archive, evidence, super::wall_clock_ms()?)
+            .verify_boot_archive(&boot_archive(archive)?, evidence, super::wall_clock_ms()?)
             .map_err(|error| verification_error(&error))
     }
 }

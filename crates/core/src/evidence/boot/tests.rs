@@ -75,7 +75,7 @@ fn certificate_renewal_matches_independent_vector_and_rejects_replay_outside_its
     }
     assert!(
         verify_boot_request(
-            &vec![b' '; 7 * 1024 + 1],
+            &vec![b' '; 16 * 1024 + 1],
             node,
             &key,
             now,
@@ -159,7 +159,7 @@ fn canonical_boot_document_and_commitment_match_independent_and_go_vectors() {
         "/tls_spki_sha512/ecdsa_p256",
         "/tls_spki_sha512/ecdsa_p384",
         "/signing_public_key",
-        "/hpke_public_key",
+        "/provisioning_public_key",
         "/schema",
     ] {
         let mut data = vector["record"]["report_data"].clone();
@@ -169,6 +169,79 @@ fn canonical_boot_document_and_commitment_match_independent_and_go_vectors() {
             .and_then(|data| data.commitment());
         assert!(commitment.is_err(), "accepted {pointer}");
     }
+}
+
+// The file's name in the evidence store is the digest of the boot document in it, whatever its own
+// formatting is, so a client knows whether a host sent the file that it asked for.
+#[test]
+fn a_boot_archive_is_named_by_the_boot_document_in_it() {
+    let vector = fixture();
+    let signature = json!(crate::signing::tests::signer(1).sign(b"").unwrap());
+    let mut signature = signature.as_object().unwrap().clone();
+    signature.insert("key_id".into(), json!("online-1"));
+    let file = json!({
+        "document": {
+            "schema": BOOT_PUBLICATION_SCHEMA,
+            "boot": vector["record"],
+            "evidence_sha512": "ab".repeat(64),
+        },
+        "signature": signature,
+        "inclusion": {"any": "entry"},
+    });
+    for bytes in [
+        serde_json::to_vec(&file).unwrap(),
+        serde_json::to_vec_pretty(&file).unwrap(),
+    ] {
+        let archive = BootArchive::parse(&bytes).unwrap();
+        let name = hex::encode(archive.boot_sha512());
+        assert_eq!(vector["document_sha512"], name);
+        assert_eq!(archive.evidence_sha512(), "ab".repeat(64));
+        assert_eq!(archive.inclusion(), &file["inclusion"]);
+        assert_eq!(
+            BootArchive::path(&name),
+            format!("/ledger/boots/{name}.json")
+        );
+    }
+    // Another boot has another name, so nobody can pass it off as this one.
+    let mut other = file.clone();
+    other["document"]["boot"]["gateway_release_id"] = json!("22".repeat(64));
+    let other = BootArchive::parse(&serde_json::to_vec(&other).unwrap()).unwrap();
+    assert_ne!(vector["document_sha512"], hex::encode(other.boot_sha512()));
+    for (pointer, value, code) in [
+        (
+            "/document/schema",
+            json!("stogas.node-registration.v2"),
+            "newer_format",
+        ),
+        (
+            "/document/boot/schema",
+            json!("stogas.node-boot.v2"),
+            "newer_format",
+        ),
+        ("/document/boot/platform", json!("tdx"), "newer_format"),
+        (
+            "/document/schema",
+            json!("stogas.keys.v1"),
+            "invalid_evidence",
+        ),
+        ("/document/boot", json!({}), "invalid_evidence"),
+        (
+            "/document/evidence_sha512",
+            json!("AB".repeat(64)),
+            "invalid_evidence",
+        ),
+        ("/signature", json!({}), "invalid_evidence"),
+    ] {
+        let mut changed = file.clone();
+        *changed.pointer_mut(pointer).unwrap() = value;
+        let error = BootArchive::parse(&serde_json::to_vec(&changed).unwrap()).unwrap_err();
+        assert_eq!(error.code(), code, "{pointer}");
+    }
+    let mut spaces = serde_json::to_vec(&file).unwrap();
+    spaces.resize(MAX_ARCHIVE_BYTES, b' ');
+    assert!(BootArchive::parse(&spaces).is_ok());
+    spaces.push(b' ');
+    assert!(matches!(BootArchive::parse(&spaces), Err(Error::TooLarge)));
 }
 
 #[test]
@@ -184,13 +257,7 @@ fn boot_parser_rejects_alternate_bytes_unknown_fields_and_invalid_sizes() {
         )
         .is_err()
     );
-    assert!(
-        parse_record(&vec![
-            0;
-            crate::attestation::evidence::MAX_EVIDENCE_BYTES + 1
-        ])
-        .is_err()
-    );
+    assert!(parse_record(&vec![b' '; MAX_ARCHIVE_BYTES + 1]).is_err());
     for (pointer, value) in [
         ("/schema", json!("other")),
         ("/gateway_release_id", json!("AF".repeat(64))),

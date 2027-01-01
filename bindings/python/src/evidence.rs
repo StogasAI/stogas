@@ -4,7 +4,7 @@ use pyo3::{exceptions::PyValueError, prelude::*, types::PyBytes};
 use std::sync::Arc;
 use stogas_core::{
     authority::{Environment, RootKey},
-    evidence::{self, boot::VerifiedBoot},
+    evidence::{self, BootArchive, boot::VerifiedBoot},
     receipt::{self, ResponseDigest},
 };
 
@@ -115,9 +115,12 @@ impl EvidenceVerifier {
         let archive = archive.as_bytes();
         let evidence = evidence.as_bytes();
         let now = super::wall_clock_ms()?;
-        py.detach(|| self.core.verify_boot_archive(archive, evidence, now))
-            .map(|core| Boot { core })
-            .map_err(|error| evidence_error(py, &error))
+        py.detach(|| {
+            let archive = BootArchive::parse(archive)?;
+            self.core.verify_boot_archive(&archive, evidence, now)
+        })
+        .map(|core| Boot { core })
+        .map_err(|error| evidence_error(py, &error))
     }
 }
 
@@ -138,18 +141,17 @@ impl EvidenceSnapshot {
         Ok(())
     }
 
-    fn verify_logged_boot(
-        &self,
-        py: Python<'_>,
-        document: &Bound<'_, PyBytes>,
-        inclusion: &Bound<'_, PyBytes>,
-    ) -> PyResult<Boot> {
-        let document = document.as_bytes();
-        let inclusion = inclusion.as_bytes();
+    /// Appraise a boot's public file against this evidence. The evidence hosts serve it as
+    /// `/ledger/boots/<boot_sha512>.json`.
+    fn verify_logged_boot(&self, py: Python<'_>, archive: &Bound<'_, PyBytes>) -> PyResult<Boot> {
+        let archive = archive.as_bytes();
         let now = super::wall_clock_ms()?;
-        py.detach(|| self.core.verify_logged_boot(document, inclusion, now))
-            .map(|core| Boot { core })
-            .map_err(|error| evidence_error(py, &error))
+        py.detach(|| {
+            self.core
+                .verify_logged_boot(&BootArchive::parse(archive)?, now)
+        })
+        .map(|core| Boot { core })
+        .map_err(|error| evidence_error(py, &error))
     }
 }
 

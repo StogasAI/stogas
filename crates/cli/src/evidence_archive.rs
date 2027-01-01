@@ -17,7 +17,7 @@ use stogas::{https::HttpsClient, network::Network};
 use stogas_core::{
     MAX_INPUT_BYTES,
     authority::{Environment, payload_sha512},
-    evidence::MAX_ARCHIVE_BYTES,
+    evidence::{BootArchive, MAX_ARCHIVE_BYTES},
 };
 use tokio::time::timeout;
 use url::Url;
@@ -80,20 +80,16 @@ async fn download_from(client: &HttpsClient, origin: &Url, boot_sha512: &str) ->
     let boot = get(
         client,
         origin,
-        &format!("/ledger/boots/{boot_sha512}.json"),
+        &BootArchive::path(boot_sha512),
         MAX_ARCHIVE_BYTES,
     )
     .await?;
-    let evidence_sha512 = serde_json::from_slice::<Value>(&boot)
-        .ok()
-        .and_then(|archive| {
-            archive
-                .pointer("/document/evidence_sha512")?
-                .as_str()
-                .filter(|hash| is_sha512(hash))
-                .map(str::to_owned)
-        })
-        .context("boot archive names no evidence")?;
+    let archive = BootArchive::parse(&boot)?;
+    ensure!(
+        hex::encode(archive.boot_sha512()) == boot_sha512,
+        "the host answered with another gateway's file"
+    );
+    let evidence_sha512 = archive.evidence_sha512();
     let index = Index::parse(
         &get(
             client,
@@ -117,7 +113,7 @@ async fn download_from(client: &HttpsClient, origin: &Url, boot_sha512: &str) ->
         .await?;
     Ok(Archive {
         boot,
-        evidence: index.assemble(&objects, &evidence_sha512)?,
+        evidence: index.assemble(&objects, evidence_sha512)?,
     })
 }
 

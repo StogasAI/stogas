@@ -1,8 +1,6 @@
 //! Immutable boot identity. Registration freshness and public log inclusion are separate checks.
 
-use crate::kem::MlKem1024P384;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use hpke::Deserializable as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
 
@@ -10,12 +8,16 @@ use super::{Error, Snapshot, VerifiedSnpReport};
 use crate::{
     authority::Environment,
     platform::Platform,
+    secret_release,
     signing::{PublicKey, Signature},
 };
 
 pub const BOOT_SCHEMA: &str = "stogas.node-boot.v1";
 pub const BOOT_PUBLICATION_SCHEMA: &str = "stogas.node-registration.v1";
 pub const REPORT_DATA_SCHEMA: &str = "stogas.node-report.v1";
+/// The most that the file of a [`BootArchive`] holds, and so that a boot document can.
+pub const MAX_ARCHIVE_BYTES: usize = 128 * 1024;
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BootRequestPurpose {
@@ -43,7 +45,8 @@ pub fn verify_boot_request(
     now_unix_ms: i64,
     purpose: BootRequestPurpose,
 ) -> Result<(), Error> {
-    if request.len() > 7 * 1024 {
+    // The signature takes 14 KB in base64.
+    if request.len() > 16 * 1024 {
         return Err(Error::TooLarge);
     }
     let request: BootRequestAuthorization =
@@ -85,7 +88,9 @@ pub struct BootReportData {
     pub schema: String,
     pub environment: Environment,
     pub signing_public_key: PublicKey,
-    pub hpke_public_key: String,
+    /// Canonical unpadded base64url of the keys that Control seals the boot's secrets to, as
+    /// [`secret_release`] describes.
+    pub provisioning_public_key: String,
     pub tls_spki_sha512: TlsKeyDigests,
     pub registration_challenge: String,
 }
@@ -123,21 +128,88 @@ pub struct BootRecord {
     pub report_data: BootReportData,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct BootPublication {
-    pub schema: String,
-    pub boot: BootRecord,
-    pub evidence_sha512: String,
+impl BootRecord {
+    fn validate(&self) -> Result<(), Error> {
+        if self.schema != BOOT_SCHEMA {
+            return Err(invalid("unsupported boot schema"));
+        }
+        lower_hex::<64>(&self.gateway_release_id).map(drop)
+    }
 }
 
-/// The online key's signature and Rekor entry that published a boot.
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct BootInclusion {
-    pub evidence_sha512: String,
-    pub signature: crate::StogasSignature,
-    pub inclusion: serde_json::Value,
+struct BootPublication {
+    schema: String,
+    boot: BootRecord,
+    evidence_sha512: String,
+}
+
+/// The public file about one boot, which the evidence hosts serve at [`Self::path`].
+///
+/// It holds the boot document, the digest of the evidence that approved it, the online key's
+/// signature over both and its entry in Rekor. Parsing it verifies none of that.
+#[derive(Debug)]
+pub struct BootArchive {
+    signed: crate::LoggedDocument<BootPublication>,
+    boot_sha512: [u8; 64],
+}
+
+impl BootArchive {
+    /// # Errors
+    /// Rejects an oversized file, another format and a platform that this version does not know.
+    pub fn parse(file: &[u8]) -> Result<Self, Error> {
+        Self::read(file).map_err(|error| match error {
+            // The file is evidence, and nobody has looked at the hardware's report yet.
+            Error::Attestation(reason) => Error::Invalid(reason),
+            error => error,
+        })
+    }
+
+    fn read(file: &[u8]) -> Result<Self, Error> {
+        if file.len() > MAX_ARCHIVE_BYTES {
+            return Err(Error::TooLarge);
+        }
+        let file = crate::strict_json::from_slice(file).map_err(invalid)?;
+        let boot = &file["document"]["boot"];
+        crate::format::check(&file["document"], BOOT_PUBLICATION_SCHEMA)?;
+        check_record(boot)?;
+        let boot_sha512 =
+            Sha512::digest(crate::canonical_json(boot).map_err(invalid)?.as_bytes()).into();
+        let signed: crate::LoggedDocument<BootPublication> =
+            serde_json::from_value(file).map_err(invalid)?;
+        signed.document.boot.validate()?;
+        if signed.document.schema != BOOT_PUBLICATION_SCHEMA {
+            return Err(invalid("unsupported boot archive schema"));
+        }
+        lower_hex::<64>(&signed.document.evidence_sha512)?;
+        Ok(Self {
+            signed,
+            boot_sha512,
+        })
+    }
+
+    /// Where the evidence hosts serve the file of a boot, which is public before the gateway serves.
+    #[must_use]
+    pub fn path(boot_sha512: &str) -> String {
+        format!("/ledger/boots/{boot_sha512}.json")
+    }
+
+    /// The SHA-512 of the boot document, which names the boot in sessions and receipts.
+    #[must_use]
+    pub const fn boot_sha512(&self) -> &[u8; 64] {
+        &self.boot_sha512
+    }
+
+    /// The SHA-512 of the evidence that approved the boot.
+    #[must_use]
+    pub fn evidence_sha512(&self) -> &str {
+        &self.signed.document.evidence_sha512
+    }
+
+    pub(super) const fn inclusion(&self) -> &serde_json::Value {
+        &self.signed.inclusion
+    }
 }
 
 /// Compact facts for an authority's verified registration database. Deserialization
@@ -209,7 +281,7 @@ impl VerifiedRegistration {
             "boot_sha512": hex::encode(self.document_sha512),
             "gateway_release_id": self.record.gateway_release_id,
             "signing_public_key": self.record.report_data.signing_public_key,
-            "hpke_public_key": self.record.report_data.hpke_public_key,
+            "provisioning_public_key": self.record.report_data.provisioning_public_key,
             "tls_spki_sha512": self.record.report_data.tls_spki_sha512,
             "valid_from_unix_ms": self.hardware.validity().not_before_unix_ms,
             "valid_until_unix_ms": self.hardware.validity().not_after_unix_ms,
@@ -288,8 +360,11 @@ impl BootReportData {
         lower_hex::<64>(&self.tls_spki_sha512.ecdsa_p256)?;
         lower_hex::<64>(&self.tls_spki_sha512.ecdsa_p384)?;
         lower_hex::<32>(&self.registration_challenge)?;
-        let recipient = decode(&self.hpke_public_key, crate::kem::PUBLIC_KEY_BYTES)?;
-        <MlKem1024P384 as hpke::Kem>::PublicKey::from_bytes(&recipient).map_err(invalid)?;
+        let recipient = decode(
+            &self.provisioning_public_key,
+            secret_release::PUBLIC_KEY_BYTES,
+        )?;
+        secret_release::public_keys(&recipient).map_err(invalid)?;
         let canonical = crate::canonical_json(&serde_json::to_value(self).map_err(invalid)?)
             .map_err(invalid)?;
         Ok(Sha512::digest(
@@ -358,7 +433,7 @@ impl Snapshot {
         // immutable boot. A publication may advance before this request arrives.
         // Authorization always comes from the current policy in verify_boot_report,
         // never from this historical reference.
-        self.verify_boot_report(document, record, now_unix_ms)
+        self.verify_boot_report(Sha512::digest(document).into(), record, now_unix_ms)
     }
 
     /// Reappraise an exact boot already accepted by the registration authority. The expected
@@ -375,10 +450,11 @@ impl Snapshot {
         now_unix_ms: i64,
     ) -> Result<VerifiedRegistration, Error> {
         let record = parse_record(document)?;
-        if <[u8; 64]>::from(Sha512::digest(document)) != *registered_sha512 {
+        let document_sha512 = Sha512::digest(document).into();
+        if document_sha512 != *registered_sha512 {
             return Err(invalid("boot differs from registered digest"));
         }
-        self.verify_boot_report(document, record, now_unix_ms)
+        self.verify_boot_report(document_sha512, record, now_unix_ms)
     }
 
     /// Verify an immutable logged boot against current hardware/release authorization. Retired
@@ -388,57 +464,36 @@ impl Snapshot {
     /// Rejects wrong log payloads, unknown signers, malformed history or failed live appraisal.
     pub fn verify_logged_boot(
         &self,
-        document: &[u8],
-        inclusion: &[u8],
+        archive: &BootArchive,
         now_unix_ms: i64,
     ) -> Result<VerifiedBoot, Error> {
-        if document.len().saturating_add(inclusion.len())
-            > crate::attestation::evidence::MAX_EVIDENCE_BYTES
-        {
-            return Err(Error::TooLarge);
-        }
-        let proof: BootInclusion =
-            serde_json::from_value(crate::strict_json::from_slice(inclusion).map_err(invalid)?)
-                .map_err(invalid)?;
-        self.verify_published_boot(document, proof, now_unix_ms)
-    }
-
-    pub(super) fn verify_published_boot(
-        &self,
-        document: &[u8],
-        proof: BootInclusion,
-        now_unix_ms: i64,
-    ) -> Result<VerifiedBoot, Error> {
-        let record = parse_record(document)?;
-        if !crate::is_lower_hex(&proof.evidence_sha512, 64) {
-            return Err(invalid("invalid initial evidence identity"));
-        }
+        let crate::LoggedDocument {
+            document,
+            signature,
+            inclusion,
+        } = &archive.signed;
         let keys = self.evidence.keys();
         let signer = std::iter::once(&keys.active_key)
             .chain(&keys.retired_keys)
-            .find(|key| key.key_id == proof.signature.key_id)
+            .find(|key| key.key_id == signature.key_id)
             .ok_or(Error::Authority(crate::authority::Error::InactiveKey))?;
-        let publication = serde_json::to_value(BootPublication {
-            schema: BOOT_PUBLICATION_SCHEMA.into(),
-            boot: record.clone(),
-            evidence_sha512: proof.evidence_sha512,
-        })
-        .map_err(invalid)?;
+        let publication = serde_json::to_value(document).map_err(invalid)?;
         crate::authority::verify_signature(
             &publication,
-            &proof.signature,
+            signature,
             &signer.key_id,
             &signer.public_key,
         )?;
         let logged_at_unix_ms = crate::authority::verify_document_inclusion(
             &publication,
-            &proof.signature,
-            &proof.inclusion,
+            signature,
+            inclusion,
             self.evidence.sigstore().trusted_root(),
             &signer.rekor_public_key,
             self.evidence.rekor_v2(),
         )?;
-        let identity = self.verify_boot_report(document, record, now_unix_ms)?;
+        let identity =
+            self.verify_boot_report(archive.boot_sha512, document.boot.clone(), now_unix_ms)?;
         Ok(VerifiedBoot {
             identity,
             logged_at_unix_ms,
@@ -447,7 +502,7 @@ impl Snapshot {
 
     fn verify_boot_report(
         &self,
-        document: &[u8],
+        document_sha512: [u8; 64],
         record: BootRecord,
         now_unix_ms: i64,
     ) -> Result<VerifiedRegistration, Error> {
@@ -465,27 +520,29 @@ impl Snapshot {
         Ok(VerifiedRegistration {
             record,
             hardware,
-            document_sha512: Sha512::digest(document).into(),
+            document_sha512,
         })
     }
 }
 
+/// Rejects a boot document in another version of its format or of another platform.
+fn check_record(document: &serde_json::Value) -> Result<(), Error> {
+    crate::format::check(document, BOOT_SCHEMA)?;
+    Ok(Platform::check(document)?)
+}
+
 fn parse_record(document: &[u8]) -> Result<BootRecord, Error> {
-    if document.len() > crate::attestation::evidence::MAX_EVIDENCE_BYTES {
+    if document.len() > MAX_ARCHIVE_BYTES {
         return Err(Error::TooLarge);
     }
     let value = crate::strict_json::from_slice(document).map_err(invalid)?;
-    crate::format::check(&value, BOOT_SCHEMA)?;
-    Platform::check(&value)?;
+    check_record(&value)?;
     // One byte identity is used by the log, archive and live-session commitment.
     if crate::canonical_json(&value).map_err(invalid)?.as_bytes() != document {
         return Err(invalid("noncanonical boot document"));
     }
     let record: BootRecord = serde_json::from_value(value).map_err(invalid)?;
-    if record.schema != BOOT_SCHEMA {
-        return Err(invalid("unsupported boot schema"));
-    }
-    lower_hex::<64>(&record.gateway_release_id)?;
+    record.validate()?;
     Ok(record)
 }
 

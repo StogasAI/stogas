@@ -26,13 +26,15 @@ char *stogas_evidence_new(const uint8_t *configuration, size_t configuration_len
 void stogas_evidence_free(StogasEvidence *handle);
 char *stogas_evidence_refresh(const StogasEvidence *handle, const uint8_t *evidence, size_t evidence_len, int64_t now_unix_ms, StogasEvidenceSnapshot **output);
 void stogas_evidence_snapshot_free(StogasEvidenceSnapshot *handle);
-char *stogas_evidence_verify_logged_boot(const StogasEvidenceSnapshot *handle, const uint8_t *document, size_t document_len, const uint8_t *inclusion, size_t inclusion_len, int64_t now_unix_ms);
+/* A boot archive is the public file about a gateway's start, which the evidence hosts serve as
+ * /ledger/boots/<boot_sha512>.json. */
+char *stogas_evidence_verify_logged_boot(const StogasEvidenceSnapshot *handle, const uint8_t *archive, size_t archive_len, int64_t now_unix_ms);
 /* Each content digest comes from the receipt content functions below, or is empty (length 0) to
  * leave that side unchecked: a receipt then proves only the rest.
  * This appraises the logged boot at now_unix_ms; it does not establish inference time.
  * The receipt input is the complete final stogas metadata JSON, including its receipt and the
  * salt of each side checked. */
-char *stogas_evidence_verify_receipt(const StogasEvidenceSnapshot *handle, const uint8_t *document, size_t document_len, const uint8_t *inclusion, size_t inclusion_len, const uint8_t *receipt, size_t receipt_len, const uint8_t *request_digest, size_t request_digest_len, const uint8_t *response_digest, size_t response_digest_len, int64_t now_unix_ms);
+char *stogas_evidence_verify_receipt(const StogasEvidenceSnapshot *handle, const uint8_t *archive, size_t archive_len, const uint8_t *receipt, size_t receipt_len, const uint8_t *request_digest, size_t request_digest_len, const uint8_t *response_digest, size_t response_digest_len, int64_t now_unix_ms);
 
 /* Historical appraisal authenticates the archive at its log-inclusion time.
  * These operations never install current permission or alter learned revocations. */

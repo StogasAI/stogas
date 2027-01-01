@@ -22,10 +22,10 @@ mod history;
 mod session;
 mod snp;
 
+pub use boot::{BootArchive, MAX_ARCHIVE_BYTES};
 pub use collateral::Validity;
 pub use examination::{Examination, ExaminedRelease, FailedPart, Finding};
-pub use history::MAX_ARCHIVE_BYTES;
-pub use session::VerifiedSession;
+pub use session::{ChannelEvidence, VerifiedSession};
 pub use snp::VerifiedSnpReport;
 /// What a caller requires of every gateway's hardware report, on top of signed evidence.
 pub use stogas_sev_snp::Policy as Requirements;
@@ -60,7 +60,7 @@ pub struct VerificationCheck<'a> {
 pub enum Error {
     #[error("current evidence exceeds the input limit")]
     TooLarge,
-    #[error("invalid current evidence: {0}")]
+    #[error("invalid evidence: {0}")]
     Invalid(String),
     #[error(transparent)]
     Authority(#[from] authority::Error),
@@ -616,3 +616,7 @@ fn invalid(error: impl std::fmt::Display) -> Error {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, feature = "staging"))]
+#[path = "../../../tests/support/hardware.rs"]
+pub(crate) mod hardware;

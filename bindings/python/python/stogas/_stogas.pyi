@@ -86,7 +86,9 @@ class EvidenceSnapshot:
     def summary(self) -> bytes:
         """The verified evidence's summary, as JSON."""
     def require_current_keys(self) -> None: ...
-    def verify_logged_boot(self, document: bytes, inclusion: bytes) -> VerifiedBoot: ...
+    def verify_logged_boot(self, archive: bytes) -> VerifiedBoot:
+        """Appraise a boot's public file against this evidence. The evidence hosts serve it as
+        `/ledger/boots/<boot_sha512>.json`."""
 
 @final
 class VerifiedBoot:

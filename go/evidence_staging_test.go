@@ -3,9 +3,6 @@
 package stogas
 
 import (
-	"crypto/x509"
-	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -61,8 +58,8 @@ func TestEvidenceSnapshotsRetainOwnershipAcrossRefreshAndClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	var failure *VerificationError
-	_, err = snapshot.VerifyLoggedBootAt([]byte("{}"), []byte("{}"), time.UnixMilli(fixture.Now))
-	if !errors.As(err, &failure) || failure.Code != "invalid_attestation" {
+	_, err = snapshot.VerifyLoggedBootAt([]byte("{}"), time.UnixMilli(fixture.Now))
+	if !errors.As(err, &failure) || failure.Code != "invalid_evidence" {
 		t.Fatalf("logged boot error lost reason: %v", err)
 	}
 	var group sync.WaitGroup
@@ -89,7 +86,6 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 	var fixture struct {
 		Root        TrustRoot       `json:"root"`
 		Evidence    json.RawMessage `json:"evidence"`
-		Certificate string          `json:"certificate"`
 		BootArchive json.RawMessage `json:"boot_archive"`
 		Now         int64           `json:"verified_at_ms"`
 	}
@@ -106,7 +102,7 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer snapshot.Close()
-	boot, inclusion := fixtureBoot(t, fixture.Certificate)
+	boot := []byte(fixture.BootArchive)
 	vectorBytes, err := os.ReadFile("../tests/fixtures/content-receipt-v1.json")
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +138,7 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 		t.Fatal(err)
 	}
 	now := time.UnixMilli(fixture.Now)
-	verified, err := snapshot.VerifyReceiptAt(boot, inclusion, encoded, request, response, now)
+	verified, err := snapshot.VerifyReceiptAt(boot, encoded, request, response, now)
 	if err != nil || verified.BootSHA512 != receipt["boot_sha512"] || verified.RequestCommitment != receipt["request_commitment"] ||
 		verified.ResponseCommitment != receipt["response_commitment"] || !verified.RequestVerified || !verified.ResponseVerified || verified.NodeID == "" ||
 		verified.EventsCommitment != "" || verified.EventsVerified {
@@ -157,18 +153,18 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 	if err := json.Unmarshal([]byte(events[len(events)-1]), &last); err != nil {
 		t.Fatal(err)
 	}
-	if whole, err := snapshot.VerifyReceiptAt(boot, inclusion, last.Stogas, request, streamed, now); err != nil ||
+	if whole, err := snapshot.VerifyReceiptAt(boot, last.Stogas, request, streamed, now); err != nil ||
 		!whole.ResponseVerified || !whole.EventsVerified || whole.EventsCommitment == "" {
 		t.Fatalf("a stream's receipt: %+v %v", whole, err)
 	}
-	if final, err := snapshot.VerifyReceiptAt(boot, inclusion, last.Stogas, request, streamed[:64], now); err != nil ||
+	if final, err := snapshot.VerifyReceiptAt(boot, last.Stogas, request, streamed[:64], now); err != nil ||
 		!final.ResponseVerified || final.EventsVerified || final.EventsCommitment == "" {
 		t.Fatalf("a stream's receipt with its response alone: %+v %v", final, err)
 	}
 	changed := slices.Clone(streamed)
 	changed[127] ^= 1
 	var mismatch *VerificationError
-	if _, err := snapshot.VerifyReceiptAt(boot, inclusion, last.Stogas, request, changed, now); !errors.As(err, &mismatch) ||
+	if _, err := snapshot.VerifyReceiptAt(boot, last.Stogas, request, changed, now); !errors.As(err, &mismatch) ||
 		mismatch.Code != "receipt_content" || !strings.Contains(err.Error(), "events") {
 		t.Fatalf("a stream with other events: %v", err)
 	}
@@ -177,10 +173,10 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 	vector.Metadata["salts"] = map[string]string{"response": vector.Salts["response"]}
 	responseOnly, _ := json.Marshal(vector.Metadata)
 	vector.Metadata["salts"] = vector.Salts
-	if partial, err := snapshot.VerifyReceiptAt(boot, inclusion, responseOnly, nil, response, now); err != nil || partial.RequestVerified || !partial.ResponseVerified {
+	if partial, err := snapshot.VerifyReceiptAt(boot, responseOnly, nil, response, now); err != nil || partial.RequestVerified || !partial.ResponseVerified {
 		t.Fatalf("one-sided receipt: %+v %v", partial, err)
 	}
-	if _, err := snapshot.VerifyReceiptAt(boot, inclusion, responseOnly, request, response, now); err == nil {
+	if _, err := snapshot.VerifyReceiptAt(boot, responseOnly, request, response, now); err == nil {
 		t.Fatal("checked a request without its salt")
 	}
 	if summary, err := owner.VerifyEvidenceArchive(fixture.Evidence); err != nil || !json.Valid(summary) {
@@ -196,20 +192,20 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 		t.Fatal("archive accepted substituted content")
 	}
 	for _, change := range []struct {
-		name               string
-		receipt, inclusion []byte
-		request            ContentDigest
-		now                time.Time
-		code               string
+		name          string
+		receipt, boot []byte
+		request       ContentDigest
+		now           time.Time
+		code          string
 	}{
-		{"content", encoded, inclusion, response, now, "receipt_content"},
-		{"unknown field", append([]byte(`{"durability":true,`), encoded[1:]...), inclusion, request, now, "receipt_signature"},
-		{"duplicate field", append([]byte(`{"receipt":{},`), encoded[1:]...), inclusion, request, now, "invalid_receipt"},
-		{"missing inclusion", encoded, nil, request, now, ""},
-		{"expired collateral", encoded, inclusion, request, now.AddDate(30, 0, 0), "expired_collateral"},
+		{"content", encoded, boot, response, now, "receipt_content"},
+		{"unknown field", append([]byte(`{"durability":true,`), encoded[1:]...), boot, request, now, "receipt_signature"},
+		{"duplicate field", append([]byte(`{"receipt":{},`), encoded[1:]...), boot, request, now, "invalid_receipt"},
+		{"missing boot", encoded, nil, request, now, "invalid_evidence"},
+		{"expired collateral", encoded, boot, request, now.AddDate(30, 0, 0), "expired_collateral"},
 	} {
 		t.Run(change.name, func(t *testing.T) {
-			_, err := snapshot.VerifyReceiptAt(boot, change.inclusion, change.receipt, change.request, response, change.now)
+			_, err := snapshot.VerifyReceiptAt(change.boot, change.receipt, change.request, response, change.now)
 			var failure *VerificationError
 			if !errors.As(err, &failure) || (change.code != "" && failure.Code != change.code) {
 				t.Fatalf("failure lost its reason: %v", err)
@@ -220,13 +216,13 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 		original := receipt[field]
 		receipt[field] = "invalid"
 		changed, _ := json.Marshal(vector.Metadata)
-		if _, err := snapshot.VerifyReceiptAt(boot, inclusion, changed, request, response, now); err == nil {
+		if _, err := snapshot.VerifyReceiptAt(boot, changed, request, response, now); err == nil {
 			t.Fatalf("accepted changed %s", field)
 		}
 		receipt[field] = original
 	}
 	_ = snapshot.Close()
-	if _, err := snapshot.VerifyReceiptAt(boot, inclusion, encoded, request, response, now); !errors.Is(err, ErrClosed) {
+	if _, err := snapshot.VerifyReceiptAt(boot, encoded, request, response, now); !errors.Is(err, ErrClosed) {
 		t.Fatalf("closed snapshot: %v", err)
 	}
 	_ = owner.Close()
@@ -239,42 +235,4 @@ func TestOfflineReceiptUsesLoggedHardwareKeyAndExactContentHashes(t *testing.T) 
 	if _, err := owner.VerifyReceiptArchive(fixture.BootArchive, fixture.Evidence, encoded, request, response); !errors.Is(err, ErrClosed) {
 		t.Fatalf("closed receipt verifier: %v", err)
 	}
-}
-
-// Extract the boot bytes from the shared, fixed hardware certificate fixture.
-// Trust comes only from the Rust ABI under test, never from this fixture reader.
-func fixtureBoot(t *testing.T, encoded string) ([]byte, []byte) {
-	t.Helper()
-	der, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	certificate, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, extension := range certificate.Extensions {
-		if extension.Id.String() != "1.3.6.1.5.5.7.1.35" {
-			continue
-		}
-		payload := extension.Value[4+3+len("application/vnd.stogas.native-tls.v1")+3:]
-		// The platform's name and the report, each after its length, then the boot key's signature:
-		// ML-DSA-87, then r and s of ECDSA P-384.
-		payload = payload[1+int(payload[0]):]
-		payload = payload[4+int(binary.BigEndian.Uint32(payload))+4627+96:]
-		payload = payload[2+int(binary.BigEndian.Uint16(payload)):]
-		var fields [][]byte
-		for range 2 {
-			size := int(binary.BigEndian.Uint32(payload))
-			payload = payload[4:]
-			fields = append(fields, payload[:size])
-			payload = payload[size:]
-		}
-		if len(payload) != 0 {
-			t.Fatal("unexpected fixture framing")
-		}
-		return fields[0], fields[1]
-	}
-	t.Fatal("hardware fixture has no session evidence")
-	return nil, nil
 }

@@ -1,31 +1,11 @@
 use super::{
-    Client, Error, KeyExchange, KeyPair, Outgoing, Reply, Secret, Server, Step,
-    header::HeaderCipher, secret, system,
+    Client, Error, KeyExchange, KeyPair, Outgoing, Random, Reply, Secret, Server, Step,
+    header::HeaderCipher, secret, seeded, system,
 };
-use sha2::{Digest as _, Sha512};
 use std::sync::{Arc, Mutex};
 
-/// SHA-512 of a seed and a counter, which the independent Go implementation draws from as well.
-pub fn stream(seed: &[u8]) -> impl FnMut(&mut [u8]) -> Result<(), Error> + use<> {
-    let seed = seed.to_vec();
-    let mut counter = 0_u64;
-    move |bytes| {
-        for piece in bytes.chunks_mut(64) {
-            let hash = Sha512::new_with_prefix(&seed)
-                .chain_update(counter.to_be_bytes())
-                .finalize();
-            piece.copy_from_slice(&hash[..piece.len()]);
-            counter += 1;
-        }
-        Ok(())
-    }
-}
-
 /// What a setup leaves to both sides, the client's step first, with a fixed root and header key.
-pub fn setup(
-    exchange: KeyExchange,
-    random: &mut impl FnMut(&mut [u8]) -> Result<(), Error>,
-) -> ([Step; 2], KeyPair) {
+pub fn setup(exchange: KeyExchange, random: &mut impl Random) -> ([Step; 2], KeyPair) {
     let step = |_| Step {
         root: secret(&[5; 32]),
         secret: secret(&[0; 32]),
@@ -60,13 +40,10 @@ pub struct Pair {
 
 impl Pair {
     pub fn new(exchange: KeyExchange) -> Self {
-        Self::with(exchange, &mut stream(b"initial"))
+        Self::with(exchange, &mut seeded(b"initial"))
     }
 
-    pub fn with(
-        exchange: KeyExchange,
-        random: &mut impl FnMut(&mut [u8]) -> Result<(), Error>,
-    ) -> Self {
+    pub fn with(exchange: KeyExchange, random: &mut impl Random) -> Self {
         let ([client, server], keys) = setup(exchange, random);
         let client = Client::new(client, keys.public.clone());
         Self {

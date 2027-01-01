@@ -11,6 +11,8 @@ function fixture({
 	request = () => {},
 	fetchSetup,
 	keepRecent = async () => {},
+	boot = async () => 'boot file',
+	read = (bytes) => assert.deepEqual([...bytes], [12]),
 	nodeID = (index) => `node-${index}`
 } = {}) {
 	const cores = [];
@@ -18,12 +20,15 @@ function fixture({
 	const nodes = [];
 	let setups = 0;
 	let setupFreed = 0;
+	let answers = 0;
+	let answersFreed = 0;
 	let requests = 0;
 	let closeRequests = 0;
 	let snapshots = 1;
 	let acquisitions = 0;
 	const evidence = {
 		keepRecent,
+		boot,
 		check(check) {
 			return check(snapshots);
 		},
@@ -36,8 +41,18 @@ function fixture({
 	class Setup {
 		hello = new Uint8Array([99]);
 		maxResponseBytes = 1024;
-		complete(bytes, snapshot) {
-			verify(bytes, snapshot);
+		read(bytes) {
+			read(bytes);
+			const index = answers++;
+			return {
+				bootPath: `/ledger/boots/${nodeID(index)}.json`,
+				free() {
+					answersFreed++;
+				}
+			};
+		}
+		complete(answer, file, snapshot) {
+			verify(answer, file, snapshot);
 			const owner = {
 				closed: false,
 				freed: false,
@@ -111,6 +126,9 @@ function fixture({
 		},
 		get setupFreed() {
 			return setupFreed;
+		},
+		get answers() {
+			return [answers, answersFreed];
 		},
 		get requests() {
 			return requests;
@@ -432,11 +450,15 @@ test('a session that retires while a request waits for evidence leaves that requ
 });
 
 test('evidence recovery verifies the same setup before any application credentials leave', async () => {
-	let verified = 0;
+	const downloads = [];
+	const verified = [];
 	const state = fixture({
-		verify(bytes, snapshot) {
-			verified++;
-			assert.deepEqual([...bytes], [12]);
+		boot: async (path) => {
+			downloads.push(path);
+			return 'boot file';
+		},
+		verify(answer, file, snapshot) {
+			verified.push([answer.bootPath, file]);
 			if (snapshot === 1)
 				throw Object.assign(new Error('missing release'), { name: 'EvidenceVerificationError' });
 		}
@@ -445,8 +467,54 @@ test('evidence recovery verifies the same setup before any application credentia
 	assert.equal(state.setups, 1);
 	assert.equal(state.requests, 1);
 	assert.equal(state.acquisitions, 1);
-	assert.equal(verified, 2);
+	// The gateway's answer and its file serve both attempts.
+	assert.deepEqual(downloads, ['/ledger/boots/node-0.json']);
+	assert.deepEqual(verified, Array(2).fill(['/ledger/boots/node-0.json', 'boot file']));
+	assert.deepEqual(state.answers, [1, 1]);
 	await state.transport.close();
+});
+
+test('a gateway whose file no host has gets nothing, and the next request asks again', async () => {
+	let missing = true;
+	const state = fixture({
+		boot: async () => {
+			if (missing) throw new Error('evidence origin returned HTTP 404');
+			return 'boot file';
+		},
+		verify: (_answer, file) => assert.equal(file, 'boot file')
+	});
+	await assert.rejects(state.send(), (error) => {
+		assert.equal(error.submission, 'not_sent');
+		assert.match(error.cause.message, /HTTP 404/);
+		return true;
+	});
+	assert.equal(state.requests, 0);
+	assert.equal(state.acquisitions, 0, 'newer evidence would not bring the file');
+	assert.deepEqual([state.setupFreed, ...state.answers], [1, 1, 1]);
+	missing = false;
+	await (await state.send()).text();
+	assert.equal(state.setups, 2);
+	await state.transport.close();
+});
+
+test('closing ends a setup that waits for the file of its gateway', async () => {
+	let asked;
+	const waiting = new Promise((resolve) => {
+		asked = resolve;
+	});
+	const state = fixture({
+		boot: (_path, signal) =>
+			new Promise((_resolve, reject) => {
+				signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+				asked();
+			})
+	});
+	const rejected = assert.rejects(state.send(), { submission: 'not_sent' });
+	await waiting;
+	await state.transport.close();
+	await rejected;
+	assert.equal(state.requests, 0);
+	assert.deepEqual([state.setupFreed, ...state.answers], [1, 1, 1]);
 });
 
 test('invalid setup possession fails closed without refreshing or sending inference', async () => {
@@ -782,7 +850,7 @@ test('setup carriage accepts a reply of the size that the setup allows and rejec
 		const state = fixture({
 			fetchSetup: () =>
 				new Response(new Uint8Array(size), { headers: { 'content-type': SESSION_CONTENT_TYPE } }),
-			verify: (bytes) => {
+			read(bytes) {
 				checked++;
 				assert.equal(bytes.byteLength, maximum);
 			}

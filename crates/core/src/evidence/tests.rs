@@ -1,16 +1,15 @@
 use super::*;
 
-/// Attach the signature and log entry that the fixture generator published for one evidence
-/// document.
+/// Attach the signature and log entry that the fixture generator published for one document.
 #[cfg(feature = "staging")]
-pub(super) fn logged_evidence(document: &Value) -> Value {
+pub(super) fn logged(document: &Value) -> Value {
     let fixtures: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/evidence-proofs-v1.json"
     ))
     .unwrap();
     let id = payload_sha512(document).unwrap();
     let proof = &fixtures["proofs"][&id];
-    assert!(proof.is_object(), "missing logged evidence fixture {id}");
+    assert!(proof.is_object(), "missing logged fixture {id}");
     serde_json::json!({
         "document": document,
         "signature": proof["signature"],
@@ -69,7 +68,7 @@ pub(super) mod staging {
         let mut document = evidence["document"].clone();
         document["revision"] = json!(revision);
         edit(&mut document);
-        logged_evidence(&document)
+        logged(&document)
     }
 
     fn gateway_id(evidence: &Value) -> String {
@@ -294,23 +293,18 @@ pub(super) mod staging {
             snapshot.verify_registration(document.as_bytes(), &challenge, now),
             Err(Error::Attestation(_) | Error::MissingCollateral)
         ));
-        assert!(
-            snapshot
-                .verify_logged_boot(document.as_bytes(), b"{}", now)
-                .is_err()
-        );
-        let certificate: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/native-certificate-v1.json"
-        ))
+        // Whoever has the online key and the log's too still cannot make a gateway of a guest whose
+        // report AMD did not sign.
+        let archive = BootArchive::parse(&encode(&logged(&json!({
+            "schema": super::super::boot::BOOT_PUBLICATION_SCHEMA,
+            "boot": record,
+            "evidence_sha512": snapshot.evidence_sha512(),
+        }))))
         .unwrap();
-        let der = URL_SAFE_NO_PAD
-            .decode(certificate["certificate"].as_str().unwrap())
-            .unwrap();
-        assert!(
-            snapshot
-                .verify_native_certificate(&der, challenge, now)
-                .is_err()
-        );
+        assert!(matches!(
+            snapshot.verify_logged_boot(&archive, now),
+            Err(Error::Attestation(_) | Error::MissingCollateral)
+        ));
     }
 
     #[test]

@@ -235,18 +235,13 @@ fn the_receipt_sample_binds_its_metadata_boot_and_key() {
             "{field}"
         );
     }
-    // A receipt holds all three parts, and the first two alone do not make one.
-    let mut short = sample.vector["receipt"].clone();
-    short["signature"]
-        .as_object_mut()
-        .unwrap()
-        .remove("hss_lms")
-        .unwrap();
-    let short = Receipt::parse(&serde_json::to_vec(&short).unwrap()).unwrap();
-    assert!(matches!(
-        check(&short, &sample.key, &sample.boot, &sample.metadata),
-        Err(Error::Signature)
-    ));
+    // A receipt holds all three parts.
+    for part in ["mldsa87", "ecdsa_p384", "hss_lms"] {
+        let mut short = sample.vector["receipt"].clone();
+        let signature = short["signature"].as_object_mut().unwrap();
+        signature.remove(part).unwrap();
+        assert!(Receipt::parse(&serde_json::to_vec(&short).unwrap()).is_err());
+    }
     let mut changed = sample.vector["receipt"].clone();
     changed["signature"] = json!("invalid");
     assert!(Receipt::parse(&serde_json::to_vec(&changed).unwrap()).is_err());
@@ -350,36 +345,13 @@ fn a_response_digest_is_64_bytes_and_128_with_its_events() {
 mod hardware {
     use super::*;
     use crate::signing::tests::signer;
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
     const SALTS: [Salt; 2] = [[0x11; 32], [0x22; 32]];
 
     fn peer() -> crate::evidence::VerifiedSession {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/hardware-session-v1.json"
-        ))
-        .unwrap();
-        let mut verifier = crate::evidence::Verifier::new(
-            crate::authority::Environment::Staging,
-            serde_json::from_value(fixture["root"].clone()).unwrap(),
-        )
-        .unwrap();
-        let now = fixture["verified_at_ms"].as_i64().unwrap();
-        let snapshot = verifier
-            .refresh(&serde_json::to_vec(&fixture["evidence"]).unwrap(), now)
-            .unwrap();
-        snapshot
-            .verify_native_certificate(
-                &URL_SAFE_NO_PAD
-                    .decode(fixture["certificate"].as_str().unwrap())
-                    .unwrap(),
-                hex::decode(fixture["challenge"].as_str().unwrap())
-                    .unwrap()
-                    .try_into()
-                    .unwrap(),
-                now,
-            )
-            .unwrap()
+        let mut sample = crate::evidence::hardware::load();
+        let snapshot = sample.snapshot();
+        sample.session(&snapshot).unwrap()
     }
 
     /// The bag that the hardware sample's boot key signs for this content.
@@ -409,7 +381,7 @@ mod hardware {
                 request_commitment: hex::encode(commitments.request),
                 response_commitment: hex::encode(commitments.response),
                 events_commitment: commitments.events.map(hex::encode),
-                signature: key.sign_lasting(&message).unwrap(),
+                signature: key.sign(&message).unwrap(),
             },
             "salts": {"request": hex::encode(SALTS[0]), "response": hex::encode(SALTS[1])},
         })

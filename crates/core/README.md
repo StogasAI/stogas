@@ -23,7 +23,7 @@ To check a saved response, pass the boot record and the evidence that were saved
 ```rust,no_run
 use stogas_core::{
     authority::Environment,
-    evidence::Verifier,
+    evidence::{BootArchive, Verifier},
     receipt::{VerifiedMetadata, request_digest, verify_buffered},
 };
 
@@ -36,7 +36,7 @@ fn check(
     let now_unix_ms = i64::try_from(std::time::UNIX_EPOCH.elapsed()?.as_millis())?;
     let verifier = Verifier::stogas(Environment::Production)?; // Trusts the built-in root key.
     // Checks the boot against the evidence that was valid when it was logged.
-    let boot = verifier.verify_boot_archive(boot, evidence, now_unix_ms)?;
+    let boot = verifier.verify_boot_archive(&BootArchive::parse(boot)?, evidence, now_unix_ms)?;
     // Checks a buffered response that ends with its `stogas` object.
     Ok(verify_buffered(&boot, &request_digest(request)?, response)?)
 }

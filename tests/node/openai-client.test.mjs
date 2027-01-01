@@ -12,6 +12,7 @@ async function fixture(inference, maxRetries = 0, workloadIdentity) {
 	let calls = 0;
 	const exchanges = [];
 	const Transport = createTransportClass({
+		boot_archive_path: () => '/ledger/boots/example.json',
 		transport_configuration: () => ({
 			environment: 'prod',
 			api_origin: 'https://gateway.example',
@@ -37,6 +38,9 @@ async function fixture(inference, maxRetries = 0, workloadIdentity) {
 			}
 			hello = new Uint8Array([99]);
 			maxResponseBytes = 1024;
+			read() {
+				return { bootPath: '/ledger/boots/example.json', free() {} };
+			}
 			complete() {
 				return {
 					node_id: 'example-node',

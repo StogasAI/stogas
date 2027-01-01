@@ -14,7 +14,7 @@ var (
 
 // ChannelSetup retains all secrets in Session. Quote Transcript with the chosen
 // environment and boot hash before publishing the session or ResponsePrefix.
-// Append the evidence length/body to ResponsePrefix. Close Session if quoting or
+// Append the evidence to ResponsePrefix. Close Session if quoting or
 // publication fails; the public output bytes need no secret erasure.
 type ChannelSetup struct {
 	Session        *ChannelSession

@@ -106,7 +106,7 @@ pub fn verify_catalog_gitlab_build(
         .map_err(|error| JsError::new(&error.to_string()))
 }
 
-/// Seal one boot's provisioning envelope to its attested MLKEM1024-P384 public key.
+/// Seal one boot's provisioning envelope to the provisioning keys that its report attests.
 ///
 /// # Errors
 ///

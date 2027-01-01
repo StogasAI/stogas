@@ -24,14 +24,14 @@ fn binding(index: u16) -> Binding {
     if index.is_multiple_of(2) {
         Binding::NativeTls {
             environment: Environment::Production,
-            boot_evidence_sha512: [17; 64],
+            boot_sha512: [17; 64],
             challenge: digest[..32].try_into().unwrap(),
             signer_spki_sha512: [34; 64],
         }
     } else {
         Binding::E2eeSession {
             environment: Environment::Production,
-            boot_evidence_sha512: [17; 64],
+            boot_sha512: [17; 64],
             transcript_sha512: digest,
         }
     }
@@ -106,7 +106,7 @@ fn native_binding_commits_boot_challenge_and_signer() {
     for field in 0..3 {
         let Binding::NativeTls {
             environment,
-            mut boot_evidence_sha512,
+            mut boot_sha512,
             mut challenge,
             mut signer_spki_sha512,
         } = binding(0)
@@ -114,7 +114,7 @@ fn native_binding_commits_boot_challenge_and_signer() {
             unreachable!()
         };
         match field {
-            0 => boot_evidence_sha512[63] ^= 1,
+            0 => boot_sha512[63] ^= 1,
             1 => challenge[0] ^= 1,
             _ => signer_spki_sha512[63] ^= 1,
         }
@@ -123,7 +123,7 @@ fn native_binding_commits_boot_challenge_and_signer() {
                 .verify(
                     &Binding::NativeTls {
                         environment,
-                        boot_evidence_sha512,
+                        boot_sha512,
                         challenge,
                         signer_spki_sha512
                     },

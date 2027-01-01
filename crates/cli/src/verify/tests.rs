@@ -3,12 +3,11 @@ use super::{
     record::{self as record_command, Record, Source},
     *,
 };
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::json;
 use sha2::{Digest as _, Sha512};
 use std::sync::LazyLock;
 use stogas_core::{
-    attestation::certificate::ParsedNativeCertificate,
+    evidence::BootArchive,
     log_batch,
     receipt::{self, canonical::Commitments, stream_content},
     signing::{SECRET_BYTES, SigningKey},
@@ -65,13 +64,10 @@ impl Files {
             "../../../../tests/fixtures/hardware-session-v1.json"
         ))
         .unwrap();
-        let certificate = URL_SAFE_NO_PAD
-            .decode(fixture["certificate"].as_str().unwrap())
-            .unwrap();
-        let parsed = ParsedNativeCertificate::parse(&certificate).unwrap();
-        let boot_hash = hex::encode(Sha512::digest(parsed.evidence.boot_document));
-        std::fs::write(directory.join("request"), REQUEST).unwrap();
         let part = |name: &str| serde_json::to_vec(&fixture[name]).unwrap();
+        let boot = BootArchive::parse(&part("boot_archive")).unwrap();
+        let boot_hash = hex::encode(boot.boot_sha512());
+        std::fs::write(directory.join("request"), REQUEST).unwrap();
         Self {
             root: fixture["root"].clone(),
             archive: Archive {
@@ -171,8 +167,7 @@ impl Files {
         message.extend(Sha512::digest(format!(
             r#"{{"request_id":"{RECORDED_REQUEST}"}}"#
         )));
-        receipt["signature"] =
-            serde_json::to_value(BOOT_KEY.sign_lasting(&message).unwrap()).unwrap();
+        receipt["signature"] = serde_json::to_value(BOOT_KEY.sign(&message).unwrap()).unwrap();
         json!({
             "receipt": receipt,
             "salts": {"request": hex::encode(SALTS[0]), "response": hex::encode(SALTS[1])},
@@ -733,9 +728,9 @@ fn batch_proof(files: &Files, node: &str, rows: &[Value]) -> impl Fn(&Value) -> 
         sealed_at: "2026-11-03T08:36:00.004Z".into(),
         leaf_count: u32::try_from(rows.len()).unwrap(),
         root: hex::encode(log_batch::root(&leaves)),
-        signature: BOOT_KEY.sign_lasting(b"").unwrap(),
+        signature: BOOT_KEY.sign(b"").unwrap(),
     };
-    batch.signature = BOOT_KEY.sign_lasting(&batch.message().unwrap()).unwrap();
+    batch.signature = BOOT_KEY.sign(&batch.message().unwrap()).unwrap();
     move |row| {
         json!({
             "schema": log_batch::PROOF_SCHEMA,
@@ -750,7 +745,8 @@ fn batch_proof(files: &Files, node: &str, rows: &[Value]) -> impl Fn(&Value) -> 
 fn sample_node(files: &Files) -> String {
     let Archive { boot, evidence } = &files.archive;
     let now = files.input.output.now_unix_ms.unwrap();
-    let boot = files.verifier().verify_boot_archive(boot, evidence, now);
+    let boot = BootArchive::parse(boot).unwrap();
+    let boot = files.verifier().verify_boot_archive(&boot, evidence, now);
     boot.unwrap().hardware().node_id().to_owned()
 }
 

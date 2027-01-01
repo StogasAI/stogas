@@ -155,6 +155,7 @@ export type {
 
 export {
 	EncryptedSetup,
+	SetupAnswer,
 	EncryptedSession,
 	EncryptedRequest,
 	ResponseReceipt

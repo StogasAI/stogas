@@ -1,5 +1,4 @@
 use super::*;
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::stream;
 use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
@@ -10,36 +9,11 @@ use stogas_core::receipt::{
     canonical::{self, Commitments},
 };
 use stogas_core::signing::{SECRET_BYTES, SigningKey};
-use stogas_core::{authority::Environment, evidence};
 
 fn peer() -> Arc<VerifiedSession> {
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/hardware-session-v1.json"
-    ))
-    .unwrap();
-    let mut verifier = evidence::Verifier::new(
-        Environment::Staging,
-        serde_json::from_value(fixture["root"].clone()).unwrap(),
-    )
-    .unwrap();
-    let now = fixture["verified_at_ms"].as_i64().unwrap();
-    let snapshot = verifier
-        .refresh(&serde_json::to_vec(&fixture["evidence"]).unwrap(), now)
-        .unwrap();
-    Arc::new(
-        snapshot
-            .verify_native_certificate(
-                &URL_SAFE_NO_PAD
-                    .decode(fixture["certificate"].as_str().unwrap())
-                    .unwrap(),
-                hex::decode(fixture["challenge"].as_str().unwrap())
-                    .unwrap()
-                    .try_into()
-                    .unwrap(),
-                now,
-            )
-            .unwrap(),
-    )
+    let mut hardware = crate::evidence_client::tests::hardware::load();
+    let snapshot = hardware.snapshot();
+    Arc::new(hardware.session(&snapshot).unwrap())
 }
 const SALTS: [canonical::Salt; 2] = [[0x11; 32], [0x22; 32]];
 
@@ -64,7 +38,7 @@ fn metadata(peer: &VerifiedSession, request: &ContentDigest, response: &Response
         "boot_sha512": hex::encode(peer.boot().document_sha512()),
         "request_commitment": hex::encode(commitments.request),
         "response_commitment": hex::encode(commitments.response),
-        "signature": KEY.sign_lasting(&message).unwrap(),
+        "signature": KEY.sign(&message).unwrap(),
     });
     if let Some(events) = events {
         receipt["events_commitment"] = hex::encode(events).into();

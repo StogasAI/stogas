@@ -339,7 +339,7 @@ impl Batch {
     /// Rejects malformed batches, and signatures that lack a part or do not verify.
     pub fn verify_key(&self, public_key: &PublicKey) -> Result<(), Error> {
         public_key
-            .verify_lasting(&self.message()?, &self.signature)
+            .verify(&self.message()?, &self.signature)
             .map_err(|_| Error::Signature)
     }
 }

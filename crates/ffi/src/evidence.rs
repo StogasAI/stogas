@@ -167,12 +167,7 @@ pub unsafe extern "C" fn stogas_evidence_verify_registration(
         let (snapshot, document, challenge) = unsafe {
             (
                 snapshot(handle)?,
-                input_slice(
-                    document,
-                    document_len,
-                    stogas_core::attestation::evidence::MAX_EVIDENCE_BYTES,
-                    "boot",
-                )?,
+                input_slice(document, document_len, evidence::MAX_ARCHIVE_BYTES, "boot")?,
                 input_slice(challenge, challenge_len, 32, "challenge")?,
             )
         };
@@ -185,42 +180,33 @@ pub unsafe extern "C" fn stogas_evidence_verify_registration(
     })
 }
 
-/// Verify exact logged boot bytes against the current evidence.
+/// Verify the public file of a boot against the current evidence.
 ///
 /// # Safety
-/// Snapshot must be live. Every input must address its declared readable length.
+/// Snapshot must be live. The archive must address its declared readable length.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_evidence_verify_logged_boot(
     handle: *const StogasEvidenceSnapshot,
-    document: *const u8,
-    document_len: usize,
-    inclusion: *const u8,
-    inclusion_len: usize,
+    archive: *const u8,
+    archive_len: usize,
     now_unix_ms: i64,
 ) -> *mut c_char {
     response_coded(|| {
-        // SAFETY: callers own every input and the snapshot through this operation.
-        let (snapshot, document, inclusion) = unsafe {
-            (
-                snapshot(handle)?,
-                input_slice(
-                    document,
-                    document_len,
-                    stogas_core::attestation::evidence::MAX_EVIDENCE_BYTES,
-                    "boot",
-                )?,
-                input_slice(
-                    inclusion,
-                    inclusion_len,
-                    stogas_core::attestation::evidence::MAX_EVIDENCE_BYTES,
-                    "inclusion",
-                )?,
-            )
-        };
+        // SAFETY: callers own the input and the snapshot through this operation.
+        let (snapshot, archive) =
+            unsafe { (snapshot(handle)?, boot_archive(archive, archive_len)?) };
         Ok(snapshot
-            .verify_logged_boot(document, inclusion, now_unix_ms)?
+            .verify_logged_boot(&archive, now_unix_ms)?
             .summary())
     })
+}
+
+/// # Safety
+/// The archive must address its declared readable length.
+unsafe fn boot_archive(archive: *const u8, len: usize) -> Result<evidence::BootArchive, AbiError> {
+    // SAFETY: the caller provides readable bytes; the bound is checked before reading any.
+    let bytes = unsafe { input_slice(archive, len, evidence::MAX_ARCHIVE_BYTES, "boot archive")? };
+    Ok(evidence::BootArchive::parse(bytes)?)
 }
 
 /// Verify a complete Stogas metadata bag, salts included, against locally computed content digests.
@@ -237,10 +223,8 @@ pub unsafe extern "C" fn stogas_evidence_verify_logged_boot(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_evidence_verify_receipt(
     handle: *const StogasEvidenceSnapshot,
-    document: *const u8,
-    document_len: usize,
-    inclusion: *const u8,
-    inclusion_len: usize,
+    archive: *const u8,
+    archive_len: usize,
     receipt: *const u8,
     receipt_len: usize,
     request_digest: *const u8,
@@ -249,14 +233,11 @@ pub unsafe extern "C" fn stogas_evidence_verify_receipt(
     response_digest_len: usize,
     now_unix_ms: i64,
 ) -> *mut c_char {
-    use stogas_core::attestation::evidence::MAX_EVIDENCE_BYTES;
     response_coded(|| {
         // SAFETY: callers retain all slices and the snapshot through this synchronous call.
-        let (snapshot, document, inclusion, receipt, request, response) = unsafe {
+        let (snapshot, receipt, request, response, archive) = unsafe {
             (
                 snapshot(handle)?,
-                input_slice(document, document_len, MAX_EVIDENCE_BYTES, "boot")?,
-                input_slice(inclusion, inclusion_len, MAX_EVIDENCE_BYTES, "inclusion")?,
                 input_slice(
                     receipt,
                     receipt_len,
@@ -275,11 +256,12 @@ pub unsafe extern "C" fn stogas_evidence_verify_receipt(
                     2 * DIGEST_BYTES,
                     "response digest",
                 )?,
+                boot_archive(archive, archive_len)?,
             )
         };
         let request = given_request_digest(request)?;
         let response = given_response_digest(response)?;
-        let boot = snapshot.verify_logged_boot(document, inclusion, now_unix_ms)?;
+        let boot = snapshot.verify_logged_boot(&archive, now_unix_ms)?;
         Ok(stogas_core::receipt::verify_metadata(
             receipt,
             &boot,

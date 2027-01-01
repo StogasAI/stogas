@@ -9,11 +9,11 @@ use thiserror::Error;
 use x509_cert::time::Validity;
 
 pub use super::evidence::MAX_EVIDENCE_BYTES;
-use super::{Binding, evidence::SessionEvidence};
-use crate::authority::Environment;
+use super::evidence::SessionEvidence;
 
 pub const MEDIA_TYPE: &[u8] = b"application/vnd.stogas.native-tls.v1";
-pub const MAX_CERTIFICATE_BYTES: usize = 64 * 1024 - 13;
+/// The evidence, the ML-DSA-87 key and signature, and the few short fields of a certificate.
+pub const MAX_CERTIFICATE_BYTES: usize = 24 * 1024;
 const CMW_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.1.35");
 
 #[derive(Debug, Error)]
@@ -28,8 +28,6 @@ pub enum Error {
     TooLarge,
     #[error("invalid native evidence framing")]
     Framing,
-    #[error("native channel proof failed: {0}")]
-    Proof(#[from] super::Error),
 }
 
 impl<'a> SessionEvidence<'a> {
@@ -101,30 +99,6 @@ impl<'a> SessionEvidence<'a> {
         extension.extend_from_slice(&size(cmw.len())?.to_be_bytes());
         extension.extend_from_slice(&cmw);
         Ok(extension)
-    }
-
-    /// Check the local challenge, certificate key and exact immutable boot object
-    /// against report data. Hardware signatures and boot/current policy verification
-    /// are separate required checks; success here alone must never authorize TLS.
-    ///
-    /// # Errors
-    /// Rejects a substituted channel, boot object or Merkle path.
-    pub fn verify_channel_binding(
-        &self,
-        environment: Environment,
-        challenge: [u8; 32],
-        signer_spki_sha512: [u8; 64],
-    ) -> Result<(), Error> {
-        self.proof.verify(
-            &Binding::NativeTls {
-                environment,
-                challenge,
-                signer_spki_sha512,
-                boot_evidence_sha512: Sha512::digest(self.boot_document).into(),
-            },
-            self.report_data()?,
-        )?;
-        Ok(())
     }
 }
 

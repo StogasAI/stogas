@@ -1,28 +1,39 @@
-//! Post-quantum boot provisioning: Control seals one envelope to a quote-bound
-//! node key, and only the gateway holding that key opens it.
+//! The delivery of a boot's secrets. Control seals them to the keys in the gateway's hardware
+//! report, and only the gateway that holds the private halves opens them.
+//!
+//! It is the first step of an encrypted session and nothing after it: Control's fresh keys, and its
+//! ciphertexts for the gateway's keys, give the one key that encrypts the one message. It uses the
+//! key exchange with the widest margin, as sessions do by default, because whoever could open a
+//! recording of this delivery later would have every secret of the gateway.
 
-use crate::kem::MlKem1024P384;
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use hpke::{
-    Deserializable as _, OpModeS, Serializable as _, aead::AesGcm256, kdf::HkdfSha512, setup_sender,
+#[cfg(any(feature = "gateway", test))]
+use crate::channel::ratchet::{KeyPair, seeded};
+use crate::channel::{
+    KeyExchange,
+    cipher::SoftwareCipher,
+    ratchet::{Fresh, PublicKeys, Random, system},
 };
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+#[cfg(any(feature = "gateway", test))]
+use zeroize::Zeroizing;
 
 pub const PROVISIONING_SCHEMA: &str = "stogas.boot-provisioning.v1";
-const HPKE_INFO: &[u8] = b"stogas.secret-release.v1";
-#[cfg(feature = "gateway")]
-use crate::kem::ENCAPSULATION_BYTES as ENCAPSULATED_KEY_BYTES;
-use crate::kem::PUBLIC_KEY_BYTES;
+const EXCHANGE: KeyExchange = KeyExchange::MlKem1024X448Sntrup1277;
+/// The gateway's public keys: ML-KEM-1024, X448 and sntrup1277.
+pub const PUBLIC_KEY_BYTES: usize = EXCHANGE.public_key_bytes();
 const MAX_SECRET_BYTES: usize = 64 * 1024;
+/// Each key encrypts one message.
+const NONCE: [u8; 12] = [0; 12];
 
-/// One MLKEM1024-P384 HPKE delivery bound to an exact boot document digest.
+/// One delivery, bound to an exact boot document digest.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Provisioning {
     pub schema: String,
     pub boot_sha512: String,
-    /// Unpadded base64url encapsulated key.
+    /// Unpadded base64url of Control's fresh public keys, then the ciphertexts for the gateway's.
     pub encapsulated_key: String,
     /// Unpadded base64url AES-256-GCM ciphertext and tag.
     pub ciphertext: String,
@@ -34,7 +45,7 @@ pub enum Error {
     /// The recipient key, envelope or secret is invalid.
     #[error("invalid boot provisioning: {0}")]
     InvalidInput(&'static str),
-    /// HPKE encryption failed.
+    /// The system's random generator or the encryption failed.
     #[error("boot provisioning encryption failed")]
     Crypto,
     /// The envelope does not authenticate for this recipient and boot.
@@ -42,7 +53,19 @@ pub enum Error {
     Authentication,
 }
 
-/// Seal one boot's provisioning with MLKEM1024-P384, HKDF-SHA-512 and AES-256-GCM.
+/// Read the public keys of a gateway, and refuse any that could fix or leak a part of the secret.
+pub(crate) fn public_keys(bytes: &[u8]) -> Result<PublicKeys, Error> {
+    PublicKeys::new(EXCHANGE, bytes)
+        .and_then(|keys| keys.validate().map(|()| keys))
+        .map_err(|_| Error::InvalidInput("provisioning public key"))
+}
+
+/// The encryption key derives from the boot too, so a delivery opens for no other one.
+fn label(boot_sha512: &[u8; 64]) -> Vec<u8> {
+    [b":BootSecrets".as_slice(), boot_sha512].concat()
+}
+
+/// Seal one boot's secrets.
 ///
 /// # Errors
 /// Rejects an invalid public key or an empty or oversized secret, and reports
@@ -52,136 +75,96 @@ pub fn seal_provisioning(
     boot_sha512: &[u8; 64],
     plaintext: &[u8],
 ) -> Result<Provisioning, Error> {
-    if public_key.len() != PUBLIC_KEY_BYTES {
-        return Err(Error::InvalidInput(
-            "provisioning public key must contain 1665 bytes",
-        ));
-    }
+    seal_provisioning_with(public_key, boot_sha512, plaintext, &mut system)
+}
+
+fn seal_provisioning_with(
+    public_key: &[u8],
+    boot_sha512: &[u8; 64],
+    plaintext: &[u8],
+    random: &mut impl Random,
+) -> Result<Provisioning, Error> {
     if plaintext.is_empty() || plaintext.len() > MAX_SECRET_BYTES {
-        return Err(Error::InvalidInput("secret has an invalid size"));
+        return Err(Error::InvalidInput("secret size"));
     }
-    let public_key = <MlKem1024P384 as hpke::Kem>::PublicKey::from_bytes(public_key)
-        .map_err(|_| Error::InvalidInput("invalid provisioning public key"))?;
-    let (encapsulated_key, mut sender) = setup_sender::<AesGcm256, HkdfSha512, MlKem1024P384>(
-        &OpModeS::Base,
-        &public_key,
-        HPKE_INFO,
-    )
-    .map_err(|_| Error::Crypto)?;
-    let ciphertext = sender
-        .seal(plaintext, &associated_data(boot_sha512))
+    let recipient = public_keys(public_key)?;
+    let (keys, ciphertexts, step) = Fresh::new(&recipient, random)
+        .map_err(|_| Error::Crypto)?
+        .send(None, &label(boot_sha512));
+    let mut sealed = plaintext.to_vec();
+    let tag = SoftwareCipher::new(step.secret.as_slice())
+        .and_then(|cipher| cipher.encrypt_now(NONCE, &[], &mut sealed))
         .map_err(|_| Error::Crypto)?;
+    sealed.extend_from_slice(&tag);
     Ok(Provisioning {
         schema: PROVISIONING_SCHEMA.into(),
         boot_sha512: hex::encode(boot_sha512),
-        encapsulated_key: URL_SAFE_NO_PAD.encode(encapsulated_key.to_bytes()),
-        ciphertext: URL_SAFE_NO_PAD.encode(ciphertext),
+        encapsulated_key: URL_SAFE_NO_PAD
+            .encode([keys.public.as_bytes(), ciphertexts.as_ref()].concat()),
+        ciphertext: URL_SAFE_NO_PAD.encode(sealed),
     })
 }
 
-/// Open the envelope for this boot. The caller validates the plaintext's contents.
-#[cfg(feature = "gateway")]
-pub(crate) fn open_provisioning(
-    private_key: &crate::kem::PrivateKey,
-    boot_sha512: &[u8; 64],
-    envelope: &[u8],
-) -> Result<zeroize::Zeroizing<Vec<u8>>, Error> {
-    use hpke::{OpModeR, setup_receiver};
-    let envelope: Provisioning = serde_json::from_value(
-        crate::strict_json::from_slice(envelope)
-            .map_err(|_| Error::InvalidInput("envelope encoding"))?,
-    )
-    .map_err(|_| Error::InvalidInput("envelope fields"))?;
-    if envelope.schema != PROVISIONING_SCHEMA || envelope.boot_sha512 != hex::encode(boot_sha512) {
-        return Err(Error::InvalidInput("envelope belongs to another boot"));
-    }
-    let encapsulated_key = decode(&envelope.encapsulated_key, ENCAPSULATED_KEY_BYTES)?;
-    let ciphertext = decode(&envelope.ciphertext, MAX_SECRET_BYTES + 16)?;
-    if encapsulated_key.len() != ENCAPSULATED_KEY_BYTES || ciphertext.len() <= 16 {
-        return Err(Error::InvalidInput("envelope field size"));
-    }
-    let encapsulated_key = <MlKem1024P384 as hpke::Kem>::EncappedKey::from_bytes(&encapsulated_key)
-        .map_err(|_| Error::InvalidInput("encapsulated key"))?;
-    let mut recipient = setup_receiver::<AesGcm256, HkdfSha512, MlKem1024P384>(
-        &OpModeR::Base,
-        private_key,
-        &encapsulated_key,
-        HPKE_INFO,
-    )
-    .map_err(|_| Error::Authentication)?;
-    recipient
-        .open(&ciphertext, &associated_data(boot_sha512))
-        .map(zeroize::Zeroizing::new)
-        .map_err(|_| Error::Authentication)
-}
+/// The private keys that open one boot's delivery.
+#[cfg(any(feature = "gateway", test))]
+pub(crate) struct Recipient(KeyPair);
 
-// Canonical JSON of the envelope's public binding, with a final newline.
-fn associated_data(boot_sha512: &[u8; 64]) -> Vec<u8> {
-    format!(
-        "{{\"boot_sha512\":\"{}\",\"schema\":\"{PROVISIONING_SCHEMA}\"}}\n",
-        hex::encode(boot_sha512)
-    )
-    .into_bytes()
-}
+#[cfg(any(feature = "gateway", test))]
+impl Recipient {
+    /// Derive the keys from a fresh random seed, which the caller erases.
+    pub(crate) fn from_seed(seed: &[u8; 32]) -> Result<Self, Error> {
+        KeyPair::generate(EXCHANGE, &mut seeded(seed))
+            .map(Self)
+            .map_err(|_| Error::Crypto)
+    }
 
-#[cfg(feature = "gateway")]
-fn decode(value: &str, limit: usize) -> Result<Vec<u8>, Error> {
-    if value.len() > limit.div_ceil(3) * 4 {
-        return Err(Error::InvalidInput("envelope field size"));
+    /// The public keys, as a boot document holds them.
+    pub(crate) fn public_key(&self) -> String {
+        URL_SAFE_NO_PAD.encode(self.0.public.as_bytes())
     }
-    let bytes = URL_SAFE_NO_PAD
-        .decode(value)
-        .map_err(|_| Error::InvalidInput("envelope field encoding"))?;
-    if URL_SAFE_NO_PAD.encode(&bytes) != value {
-        return Err(Error::InvalidInput("envelope field encoding"));
+
+    /// Open the envelope for this boot. The caller validates the plaintext's contents.
+    pub(crate) fn open(
+        &self,
+        boot_sha512: &[u8; 64],
+        envelope: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        if envelope.len() > 2 * MAX_SECRET_BYTES {
+            return Err(Error::InvalidInput("envelope size"));
+        }
+        let envelope: Provisioning = serde_json::from_value(
+            crate::strict_json::from_slice(envelope)
+                .map_err(|_| Error::InvalidInput("envelope encoding"))?,
+        )
+        .map_err(|_| Error::InvalidInput("envelope fields"))?;
+        if envelope.schema != PROVISIONING_SCHEMA
+            || envelope.boot_sha512 != hex::encode(boot_sha512)
+        {
+            return Err(Error::InvalidInput("envelope belongs to another boot"));
+        }
+        let decode = |field: &str| {
+            URL_SAFE_NO_PAD
+                .decode(field)
+                .map_err(|_| Error::InvalidInput("envelope field encoding"))
+        };
+        let encapsulated_key = decode(&envelope.encapsulated_key)?;
+        let mut sealed = Zeroizing::new(decode(&envelope.ciphertext)?);
+        let (sender, ciphertexts) = encapsulated_key
+            .split_at_checked(PUBLIC_KEY_BYTES)
+            .ok_or(Error::InvalidInput("encapsulated key size"))?;
+        PublicKeys::new(EXCHANGE, sender)
+            .and_then(|sender| {
+                self.0
+                    .receive(None, &sender, ciphertexts, &label(boot_sha512))
+            })
+            .and_then(|step| SoftwareCipher::new(step.secret.as_slice()))
+            .and_then(|cipher| cipher.decrypt_now(NONCE, &[], &mut sealed))
+            .map_err(|_| Error::Authentication)?;
+        let length = sealed.len() - 16;
+        sealed.truncate(length);
+        Ok(sealed)
     }
-    Ok(bytes)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use hpke::{Kem as _, OpModeR, setup_receiver};
-
-    #[test]
-    fn seals_for_the_exact_recipient_and_boot() {
-        let (private_key, public_key) = MlKem1024P384::gen_keypair();
-        let sealed =
-            seal_provisioning(&public_key.to_bytes(), &[7; 64], b"provider-secret").unwrap();
-        assert_eq!(sealed.boot_sha512, hex::encode([7; 64]));
-        let encapsulated = <MlKem1024P384 as hpke::Kem>::EncappedKey::from_bytes(
-            &URL_SAFE_NO_PAD.decode(&sealed.encapsulated_key).unwrap(),
-        )
-        .unwrap();
-        let ciphertext = URL_SAFE_NO_PAD.decode(&sealed.ciphertext).unwrap();
-        let receiver = || {
-            setup_receiver::<AesGcm256, HkdfSha512, MlKem1024P384>(
-                &OpModeR::Base,
-                &private_key,
-                &encapsulated,
-                HPKE_INFO,
-            )
-            .unwrap()
-        };
-        assert!(
-            receiver()
-                .open(&ciphertext, &associated_data(&[8; 64]))
-                .is_err()
-        );
-        assert_eq!(
-            receiver()
-                .open(&ciphertext, &associated_data(&[7; 64]))
-                .unwrap(),
-            b"provider-secret"
-        );
-        // The binding is the canonical JSON Control publishes beside the ciphertext.
-        let binding =
-            serde_json::json!({"schema": PROVISIONING_SCHEMA, "boot_sha512": hex::encode([7; 64])});
-        assert_eq!(
-            crate::canonical_json(&binding).unwrap().into_bytes(),
-            associated_data(&[7; 64])
-        );
-        assert!(seal_provisioning(&public_key.to_bytes()[1..], &[7; 64], b"x").is_err());
-        assert!(seal_provisioning(&public_key.to_bytes(), &[7; 64], b"").is_err());
-    }
-}
+mod tests;

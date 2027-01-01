@@ -135,8 +135,8 @@ class StagingEvidenceTests(unittest.TestCase):
         snapshot.require_current_keys()
 
         with self.assertRaises(VerificationError) as caught:
-            snapshot.verify_logged_boot(b"{}", b"{}")
-        self.assertEqual(caught.exception.code, "invalid_attestation")
+            snapshot.verify_logged_boot(b"{}")
+        self.assertEqual(caught.exception.code, "invalid_evidence")
 
 
 if __name__ == "__main__":

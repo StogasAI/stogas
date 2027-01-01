@@ -28,9 +28,7 @@ pub fn verify_signature(
     }
     let public_key: PublicKey = super::from_js_value(public_key, "public key")?;
     let signature: Signature = super::from_js_value(signature, "signature")?;
-    public_key
-        .verify_lasting(message, &signature)
-        .map_err(error)
+    public_key.verify(message, &signature).map_err(error)
 }
 
 /// Join the parts that three remote keys made of the same message into one signature, with the

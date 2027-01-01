@@ -1,4 +1,7 @@
-use super::{super::test_support::*, *};
+use super::{
+    super::{seeded, test_support::*},
+    *,
+};
 use crate::{
     channel::ratchet::{Client, PublicKeys},
     curves::{X448_BYTES, point},
@@ -156,7 +159,7 @@ fn any_schedule_of_the_network_agrees_with_the_model() {
     let mut turns = 0;
     let (mut accepted, mut late) = (0, 0);
     for seed in 0..40_u8 {
-        let mut random = stream(&[seed]);
+        let mut random = seeded(&[seed]);
         let mut below = move |limit: usize| {
             let mut bytes = [0; 8];
             random(&mut bytes).unwrap();
@@ -603,7 +606,7 @@ fn a_failure_of_the_generator_takes_no_step_on_either_side() {
 fn a_copied_state_reads_neither_the_past_nor_what_follows_fresh_turns() {
     for exchange in KeyExchange::ALL {
         let run = || {
-            let mut random = stream(b"copied");
+            let mut random = seeded(b"copied");
             let mut pair = Pair::with(exchange, &mut random);
             // One request arrived, one is missing.
             let (_, missing, _) = Client::request_with(&pair.client, &mut random).unwrap();
@@ -668,9 +671,9 @@ mod erasure {
     fn three_turns(exchange: KeyExchange, mut made: impl FnMut(u8, &[u8])) -> Box<Pair> {
         let mut noted = |turn, side| {
             let mut bytes = Zeroizing::new(vec![0; 1 << 15]);
-            stream(&[turn, side])(&mut bytes).unwrap();
+            seeded(&[turn, side])(&mut bytes).unwrap();
             made(turn, &bytes);
-            let mut random = stream(&[turn, side]);
+            let mut random = seeded(&[turn, side]);
             move |bytes: &mut [u8]| {
                 stogas_alloc_probe::mark_stack(LEFT);
                 random(bytes)
@@ -684,7 +687,7 @@ mod erasure {
             let next = &pair.server.next;
             let header = next.requests.open(&sent.header, number).unwrap();
             let requests = next.keys.turn(&next.root, &header, b":Requests").unwrap();
-            let (_, _, replies) = Fresh::new(&header.public, &mut stream(&[*turn, 1]))
+            let (_, _, replies) = Fresh::new(&header.public, &mut seeded(&[*turn, 1]))
                 .unwrap()
                 .send(Some(&requests.root), b":Replies");
             let ((), answer) = pair

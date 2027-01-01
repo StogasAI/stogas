@@ -15,6 +15,7 @@ export {
 
 export {
 	EncryptedSetup,
+	SetupAnswer,
 	EncryptedSession,
 	EncryptedRequest,
 	ResponseReceipt

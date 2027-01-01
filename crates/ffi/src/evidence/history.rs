@@ -1,8 +1,8 @@
 //! Archive appraisal shares the core's isolated historical authority.
 
 use super::{
-    AbiError, StogasEvidence, given_request_digest, given_response_digest, input_slice,
-    response_coded,
+    AbiError, StogasEvidence, boot_archive, given_request_digest, given_response_digest,
+    input_slice, response_coded,
 };
 use std::{ffi::c_char, sync::MutexGuard};
 use stogas_core::{evidence, receipt::canonical::DIGEST_BYTES};
@@ -64,12 +64,7 @@ pub unsafe extern "C" fn stogas_evidence_verify_boot_archive(
         let (verifier, archive, evidence) = unsafe {
             (
                 verifier(handle)?,
-                input_slice(
-                    archive,
-                    archive_len,
-                    evidence::MAX_ARCHIVE_BYTES,
-                    "boot archive",
-                )?,
+                boot_archive(archive, archive_len)?,
                 input_slice(
                     evidence,
                     evidence_len,
@@ -79,7 +74,7 @@ pub unsafe extern "C" fn stogas_evidence_verify_boot_archive(
             )
         };
         Ok(verifier
-            .verify_boot_archive(archive, evidence, now_unix_ms)?
+            .verify_boot_archive(&archive, evidence, now_unix_ms)?
             .summary())
     })
 }
@@ -111,12 +106,7 @@ pub unsafe extern "C" fn stogas_evidence_verify_receipt_archive(
         let (verifier, archive, evidence, receipt, request, response) = unsafe {
             (
                 verifier(handle)?,
-                input_slice(
-                    archive,
-                    archive_len,
-                    evidence::MAX_ARCHIVE_BYTES,
-                    "boot archive",
-                )?,
+                boot_archive(archive, archive_len)?,
                 input_slice(
                     evidence,
                     evidence_len,
@@ -145,7 +135,7 @@ pub unsafe extern "C" fn stogas_evidence_verify_receipt_archive(
         };
         let request = given_request_digest(request)?;
         let response = given_response_digest(response)?;
-        let boot = verifier.verify_boot_archive(archive, evidence, now_unix_ms)?;
+        let boot = verifier.verify_boot_archive(&archive, evidence, now_unix_ms)?;
         Ok(stogas_core::receipt::verify_metadata(
             receipt,
             &boot,

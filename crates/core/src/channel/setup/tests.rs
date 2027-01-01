@@ -1,11 +1,11 @@
 use super::*;
 use crate::{
-    channel::{Kind, ratchet::test_support::stream},
+    attestation::evidence::Error as EvidenceError,
+    channel::{Kind, ratchet::seeded},
     curves::{POINT_BYTES, X448_BYTES},
     mlkem,
 };
 use serde::Deserialize;
-use std::cell::Cell;
 
 #[path = "../../../../../tests/support/evidence.rs"]
 mod evidence;
@@ -21,6 +21,8 @@ struct Vector {
     start_hex: String,
 }
 
+/// The boot of every gateway here.
+const BOOT: [u8; 64] = [17; 64];
 /// Where the public keys begin in a hello and in a response.
 const HELLO_KEYS: usize = HEADER_BYTES + 1;
 const RESPONSE_KEYS: usize = HEADER_BYTES + 32 + 4;
@@ -28,12 +30,14 @@ const RESPONSE_KEYS: usize = HEADER_BYTES + 32 + 4;
 fn vectors() -> [Vector; 3] {
     #[derive(Deserialize)]
     struct Fixture {
+        boot_sha512: String,
         setups: [Vector; 3],
     }
     let fixture: Fixture = serde_json::from_str(include_str!(
         "../../../../../tests/fixtures/channel-setup.json"
     ))
     .unwrap();
+    assert_eq!(unhex(&fixture.boot_sha512), BOOT);
     fixture.setups
 }
 
@@ -51,7 +55,7 @@ impl Vector {
     }
 
     fn pending(&self) -> PendingSetup {
-        let mut random = stream(&unhex(&self.client_seed_hex));
+        let mut random = seeded(&unhex(&self.client_seed_hex));
         PendingSetup::new_with(Environment::Production, self.exchange(), &mut random).unwrap()
     }
 
@@ -60,31 +64,26 @@ impl Vector {
             Environment::Production,
             &unhex(&self.hello_hex),
             600,
-            &Sha512::digest(br#"{"fixture":"synthetic boot record"}"#).into(),
-            &mut stream(&unhex(&self.server_seed_hex)),
+            &BOOT,
+            &mut seeded(&unhex(&self.server_seed_hex)),
         )
         .unwrap()
     }
 }
 
-#[expect(clippy::unnecessary_wraps, reason = "An appraisal can fail.")]
-const fn accept(_: &SessionEvidence<'_>) -> Result<(), crate::Error> {
-    Ok(())
+/// Open a session as if the gateway were verified, because the evidence here is synthetic.
+fn open(setup: &mut PendingSetup, response: &[u8]) -> Result<ClientSession, SetupError> {
+    let answer = setup.read(response)?;
+    setup.complete(answer, |_| true)
 }
 
 /// The server's real entry point answers a fresh hello; the evidence is synthetic.
 fn exchanged(exchange: KeyExchange) -> (PendingSetup, PreparedServerSetup, Vec<u8>) {
     let pending = PendingSetup::new(Environment::Production, exchange).unwrap();
-    let boot = br#"{"fixture":"key exchange"}"#;
-    let prepared = prepare_server_setup(
-        Environment::Production,
-        pending.hello(),
-        600,
-        &Sha512::digest(boot).into(),
-    )
-    .unwrap();
+    let prepared =
+        prepare_server_setup(Environment::Production, pending.hello(), 600, &BOOT).unwrap();
     let mut response = prepared.response_prefix.clone();
-    response.extend_from_slice(&evidence::framed(boot, &prepared.transcript));
+    response.extend_from_slice(&evidence::synthetic(&BOOT, &prepared.transcript));
     (pending, prepared, response)
 }
 
@@ -111,27 +110,14 @@ fn setups_match_an_independent_implementation() {
         let response = vector.response();
         let prefix = &response[..exchange.server_prefix_bytes() + 32];
         assert_eq!(prepared.response_prefix, prefix);
-        let id = setup.inspect(&response).unwrap().session_id;
-        assert_eq!(id, prepared.session_id);
-        let checks = Cell::new(0);
+        let answer = setup.read(&response).unwrap();
+        assert_eq!(answer.evidence().boot_sha512(), &BOOT);
+        let shown = Arc::clone(answer.evidence());
         let client = setup
-            .complete(&response, |evidence| {
-                assert_eq!(
-                    evidence.boot_document,
-                    br#"{"fixture":"synthetic boot record"}"#
-                );
-                assert_eq!(
-                    evidence.boot_inclusion,
-                    br#"{"fixture":"synthetic inclusion"}"#
-                );
-                checks.set(checks.get() + 1);
-                // The vectors test framing and key agreement only. Production appraises the
-                // hardware, the boot and the current evidence here.
-                Ok(())
-            })
+            .complete(answer, |evidence| Arc::ptr_eq(evidence, &shown))
             .unwrap();
-        assert_eq!(checks.get(), 1);
-        assert_eq!(*client.id(), id);
+        let id = *client.id();
+        assert_eq!(id, prepared.session_id);
         assert_eq!(client.idle_seconds(), 600);
         let mut start = unhex(&vector.start_hex);
         let (_, _, metadata) = prepared.session.accept_start(0, &mut start, 0).unwrap();
@@ -157,7 +143,7 @@ fn every_key_exchange_establishes_a_session_that_carries_a_request() {
             exchange.server_prefix_bytes() + 32
         );
         assert_eq!(exchange.name().parse(), Ok(exchange));
-        let client = pending.complete(&response, accept).unwrap();
+        let client = open(&mut pending, &response).unwrap();
         exchange_records(&client, &mut prepared.session);
     }
     assert_eq!("mlkem768".parse::<KeyExchange>(), Err(()));
@@ -167,24 +153,19 @@ fn every_key_exchange_establishes_a_session_that_carries_a_request() {
 fn a_gateway_on_another_platform_asks_for_a_newer_version() {
     for exchange in KeyExchange::ALL {
         let (mut pending, _, response) = exchanged(exchange);
-        // The evidence follows the prefix, the confirmation and its own length.
-        let start = exchange.server_prefix_bytes() + 32 + 4;
+        // The evidence follows the prefix and the confirmation.
+        let start = exchange.server_prefix_bytes() + 32;
         assert_eq!(&response[start..start + 8], b"\x07sev_snp");
-        for (name, code) in [(b"tdx_1_5", Some("newer_format")), (b"SEV_SNP", None)] {
+        for (name, code) in [
+            (b"tdx_1_5", "newer_format"),
+            (b"SEV_SNP", "invalid_attestation"),
+        ] {
             let mut changed = response.clone();
             changed[start + 1..start + 8].copy_from_slice(name);
-            let error = pending
-                .complete(&changed, |_| panic!("evidence of another platform"))
-                .err()
-                .unwrap();
-            match error {
-                SetupError::Appraisal(error) => assert_eq!(Some(error.code()), code),
-                SetupError::Evidence(_) => assert_eq!(code, None),
-                error => panic!("{error}"),
-            }
+            assert_eq!(pending.read(&changed).err().unwrap().code(), code);
         }
         // The refusal keeps the pending setup, as any evidence failure does.
-        pending.complete(&response, accept).unwrap();
+        open(&mut pending, &response).unwrap();
     }
 }
 
@@ -215,9 +196,7 @@ fn a_change_to_any_field_of_the_response_ends_the_setup() {
         {
             let mut changed = response.clone();
             changed[place] ^= 1;
-            let result = vector
-                .pending()
-                .complete(&changed, |_| panic!("evidence of a changed setup"));
+            let result = vector.pending().read(&changed);
             assert!(result.is_err(), "{exchange:?} {place}");
         }
         // The confirmation proves that the server has the root.
@@ -225,20 +204,14 @@ fn a_change_to_any_field_of_the_response_ends_the_setup() {
             let mut changed = response.clone();
             changed[place] ^= 1;
             assert!(matches!(
-                vector.pending().complete(&changed, accept),
+                open(&mut vector.pending(), &changed),
                 Err(SetupError::Protocol(Error::Authentication))
             ));
         }
-        let rejected = vector.pending().complete(&response, |_| {
-            Err(crate::Error::Node("fixture policy rejection".into()))
-        });
-        assert!(
-            matches!(rejected, Err(SetupError::Verification(crate::Error::Node(message))) if message == "fixture policy rejection")
-        );
         // The answer to one hello fits no other.
         let fresh = PendingSetup::new(Environment::Production, exchange).unwrap();
         assert_ne!(fresh.hello(), vector.pending().hello());
-        assert!(fresh.inspect(&response).is_err());
+        assert!(fresh.read(&response).is_err());
     }
 }
 
@@ -247,7 +220,6 @@ fn a_change_to_any_field_of_the_response_ends_the_setup() {
 #[test]
 fn a_change_to_any_field_of_the_hello_ends_the_setup() {
     for exchange in KeyExchange::ALL {
-        let boot = br#"{"fixture":"key exchange"}"#;
         let (mut pending, _, response) = exchanged(exchange);
         let hello = pending.hello().to_vec();
         let mut answered = 0;
@@ -260,25 +232,21 @@ fn a_change_to_any_field_of_the_hello_ends_the_setup() {
         ] {
             let mut changed = hello.clone();
             changed[place] ^= 1;
-            let Ok(prepared) = prepare_server_setup(
-                Environment::Production,
-                &changed,
-                600,
-                &Sha512::digest(boot).into(),
-            ) else {
+            let Ok(prepared) = prepare_server_setup(Environment::Production, &changed, 600, &BOOT)
+            else {
                 continue;
             };
             let mut response = prepared.response_prefix;
-            response.extend_from_slice(&evidence::framed(boot, &prepared.transcript));
+            response.extend_from_slice(&evidence::synthetic(&BOOT, &prepared.transcript));
             assert!(matches!(
-                pending.complete(&response, accept),
-                Err(SetupError::Binding(_))
+                pending.read(&response),
+                Err(SetupError::Evidence(EvidenceError::Proof(_)))
             ));
             answered += 1;
         }
         // The server refuses another message, environment or size, and a point off the curve.
         assert!((1..=3).contains(&answered), "{exchange:?} {answered}");
-        pending.complete(&response, accept).unwrap();
+        open(&mut pending, &response).unwrap();
     }
 }
 
@@ -290,42 +258,49 @@ fn setup_rejects_truncated_extended_and_oversized_evidence() {
         let setup = vector.pending();
         for length in 0..response.len() {
             assert!(
-                setup.inspect(&response[..length]).is_err(),
+                setup.read(&response[..length]).is_err(),
                 "accepted {length} bytes"
             );
         }
         let mut changed = response.clone();
         changed.push(0);
-        assert!(setup.inspect(&changed).is_err());
-        let prefix = exchange.server_prefix_bytes();
+        assert!(setup.read(&changed).is_err());
+        // The report's length follows the platform's name.
+        let report = exchange.server_prefix_bytes() + 32 + 1 + "sev_snp".len();
         changed = response;
-        changed[prefix + 32..prefix + 36].fill(255);
-        assert!(setup.inspect(&changed).is_err());
+        changed[report..report + 4].fill(255);
+        assert!(setup.read(&changed).is_err());
         assert!(
             setup
-                .inspect(&vec![0; exchange.max_server_setup_bytes() + 1])
+                .read(&vec![0; exchange.max_server_setup_bytes() + 1])
                 .is_err()
         );
     }
 }
 
 #[test]
-fn evidence_recovery_keeps_setup_but_completion_never_reuses_its_secret() {
+fn a_setup_waits_for_a_verified_gateway_and_its_keys_open_one_session() {
     for vector in vectors() {
         let response = vector.response();
         let mut setup = vector.pending();
         let hello = setup.hello().to_vec();
-        assert!(
-            setup
-                .complete(&response, |_| Err(crate::Error::Node(
-                    "missing evidence".into()
-                )))
-                .is_err()
-        );
-        assert_eq!(setup.hello(), hello);
-        let session = setup.complete(&response, accept).unwrap();
+        // Newer evidence may still verify the gateway, so a refusal spends nothing.
+        for _ in 0..2 {
+            let answer = setup.read(&response).unwrap();
+            assert!(matches!(
+                setup.complete(answer, |_| false),
+                Err(SetupError::Unverified)
+            ));
+            assert_eq!(setup.hello(), hello);
+        }
+        let late = setup.read(&response).unwrap();
+        let session = open(&mut setup, &response).unwrap();
         assert!(matches!(
-            setup.complete(&response, accept),
+            setup.read(&response),
+            Err(SetupError::Protocol(Error::Closed))
+        ));
+        assert!(matches!(
+            setup.complete(late, |_| true),
             Err(SetupError::Protocol(Error::Closed))
         ));
         assert!(session.request().is_ok());
@@ -337,7 +312,7 @@ fn evidence_recovery_keeps_setup_but_completion_never_reuses_its_secret() {
             (&response, Error::Closed),
         ] {
             assert!(matches!(
-                setup.complete(response, accept),
+                open(&mut setup, response),
                 Err(SetupError::Protocol(error)) if error == expected
             ));
         }
@@ -351,12 +326,12 @@ fn a_finished_setup_leaves_none_of_its_keys_in_memory() {
     for vector in vectors() {
         std::thread::spawn(move || {
             let mut drawn = vec![0; 1 << 15];
-            stream(&unhex(&vector.client_seed_hex))(&mut drawn).unwrap();
+            seeded(&unhex(&vector.client_seed_hex))(&mut drawn).unwrap();
             let secrets = drawn.as_chunks().0;
             let response = vector.response();
             let (mut setup, memory) = stogas_alloc_probe::keep(|| Box::new(vector.pending()));
             assert!(memory.holds_any(secrets), "the keys");
-            let session = setup.complete(&response, accept).unwrap();
+            let session = open(&mut setup, &response).unwrap();
             assert!(!memory.holds_any(secrets), "{}", vector.exchange);
             drop((setup, session));
         })
@@ -431,61 +406,62 @@ fn setup_recipient_policy_matches_wycheproof_mlkem_encapsulation_keys() {
     }
 }
 
+// The same guest answered this setup and a TLS handshake, so the two differ only in the channel that
+// its hardware reported.
 #[cfg(feature = "staging")]
 #[test]
-fn incompatible_setup_is_rejected_even_with_genuine_hardware_evidence() {
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/hardware-session-v1.json"
-    ))
-    .unwrap();
-    let now = fixture["verified_at_ms"].as_i64().unwrap();
-    let mut verifier = crate::evidence::Verifier::new(
-        Environment::Staging,
-        serde_json::from_value(fixture["root"].clone()).unwrap(),
-    )
-    .unwrap();
-    let snapshot = verifier
-        .refresh(&serde_json::to_vec(&fixture["evidence"]).unwrap(), now)
+fn a_gateway_on_real_hardware_opens_a_session_once_it_is_verified() {
+    use crate::attestation::certificate::ParsedNativeCertificate;
+    let mut hardware = crate::evidence::hardware::load();
+    let snapshot = hardware.snapshot();
+    let recorded = hardware.fixture["encrypted_setup"].clone();
+    let field = |name: &str| unhex(recorded[name].as_str().unwrap());
+    let pending = || {
+        let mut random = seeded(&field("client_seed_hex"));
+        PendingSetup::new_with(Environment::Staging, KeyExchange::default(), &mut random).unwrap()
+    };
+    let (mut setup, response) = (pending(), field("response_hex"));
+    let answer = setup.read(&response).unwrap();
+    let verify = |evidence| snapshot.verify_session(evidence, &hardware.archive, hardware.now);
+    let session = verify(answer.evidence()).unwrap();
+    let client = setup
+        .complete(answer, |evidence| session.covers(evidence))
         .unwrap();
-    // The immutable v1 capture has genuine hardware evidence, but cannot
-    // authorize the current key schedule. Native certificate verification is unchanged.
-    for exchange in KeyExchange::ALL {
-        let mut pending = PendingSetup::new(Environment::Staging, exchange).unwrap();
-        pending.hello = URL_SAFE_NO_PAD
-            .decode(fixture["e2ee"]["hello"].as_str().unwrap())
-            .unwrap();
-        let response = URL_SAFE_NO_PAD
-            .decode(fixture["e2ee"]["response"].as_str().unwrap())
-            .unwrap();
-        assert!(matches!(
-            pending.check_evidence(&response, &snapshot, now),
-            Err(SetupError::Protocol(Error::Record))
-        ));
-        assert!(
-            pending
-                .complete_verified(&response, &snapshot, now)
-                .is_err()
-        );
-    }
-    let certificate = URL_SAFE_NO_PAD
-        .decode(fixture["certificate"].as_str().unwrap())
-        .unwrap();
-    let challenge = hex::decode(fixture["challenge"].as_str().unwrap())
+    assert_eq!(client.idle_seconds(), 600);
+    assert!(client.request().is_ok());
+    // The gateway is verified, and yet not as the other end of this setup.
+    let (mut setup, tls) = (pending(), hardware.session(&snapshot).unwrap());
+    let answer = setup.read(&response).unwrap();
+    assert!(matches!(
+        setup.complete(answer, |evidence| tls.covers(evidence)),
+        Err(SetupError::Unverified)
+    ));
+    // The evidence of its TLS handshake is genuine, and proves another channel.
+    let certificate = ParsedNativeCertificate::parse(&hardware.certificate).unwrap();
+    let report = certificate.evidence.report;
+    let start = hardware
+        .certificate
+        .windows(report.len())
+        .position(|window| window == report)
         .unwrap()
-        .try_into()
-        .unwrap();
-    let native = snapshot
-        .verify_native_certificate(&certificate, challenge, now)
-        .unwrap();
-    assert_ne!(native.boot().hardware().node_id(), "");
+        - 12;
+    let prefix = KeyExchange::default().server_prefix_bytes() + 32;
+    let size = response.len() - prefix;
+    let moved = [
+        &response[..prefix],
+        &hardware.certificate[start..start + size],
+    ]
+    .concat();
+    assert!(matches!(
+        setup.read(&moved),
+        Err(SetupError::Evidence(EvidenceError::Proof(_)))
+    ));
 }
 
 /// The answer of a dishonest server, whose hardware quotes whatever prefix it sends.
 fn requoted(pending: &PendingSetup, prefix: &[u8]) -> Vec<u8> {
-    let boot = br#"{"fixture":"key exchange"}"#;
-    let transcript = transcript_hash(pending.hello(), prefix, &Sha512::digest(boot).into());
-    [prefix, &[0; 32], &evidence::framed(boot, &transcript)].concat()
+    let transcript = transcript_hash(pending.hello(), prefix, &BOOT);
+    [prefix, &[0; 32], &evidence::synthetic(&BOOT, &transcript)].concat()
 }
 
 // A point of low order would give the all-zero secret whatever the other side's key is. The
@@ -519,8 +495,9 @@ fn both_sides_refuse_public_keys_that_fail_validation() {
         );
         let mut prefix = prepared.response_prefix[..exchange.server_prefix_bytes()].to_vec();
         prefix[RESPONSE_KEYS + place..][..bytes.len()].copy_from_slice(bytes);
+        let response = requoted(&pending, &prefix);
         assert!(matches!(
-            pending.complete(&requoted(&pending, &prefix), accept),
+            open(&mut pending, &response),
             Err(SetupError::Protocol(Error::Authentication))
         ));
     }
@@ -539,7 +516,7 @@ fn a_changed_ciphertext_fails_the_confirmation() {
             let confirmation = prefix.len()..prefix.len() + 32;
             response[confirmation.clone()].copy_from_slice(&prepared.response_prefix[confirmation]);
             assert!(matches!(
-                pending.complete(&response, accept),
+                open(&mut pending, &response),
                 Err(SetupError::Protocol(Error::Authentication))
             ));
         }
@@ -558,11 +535,11 @@ fn a_message_of_one_key_exchange_is_refused_as_another() {
                 continue;
             }
             let other_pending = PendingSetup::new(Environment::Production, other).unwrap();
-            assert!(other_pending.inspect(&response).is_err());
+            assert!(other_pending.read(&response).is_err());
             let mut renamed = response.clone();
             renamed[4] = other_number;
-            assert!(other_pending.inspect(&renamed).is_err());
-            assert!(pending.inspect(&renamed).is_err());
+            assert!(other_pending.read(&renamed).is_err());
+            assert!(pending.read(&renamed).is_err());
             // A hello under another number has the wrong size.
             let mut renamed = pending.hello().to_vec();
             renamed[4] = other_number;
@@ -575,10 +552,10 @@ fn a_message_of_one_key_exchange_is_refused_as_another() {
             if other == KeyExchange::MlKem1024 {
                 renamed.truncate(other.client_setup_bytes());
                 let prepared =
-                    prepare_server_setup(Environment::Production, &renamed, 600, &[0; 64]).unwrap();
+                    prepare_server_setup(Environment::Production, &renamed, 600, &BOOT).unwrap();
                 let mut response = prepared.response_prefix.clone();
-                response.extend_from_slice(&evidence::framed(b"", &prepared.transcript));
-                assert!(pending.inspect(&response).is_err());
+                response.extend_from_slice(&evidence::synthetic(&BOOT, &prepared.transcript));
+                assert!(pending.read(&response).is_err());
             }
         }
         for number in [0, 4, u8::MAX] {
@@ -601,7 +578,10 @@ fn a_zero_idle_time_is_refused_by_both_sides() {
         ));
         let mut changed = response.clone();
         changed[38..42].fill(0);
-        assert!(SetupEvidence::parse(&changed, exchange).is_err());
-        assert!(SetupEvidence::parse(&response, exchange).is_ok());
+        assert!(matches!(
+            pending.read(&changed),
+            Err(SetupError::Protocol(Error::Record))
+        ));
+        assert!(pending.read(&response).is_ok());
     }
 }

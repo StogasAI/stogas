@@ -7,7 +7,6 @@
 
 pub(crate) use stogas_sigstore::{canonical_json, rfc3339, strict_json};
 mod curves;
-mod kem;
 mod mlkem;
 mod types;
 mod x448;
@@ -716,6 +715,10 @@ fn canonical_json(value: &Value) -> Result<String, Error> {
     output.push('\n');
     Ok(output)
 }
+
+// The helpers of `tests/support`, which other crates use too, name this crate from outside.
+#[cfg(test)]
+extern crate self as stogas_core;
 
 #[cfg(test)]
 mod tests {

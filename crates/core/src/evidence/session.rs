@@ -1,10 +1,75 @@
-use super::{Error, Snapshot, Validity, VerifiedSnpReport, boot::VerifiedBoot};
-use crate::attestation::{
-    batch_signature_message,
-    certificate::{self, ParsedNativeCertificate},
-    evidence::{self, SessionEvidence},
+use super::{
+    Error, Snapshot, Validity, VerifiedSnpReport,
+    boot::{BootArchive, VerifiedBoot},
+};
+use crate::{
+    attestation::{
+        Binding, batch_signature_message,
+        certificate::{self, ParsedNativeCertificate},
+        evidence::{self, SessionEvidence},
+    },
+    authority::Environment,
+    signing::Signature,
 };
 use std::sync::Arc;
+
+/// Session evidence whose hardware report commits to one channel of this client, so that whoever
+/// sent it holds that channel's key. [`Snapshot::verify_session`] verifies who that is.
+#[derive(Debug)]
+pub struct ChannelEvidence {
+    report: Box<[u8]>,
+    report_data: [u8; 64],
+    boot_sha512: [u8; 64],
+    boot_signature: Signature,
+}
+
+impl ChannelEvidence {
+    /// The evidence in a TLS certificate for this fresh client challenge. The TLS connector must
+    /// independently require the hybrid TLS 1.3 profile and verify `CertificateVerify`.
+    ///
+    /// # Errors
+    /// Rejects malformed certificates, another challenge or key, and expired certificates.
+    pub fn of_certificate(
+        environment: Environment,
+        certificate: &[u8],
+        challenge: [u8; 32],
+        now_unix_ms: i64,
+    ) -> Result<Self, Error> {
+        let parsed = ParsedNativeCertificate::parse(certificate).map_err(|error| match error {
+            certificate::Error::Evidence(evidence::Error::Platform(error)) => error.into(),
+            error => invalid(error),
+        })?;
+        parsed.valid_at(now_unix_ms).map_err(invalid)?;
+        let binding = Binding::NativeTls {
+            environment,
+            boot_sha512: parsed.evidence.boot_sha512,
+            challenge,
+            signer_spki_sha512: parsed.signer_spki_sha512,
+        };
+        Self::bound(parsed.evidence, &binding).map_err(invalid)
+    }
+
+    /// Evidence whose report data commits to `binding`.
+    pub(crate) fn bound(
+        evidence: SessionEvidence<'_>,
+        binding: &Binding,
+    ) -> Result<Self, evidence::Error> {
+        let report_data = *evidence.report_data()?;
+        evidence.proof.verify(binding, &report_data)?;
+        Ok(Self {
+            report: evidence.report.into(),
+            report_data,
+            boot_sha512: evidence.boot_sha512,
+            boot_signature: evidence.boot_signature,
+        })
+    }
+
+    /// The boot that the other end claims, whose [`BootArchive`] its verification needs.
+    #[must_use]
+    pub const fn boot_sha512(&self) -> &[u8; 64] {
+        &self.boot_sha512
+    }
+}
 
 /// The live channel and its immutable boot belong to the same approved hardware guest.
 #[derive(Debug)]
@@ -13,15 +78,8 @@ pub struct VerifiedSession {
     live: VerifiedSnpReport,
     validity: Validity,
     snapshot_identity: Arc<()>,
-    artifacts: Arc<Artifacts>,
-}
-
-#[derive(Debug)]
-struct Artifacts {
-    report: Box<[u8]>,
-    report_data: [u8; 64],
-    boot_document: Box<[u8]>,
-    boot_inclusion: Box<[u8]>,
+    channel: Arc<ChannelEvidence>,
+    archive: Arc<BootArchive>,
 }
 
 impl VerifiedSession {
@@ -33,6 +91,12 @@ impl VerifiedSession {
     #[must_use]
     pub const fn validity(&self) -> Validity {
         self.validity
+    }
+
+    /// Whether this is the verification of exactly this evidence.
+    #[must_use]
+    pub fn covers(&self, channel: &Arc<ChannelEvidence>) -> bool {
+        Arc::ptr_eq(&self.channel, channel)
     }
 }
 
@@ -71,52 +135,24 @@ impl Snapshot {
         session: &VerifiedSession,
         now_unix_ms: i64,
     ) -> Result<VerifiedSession, Error> {
-        self.appraise_session(Arc::clone(&session.artifacts), now_unix_ms)
+        self.appraise_session(&session.channel, &session.archive, now_unix_ms)
     }
 
-    /// Verify certificate evidence for this fresh client challenge. The TLS connector must
-    /// independently require the hybrid TLS 1.3 profile and verify `CertificateVerify`.
+    /// Verify who sent a channel's evidence, with the public file of the boot that it names.
     ///
     /// # Errors
-    /// Rejects wrong challenges/signers, expired certificates, unlogged boots and failed appraisal.
-    pub fn verify_native_certificate(
+    /// Rejects the file of another boot, unlogged boots, failed appraisal and evidence that the
+    /// boot's key did not sign.
+    pub fn verify_session(
         &self,
-        certificate: &[u8],
-        challenge: [u8; 32],
+        channel: &Arc<ChannelEvidence>,
+        archive: &Arc<BootArchive>,
         now_unix_ms: i64,
     ) -> Result<VerifiedSession, Error> {
-        let parsed = ParsedNativeCertificate::parse(certificate).map_err(|error| match error {
-            certificate::Error::Evidence(evidence::Error::Platform(error)) => error.into(),
-            error => invalid(error),
-        })?;
-        parsed.valid_at(now_unix_ms).map_err(invalid)?;
-        parsed
-            .evidence
-            .verify_channel_binding(
-                self.evidence.document().environment,
-                challenge,
-                parsed.signer_spki_sha512,
-            )
-            .map_err(invalid)?;
-        self.verify_session_identity(&parsed.evidence, now_unix_ms)
-    }
-
-    // The two protocol entry points verify their complete local binding before calling this.
-    pub(crate) fn verify_session_identity(
-        &self,
-        evidence: &SessionEvidence<'_>,
-        now_unix_ms: i64,
-    ) -> Result<VerifiedSession, Error> {
-        let report_data = *evidence.report_data().map_err(invalid)?;
-        let session = self.appraise_session(
-            Arc::new(Artifacts {
-                report: evidence.report.into(),
-                report_data,
-                boot_document: evidence.boot_document.into(),
-                boot_inclusion: evidence.boot_inclusion.into(),
-            }),
-            now_unix_ms,
-        )?;
+        if archive.boot_sha512() != &channel.boot_sha512 {
+            return Err(invalid("boot archive is another gateway's"));
+        }
+        let session = self.appraise_session(channel, archive, now_unix_ms)?;
         // AMD signs reports with ECDSA alone. The logged boot's key signs the same report data, so
         // a forged hardware signature cannot bind a session to this boot. The report never
         // changes, so reappraisal does not repeat this check.
@@ -126,8 +162,8 @@ impl Snapshot {
             .report_data
             .signing_public_key
             .verify(
-                &batch_signature_message(&report_data),
-                &evidence.boot_signature,
+                &batch_signature_message(&channel.report_data),
+                &channel.boot_signature,
             )
             .map_err(|_| invalid("boot key did not sign this report data"))?;
         Ok(session)
@@ -135,17 +171,14 @@ impl Snapshot {
 
     fn appraise_session(
         &self,
-        artifacts: Arc<Artifacts>,
+        channel: &Arc<ChannelEvidence>,
+        archive: &Arc<BootArchive>,
         now_unix_ms: i64,
     ) -> Result<VerifiedSession, Error> {
-        let boot = self.verify_logged_boot(
-            &artifacts.boot_document,
-            &artifacts.boot_inclusion,
-            now_unix_ms,
-        )?;
+        let boot = self.verify_logged_boot(archive, now_unix_ms)?;
         let live = self.verify_snp_report(
-            &artifacts.report,
-            &artifacts.report_data,
+            &channel.report,
+            &channel.report_data,
             &boot.record().gateway_release_id,
             now_unix_ms,
         )?;
@@ -160,7 +193,8 @@ impl Snapshot {
             live,
             validity,
             snapshot_identity: Arc::clone(&self.identity),
-            artifacts,
+            channel: Arc::clone(channel),
+            archive: Arc::clone(archive),
         })
     }
 }

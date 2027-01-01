@@ -136,33 +136,97 @@ func (tree lmsTree) types() []byte {
 	return binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, tree.lmsType), tree.otsType)
 }
 
-// hssPublicKey is the key that a gateway derives from its secret: the root of its first tree, whose
-// seed and identifier come from the secret, the tree's parameters and its place, which is level 0 and
-// number 0.
-func hssPublicKey(secret []byte) []byte {
-	tree := bootTrees[0]
-	secrets := sha512.Sum512(slices.Concat([]byte("stogas.lms-tree.v1\x00"), secret, tree.types(), make([]byte, 5)))
-	seed, id := secrets[:32], secrets[32:48]
+// lmsPrivateTree is one tree with its secrets, which signs a message with each leaf.
+type lmsPrivateTree struct {
+	lmsTree
+	seed, id []byte
+	// The root is at 1, the children of n at 2n and 2n+1, and the leaves last.
+	nodes [][]byte
+	used  uint32
+}
+
+// newLMSTree makes the first tree of a level. Its seed and identifier come from the gateway's
+// secret, the tree's parameters and its place, which is the level and a number of four bytes.
+func newLMSTree(secret []byte, level int) *lmsPrivateTree {
+	tree := &lmsPrivateTree{lmsTree: bootTrees[level]}
+	place := []byte{byte(level), 0, 0, 0, 0}
+	secrets := sha512.Sum512(slices.Concat([]byte("stogas.lms-tree.v1\x00"), secret, tree.types(), place))
+	tree.seed, tree.id = secrets[:32], secrets[32:48]
 	leaves := uint32(1) << tree.height
-	nodes := make([][]byte, 2*leaves)
+	tree.nodes = make([][]byte, 2*leaves)
 	var working sync.WaitGroup
 	for leaf := range leaves {
 		working.Go(func() {
 			var ends []byte
 			for chain := range tree.chains {
-				// Appendix A of the RFC makes each chain's start from the seed, with 0xff as its step.
-				start := lmsChain(id, leaf, chain, 0xff, 0x100, seed)
-				ends = append(ends, lmsChain(id, leaf, chain, 0, 1<<tree.width-1, start)...)
+				ends = append(ends, lmsChain(tree.id, leaf, chain, 0, 1<<tree.width-1, tree.start(leaf, chain))...)
 			}
-			nodes[leaves+leaf] = lmsHash(id, leaves+leaf, []byte{0x82, 0x82}, lmsHash(id, leaf, []byte{0x80, 0x80}, ends))
+			tree.nodes[leaves+leaf] = lmsHash(tree.id, leaves+leaf, []byte{0x82, 0x82}, lmsHash(tree.id, leaf, []byte{0x80, 0x80}, ends))
 		})
 	}
 	working.Wait()
 	for node := leaves - 1; node > 0; node-- {
-		nodes[node] = lmsParent(id, node, nodes[2*node], nodes[2*node+1])
+		tree.nodes[node] = lmsParent(tree.id, node, tree.nodes[2*node], tree.nodes[2*node+1])
 	}
-	key := binary.BigEndian.AppendUint32(nil, uint32(len(bootTrees)))
-	key = binary.BigEndian.AppendUint32(key, tree.lmsType)
-	key = binary.BigEndian.AppendUint32(key, tree.otsType)
-	return append(append(key, id...), nodes[1]...)
+	return tree
+}
+
+// start makes a secret value from the seed, with 0xff as its step: the start of a chain as in
+// appendix A of the RFC, or with the number 0xfffd the randomizer of NIST SP 800-208.
+func (tree *lmsPrivateTree) start(leaf uint32, chain int) []byte {
+	return lmsChain(tree.id, leaf, chain, 0xff, 0x100, tree.seed)
+}
+
+func (tree *lmsPrivateTree) publicKey() []byte {
+	return slices.Concat(tree.types(), tree.id, tree.nodes[1])
+}
+
+// sign follows algorithms 3 and 5 of RFC 8554 with the next leaf.
+func (tree *lmsPrivateTree) sign(message []byte) []byte {
+	leaf := tree.used
+	tree.used++
+	if leaf >= 1<<tree.height {
+		panic("the tree is used up")
+	}
+	randomizer := tree.start(leaf, 0xfffd)
+	signature := binary.BigEndian.AppendUint32(nil, leaf)
+	signature = binary.BigEndian.AppendUint32(signature, tree.otsType)
+	signature = append(signature, randomizer...)
+	for chain, digit := range tree.digits(lmsHash(tree.id, leaf, []byte{0x81, 0x81}, randomizer, message)) {
+		signature = append(signature, lmsChain(tree.id, leaf, chain, 0, digit, tree.start(leaf, chain))...)
+	}
+	signature = binary.BigEndian.AppendUint32(signature, tree.lmsType)
+	for node := uint32(1)<<tree.height + leaf; node > 1; node /= 2 {
+		signature = append(signature, tree.nodes[node^1]...)
+	}
+	return signature
+}
+
+// hssSigner signs with the first tree of each level, which lasts for 32,768 messages. The trees
+// below the top one take most of the time to make, and the first signature makes them.
+type hssSigner struct {
+	secret []byte
+	lowest *lmsPrivateTree
+	// The key of each tree below the top one, after the signature of the tree above it.
+	certificates []byte
+}
+
+func newHSSSigner(secret []byte) *hssSigner {
+	return &hssSigner{secret: secret, lowest: newLMSTree(secret, 0)}
+}
+
+// publicKey is that of the top tree, before the first signature.
+func (s *hssSigner) publicKey() []byte {
+	return append(binary.BigEndian.AppendUint32(nil, uint32(len(bootTrees))), s.lowest.publicKey()...)
+}
+
+// sign follows algorithm 8 of RFC 8554.
+func (s *hssSigner) sign(message []byte) []byte {
+	for level := 1; level < len(bootTrees) && s.secret != nil; level++ {
+		below := newLMSTree(s.secret, level)
+		s.certificates = slices.Concat(s.certificates, s.lowest.sign(below.publicKey()), below.publicKey())
+		s.lowest = below
+	}
+	s.secret = nil
+	return slices.Concat(binary.BigEndian.AppendUint32(nil, uint32(len(bootTrees)-1)), s.certificates, s.lowest.sign(message))
 }

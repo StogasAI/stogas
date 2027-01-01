@@ -1,4 +1,5 @@
 use super::*;
+use crate::{native_http::Channel, native_tls};
 use axum::{
     Router,
     body::{Body, Bytes, to_bytes},
@@ -8,9 +9,32 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::stream;
-use rustls::crypto::aws_lc_rs::kx_group::SECP384R1MLKEM1024;
+use hardware::Hardware;
+use rustls::{
+    ServerConfig,
+    crypto::aws_lc_rs::kx_group::SECP384R1MLKEM1024,
+    pki_types::{PrivatePkcs8KeyDer, ServerName},
+    server::{ClientHello, ResolvesServerCert},
+    sign::CertifiedKey,
+};
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{
+    mem::take,
+    sync::{
+        LazyLock,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+use tokio::{
+    io::{AsyncReadExt as _, DuplexStream},
+    task::{JoinHandle, JoinSet},
+};
+use tokio_rustls::TlsAcceptor;
+
+use crate::encrypted_http::tests::channel_fixture::evidence as synthetic;
+
+#[path = "../../../../tests/support/hardware.rs"]
+pub mod hardware;
 
 #[derive(Clone)]
 struct Reply {
@@ -21,32 +45,45 @@ struct Reply {
     delay: Duration,
 }
 
+/// The two evidence hosts.
 struct Origins {
     replies: RwLock<[Reply; 2]>,
+    /// What each host serves as the file of any boot.
+    boots: RwLock<[Reply; 2]>,
     requests: Mutex<Vec<(usize, Option<String>)>>,
+    /// The name of each boot's file that a host was asked for.
+    files: Mutex<Vec<(usize, String)>>,
 }
 
 pub struct Server {
     state: Arc<Origins>,
     origins: [Url; 2],
-    task: tokio::task::JoinHandle<()>,
-}
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
+    _hosts: JoinSet<()>,
 }
 
-async fn handler(
-    State(state): State<Arc<Origins>>,
-    Path(index): Path<usize>,
+async fn evidence_handler(
+    State((state, index)): State<(Arc<Origins>, usize)>,
     headers: HeaderMap,
 ) -> Response<Body> {
     let etag = headers
         .get(IF_NONE_MATCH)
         .map(|v| v.to_str().unwrap().to_owned());
-    state.requests.lock().unwrap().push((index, etag.clone()));
+    state.requests.lock().unwrap().push((index, etag));
     let reply = state.replies.read().unwrap()[index].clone();
+    answer(reply, &headers).await
+}
+
+async fn boot_handler(
+    State((state, index)): State<(Arc<Origins>, usize)>,
+    Path(file): Path<String>,
+    headers: HeaderMap,
+) -> Response<Body> {
+    state.files.lock().unwrap().push((index, file));
+    let reply = state.boots.read().unwrap()[index].clone();
+    answer(reply, &headers).await
+}
+
+async fn answer(reply: Reply, headers: &HeaderMap) -> Response<Body> {
     tokio::time::sleep(reply.delay).await;
     if reply.status != StatusCode::OK {
         return Response::builder()
@@ -54,7 +91,10 @@ async fn handler(
             .body(Body::empty())
             .unwrap();
     }
-    if etag.as_deref() == Some(reply.etag) {
+    if headers
+        .get(IF_NONE_MATCH)
+        .is_some_and(|etag| etag == reply.etag)
+    {
         Response::builder()
             .status(StatusCode::NOT_MODIFIED)
             .body(Body::empty())
@@ -77,24 +117,52 @@ async fn handler(
 }
 
 impl Server {
+    /// Hosts that have these copies of the evidence, and no boot's file.
     async fn new(replies: [Reply; 2]) -> Self {
         let state = Arc::new(Origins {
             replies: RwLock::new(replies),
+            boots: RwLock::new([status(StatusCode::NOT_FOUND), status(StatusCode::NOT_FOUND)]),
             requests: Mutex::default(),
+            files: Mutex::default(),
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let app = Router::new()
-            .route("/{index}", get(handler))
-            .with_state(Arc::clone(&state));
-        let task = tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
+        let mut hosts = JoinSet::new();
+        let mut host = async |index| {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let app = Router::new()
+                .route("/evidence", get(evidence_handler))
+                .route("/ledger/boots/{file}", get(boot_handler))
+                .with_state((Arc::clone(&state), index));
+            hosts.spawn(async move { axum::serve(listener, app).await.unwrap() });
+            Url::parse(&format!("http://{address}/evidence")).unwrap()
+        };
+        let origins = [host(0).await, host(1).await];
         Self {
             state,
-            task,
-            origins: [0, 1].map(|i| Url::parse(&format!("http://{address}/{i}")).unwrap()),
+            origins,
+            _hosts: hosts,
         }
+    }
+
+    /// Hosts with what a client needs of the recorded gateway: the evidence and its file.
+    async fn recorded(hardware: &Hardware) -> Self {
+        let server = Self::new(both(reply(hardware.evidence.clone(), "\"recorded\""))).await;
+        server.serve_boots(both(boot_file(hardware)));
+        server
+    }
+
+    fn serve(&self, replies: [Reply; 2]) {
+        *self.state.replies.write().unwrap() = replies;
+    }
+
+    fn serve_boots(&self, boots: [Reply; 2]) {
+        *self.state.boots.write().unwrap() = boots;
+    }
+
+    /// Which hosts were asked for a boot's file since the last call.
+    fn asked(&self) -> Vec<usize> {
+        let files = take(&mut *self.state.files.lock().unwrap());
+        files.into_iter().map(|(index, _)| index).collect()
     }
 
     /// A client of these origins, for the tests that are not about its delays. `NO_PROXY` names the
@@ -109,26 +177,52 @@ impl Server {
     fn client_over(&self, network: Network, root: RootKey) -> Arc<EvidenceClient> {
         let mut client = EvidenceClient::new(Environment::Staging, root, network, None).unwrap();
         client.origins.clone_from(&self.origins);
+        client.clock = recorded_at;
         Arc::new(client)
     }
+}
+
+/// The time of the recording, so that no certificate in it expires while it is in use here.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "Every clock of the client can fail."
+)]
+fn recorded_at() -> Result<i64, Error> {
+    static AT: LazyLock<i64> = LazyLock::new(|| hardware::load().now);
+    Ok(*AT)
 }
 
 /// Both origins serving the fixture evidence, or both answering `status` instead, and a client
 /// that reads them.
 pub async fn serving(status: StatusCode) -> (Server, Arc<EvidenceClient>) {
     let (root, document) = fixture();
-    let body = Bytes::from(signed(&document));
-    let server = Server::new([0, 1].map(|_| Reply {
+    let server = Server::new(both(Reply {
         status,
-        ..reply(body.clone(), "\"fixture\"")
+        ..reply(signed(&document), "\"fixture\"")
     }))
     .await;
     let client = server.client(root);
     (server, client)
 }
 
+/// A client that holds `evidence`, whose hosts answer nothing more.
+pub async fn holding(evidence: &Value) -> (Arc<EvidenceClient>, Arc<Snapshot>) {
+    let server = Server::new(both(reply(hardware::bytes(evidence), "\"held\""))).await;
+    let client = server.client_over(Network::direct(), fixture().0);
+    let snapshot = client.refresh(deadline()).await.unwrap();
+    (client, snapshot)
+}
+
+/// That client with the evidence of the recorded gateway, and the gateway's verified session.
+pub async fn hardware_session() -> (Arc<EvidenceClient>, Arc<Snapshot>, Arc<VerifiedSession>) {
+    let hardware = hardware::load();
+    let (client, snapshot) = holding(&hardware.fixture["evidence"]).await;
+    let session = hardware.session(&snapshot).unwrap();
+    (client, snapshot, Arc::new(session))
+}
+
 fn fixture() -> (RootKey, Value) {
-    let fixture = hardware_fixture();
+    let fixture = hardware::load().fixture;
     (
         serde_json::from_value(fixture["root"].clone()).unwrap(),
         fixture["evidence"]["document"].clone(),
@@ -163,6 +257,19 @@ fn reply(body: impl Into<Bytes>, etag: &'static str) -> Reply {
         encoding: None,
         delay: Duration::ZERO,
     }
+}
+fn both(reply: Reply) -> [Reply; 2] {
+    [reply.clone(), reply]
+}
+fn status(status: StatusCode) -> Reply {
+    Reply {
+        status,
+        ..reply(Bytes::new(), "")
+    }
+}
+fn boot_file(hardware: &Hardware) -> Reply {
+    let file = hardware::bytes(&hardware.fixture["boot_archive"]);
+    compressed_reply(&file, "", "br")
 }
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
@@ -391,112 +498,175 @@ async fn canceling_the_waiter_does_not_release_the_running_verification_permit()
     assert_eq!(cpu.available_permits(), 1);
 }
 
-#[tokio::test]
-async fn native_setup_sends_nothing_before_evidence_and_never_redials_an_unresolved_peer() {
-    use crate::native_tls;
-    use rustls::pki_types::ServerName;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+/// Shows a genuine ML-DSA certificate whose hardware report nobody signed.
+#[derive(Debug)]
+struct Impostor {
+    key: Arc<dyn rustls::sign::SigningKey>,
+    /// The boot to claim in a certificate for the client's own handshake, or nothing to show the
+    /// certificate of another handshake.
+    boot_sha512: Option<[u8; 64]>,
+}
 
-    let (root, document) = fixture();
-    let server = Server::new([
-        Reply {
-            body: Bytes::new(),
-            etag: "",
-            status: StatusCode::SERVICE_UNAVAILABLE,
-            encoding: None,
-            delay: Duration::ZERO,
-        },
-        Reply {
-            body: Bytes::new(),
-            etag: "",
-            status: StatusCode::SERVICE_UNAVAILABLE,
-            encoding: None,
-            delay: Duration::ZERO,
-        },
-    ])
-    .await;
-    let client = server.client(root.clone());
-    let dials = AtomicUsize::new(0);
-    let result = native_tls::connect_with_evidence(
-        &client,
-        || {
-            dials.fetch_add(1, Ordering::SeqCst);
-            async { Ok(tokio::io::duplex(16 * 1024).0) }
-        },
-        ServerName::try_from("api.example.test").unwrap(),
-        SECP384R1MLKEM1024,
-        deadline(),
-    )
-    .await;
-    assert!(matches!(result, Err(native_tls::Error::Evidence(_))));
-    assert_eq!(dials.load(Ordering::SeqCst), 0);
-
-    *server.state.replies.write().unwrap() = [
-        reply(signed(&document), "\"primary\""),
-        reply(signed(&document), "\"replica\""),
-    ];
-    server.state.requests.lock().unwrap().clear();
-    let client = server.client(root.clone());
-    let acceptor = unattested_peer();
-    let mut peer = None;
-    let result = native_tls::connect_with_evidence(
-        &client,
-        || {
-            dials.fetch_add(1, Ordering::SeqCst);
-            let (client, server) = tokio::io::duplex(16 * 1024);
-            let acceptor = acceptor.clone();
-            peer = Some(tokio::spawn(async move {
-                acceptor.accept(server).await.is_err()
+impl Impostor {
+    fn acceptor(boot_sha512: Option<[u8; 64]>) -> TlsAcceptor {
+        let signer: Value =
+            serde_json::from_str(include_str!("../../../../tests/fixtures/mldsa87-v1.json"))
+                .unwrap();
+        let key = PrivatePkcs8KeyDer::from(hex::decode(signer["pkcs8"].as_str().unwrap()).unwrap());
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![SECP384R1MLKEM1024];
+        let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(Self {
+                key: rustls::crypto::aws_lc_rs::sign::any_supported_type(&key.into()).unwrap(),
+                boot_sha512,
             }));
-            async { Ok(client) }
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        TlsAcceptor::from(Arc::new(config))
+    }
+}
+
+impl ResolvesServerCert for Impostor {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let vector: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/native-certificate-v1.json"
+        ))
+        .unwrap();
+        let text = |field: &str| vector[field].as_str().unwrap();
+        let bytes = |field| hex::decode(text(field)).unwrap();
+        let mut certificate = URL_SAFE_NO_PAD.decode(text("certificate")).unwrap();
+        if let Some(claimed) = self.boot_sha512 {
+            let challenge = hello.alpn()?.next()?.strip_prefix(b"stogas-attest-v1.")?;
+            let challenge = URL_SAFE_NO_PAD.decode(challenge).unwrap();
+            let signer = bytes("signer_spki_sha512");
+            let report_data = |environment, boot: &[u8], challenge: &[u8]| {
+                let domain = b"stogas.native-tls.v1\0";
+                synthetic::report_data(&[domain, &[environment], boot, challenge, &signer])
+            };
+            let boot = bytes("boot_sha512");
+            let recorded = report_data(1, &boot, &bytes("challenge"));
+            let bound = report_data(2, &claimed, &challenge);
+            for (old, new) in [(recorded.as_slice(), bound), (&boot, claimed)] {
+                let mut parts = certificate.windows(old.len());
+                let at = parts.position(|part| part == old).unwrap();
+                certificate[at..at + old.len()].copy_from_slice(&new);
+            }
+        }
+        let key = Arc::clone(&self.key);
+        Some(Arc::new(CertifiedKey::new(vec![certificate.into()], key)))
+    }
+}
+
+/// A connection to `acceptor`, and what its end read after the handshake, or why that failed.
+fn dial(acceptor: TlsAcceptor) -> (DuplexStream, JoinHandle<std::io::Result<Vec<u8>>>) {
+    let (client, server) = tokio::io::duplex(16 * 1024);
+    let peer = tokio::spawn(async move {
+        let mut stream = acceptor.accept(server).await?;
+        let mut read = Vec::new();
+        // A client that gives up drops the connection without closing TLS.
+        let _ = stream.read_to_end(&mut read).await;
+        Ok(read)
+    });
+    (client, peer)
+}
+
+async fn connect(
+    client: &Arc<EvidenceClient>,
+    dial: impl Future<Output = std::io::Result<DuplexStream>>,
+) -> Result<native_tls::Connection<DuplexStream>, native_tls::Error> {
+    let name = ServerName::try_from("api.example.test").unwrap();
+    native_tls::connect_with_evidence(client, dial, name, SECP384R1MLKEM1024, deadline()).await
+}
+
+/// A file that reads like that of a gateway's boot, which nobody approved, and the digest that
+/// names it. Each release gives another boot.
+fn unapproved_boot(release: u8) -> ([u8; 64], Vec<u8>) {
+    let vector: Value =
+        serde_json::from_str(include_str!("../../../../tests/fixtures/node-boot-v1.json")).unwrap();
+    let mut boot = vector["record"].clone();
+    boot["gateway_release_id"] = json!(hex::encode([release; 64]));
+    let file = hardware::bytes(&json!({
+        "document": {
+            "schema": "stogas.node-registration.v1",
+            "boot": boot,
+            "evidence_sha512": "0".repeat(128),
         },
-        ServerName::try_from("api.example.test").unwrap(),
-        SECP384R1MLKEM1024,
-        deadline(),
-    )
+        "signature": hardware::load().fixture["boot_archive"]["signature"],
+        "inclusion": {},
+    }));
+    (*BootArchive::parse(&file).unwrap().boot_sha512(), file)
+}
+
+#[tokio::test]
+async fn native_setup_dials_nobody_without_evidence() {
+    let server = Server::new(both(status(StatusCode::SERVICE_UNAVAILABLE))).await;
+    let client = server.client(fixture().0);
+    let dialed = AtomicUsize::new(0);
+    let result = connect(&client, async {
+        dialed.fetch_add(1, Ordering::SeqCst);
+        Ok(tokio::io::duplex(1).0)
+    })
     .await;
     assert!(matches!(
         result,
-        Err(native_tls::Error::Recovery { acquisition: Error::Verification(_), verification })
-            if verification.reason().code() == "invalid_attestation"
+        Err(native_tls::Error::Evidence(Error::Http(_)))
     ));
-    assert!(peer.unwrap().await.unwrap());
-    assert_eq!(dials.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        *server.state.requests.lock().unwrap(),
-        vec![(0, None), (0, Some("\"primary\"".into())), (1, None),]
-    );
+    assert_eq!(dialed.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn native_setup_sends_nothing_to_a_gateway_that_is_not_verified() {
+    let (root, document) = fixture();
+    let server = Server::new(both(reply(signed(&document), "\"evidence\""))).await;
+    let client = server.client(root);
+    client.refresh(deadline()).await.unwrap();
+    server.state.requests.lock().unwrap().clear();
+
+    // The report is for another handshake, which newer evidence cannot change.
+    let (stream, peer) = dial(Impostor::acceptor(None));
+    let error = connect(&client, async { Ok(stream) }).await.err().unwrap();
+    assert!(matches!(error, native_tls::Error::Verification(_)));
+    assert_eq!(error.code(), "invalid_attestation");
+    assert!(peer.await.unwrap().is_err(), "the handshake failed");
+    assert_eq!(server.asked(), [0; 0]);
+    assert!(server.state.requests.lock().unwrap().is_empty());
+
+    // The report is for this handshake. Either no host has the file of the boot that it names, or
+    // nobody approved that boot.
+    let (boot_sha512, file) = unapproved_boot(1);
+    for (boots, hosts, code) in [
+        (
+            status(StatusCode::NOT_FOUND),
+            vec![0, 1],
+            "evidence_unavailable",
+        ),
+        (reply(file, ""), vec![0], "invalid_evidence"),
+    ] {
+        server.serve_boots(both(boots));
+        let (stream, peer) = dial(Impostor::acceptor(Some(boot_sha512)));
+        let error = connect(&client, async { Ok(stream) }).await.err().unwrap();
+        assert!(matches!(error, native_tls::Error::Evidence(_)), "{error}");
+        assert_eq!(error.code(), code);
+        let read = peer.await.unwrap().expect("the handshake completed");
+        assert!(read.is_empty(), "nothing may reach this gateway");
+        assert_eq!(server.asked(), hosts);
+    }
 }
 
 #[tokio::test]
 async fn native_pool_never_assigns_an_unattested_connection() {
-    use crate::native_tls;
-    use rustls::pki_types::ServerName;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     let (root, document) = fixture();
-    let server = Server::new([
-        reply(signed(&document), "primary"),
-        reply(signed(&document), "replica"),
-    ])
-    .await;
-    let acceptor = unattested_peer();
-    server.state.requests.lock().unwrap().clear();
-    let dials = Arc::new(AtomicUsize::new(0));
-    let peer = Arc::new(Mutex::new(None));
+    let server = Server::new(both(reply(signed(&document), "\"evidence\""))).await;
+    let peers = Arc::new(Mutex::new(Vec::new()));
+    let dialed = Arc::clone(&peers);
     let pool = crate::native_http::Client::new(
         server.client(root),
-        {
-            let peer = Arc::clone(&peer);
-            let dials = Arc::clone(&dials);
-            move || {
-                dials.fetch_add(1, Ordering::SeqCst);
-                let (client, server) = tokio::io::duplex(16 * 1024);
-                let acceptor = acceptor.clone();
-                *peer.lock().unwrap() = Some(tokio::spawn(async move {
-                    acceptor.accept(server).await.is_err()
-                }));
-                async { Ok(client) }
-            }
+        move || {
+            let (stream, peer) = dial(Impostor::acceptor(None));
+            dialed.lock().unwrap().push(peer);
+            async { Ok(stream) }
         },
         ServerName::try_from("api.example.test").unwrap(),
         SECP384R1MLKEM1024,
@@ -514,165 +684,213 @@ async fn native_pool_never_assigns_an_unattested_connection() {
         .await;
     assert!(
         matches!(result, Err(crate::native_http::Error::Pool(crate::http2_pool::Error::Connect(error)))
-        if matches!(error.downcast_ref::<native_tls::Error>(), Some(native_tls::Error::Recovery { acquisition: Error::Verification(_), verification })
-            if verification.reason().code() == "invalid_attestation"))
+        if matches!(error.downcast_ref(), Some(native_tls::Error::Verification(_))))
     );
-    let peer = peer.lock().unwrap().take().unwrap();
+    let peers = take(&mut *peers.lock().unwrap());
+    let [peer] = <[_; 1]>::try_from(peers).unwrap();
     assert!(
-        peer.await.unwrap(),
+        peer.await.unwrap().is_err(),
         "no unverified channel may reach HTTP/2 setup"
     );
-    assert_eq!(dials.load(Ordering::SeqCst), 1);
     pool.close(deadline()).await.unwrap();
 }
 
-fn unattested_peer() -> tokio_rustls::TlsAcceptor {
-    use rustls::{
-        ServerConfig,
-        pki_types::{CertificateDer, PrivatePkcs8KeyDer},
-    };
-    use tokio_rustls::TlsAcceptor;
-    let cert: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/native-certificate-v1.json"
-    ))
-    .unwrap();
-    let signer: Value =
-        serde_json::from_str(include_str!("../../../../tests/fixtures/mldsa87-v1.json")).unwrap();
-    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-    provider.kx_groups = vec![SECP384R1MLKEM1024];
-    let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![CertificateDer::from(
-                URL_SAFE_NO_PAD
-                    .decode(cert["certificate"].as_str().unwrap())
-                    .unwrap(),
-            )],
-            PrivatePkcs8KeyDer::from(hex::decode(signer["pkcs8"].as_str().unwrap()).unwrap())
-                .into(),
-        )
-        .unwrap();
-    config.alpn_protocols = vec![b"h2".to_vec()];
-    TlsAcceptor::from(Arc::new(config))
-}
-
-// Historical hardware fixtures exercise live-channel appraisal without inventing a signer
-// capable of fabricating SNP evidence. The channel's clock is fixed to the capture time.
-fn hardware_channel(client: &EvidenceClient, fixture: &Value) -> crate::native_http::Channel {
-    let now = fixture["verified_at_ms"].as_i64().unwrap();
-    let snapshot = client
-        .verifier
-        .lock()
-        .unwrap()
-        .refresh(&serde_json::to_vec(&fixture["evidence"]).unwrap(), now)
-        .unwrap();
-    let certificate = URL_SAFE_NO_PAD
-        .decode(fixture["certificate"].as_str().unwrap())
-        .unwrap();
-    let challenge = hex::decode(fixture["challenge"].as_str().unwrap())
-        .unwrap()
-        .try_into()
-        .unwrap();
-    let session = Arc::new(
-        snapshot
-            .verify_native_certificate(&certificate, challenge, now)
-            .unwrap(),
+#[tokio::test]
+async fn the_file_of_a_boot_comes_from_the_first_host_that_has_it() {
+    let (root, _) = fixture();
+    let (boot_sha512, file) = unapproved_boot(1);
+    let good = || compressed_reply(&file, "", "br");
+    let mut incomplete: Value = serde_json::from_slice(&file).unwrap();
+    let signature = incomplete["signature"].as_object_mut().unwrap();
+    signature.remove("slhdsa_sha2_256s").unwrap();
+    let oversized = vec![b' '; MAX_ARCHIVE_BYTES + 1];
+    for failure in [
+        status(StatusCode::NOT_FOUND),
+        status(StatusCode::SERVICE_UNAVAILABLE),
+        reply(file[..file.len() - 1].to_vec(), ""),
+        reply(unapproved_boot(2).1, ""),
+        reply(hardware::bytes(&incomplete), ""),
+        reply(oversized.clone(), ""),
+        compressed_reply(&oversized, "", "br"),
+        compressed_reply(&oversized, "", "gzip"),
+    ] {
+        let server = Server::new(both(status(StatusCode::NOT_FOUND))).await;
+        let client = server.client(root.clone());
+        server.serve_boots(both(failure.clone()));
+        assert!(client.boot(boot_sha512).await.is_err());
+        let name = format!("{}.json", hex::encode(boot_sha512));
+        assert_eq!(
+            take(&mut *server.state.files.lock().unwrap()),
+            [(0, name.clone()), (1, name)]
+        );
+        // A failure is not kept, so the next setup asks again, and a file is.
+        server.serve_boots([failure, good()]);
+        let boot = client.boot(boot_sha512).await.unwrap();
+        assert_eq!(boot.boot_sha512(), &boot_sha512);
+        assert_eq!(server.asked(), [0, 1]);
+        assert!(Arc::ptr_eq(&boot, &client.boot(boot_sha512).await.unwrap()));
+        assert_eq!(server.asked(), [0; 0]);
+    }
+    // A slow host costs the hedge delay alone.
+    let server = Server::new(both(status(StatusCode::NOT_FOUND))).await;
+    server.serve_boots([
+        Reply {
+            delay: Duration::from_secs(4),
+            ..good()
+        },
+        good(),
+    ]);
+    let client = server.client_over(Network::direct(), root);
+    let started = Instant::now();
+    client.boot(boot_sha512).await.unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= HEDGE_DELAY && elapsed < Duration::from_secs(3),
+        "{elapsed:?}"
     );
-    *client.current.write().unwrap() = Some(Arc::clone(&snapshot));
-    crate::native_http::Channel::new(snapshot, session)
-}
-
-fn hardware_fixture() -> Value {
-    serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/hardware-session-v1.json"
-    ))
-    .unwrap()
+    assert_eq!(server.asked(), [0, 1]);
 }
 
 #[tokio::test]
-async fn cold_session_uses_current_evidence_without_boot_archive_on_either_origin() {
-    let fixture = hardware_fixture();
-    let now = fixture["verified_at_ms"].as_i64().unwrap();
-    let certificate = URL_SAFE_NO_PAD
-        .decode(fixture["certificate"].as_str().unwrap())
+async fn one_download_serves_every_setup_and_the_last_gateways_stay_known() {
+    let server = Server::new(both(status(StatusCode::NOT_FOUND))).await;
+    let client = server.client(fixture().0);
+    let mut files: Vec<_> = (0..).take(KEPT_BOOTS + 1).map(unapproved_boot).collect();
+    let (first, file) = files.remove(0);
+    server.serve_boots(both(Reply {
+        delay: Duration::from_millis(50),
+        ..reply(file.clone(), "")
+    }));
+    let loaded = futures_util::future::join_all((0..20).map(|_| client.boot(first))).await;
+    assert!(loaded.into_iter().all(|boot| boot.is_ok()));
+    assert_eq!(server.asked(), [0]);
+    // As many other gateways leave it no room, so it is asked for again, and the last one is not.
+    let (last, _) = files[files.len() - 1];
+    for (boot_sha512, file) in files {
+        client.boot(first).await.unwrap();
+        server.serve_boots(both(reply(file, "")));
+        client.boot(boot_sha512).await.unwrap();
+    }
+    assert_eq!(server.asked(), vec![0; KEPT_BOOTS]);
+    server.serve_boots(both(reply(file, "")));
+    client.boot(last).await.unwrap();
+    client.boot(first).await.unwrap();
+    assert_eq!(server.asked(), [0]);
+}
+
+/// A client that verified the recorded gateway, and its connection to it. What the hosts were
+/// asked for that is forgotten.
+async fn connected(server: &Server, hardware: &Hardware) -> (Arc<EvidenceClient>, Channel) {
+    let client = server.client(fixture().0);
+    client.refresh(deadline()).await.unwrap();
+    let (snapshot, session) = client
+        .verify_channel(hardware.channel(), deadline())
+        .await
         .unwrap();
-    let challenge = hex::decode(fixture["challenge"].as_str().unwrap())
-        .unwrap()
-        .try_into()
-        .unwrap();
-    // The current evidence retains the old boot's public signing identity after rotation.
+    server.state.requests.lock().unwrap().clear();
+    assert_eq!(server.asked(), [0]);
+    (client, Channel::new(snapshot, session))
+}
+
+#[tokio::test]
+async fn a_new_client_verifies_a_gateway_with_evidence_and_its_file_from_either_host() {
+    let hardware = hardware::load();
+    // Evidence after a rotation of the online key still lists the key that signed the file.
     let evidence = include_bytes!("../../../../tests/fixtures/hardware-session-rotated-v1.json");
-    for primary_available in [true, false] {
-        // This server exposes only current evidence URLs; every archive URL returns 404.
-        let server = Server::new([
-            Reply {
-                status: if primary_available {
-                    StatusCode::OK
-                } else {
-                    StatusCode::SERVICE_UNAVAILABLE
-                },
-                ..compressed_reply(evidence, "\"r2-current\"", "br")
-            },
-            compressed_reply(evidence, "\"aws-current\"", "gzip"),
-        ])
-        .await;
-        let client = server.client(serde_json::from_value(fixture["root"].clone()).unwrap());
-        assert!(client.current().unwrap().is_none());
-        let snapshot = client.refresh(deadline()).await.unwrap();
-        snapshot
-            .verify_native_certificate(&certificate, challenge, now)
+    for lost in [None, Some(0), Some(1)] {
+        let mut replies = [
+            compressed_reply(evidence, "\"r2\"", "br"),
+            compressed_reply(evidence, "\"aws\"", "gzip"),
+        ];
+        let mut boots = both(boot_file(&hardware));
+        if let Some(lost) = lost {
+            replies[lost].status = StatusCode::SERVICE_UNAVAILABLE;
+            boots[lost].status = StatusCode::SERVICE_UNAVAILABLE;
+        }
+        let server = Server::new(replies).await;
+        server.serve_boots(boots);
+        let client = server.client(fixture().0);
+        let current = client.refresh(deadline()).await.unwrap();
+        let (snapshot, session) = client
+            .verify_channel(hardware.channel(), deadline())
+            .await
             .unwrap();
+        assert!(Arc::ptr_eq(&snapshot, &current));
         assert_eq!(
-            *server.state.requests.lock().unwrap(),
-            if primary_available {
-                vec![(0, None)]
-            } else {
-                vec![(0, None), (1, None)]
-            }
+            session.boot().document_sha512(),
+            hardware.archive.boot_sha512()
         );
+        let hosts = if lost == Some(0) { vec![0, 1] } else { vec![0] };
+        assert_eq!(server.asked(), hosts);
+        let asked = take(&mut *server.state.requests.lock().unwrap());
+        assert!(asked.into_iter().map(|(index, _)| index).eq(hosts));
     }
 }
 
 #[tokio::test]
+async fn a_gateway_that_current_evidence_refuses_is_verified_with_newer_evidence() {
+    let hardware = hardware::load();
+    let (root, document) = fixture();
+    // Evidence from before it listed the certificate of the gateway's processor.
+    let mut old = document.clone();
+    old["platforms"]["sev_snp"]["vendor_collateral"] = json!([]);
+    let mut new = document;
+    new["revision"] = json!(2);
+    let server = Server::new(both(reply(signed(&old), "\"old\""))).await;
+    server.serve_boots(both(boot_file(&hardware)));
+    let client = server.client(root);
+    client.refresh(deadline()).await.unwrap();
+    let verify = || client.verify_channel(hardware.channel(), deadline());
+    // While no host has newer evidence, the refusal stands, and a pause follows.
+    assert!(matches!(
+        verify().await,
+        Err(Error::Recovery { acquisition, .. }) if matches!(*acquisition, Error::Verification(_))
+    ));
+    server.serve(both(reply(signed(&new), "\"new\"")));
+    assert!(matches!(
+        verify().await,
+        Err(Error::Recovery { acquisition, .. }) if matches!(*acquisition, Error::Cooldown)
+    ));
+    client.acquisition.lock().await.retry_after = None;
+    let (snapshot, _) = verify().await.unwrap();
+    assert!(Arc::ptr_eq(&snapshot, &client.current().unwrap().unwrap()));
+    // Each attempt used the file that the first one downloaded.
+    assert_eq!(server.asked(), [0]);
+}
+
+#[tokio::test]
+async fn an_altered_file_of_the_gateway_opens_no_session() {
+    let hardware = hardware::load();
+    let server = Server::recorded(&hardware).await;
+    let mut altered = hardware.fixture["boot_archive"].clone();
+    altered["document"]["evidence_sha512"] = json!("0".repeat(128));
+    server.serve_boots(both(reply(hardware::bytes(&altered), "")));
+    let client = server.client(fixture().0);
+    client.refresh(deadline()).await.unwrap();
+    let refused = client.verify_channel(hardware.channel(), deadline()).await;
+    assert!(matches!(
+        refused,
+        Err(Error::Recovery { verification, .. }) if verification.code() == "invalid_evidence"
+    ));
+}
+
+#[tokio::test]
 async fn warm_appraisal_reuses_context_and_rotation_preserves_inflight_snapshot() {
-    let fixture = hardware_fixture();
-    let now = fixture["verified_at_ms"].as_i64().unwrap();
-    let server = Server::new([
-        reply(
-            serde_json::to_vec(&fixture["evidence"]).unwrap(),
-            "\"original\"",
-        ),
-        reply(vec![], "\"unused\""),
-    ])
-    .await;
-    let client = server.client(serde_json::from_value(fixture["root"].clone()).unwrap());
-    let channel = hardware_channel(&client, &fixture);
-    let original = channel
-        .prepare(&client, deadline(), move || Ok(now))
-        .await
-        .unwrap();
+    let hardware = hardware::load();
+    let server = Server::recorded(&hardware).await;
+    let (client, channel) = connected(&server, &hardware).await;
+    let original = channel.prepare(&client, deadline()).await.unwrap();
     let occupied_cpu = client.cpu.acquire().await.unwrap();
-    let reused = channel
-        .prepare(&client, deadline(), move || Ok(now))
-        .await
-        .unwrap();
+    let reused = channel.prepare(&client, deadline()).await.unwrap();
     assert!(Arc::ptr_eq(&original, &reused));
     drop(occupied_cpu);
 
-    let rotated: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/hardware-session-rotated-v1.json"
-    ))
-    .unwrap();
-    *server.state.replies.write().unwrap() = [
-        reply(serde_json::to_vec(&rotated).unwrap(), "\"rotation\""),
-        reply(vec![], "\"unused\""),
-    ];
+    let rotated = include_bytes!("../../../../tests/fixtures/hardware-session-rotated-v1.json");
+    server.serve(both(reply(&rotated[..], "\"rotation\"")));
     let updated = client.refresh(deadline()).await.unwrap();
     assert!(original.snapshot.require_current_keys().is_err());
-    let first = channel.prepare(&client, deadline(), move || Ok(now));
-    let second = channel.prepare(&client, deadline(), move || Ok(now));
+    let first = channel.prepare(&client, deadline());
+    let second = channel.prepare(&client, deadline());
     let (first, second) = tokio::join!(first, second);
     let first = first.unwrap();
     assert!(Arc::ptr_eq(&first, &second.unwrap()));
@@ -689,67 +907,51 @@ async fn warm_appraisal_reuses_context_and_rotation_preserves_inflight_snapshot(
             .is_some()
     );
     assert_eq!(server.state.requests.lock().unwrap().len(), 1);
+    // The session keeps the gateway's file.
+    assert_eq!(server.asked(), [0; 0]);
 }
 
 #[tokio::test]
 async fn warm_rejection_preserves_cause_and_old_requests_without_reusing_stale_evidence() {
-    let fixture = hardware_fixture();
-    let now = fixture["verified_at_ms"].as_i64().unwrap();
-    let server = Server::new([
-        reply(
-            serde_json::to_vec(&fixture["evidence"]).unwrap(),
-            "\"old-r2\"",
-        ),
-        reply(
-            serde_json::to_vec(&fixture["evidence"]).unwrap(),
-            "\"old-aws\"",
-        ),
-    ])
-    .await;
-    let client = server.client(serde_json::from_value(fixture["root"].clone()).unwrap());
-    let channel = hardware_channel(&client, &fixture);
-    let retained = channel
-        .prepare(&client, deadline(), move || Ok(now))
-        .await
-        .unwrap();
+    let hardware = hardware::load();
+    let server = Server::recorded(&hardware).await;
+    let (client, channel) = connected(&server, &hardware).await;
+    let retained = channel.prepare(&client, deadline()).await.unwrap();
     // A ready cached channel must still honor an already-expired caller budget.
     // Tokio may poll a ready future before observing its timeout.
-    assert!(matches!(
-        channel
-            .prepare(&client, Instant::now(), move || Ok(now))
-            .await,
-        Err(crate::native_http::Error::Evidence(Error::Deadline))
-    ));
+    let expired = async || {
+        let prepared = channel.prepare(&client, Instant::now()).await;
+        let error = crate::native_http::Error::Evidence(Error::Deadline);
+        assert_eq!(
+            prepared.err().map(|error| error.to_string()),
+            Some(error.to_string())
+        );
+    };
+    expired().await;
     assert!(matches!(
         client
-            .reappraise_session(
-                Arc::clone(&retained.snapshot),
-                Arc::clone(&retained.session),
-                Instant::now(),
-                now,
-            )
+            .verify_channel(hardware.channel(), Instant::now())
             .await,
         Err(Error::Deadline)
     ));
-    let mut document = fixture["evidence"]["document"].clone();
-    document["revision"] = json!(document["revision"].as_u64().unwrap() + 1);
-    document["gateways"] = json!([]);
+    // Both hosts still serve the evidence from before the gateway's release was withdrawn.
+    let withdrawn = withdrawal(&hardware.fixture["evidence"]["document"]);
     let withdrawn = client
         .verifier
         .lock()
         .unwrap()
-        .refresh(&signed(&document), now)
+        .refresh(&withdrawn, hardware.now)
         .unwrap();
     *client.current.write().unwrap() = Some(Arc::clone(&withdrawn));
     for _ in 0..2 {
         assert!(matches!(
-            channel.prepare(&client, deadline(), move || Ok(now)).await,
-            Err(crate::native_http::Error::Recovery {
+            channel.prepare(&client, deadline()).await,
+            Err(crate::native_http::Error::Evidence(Error::Recovery {
                 verification: evidence::Error::Authority(
                     stogas_core::authority::Error::NotApproved("gateway")
                 ),
                 ..
-            })
+            }))
         ));
     }
     assert_eq!(server.state.requests.lock().unwrap().len(), 2);
@@ -760,12 +962,7 @@ async fn warm_rejection_preserves_cause_and_old_requests_without_reusing_stale_e
             .gateway(&retained.session.boot().record().gateway_release_id)
             .is_some()
     );
-    assert!(matches!(
-        channel
-            .prepare(&client, Instant::now(), move || Ok(now))
-            .await,
-        Err(crate::native_http::Error::Evidence(Error::Deadline))
-    ));
+    expired().await;
     assert_eq!(server.state.requests.lock().unwrap().len(), 2);
 }
 
@@ -869,20 +1066,16 @@ async fn a_check_that_fails_or_takes_over_a_second_leaves_the_copy_in_use() {
 
 #[tokio::test]
 async fn a_request_after_a_pause_refuses_a_gateway_whose_release_was_withdrawn() {
-    let fixture = hardware_fixture();
-    let now = fixture["verified_at_ms"].as_i64().unwrap();
-    let withdrawn = withdrawal(&fixture["evidence"]["document"]);
-    let server = Server::new([0, 1].map(|_| reply(withdrawn.clone(), "\"withdrawn\""))).await;
-    let client = server.client(serde_json::from_value(fixture["root"].clone()).unwrap());
-    let channel = hardware_channel(&client, &fixture);
+    let hardware = hardware::load();
+    let server = Server::recorded(&hardware).await;
+    let (client, channel) = connected(&server, &hardware).await;
+    let withdrawn = withdrawal(&hardware.fixture["evidence"]["document"]);
+    server.serve(both(reply(withdrawn, "\"withdrawn\"")));
     set_age(&client, Duration::from_secs(200));
-    channel
-        .prepare(&client, deadline(), move || Ok(now))
-        .await
-        .unwrap();
+    channel.prepare(&client, deadline()).await.unwrap();
     assert!(server.state.requests.lock().unwrap().is_empty());
     set_age(&client, Duration::from_secs(300));
-    let refused = channel.prepare(&client, deadline(), move || Ok(now)).await;
+    let refused = channel.prepare(&client, deadline()).await;
     assert!(refused.is_err_and(|error| error.refuses_gateway()));
 }
 
@@ -1213,10 +1406,6 @@ impl Editions {
     }
 
     fn reply(&self, behavior: Behavior) -> Reply {
-        let status = |status| Reply {
-            status,
-            ..reply(Bytes::new(), "")
-        };
         let latest = reply(self.latest.clone(), Edition::Latest.etag());
         match behavior {
             Behavior::Fresh => latest,
@@ -1396,7 +1585,7 @@ async fn every_pair_of_origin_behaviors_follows_the_hedged_acquisition_model() {
     // Cases that return at once run a few at a time, so a busy runner cannot stretch one past the
     // hedge delay.
     let permits = Arc::new(Semaphore::new(4));
-    let mut running = tokio::task::JoinSet::new();
+    let mut running = JoinSet::new();
     for case in instant {
         let permit = Arc::clone(&permits).acquire_owned().await.unwrap();
         let editions = editions.clone();
@@ -1410,7 +1599,7 @@ async fn every_pair_of_origin_behaviors_follows_the_hedged_acquisition_model() {
     }
     // Cases that wait overlap once all are ready. Their starts are spread, and similar cases
     // are spread apart, so only a few verify evidence at any moment.
-    let mut preparing = tokio::task::JoinSet::new();
+    let mut preparing = JoinSet::new();
     for (index, case) in waiting.into_iter().enumerate() {
         let order = index * 37 % 130;
         let permit = Arc::clone(&permits).acquire_owned().await.unwrap();

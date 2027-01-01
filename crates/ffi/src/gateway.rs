@@ -605,7 +605,7 @@ pub unsafe extern "C" fn stogas_quote_batch(
 /// Sign one quote batch's report data with this boot's key.
 ///
 /// # Safety
-/// Keys are live; report data addresses 64 readable bytes; the signature output addresses 4,837
+/// Keys are live; report data addresses 64 readable bytes; the signature output addresses 10,411
 /// writable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_node_sign_quote_batch(
@@ -625,7 +625,7 @@ pub unsafe extern "C" fn stogas_node_sign_quote_batch(
                 .sign_quote_batch(array(report_data)?)?
         }
         .to_bytes();
-        // SAFETY: the output addresses 4,837 writable bytes.
+        // SAFETY: the output addresses 10,411 writable bytes.
         unsafe { signature.copy_from_nonoverlapping(signed.as_ptr(), signed.len()) };
         Ok(())
     })
@@ -635,19 +635,16 @@ pub unsafe extern "C" fn stogas_node_sign_quote_batch(
 /// bare payload used by encrypted setup.
 ///
 /// # Safety
-/// The boot signature addresses 4,837 bytes and each other input its declared readable length; the
-/// output is writable.
+/// The boot digest addresses 64 bytes, its signature 10,411 and each other input its declared
+/// readable length; the output is writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_session_evidence(
     report: *const u8,
     report_len: usize,
+    boot_sha512: *const u8,
     boot_signature: *const u8,
     proof: *const u8,
     proof_len: usize,
-    boot_document: *const u8,
-    boot_document_len: usize,
-    boot_inclusion: *const u8,
-    boot_inclusion_len: usize,
     certificate: u8,
     evidence: *mut StogasBuffer,
 ) -> u32 {
@@ -657,18 +654,16 @@ pub unsafe extern "C" fn stogas_session_evidence(
         }
         // SAFETY: the output is writable.
         unsafe { evidence.write(StogasBuffer::EMPTY) };
-        let limit = stogas_core::attestation::evidence::MAX_EVIDENCE_BYTES;
-        if boot_document_len > limit || boot_inclusion_len > limit || report_len > limit {
+        if report_len > stogas_core::attestation::evidence::MAX_EVIDENCE_BYTES {
             return Err(Status::Input);
         }
         // SAFETY: the caller supplies readable inputs of these lengths.
         let bytes = unsafe {
             gateway::session_evidence(
                 input(report, report_len)?,
+                array(boot_sha512)?,
                 array(boot_signature)?,
                 input(proof, proof_len)?,
-                input(boot_document, boot_document_len)?,
-                input(boot_inclusion, boot_inclusion_len)?,
                 certificate == 1,
             )?
         };

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde_json::json;
 use stogas_core::{
     authority::RootKey,
-    evidence::{self, Snapshot, VerificationCheck},
+    evidence::{self, BootArchive, Snapshot, VerificationCheck, boot::VerifiedBoot},
 };
 use wasm_bindgen::prelude::*;
 
@@ -131,14 +131,15 @@ impl EvidenceVerifier {
         Ok(super::to_js_value(&summary)?)
     }
 
-    /// Verify immutable boot history without changing current trust.
+    /// Verify immutable boot history without changing current trust: the public file of a boot and
+    /// the evidence that it names.
     ///
     /// # Errors
     /// Rejects altered history or evidence invalid at the authenticated log-inclusion time.
     pub fn verify_boot_archive(&self, archive: &[u8], evidence: &[u8]) -> Result<JsValue, JsValue> {
         let boot = self
             .core
-            .verify_boot_archive(archive, evidence, super::wall_clock_ms()?)
+            .verify_boot_archive(&boot_archive(archive)?, evidence, super::wall_clock_ms()?)
             .map_err(|error| verification_error(&error))?;
         Ok(super::to_js_value(&boot.summary())?)
     }
@@ -268,19 +269,37 @@ impl EvidenceSnapshot {
         Ok(())
     }
 
+    /// Verify a boot with its public file, as it stands today.
+    ///
     /// # Errors
     /// Rejects unknown log signers, wrong inclusion or failed current hardware appraisal.
-    pub fn verify_logged_boot(
-        &self,
-        document: &[u8],
-        inclusion: &[u8],
-    ) -> Result<JsValue, JsValue> {
-        let verified = self
-            .core
-            .verify_logged_boot(document, inclusion, super::wall_clock_ms()?)
-            .map_err(|error| verification_error(&error))?;
-        Ok(super::to_js_value(&verified.summary())?)
+    pub fn verify_logged_boot(&self, archive: &[u8]) -> Result<JsValue, JsValue> {
+        Ok(super::to_js_value(&self.logged_boot(archive)?.summary())?)
     }
+}
+
+impl EvidenceSnapshot {
+    fn logged_boot(&self, archive: &[u8]) -> Result<VerifiedBoot, JsValue> {
+        self.core
+            .verify_logged_boot(&boot_archive(archive)?, super::wall_clock_ms()?)
+            .map_err(|error| verification_error(&error))
+    }
+}
+
+/// Where the evidence hosts serve this public file of a boot, which the boot document in it gives.
+/// Nothing in the file is verified.
+///
+/// # Errors
+/// Rejects bytes that are no such file.
+#[wasm_bindgen]
+pub fn boot_archive_path(archive: &[u8]) -> Result<String, JsValue> {
+    Ok(BootArchive::path(&hex::encode(
+        boot_archive(archive)?.boot_sha512(),
+    )))
+}
+
+pub fn boot_archive(file: &[u8]) -> Result<BootArchive, JsValue> {
+    BootArchive::parse(file).map_err(|error| verification_error(&error))
 }
 
 // Registration, issuance and publication checks for the operator build used by
@@ -442,20 +461,16 @@ impl EvidenceSnapshot {
         Ok(super::to_js_value(&verified.registration_summary())?)
     }
 
-    /// Verify supplied boot history and possession of its exact TLS key.
+    /// Verify a boot with its public file and possession of its exact TLS key.
     ///
     /// # Errors
     /// Rejects invalid history, current appraisal or CSR binding.
     pub fn verify_logged_boot_csr(
         &self,
-        document: &[u8],
-        inclusion: &[u8],
+        archive: &[u8],
         csr_der: &[u8],
     ) -> Result<JsValue, JsValue> {
-        let verified = self
-            .core
-            .verify_logged_boot(document, inclusion, super::wall_clock_ms()?)
-            .map_err(|error| verification_error(&error))?;
+        let verified = self.logged_boot(archive)?;
         verified
             .verify_csr(csr_der)
             .map_err(|error| verification_error(&error))?;

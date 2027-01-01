@@ -72,10 +72,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     // No other key, signature or message passes, so a signature has one form.
-    assert_eq!(
-        keys.verify_lasting(&message, &parts).is_ok(),
-        original == changed
-    );
+    assert_eq!(keys.verify(&message, &parts).is_ok(), original == changed);
 });
 
 /// Change the bytes that a base64 text holds, and return them from before and after.

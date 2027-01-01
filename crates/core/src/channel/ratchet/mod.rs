@@ -33,6 +33,8 @@ mod server;
 mod tree;
 
 pub use client::{Client, Reply};
+#[cfg(any(feature = "gateway", test))]
+pub use keys::seeded;
 pub use keys::{Fresh, KeyPair, PublicKeys, Random, Step, system};
 pub use server::Server;
 pub use tree::TURN_REQUESTS;

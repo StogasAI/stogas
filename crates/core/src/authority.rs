@@ -579,7 +579,7 @@ impl Authority {
         let keys: SignedKeyManifest = serde_json::from_value(keys).map_err(invalid)?;
         validate_keys(&keys.document, self.environment, &self.root)?;
         let document = serde_json::to_value(&keys.document).map_err(invalid)?;
-        verify_lasting_signature(
+        verify_signature(
             &document,
             &keys.signature,
             &self.root.key_id,
@@ -738,7 +738,7 @@ pub(crate) fn verify_proof(
 ) -> Result<(), Error> {
     let document = serde_json::to_value(&candidate.document).map_err(invalid)?;
     let key = &candidate.document.keys.document.active_key;
-    verify_lasting_signature(&document, &signature, &key.key_id, &key.public_key)?;
+    verify_signature(&document, &signature, &key.key_id, &key.public_key)?;
     let logged_unix_ms = verify_document_inclusion(
         &document,
         &signature,
@@ -881,47 +881,25 @@ fn validate_keys(
     Ok(())
 }
 
-/// Verify a document's signature, whose third part may be absent.
+/// Verify a document's signature by the key that the caller names.
 pub(crate) fn verify_signature(
     document: &Value,
     signature: &StogasSignature,
     key_id: &str,
     public_key: &PublicKey,
 ) -> Result<(), Error> {
-    let message = signed_message(document, signature, key_id)?;
+    if signature.key_id != key_id {
+        return Err(Error::InactiveKey);
+    }
+    let message = [STOGAS_SIGNATURE_DOMAIN, &canonical_payload(document)?].concat();
     public_key
         .verify(&message, &signature.signature)
         .map_err(|_| Error::Signature)
 }
 
-/// Verify the signature of a document that someone may check years later, which holds all three
-/// parts.
-pub(crate) fn verify_lasting_signature(
-    document: &Value,
-    signature: &StogasSignature,
-    key_id: &str,
-    public_key: &PublicKey,
-) -> Result<(), Error> {
-    let message = signed_message(document, signature, key_id)?;
-    public_key
-        .verify_lasting(&message, &signature.signature)
-        .map_err(|_| Error::Signature)
-}
-
-fn signed_message(
-    document: &Value,
-    signature: &StogasSignature,
-    key_id: &str,
-) -> Result<Vec<u8>, Error> {
-    if signature.key_id != key_id {
-        return Err(Error::InactiveKey);
-    }
-    Ok([STOGAS_SIGNATURE_DOMAIN, &canonical_payload(document)?].concat())
-}
-
 /// Verify that `submitter`, a Rekor key from validated authorization, logged this signed
 /// document where the root's Rekor scope lets it count, and return the log time in Unix
-/// milliseconds. The entry covers the two parts of the signature that sessions carry.
+/// milliseconds. The entry covers the document and its whole signature.
 pub(crate) fn verify_document_inclusion(
     document: &Value,
     signature: &StogasSignature,
@@ -930,10 +908,6 @@ pub(crate) fn verify_document_inclusion(
     submitter: &str,
     rekor_v2: &RekorV2Scope,
 ) -> Result<i64, Error> {
-    let signature = StogasSignature {
-        key_id: signature.key_id.clone(),
-        signature: signature.signature.without_hashes(),
-    };
     let artifact = canonical_json(&serde_json::json!({"document":document, "signature":signature}))
         .map_err(invalid)?;
     let entry = stogas_sigstore::verify_rekor_document_inclusion(

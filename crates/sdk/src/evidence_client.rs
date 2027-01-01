@@ -1,5 +1,6 @@
 //! Demand-driven evidence acquisition. Network I/O and CPU verification have separate owners.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -7,6 +8,7 @@ use crate::{
     https::{self, HttpsClient},
     network::Network,
 };
+use futures_util::future::select;
 use http::{
     HeaderMap, StatusCode,
     header::{ETAG, HeaderValue, IF_NONE_MATCH},
@@ -14,11 +16,14 @@ use http::{
 use stogas_core::{
     MAX_INPUT_BYTES,
     authority::{Environment, RootKey},
-    evidence::{self, Requirements, Snapshot, VerifiedSession},
+    evidence::{
+        self, BootArchive, ChannelEvidence, MAX_ARCHIVE_BYTES, Requirements, Snapshot,
+        VerifiedSession,
+    },
 };
 use tokio::{
-    sync::{Mutex as AsyncMutex, Semaphore},
-    time::{Instant, timeout_at},
+    sync::{Mutex as AsyncMutex, OnceCell, Semaphore},
+    time::{Instant, timeout, timeout_at},
 };
 use url::Url;
 
@@ -31,6 +36,8 @@ const RECOVERY_BUDGET: Duration = Duration::from_secs(15);
 // once that is the limit. In steady use the answer is there before any request has to wait.
 const CHECK_AHEAD: Duration = Duration::from_mins(4);
 const CHECK_LIMIT: Duration = Duration::from_mins(5);
+// Enough for the gateways that a busy client meets again. Each open session keeps its own file.
+const KEPT_BOOTS: usize = 32;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -50,6 +57,12 @@ pub enum Error {
     MissingRepresentation,
     #[error("evidence verification failed: {0}")]
     Verification(#[from] evidence::Error),
+    /// The current evidence refused a session, and no newer evidence accepts it either.
+    #[error("evidence recovery failed: {acquisition}; original failure: {verification}")]
+    Recovery {
+        verification: evidence::Error,
+        acquisition: Box<Self>,
+    },
     #[error("evidence verification task failed")]
     Worker,
     #[error("evidence state is unavailable")]
@@ -60,7 +73,11 @@ impl Error {
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
-            Self::Verification(error) => error.code(),
+            Self::Verification(error)
+            | Self::Recovery {
+                verification: error,
+                ..
+            } => error.code(),
             Self::TooLarge => "evidence_too_large",
             Self::Worker | Self::State | Self::Configuration(_) => "verification_unavailable",
             _ => "evidence_unavailable",
@@ -92,17 +109,23 @@ struct Acquisition {
 }
 
 type Check = Arc<dyn Fn(&Snapshot) -> Result<(), evidence::Error> + Send + Sync>;
+/// The digest of a boot document, and its file once the first who needs it has downloaded it.
+type Boot = ([u8; 64], Arc<OnceCell<Arc<BootArchive>>>);
 
-/// One current snapshot, one acquisition and one bounded representation per configured origin.
-/// There are no timer tasks, third-party fetches or per-missing-identifier lookup tables.
+/// One current snapshot, one acquisition and one bounded representation per configured origin,
+/// and the files of the gateways met last. There are no timer tasks or third-party fetches.
 pub struct EvidenceClient {
     client: HttpsClient,
+    environment: Environment,
     origins: [Url; 2],
     verifier: Arc<Mutex<evidence::Verifier>>,
     current: Arc<RwLock<Option<Arc<Snapshot>>>>,
     /// When a download last ended, whatever came of it.
     checked: Mutex<Option<SystemTime>>,
     acquisition: AsyncMutex<Acquisition>,
+    boots: Mutex<VecDeque<Boot>>,
+    /// Unix milliseconds. Tests of recorded evidence set the time of the recording.
+    clock: fn() -> Result<i64, Error>,
     cpu: Arc<Semaphore>,
 }
 
@@ -143,13 +166,20 @@ impl EvidenceClient {
     ) -> Result<Self, Error> {
         Ok(Self {
             client,
+            environment,
             origins,
             verifier: Arc::new(Mutex::new(evidence::Verifier::new(environment, root)?)),
             current: Arc::default(),
             checked: Mutex::default(),
             acquisition: AsyncMutex::default(),
+            boots: Mutex::default(),
+            clock: wall_clock_ms,
             cpu: Arc::new(Semaphore::new(1)),
         })
+    }
+
+    pub(crate) const fn environment(&self) -> Environment {
+        self.environment
     }
 
     /// Clone the current evidence without waiting for network or cryptographic work.
@@ -184,24 +214,126 @@ impl EvidenceClient {
             .map_err(|_| Error::Deadline)?
     }
 
-    pub(crate) async fn reappraise_session(
+    /// Verify who is at the other end of a new channel, before anything of a request goes there.
+    pub(crate) async fn verify_channel(
         &self,
-        snapshot: Arc<Snapshot>,
-        session: Arc<VerifiedSession>,
+        channel: Arc<ChannelEvidence>,
         deadline: Instant,
-        now_unix_ms: i64,
-    ) -> Result<Arc<VerifiedSession>, Error> {
-        if Instant::now() >= deadline {
-            return Err(Error::Deadline);
+    ) -> Result<(Arc<Snapshot>, Arc<VerifiedSession>), Error> {
+        let boot = timeout_at(deadline, self.boot(*channel.boot_sha512()))
+            .await
+            .map_err(|_| Error::Deadline)??;
+        self.appraise(deadline, move |snapshot, now| {
+            snapshot.verify_session(&channel, &boot, now)
+        })
+        .await
+    }
+
+    /// Verify a session against the current evidence. When that refuses it, newer evidence may
+    /// accept it, so that is downloaded once.
+    ///
+    /// # Errors
+    /// Rejects what both refuse, and an expired deadline.
+    pub(crate) async fn appraise(
+        &self,
+        deadline: Instant,
+        verify: impl Fn(&Snapshot, i64) -> Result<VerifiedSession, evidence::Error>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<(Arc<Snapshot>, Arc<VerifiedSession>), Error> {
+        let clock = self.clock;
+        let verify = Arc::new(move |snapshot: &Snapshot| {
+            let now =
+                clock().map_err(|_| evidence::Error::Invalid("local clock unavailable".into()))?;
+            let session = verify(snapshot, now)?;
+            snapshot.check_session(&session, now)?;
+            Ok::<_, evidence::Error>(Arc::new(session))
+        });
+        let verified = async |snapshot: Arc<Snapshot>| {
+            let verify = Arc::clone(&verify);
+            self.compute(deadline, move || {
+                let session = verify(&snapshot)?;
+                Ok((snapshot, session))
+            })
+            .await?
+        };
+        let current = self.current()?.ok_or(Error::State)?;
+        match verified(current).await {
+            Err(Error::Verification(verification)) => {
+                let check = Arc::clone(&verify);
+                let newer = self
+                    .recover(deadline, move |snapshot| check(snapshot).map(drop))
+                    .await
+                    .map_err(|acquisition| Error::Recovery {
+                        verification,
+                        acquisition: Box::new(acquisition),
+                    })?;
+                verified(newer).await
+            }
+            result => result,
         }
-        timeout_at(
-            deadline,
+    }
+
+    /// Whether the last appraisal of a session stands: no newer evidence came and nothing expired.
+    pub(crate) fn stands(
+        &self,
+        snapshot: &Arc<Snapshot>,
+        session: &VerifiedSession,
+    ) -> Result<bool, Error> {
+        let current = self.current()?.ok_or(Error::State)?;
+        let now = (self.clock)()?;
+        Ok(Arc::ptr_eq(&current, snapshot) && current.check_session(session, now).is_ok())
+    }
+
+    /// The public file of a gateway's boot, which never changes. It is named by the digest of what
+    /// the gateway claims to be, so a host can withhold it and not replace it.
+    async fn boot(&self, boot_sha512: [u8; 64]) -> Result<Arc<BootArchive>, Error> {
+        let file = {
+            let mut boots = self.boots.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some((_, file)) = boots.iter().find(|(name, _)| *name == boot_sha512) {
+                Arc::clone(file)
+            } else {
+                if boots.len() == KEPT_BOOTS {
+                    boots.pop_front();
+                }
+                let file = Arc::default();
+                boots.push_back((boot_sha512, Arc::clone(&file)));
+                file
+            }
+        };
+        let [primary, replica] = &self.origins;
+        file.get_or_try_init(|| {
+            hedged(
+                self.boot_file(primary, boot_sha512),
+                self.boot_file(replica, boot_sha512),
+                self.network().patient(HEDGE_DELAY),
+            )
+        })
+        .await
+        .cloned()
+    }
+
+    async fn boot_file(
+        &self,
+        origin: &Url,
+        boot_sha512: [u8; 64],
+    ) -> Result<Arc<BootArchive>, Error> {
+        timeout(self.network().patient(ORIGIN_BUDGET), async {
+            let path = BootArchive::path(&hex::encode(boot_sha512));
+            let file = origin.join(&path).map_err(|_| Error::State)?;
+            let response = self.client.get(&file, HeaderMap::new()).await?;
+            let bytes = body(response, MAX_ARCHIVE_BYTES).await?;
             run_cpu(Arc::clone(&self.cpu), move || {
-                Ok(Arc::new(
-                    snapshot.reappraise_session(&session, now_unix_ms)?,
-                ))
-            }),
-        )
+                let boot = BootArchive::parse(&bytes)?;
+                if *boot.boot_sha512() != boot_sha512 {
+                    let reason = "the evidence host sent the file of another gateway";
+                    return Err(evidence::Error::Invalid(reason.into()).into());
+                }
+                Ok(Arc::new(boot))
+            })
+            .await
+        })
         .await
         .map_err(|_| Error::Deadline)?
     }
@@ -248,7 +380,7 @@ impl EvidenceClient {
     }
 
     /// Resolve a failed verification once. A successful HTTP response is insufficient unless
-    /// the supplied offline check succeeds; otherwise the second origin is tried before redial.
+    /// the supplied offline check succeeds; otherwise the second origin is tried.
     ///
     /// # Errors
     /// Fails after the two bounded attempts or during the shared failed-recovery cooldown.
@@ -282,9 +414,9 @@ impl EvidenceClient {
         if let Some(check) = &check
             && let Some(current) = self.current()?
         {
-            let check = Arc::clone(check);
+            let (check, clock) = (Arc::clone(check), self.clock);
             let checked = run_cpu(Arc::clone(&self.cpu), move || {
-                satisfies(&current, &check)?;
+                satisfies(&current, &check, clock()?)?;
                 Ok(current)
             })
             .await;
@@ -324,96 +456,41 @@ impl EvidenceClient {
         check: Option<Check>,
         deadline: Instant,
     ) -> Result<Arc<Snapshot>, Error> {
-        let cached = acquisition.representations.clone();
-        let started = Instant::now();
-        let primary = self.attempt(0, cached[0].clone(), check.clone(), deadline);
-        tokio::pin!(primary);
-        // The replica starts once the primary fails or has not answered by the hedge delay.
-        let early = tokio::select! {
-            result = &mut primary => Some(result),
-            () = tokio::time::sleep_until(
-                deadline.min(started + self.network().patient(HEDGE_DELAY)),
-            ) => None,
-        };
-        let replica = self.attempt(1, cached[1].clone(), check, deadline);
-        tokio::pin!(replica);
-        let (mut primary_failed, mut replica_failed) = (false, false);
-        let mut failure = Error::Deadline;
-        match early {
-            Some(Ok(accepted)) => return Ok(Self::accept(acquisition, 0, accepted)),
-            Some(Err(failed)) => {
-                (primary_failed, failure) = (true, Self::keep(acquisition, 0, failed));
-            }
-            None => {}
-        }
-        while !(primary_failed && replica_failed) {
-            tokio::select! {
-                result = &mut primary, if !primary_failed => match result {
-                    Ok(accepted) => return Ok(Self::accept(acquisition, 0, accepted)),
-                    Err(failed) => {
-                        primary_failed = true;
-                        failure = failure.or_later(Self::keep(acquisition, 0, failed));
-                    }
-                },
-                result = &mut replica, if !replica_failed => match result {
-                    Ok(accepted) => return Ok(Self::accept(acquisition, 1, accepted)),
-                    Err(failed) => {
-                        replica_failed = true;
-                        failure = failure.or_later(Self::keep(acquisition, 1, failed));
-                    }
-                },
-            }
-        }
-        // Between 4.5 and 5.5 seconds, so clients that failed together do not retry together.
-        let jitter = getrandom::u32().map_or(500, |value| value % 1001);
-        acquisition.retry_after =
-            Some(Instant::now() + Duration::from_millis(4500 + u64::from(jitter)));
-        Err(failure)
+        let [primary, replica] = &mut acquisition.representations;
+        let asked = hedged(
+            self.attempt(&self.origins[0], primary, check.clone(), deadline),
+            self.attempt(&self.origins[1], replica, check, deadline),
+            self.network().patient(HEDGE_DELAY),
+        )
+        .await;
+        acquisition.retry_after = asked.is_err().then(|| {
+            // Between 4.5 and 5.5 seconds, so clients that failed together do not retry together.
+            let jitter = getrandom::u32().map_or(500, |value| value % 1001);
+            Instant::now() + Duration::from_millis(4500 + u64::from(jitter))
+        });
+        asked
     }
 
-    fn accept(
-        acquisition: &mut Acquisition,
-        index: usize,
-        (snapshot, candidate): (Arc<Snapshot>, Representation),
-    ) -> Arc<Snapshot> {
-        acquisition.representations[index] = Some(candidate);
-        acquisition.retry_after = None;
-        snapshot
-    }
-
-    /// A copy that verified but did not satisfy the caller is current evidence too, so it makes
-    /// its origin's next request conditional.
-    fn keep(
-        acquisition: &mut Acquisition,
-        index: usize,
-        (error, verified): (Error, Option<Representation>),
-    ) -> Error {
-        if verified.is_some() {
-            acquisition.representations[index] = verified;
-        }
-        error
-    }
-
-    /// One origin's download and verification within its own budget and the caller's deadline.
+    /// One origin's download and verification within its own budget and the caller's deadline. A
+    /// copy that verifies makes the next request to its origin conditional, also when it does not
+    /// satisfy the caller.
     async fn attempt(
         &self,
-        index: usize,
-        cached: Option<Representation>,
+        origin: &Url,
+        representation: &mut Option<Representation>,
         check: Option<Check>,
         deadline: Instant,
-    ) -> Result<(Arc<Snapshot>, Representation), (Error, Option<Representation>)> {
+    ) -> Result<Arc<Snapshot>, Error> {
         let attempt_deadline = deadline.min(Instant::now() + self.network().patient(ORIGIN_BUDGET));
         timeout_at(attempt_deadline, async {
-            let candidate = self
-                .download(&self.origins[index], cached.as_ref())
-                .await
-                .map_err(|error| (error, None))?;
+            let candidate = self.download(origin, representation.as_ref()).await?;
             let verifier = Arc::clone(&self.verifier);
             let current = Arc::clone(&self.current);
             let network = self.network().clone();
             let bytes = Arc::clone(&candidate.bytes);
+            let clock = self.clock;
             let checked = run_cpu(Arc::clone(&self.cpu), move || {
-                let now = wall_clock_ms()?;
+                let now = clock()?;
                 let snapshot = verifier
                     .lock()
                     .map_err(|_| Error::State)?
@@ -424,18 +501,15 @@ impl EvidenceClient {
                 // Verified evidence stays current even when it does not satisfy this check. The
                 // check holds the same permit, so the other origin's copy cannot replace it first.
                 Ok(check
-                    .map_or(Ok(()), |check| satisfies(&snapshot, &check))
+                    .map_or(Ok(()), |check| satisfies(&snapshot, &check, now))
                     .map(|()| snapshot))
             })
-            .await
-            .map_err(|error| (error, None))?;
-            match checked {
-                Ok(snapshot) => Ok((snapshot, candidate)),
-                Err(error) => Err((error, Some(candidate))),
-            }
+            .await?;
+            *representation = Some(candidate);
+            checked
         })
         .await
-        .unwrap_or(Err((Error::Deadline, None)))
+        .map_err(|_| Error::Deadline)?
     }
 
     async fn download(
@@ -455,36 +529,56 @@ impl EvidenceClient {
                 etag: cached.etag.clone(),
             });
         }
-        if response.status() != StatusCode::OK {
-            return Err(Error::Http(response.status()));
-        }
-        if response
-            .content_length()
-            .is_some_and(|bytes| bytes > MAX_INPUT_BYTES as u64)
-        {
-            return Err(Error::TooLarge);
-        }
         let etag = response.headers().get(ETAG).cloned();
-        let bytes = response
-            .decoded(MAX_INPUT_BYTES)
-            .await
-            .map_err(|error| match error {
-                https::Error::TooLarge(_) => Error::TooLarge,
-                error => Error::Delivery(error),
-            })?;
         Ok(Representation {
-            bytes: bytes.into(),
+            bytes: body(response, MAX_INPUT_BYTES).await?.into(),
             etag,
         })
     }
 }
 
+/// Ask the primary host, and the replica too once that has failed or not answered within `delay`.
+/// The first success counts.
+async fn hedged<T>(
+    primary: impl Future<Output = Result<T, Error>>,
+    replica: impl Future<Output = Result<T, Error>>,
+    delay: Duration,
+) -> Result<T, Error> {
+    tokio::pin!(primary, replica);
+    let (first, other) = match timeout(delay, &mut primary).await {
+        Ok(Ok(value)) => return Ok(value),
+        Ok(Err(error)) => return replica.await.map_err(|later| error.or_later(later)),
+        Err(_) => select(primary, replica).await.factor_first(),
+    };
+    match first {
+        Ok(value) => Ok(value),
+        Err(error) => other.await.map_err(|later| error.or_later(later)),
+    }
+}
+
+/// The decoded body of a successful answer, of up to `limit` bytes.
+async fn body(response: https::Response, limit: usize) -> Result<Vec<u8>, Error> {
+    if response.status() != StatusCode::OK {
+        return Err(Error::Http(response.status()));
+    }
+    if response
+        .content_length()
+        .is_some_and(|bytes| bytes > limit as u64)
+    {
+        return Err(Error::TooLarge);
+    }
+    response.decoded(limit).await.map_err(|error| match error {
+        https::Error::TooLarge(_) => Error::TooLarge,
+        error => Error::Delivery(error),
+    })
+}
+
 /// Whether a snapshot's keys and validity are current and it passes the caller's check.
-fn satisfies(snapshot: &Snapshot, check: &Check) -> Result<(), Error> {
+fn satisfies(snapshot: &Snapshot, check: &Check, now: i64) -> Result<(), Error> {
     snapshot.require_current_keys()?;
     snapshot
         .evidence()
-        .valid_until(wall_clock_ms()?)
+        .valid_until(now)
         .map_err(evidence::Error::from)?;
     check(snapshot)?;
     Ok(())
@@ -503,7 +597,7 @@ async fn run_cpu<T: Send + 'static>(
     .map_err(|_| Error::Worker)?
 }
 
-pub fn wall_clock_ms() -> Result<i64, Error> {
+fn wall_clock_ms() -> Result<i64, Error> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()

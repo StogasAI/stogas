@@ -13,6 +13,8 @@ use crate::{
     mlkem,
 };
 use p384::NonZeroScalar;
+#[cfg(any(feature = "gateway", test))]
+use sha2::{Digest as _, Sha512};
 use zeroize::Zeroizing;
 
 /// The most that the secrets of one step take: those of ML-KEM-1024, X448 and sntrup1277.
@@ -25,6 +27,24 @@ impl<F: FnMut(&mut [u8]) -> Result<(), Error>> Random for F {}
 /// The operating system's generator.
 pub fn system(bytes: &mut [u8]) -> Result<(), Error> {
     getrandom::fill(bytes).map_err(|_| Error::Crypto)
+}
+
+/// What a secret seed gives: SHA-512 of it and a counter, with a new block for each draw.
+#[cfg(any(feature = "gateway", test))]
+pub fn seeded(seed: &[u8]) -> impl Random + use<> {
+    let seed = Zeroizing::new(seed.to_vec());
+    let mut counter = 0_u64;
+    move |bytes: &mut [u8]| {
+        for piece in bytes.chunks_mut(64) {
+            let mut block = Zeroizing::new([0; 64]);
+            Sha512::new_with_prefix(&*seed)
+                .chain_update(counter.to_be_bytes())
+                .finalize_into((&mut *block).into());
+            piece.copy_from_slice(&block[..piece.len()]);
+            counter += 1;
+        }
+        Ok(())
+    }
 }
 
 /// One side's public keys in wire order: ML-KEM-1024, then P-384, or X448 and sntrup1277.
@@ -285,7 +305,7 @@ fn mix(
 
 #[cfg(test)]
 mod tests {
-    use super::{super::test_support::stream, *};
+    use super::*;
 
     // The public keys and the ciphertexts stay the same, so only a secret can differ.
     #[test]
@@ -298,7 +318,7 @@ mod tests {
             |keys, other| keys.sntrup = other.sntrup,
         ];
         for exchange in KeyExchange::ALL {
-            let receiver = || KeyPair::generate(exchange, &mut stream(b"receiver")).unwrap();
+            let receiver = || KeyPair::generate(exchange, &mut seeded(b"receiver")).unwrap();
             let public = receiver().public;
             for root in [None, Some(&secret(&[9; 32]))] {
                 let (sender, ciphertexts, sent) = Fresh::new(&public, &mut system)
@@ -343,8 +363,8 @@ mod tests {
         for exchange in KeyExchange::ALL {
             std::thread::spawn(move || {
                 let step = |made: &mut dyn FnMut(&[u8])| {
-                    let receiver = KeyPair::generate(exchange, &mut stream(b"receiver")).unwrap();
-                    let fresh = Fresh::new(&receiver.public, &mut stream(b"sender")).unwrap();
+                    let receiver = KeyPair::generate(exchange, &mut seeded(b"receiver")).unwrap();
+                    let fresh = Fresh::new(&receiver.public, &mut seeded(b"sender")).unwrap();
                     made(&fresh.secrets);
                     let (sender, ciphertexts, sent) = fresh.send(None, b":Test");
                     let step = receiver.receive(None, &sender.public, &ciphertexts, b":Test");

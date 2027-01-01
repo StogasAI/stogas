@@ -153,7 +153,8 @@ async fn session(sender: &mut Sender, exchange: KeyExchange) -> ClientSession {
     let encoded = response.into_body().collect().await.unwrap().to_bytes();
     // The benchmark peer returns synthetic evidence. No production verifier
     // configuration or application entry point supports this test-only policy.
-    pending.complete(&encoded, |_| Ok(())).unwrap()
+    let answer = pending.read(&encoded).unwrap();
+    pending.complete(answer, |_| true).unwrap()
 }
 
 #[derive(Clone)]

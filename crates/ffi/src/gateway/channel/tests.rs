@@ -1,6 +1,5 @@
 use super::*;
 use crate::gateway::stogas_buffer_free;
-use sha2::{Digest as _, Sha512};
 use stogas_core::{
     authority::Environment,
     channel::{ClientSession, setup::PendingSetup},
@@ -17,8 +16,7 @@ fn bytes(value: &serde_json::Value, field: &str) -> Vec<u8> {
 // accepts synthetic evidence only because these tests appraise no hardware.
 fn established(exchange: KeyExchange) -> (ClientSession, *mut StogasChannelSession) {
     let mut pending = PendingSetup::new(Environment::Production, exchange).unwrap();
-    let boot = br#"{"fixture":"C ABI setup"}"#;
-    let boot_hash: [u8; 64] = Sha512::digest(boot).into();
+    let boot_hash = [17; 64];
     let mut session = ptr::null_mut();
     let (mut id, mut transcript) = ([0; 32], [0; 64]);
     let mut prefix = StogasBuffer::EMPTY;
@@ -42,8 +40,9 @@ fn established(exchange: KeyExchange) -> (ClientSession, *mut StogasChannelSessi
         stogas_buffer_free(prefix);
         response
     };
-    response.extend_from_slice(&evidence::framed(boot, &transcript));
-    let client = pending.complete(&response, |_| Ok(())).unwrap();
+    response.extend_from_slice(&evidence::synthetic(&boot_hash, &transcript));
+    let answer = pending.read(&response).unwrap();
+    let client = pending.complete(answer, |_| true).unwrap();
     assert_eq!(*client.id(), id);
     assert_eq!(client.idle_seconds(), 600);
     (client, session)

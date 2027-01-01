@@ -119,7 +119,7 @@ static void offline(void) {
     require(!snapshot, "Rejected evidence returned a snapshot");
     rejected(stogas_evidence_verify_archive(evidence, malformed, sizeof(malformed) - 1, 1),
         "\"code\":\"invalid_evidence\"", "Malformed archive was not rejected");
-    rejected(stogas_evidence_verify_logged_boot(NULL, NULL, 0, NULL, 0, 1),
+    rejected(stogas_evidence_verify_logged_boot(NULL, NULL, 0, 1),
         "\"code\":\"invalid_operation\"", "Missing snapshot was not rejected");
     stogas_evidence_free(evidence);
 }

@@ -1,8 +1,8 @@
 //! The transcripts of an independent implementation, which `go/reference/cmd/vectors` writes.
 
 use super::{
-    Client, KeyExchange, Outgoing,
-    test_support::{Pair, check, stream},
+    Client, KeyExchange, Outgoing, seeded,
+    test_support::{Pair, check},
 };
 use serde::Deserialize;
 use sha2::{Digest as _, Sha512};
@@ -71,7 +71,7 @@ fn both_sides_repeat_an_independent_implementation() {
         assert_eq!(transcript.exchange, exchange.name());
         assert_eq!(transcript.root_hex, hex::encode([5; 32]));
         assert_eq!(transcript.headers_hex, hex::encode([6; 32]));
-        let mut random = stream(&hex::decode(&transcript.seed_hex).unwrap());
+        let mut random = seeded(&hex::decode(&transcript.seed_hex).unwrap());
         let mut pair = Pair::with(exchange, &mut random);
         let mut requests = BTreeMap::new();
         let mut replies = BTreeMap::new();

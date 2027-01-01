@@ -135,6 +135,7 @@ export const onionHost = (hostname) => /\.onion\.?$/.test(hostname ?? '');
 export function createTransportClass({
 	EvidenceVerifier,
 	EncryptedSetup,
+	boot_archive_path,
 	transport_configuration,
 	proxied: proxiedByDefault = false,
 	platform
@@ -223,13 +224,12 @@ export function createTransportClass({
 			this.#origins = config.evidence_origins;
 			const core = EvidenceVerifier.for_stogas(config.environment);
 			if (options.requirements !== undefined) core.require(options.requirements);
-			this.#evidence = new EvidenceClient(
-				core,
-				this.#origins,
-				fetch,
-				(snapshot) => this.#publish({ ...snapshot, status: 'ready', error: null, errorCode: null }),
-				patience
-			);
+			this.#evidence = new EvidenceClient(core, this.#origins, fetch, {
+				onSnapshot: (snapshot) =>
+					this.#publish({ ...snapshot, status: 'ready', error: null, errorCode: null }),
+				patience,
+				bootPath: boot_archive_path
+			});
 			this.#sessionOptions = {
 				Setup: EncryptedSetup,
 				evidence: this.#evidence,

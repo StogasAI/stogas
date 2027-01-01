@@ -11,8 +11,8 @@ char *stogas_evidence_new(const uint8_t *configuration, size_t configuration_len
 void stogas_evidence_free(StogasEvidence *handle);
 char *stogas_evidence_refresh(const StogasEvidence *handle, const uint8_t *evidence, size_t evidence_len, int64_t now_unix_ms, StogasEvidenceSnapshot **output);
 void stogas_evidence_snapshot_free(StogasEvidenceSnapshot *handle);
-char *stogas_evidence_verify_logged_boot(const StogasEvidenceSnapshot *handle, const uint8_t *document, size_t document_len, const uint8_t *inclusion, size_t inclusion_len, int64_t now_unix_ms);
-char *stogas_evidence_verify_receipt(const StogasEvidenceSnapshot *handle, const uint8_t *document, size_t document_len, const uint8_t *inclusion, size_t inclusion_len, const uint8_t *receipt, size_t receipt_len, const uint8_t *request_digest, size_t request_digest_len, const uint8_t *response_digest, size_t response_digest_len, int64_t now_unix_ms);
+char *stogas_evidence_verify_logged_boot(const StogasEvidenceSnapshot *handle, const uint8_t *archive, size_t archive_len, int64_t now_unix_ms);
+char *stogas_evidence_verify_receipt(const StogasEvidenceSnapshot *handle, const uint8_t *archive, size_t archive_len, const uint8_t *receipt, size_t receipt_len, const uint8_t *request_digest, size_t request_digest_len, const uint8_t *response_digest, size_t response_digest_len, int64_t now_unix_ms);
 
 char *stogas_evidence_verify_archive(const StogasEvidence *handle, const uint8_t *evidence, size_t evidence_len, int64_t now_unix_ms);
 char *stogas_evidence_verify_boot_archive(const StogasEvidence *handle, const uint8_t *archive, size_t archive_len, const uint8_t *evidence, size_t evidence_len, int64_t now_unix_ms);
@@ -167,38 +167,35 @@ func (s *EvidenceSnapshot) Summary() (json.RawMessage, error) {
 	return append(json.RawMessage(nil), s.summary...), nil
 }
 
-// VerifyLoggedBoot checks exact logged boot bytes against the current hardware policies and releases.
-func (s *EvidenceSnapshot) VerifyLoggedBoot(document, inclusion []byte) (BootIdentity, error) {
-	return s.loggedBootAt(document, inclusion, time.Now().UnixMilli())
+// VerifyLoggedBoot checks the public file about a gateway's start against the current hardware
+// policies and releases. The evidence hosts serve it as /ledger/boots/<boot_sha512>.json.
+func (s *EvidenceSnapshot) VerifyLoggedBoot(archive []byte) (BootIdentity, error) {
+	return s.VerifyLoggedBootAt(archive, time.Now())
 }
 
 // VerifyLoggedBootAt appraises a boot at a caller-owned verification time.
-func (s *EvidenceSnapshot) VerifyLoggedBootAt(document, inclusion []byte, now time.Time) (BootIdentity, error) {
-	return s.loggedBootAt(document, inclusion, now.UnixMilli())
-}
-
-func (s *EvidenceSnapshot) loggedBootAt(document, inclusion []byte, now int64) (BootIdentity, error) {
+func (s *EvidenceSnapshot) VerifyLoggedBootAt(archive []byte, now time.Time) (BootIdentity, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var identity BootIdentity
 	if s.handle == nil {
 		return identity, ErrClosed
 	}
-	response := C.stogas_evidence_verify_logged_boot(s.handle, bytePointer(document), C.size_t(len(document)), bytePointer(inclusion), C.size_t(len(inclusion)), C.int64_t(now))
+	response := C.stogas_evidence_verify_logged_boot(s.handle, bytePointer(archive), C.size_t(len(archive)), C.int64_t(now.UnixMilli()))
 	err := decodeResponse(response, &identity)
 	return identity, err
 }
 
 // VerifyReceipt authenticates the complete final stogas bag, salts included, against content
-// digests from RequestDigest, ResponseDigest or a StreamContent, and the logged boot. A nil
+// digests from RequestDigest, ResponseDigest or a StreamContent, and the boot's public file. A nil
 // digest leaves that side unchecked, so a receipt shared with one salt proves only that side.
-func (s *EvidenceSnapshot) VerifyReceipt(document, inclusion, receipt []byte, request, response ContentDigest) (VerifiedReceipt, error) {
-	return s.VerifyReceiptAt(document, inclusion, receipt, request, response, time.Now())
+func (s *EvidenceSnapshot) VerifyReceipt(archive, receipt []byte, request, response ContentDigest) (VerifiedReceipt, error) {
+	return s.VerifyReceiptAt(archive, receipt, request, response, time.Now())
 }
 
 // VerifyReceiptAt appraises the boot at a caller-owned clock. It does not establish
 // when inference occurred; never substitute a timestamp supplied by the peer.
-func (s *EvidenceSnapshot) VerifyReceiptAt(document, inclusion, receipt []byte, request, response ContentDigest, now time.Time) (VerifiedReceipt, error) {
+func (s *EvidenceSnapshot) VerifyReceiptAt(archive, receipt []byte, request, response ContentDigest, now time.Time) (VerifiedReceipt, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var verified VerifiedReceipt
@@ -206,8 +203,7 @@ func (s *EvidenceSnapshot) VerifyReceiptAt(document, inclusion, receipt []byte, 
 		return verified, ErrClosed
 	}
 	result := C.stogas_evidence_verify_receipt(s.handle,
-		bytePointer(document), C.size_t(len(document)), bytePointer(inclusion), C.size_t(len(inclusion)),
-		bytePointer(receipt), C.size_t(len(receipt)),
+		bytePointer(archive), C.size_t(len(archive)), bytePointer(receipt), C.size_t(len(receipt)),
 		bytePointer(request), C.size_t(len(request)), bytePointer(response), C.size_t(len(response)),
 		C.int64_t(now.UnixMilli()))
 	err := decodeResponse(result, &verified)

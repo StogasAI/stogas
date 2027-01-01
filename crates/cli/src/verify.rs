@@ -24,7 +24,7 @@ use std::{
 use stogas::{Environment, network::Network};
 use stogas_core::{
     MAX_INPUT_BYTES,
-    evidence::{Snapshot, Verifier, boot::VerifiedBoot},
+    evidence::{BootArchive, Snapshot, Verifier, boot::VerifiedBoot},
     receipt::{self as signed, MAX_BUFFERED_BYTES, ResponseContent, Side as Content, canonical},
 };
 
@@ -187,7 +187,11 @@ async fn signing_boot(
         }
     };
     Ok(SigningBoot {
-        verified: verifier.verify_boot_archive(&archive.boot, &archive.evidence, output.now()?)?,
+        verified: verifier.verify_boot_archive(
+            &BootArchive::parse(&archive.boot)?,
+            &archive.evidence,
+            output.now()?,
+        )?,
         archive,
     })
 }

@@ -1,21 +1,24 @@
 use super::*;
-use crate::signing::SIGNATURE_BYTES;
+use crate::{authority::Environment, evidence::ChannelEvidence, signing::SIGNATURE_BYTES};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
 struct Vector {
+    boot_sha512: String,
+    challenge: String,
     certificate: String,
     extension: String,
     signer_spki_sha512: String,
-    boot_document: String,
-    boot_inclusion: String,
 }
 
-/// Where a payload starts in an extension, and its report in a payload.
+/// Where a payload starts in an extension, and its parts in a payload.
 const PAYLOAD: usize = 4 + 3 + MEDIA_TYPE.len() + 3;
 const REPORT: usize = 1 + "sev_snp".len() + 4;
 const REPORT_BYTES: usize = stogas_sev_snp::REPORT_SIZE;
+const BOOT: usize = REPORT + REPORT_BYTES;
+const SIGNATURE: usize = BOOT + 64;
+const PROOF: usize = SIGNATURE + SIGNATURE_BYTES;
 
 fn vector() -> Vector {
     serde_json::from_str(include_str!(
@@ -24,50 +27,56 @@ fn vector() -> Vector {
     .unwrap()
 }
 
+// The vector's report is synthetic and nobody signed it. Its binding to the channel holds without
+// that, and nothing here calls the gateway verified.
 #[test]
-fn go_certificate_decodes_and_binds_challenge_key_and_immutable_boot() {
+fn a_go_certificate_binds_the_challenge_the_key_and_the_boot() {
     let v = vector();
     let der = URL_SAFE_NO_PAD.decode(v.certificate).unwrap();
     let parsed = ParsedNativeCertificate::parse(&der).unwrap();
     assert_eq!(hex::encode(parsed.signer_spki_sha512), v.signer_spki_sha512);
-    assert_eq!(parsed.evidence.boot_document, v.boot_document.as_bytes());
-    assert_eq!(parsed.evidence.boot_inclusion, v.boot_inclusion.as_bytes());
-    assert!(parsed.valid_at(parsed.not_before_unix_ms).is_ok());
-    assert!(parsed.valid_at(parsed.not_after_unix_ms - 1).is_ok());
-    assert!(parsed.valid_at(parsed.not_before_unix_ms - 1).is_err());
-    assert!(parsed.valid_at(parsed.not_after_unix_ms).is_err());
-    let mut challenge = [0; 32];
-    challenge[0] = 1;
-    parsed
-        .evidence
-        .verify_channel_binding(
-            Environment::Production,
-            challenge,
-            parsed.signer_spki_sha512,
-        )
+    assert_eq!(hex::encode(parsed.evidence.boot_sha512), v.boot_sha512);
+    let (starts, ends) = (parsed.not_before_unix_ms, parsed.not_after_unix_ms);
+    let challenge: [u8; 32] = hex::decode(v.challenge).unwrap().try_into().unwrap();
+    let bound = |certificate: &[u8], environment, challenge, now| {
+        ChannelEvidence::of_certificate(environment, certificate, challenge, now)
+    };
+    let production = Environment::Production;
+    for now in [starts, ends - 1] {
+        let evidence = bound(&der, production, challenge, now).unwrap();
+        assert_eq!(hex::encode(evidence.boot_sha512()), v.boot_sha512);
+    }
+    for now in [starts - 1, ends] {
+        assert!(bound(&der, production, challenge, now).is_err());
+    }
+    let mut other = challenge;
+    other[31] ^= 1;
+    assert!(bound(&der, production, other, starts).is_err());
+    #[cfg(feature = "staging")]
+    assert!(bound(&der, Environment::Staging, challenge, starts).is_err());
+    // Another key in the certificate, other report data and another boot.
+    let place = |part: &[u8]| der.windows(part.len()).position(|v| v == part).unwrap();
+    let spki = Certificate::from_der(&der)
+        .unwrap()
+        .tbs
+        .subject_public_key_info
+        .to_der()
         .unwrap();
-    challenge[0] ^= 1;
-    assert!(
-        parsed
-            .evidence
-            .verify_channel_binding(
-                Environment::Production,
-                challenge,
-                parsed.signer_spki_sha512
-            )
-            .is_err()
-    );
-    challenge[0] ^= 1;
-    let mut other_key = parsed.signer_spki_sha512;
-    other_key[63] ^= 1;
-    assert!(
-        parsed
-            .evidence
-            .verify_channel_binding(Environment::Production, challenge, other_key)
-            .is_err()
-    );
-    // This fixture carries an unsigned synthetic SNP report. Parsing and binding
-    // intentionally do not call it verified hardware or verified boot inclusion.
+    let key = place(&spki) + spki.len();
+    let payload = place(&URL_SAFE_NO_PAD.decode(v.extension).unwrap()) + PAYLOAD;
+    for place in [
+        key - 1,
+        payload + REPORT + 0x50,
+        payload + REPORT + 0x8f,
+        payload + BOOT,
+        payload + BOOT + 63,
+    ] {
+        let mut changed = der.clone();
+        changed[place] ^= 1;
+        assert!(ParsedNativeCertificate::parse(&changed).is_ok(), "{place}");
+        let refused = bound(&changed, production, challenge, starts);
+        assert!(refused.is_err(), "{place}");
+    }
 }
 
 #[test]
@@ -90,15 +99,10 @@ fn framing_rejects_all_truncations_trailing_bytes_and_length_overflows() {
             "accepted header mutation at {index}"
         );
     }
-    let proof = PAYLOAD + REPORT + REPORT_BYTES + SIGNATURE_BYTES;
-    for (index, width) in [
-        (PAYLOAD, 1),
-        (PAYLOAD + REPORT - 4, 4),
-        (proof, 2),
-        (proof + 2 + 4, 4),
-    ] {
+    // The lengths of the platform's name and of the report, and the size of the proof's batch.
+    for (index, width) in [(0, 1), (REPORT - 4, 4), (PROOF, 2)] {
         let mut changed = extension.clone();
-        changed[index..index + width].fill(255);
+        changed[PAYLOAD + index..PAYLOAD + index + width].fill(255);
         assert!(SessionEvidence::from_extension(&changed).is_err());
     }
     assert!(
@@ -118,7 +122,7 @@ fn a_report_belongs_to_the_platform_that_the_evidence_names() {
         &evidence.report_data().unwrap()[..],
         &evidence.report[0x50..0x90]
     );
-    let rest = &payload[REPORT + REPORT_BYTES..];
+    let rest = &payload[BOOT..];
     let with = |name: &[u8], report: &[u8]| {
         [
             &[u8::try_from(name.len()).unwrap()],
@@ -155,28 +159,18 @@ fn a_report_belongs_to_the_platform_that_the_evidence_names() {
 }
 
 #[test]
-fn altered_boot_and_report_are_not_valid_channel_bindings() {
+fn the_largest_evidence_fits_its_limit() {
     let extension = URL_SAFE_NO_PAD.decode(vector().extension).unwrap();
-    let key: [u8; 64] = hex::decode(vector().signer_spki_sha512)
-        .unwrap()
-        .try_into()
-        .unwrap();
-    let mut challenge = [0; 32];
-    challenge[0] = 1;
-    let report = PAYLOAD + REPORT;
-    for index in [
-        report + 0x50,
-        report + REPORT_BYTES + SIGNATURE_BYTES + 2 + 4 + 4,
-    ] {
-        let mut changed = extension.clone();
-        changed[index] ^= 1;
-        let parsed = SessionEvidence::from_extension(&changed).unwrap();
-        assert!(
-            parsed
-                .verify_channel_binding(Environment::Production, challenge, key)
-                .is_err()
-        );
-    }
+    let payload = &extension[PAYLOAD..];
+    // The last leaf of a full batch of 1,024 has the longest proof, of ten siblings.
+    let mut longest = payload[..PROOF].to_vec();
+    longest.extend_from_slice(&1024_u16.to_be_bytes());
+    longest.extend_from_slice(&1023_u16.to_be_bytes());
+    longest.extend_from_slice(&[7; 10 * 64]);
+    assert!(SessionEvidence::from_bytes(&longest).is_ok());
+    assert!(longest.len() <= MAX_EVIDENCE_BYTES, "{}", longest.len());
+    longest.extend_from_slice(&[7; 64]);
+    assert!(SessionEvidence::from_bytes(&longest).is_err());
 }
 
 #[test]

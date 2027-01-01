@@ -326,7 +326,7 @@ jobs:
           for flags in '' '-C target-cpu=x86-64-v3' '--cfg aes_backend="soft"'; do
             RUSTFLAGS="$flags --cfg p384_backend=\"fiat\"" cargo build --locked --release --manifest-path tests/security/probe/Cargo.toml
             probe=tests/security/probe/target/release/stogas-constant-time-probe
-            for primitive in aes hkdf lms records mlkem sntrup x448 hybrid p384; do
+            for primitive in aes hkdf lms records mlkem sntrup x448 p384; do
               valgrind --tool=memcheck --error-exitcode=99 --track-origins=yes --leak-check=no \
                 --suppressions=tests/security/probe/valgrind.supp "$probe" "$primitive"
             done

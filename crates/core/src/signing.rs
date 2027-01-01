@@ -10,13 +10,9 @@
 //!   one guest, so it can count its signatures and uses HSS/LMS (RFC 8554, NIST SP 800-208), whose
 //!   signatures are a fifth as long and take a tenth of a millisecond instead of half a second.
 //!
-//! What someone may check years later holds all three parts: key manifests, evidence, releases,
-//! boots, receipts and request records. What is checked once, at the moment, may leave out the
-//! third, as session evidence does.
-//!
-//! Every part that a signature holds must verify, so a forger has to break every algorithm. Each
-//! part is the plain signature of its standard, so whoever may rely on one of them alone can check
-//! that one with any tool. Formats state their purpose inside the message.
+//! Every signature holds all three parts, and all of them must verify, so a forger has to break
+//! every algorithm. Each part is the plain signature of its standard, so whoever may rely on one of
+//! them alone can check that one with any tool. Formats state their purpose inside the message.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 #[cfg(any(feature = "gateway", test))]
@@ -64,8 +60,9 @@ const FIRST_SECRET_BYTES: usize = mldsa::SEED_BYTES + 48;
 /// starts from.
 #[cfg(any(feature = "gateway", test))]
 pub const SECRET_BYTES: usize = FIRST_SECRET_BYTES + stogas_lms::SECRET_BYTES;
-/// The two parts that every signature holds: ML-DSA-87, then `r` and `s` of ECDSA.
-pub const SIGNATURE_BYTES: usize = mldsa::SIGNATURE_BYTES + ECDSA_SIGNATURE_BYTES;
+/// A gateway's signature in session evidence: ML-DSA-87, then `r` and `s` of ECDSA, then HSS/LMS.
+pub const SIGNATURE_BYTES: usize =
+    mldsa::SIGNATURE_BYTES + ECDSA_SIGNATURE_BYTES + HSS_SIGNATURE_BYTES;
 
 // DER `SubjectPublicKeyInfo` up to the key itself. Every key here has one length, so the encoding
 // before it never changes.
@@ -94,7 +91,7 @@ pub enum Error {
     /// A part is missing, of another length or not in its only accepted form.
     #[error("invalid signature encoding")]
     Encoding,
-    /// A part does not authenticate this message, or a lasting record lacks its third part.
+    /// A part does not authenticate this message.
     #[error("signature verification failed")]
     Verification,
     /// Signature generation failed, or the key has made all of its signatures.
@@ -148,7 +145,7 @@ impl HashKey {
 }
 
 impl PublicKey {
-    /// Verify every part that the signature holds.
+    /// Verify all three parts.
     ///
     /// # Errors
     /// Rejects a signature with any part that does not verify.
@@ -161,23 +158,10 @@ impl PublicKey {
         self.ecdsa_p384
             .verify_prehash(&Sha384::digest(message), &signature.ecdsa_p384)
             .map_err(|_| Error::Verification)?;
-        signature
-            .hashes
-            .as_ref()
-            .is_none_or(|part| self.hashes.verifies(message, part))
+        self.hashes
+            .verifies(message, &signature.hashes)
             .then_some(())
             .ok_or(Error::Verification)
-    }
-
-    /// Verify the signature of what someone may check years later, which holds all three parts.
-    ///
-    /// # Errors
-    /// Rejects what [`Self::verify`] rejects, and a signature without the third part.
-    pub fn verify_lasting(&self, message: &[u8], signature: &Signature) -> Result<(), Error> {
-        if !signature.is_lasting() {
-            return Err(Error::Verification);
-        }
-        self.verify(message, signature)
     }
 
     /// Join the parts that the three remote keys of a stored signer made of `message`, and verify
@@ -197,9 +181,9 @@ impl PublicKey {
             ecdsa_p384: ecdsa::Signature::from_der(ecdsa_p384)
                 .map_err(|_| Error::Encoding)?
                 .normalize_s(),
-            hashes: Some(HashSignature::SlhDsa(boxed(slhdsa_sha2_256s)?)),
+            hashes: HashSignature::SlhDsa(boxed(slhdsa_sha2_256s)?),
         };
-        self.verify_lasting(message, &signature)?;
+        self.verify(message, &signature)?;
         Ok(signature)
     }
 
@@ -221,7 +205,7 @@ impl PublicKey {
 pub struct Signature {
     mldsa87: Box<[u8; mldsa::SIGNATURE_BYTES]>,
     ecdsa_p384: ecdsa::Signature,
-    hashes: Option<HashSignature>,
+    hashes: HashSignature,
 }
 
 /// The third part, which rests on hashes alone.
@@ -232,41 +216,27 @@ enum HashSignature {
 }
 
 impl Signature {
-    /// Whether the signature holds all three parts.
+    /// The three parts one after another, as session evidence frames a gateway's signature.
     #[must_use]
-    pub const fn is_lasting(&self) -> bool {
-        self.hashes.is_some()
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let hashes = match &self.hashes {
+            HashSignature::SlhDsa(part) => part.as_slice(),
+            HashSignature::HssLms(part) => part.as_slice(),
+        };
+        [self.mldsa87.as_slice(), &self.ecdsa_p384.to_bytes(), hashes].concat()
     }
 
-    /// The first two parts, as sessions and Rekor carry the signature of a document.
-    #[must_use]
-    pub fn without_hashes(&self) -> Self {
-        Self {
-            hashes: None,
-            ..self.clone()
-        }
-    }
-
-    /// The two parts that every signature holds, as session evidence frames them.
-    #[must_use]
-    pub fn to_bytes(&self) -> [u8; SIGNATURE_BYTES] {
-        let mut bytes = [0; SIGNATURE_BYTES];
-        let (mldsa87, ecdsa_p384) = bytes.split_at_mut(mldsa::SIGNATURE_BYTES);
-        mldsa87.copy_from_slice(self.mldsa87.as_slice());
-        ecdsa_p384.copy_from_slice(&self.ecdsa_p384.to_bytes());
-        bytes
-    }
-
-    /// Read what [`Self::to_bytes`] writes.
+    /// Read what [`Self::to_bytes`] writes of a gateway's signature.
     ///
     /// # Errors
     /// Rejects ECDSA values outside their range and the higher `s`.
     pub fn from_bytes(bytes: &[u8; SIGNATURE_BYTES]) -> Result<Self, Error> {
-        let (mldsa87, ecdsa_p384) = bytes.split_at(mldsa::SIGNATURE_BYTES);
+        let (mldsa87, rest) = bytes.split_at(mldsa::SIGNATURE_BYTES);
+        let (ecdsa_p384, hss_lms) = rest.split_at(ECDSA_SIGNATURE_BYTES);
         Ok(Self {
             mldsa87: boxed(mldsa87)?,
             ecdsa_p384: lower_s(ecdsa::Signature::from_slice(ecdsa_p384))?,
-            hashes: None,
+            hashes: HashSignature::HssLms(boxed(hss_lms)?),
         })
     }
 }
@@ -313,21 +283,12 @@ impl SigningKey {
         &self.public
     }
 
-    /// Sign what is checked once, at the moment, without the third part.
-    ///
-    /// # Errors
-    /// Fails when randomness is unavailable or a part fails.
-    pub fn sign(&self, message: &[u8]) -> Result<Signature, Error> {
-        self.first.sign(message)
-    }
-
-    /// Sign what someone may check years later, with all three parts.
+    /// Sign with all three keys.
     ///
     /// # Errors
     /// Fails when randomness is unavailable, a part fails or the key has made all of its 2^35
     /// signatures.
-    pub fn sign_lasting(&self, message: &[u8]) -> Result<Signature, Error> {
-        let mut signature = self.first.sign(message)?;
+    pub fn sign(&self, message: &[u8]) -> Result<Signature, Error> {
         // A panic while signing poisons the lock. The one-time key counts as used before anything
         // is made with it, so the next signature is safe.
         let hss_lms = self
@@ -336,12 +297,12 @@ impl SigningKey {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .sign(message)
             .ok_or(Error::Signing)?;
-        signature.hashes = Some(HashSignature::HssLms(boxed(&hss_lms)?));
-        Ok(signature)
+        self.first
+            .sign(message, HashSignature::HssLms(boxed(&hss_lms)?))
     }
 }
 
-/// The private keys of the parts that every signature holds.
+/// The private keys of the first two parts, which every signer has.
 #[cfg(any(feature = "gateway", test))]
 struct FirstKeys {
     mldsa87: mldsa::SigningKey,
@@ -368,9 +329,10 @@ impl FirstKeys {
         }
     }
 
-    /// Both take fresh randomness, and ECDSA also derives its secret number from the key and the
-    /// message, so a failed random source cannot repeat one.
-    fn sign(&self, message: &[u8]) -> Result<Signature, Error> {
+    /// Make the first two parts, for a signature whose third is `hashes`. Both take fresh
+    /// randomness, and ECDSA also derives its secret number from the key and the message, so a
+    /// failed random source cannot repeat one.
+    fn sign(&self, message: &[u8], hashes: HashSignature) -> Result<Signature, Error> {
         let ecdsa_p384: ecdsa::Signature = self
             .ecdsa_p384
             .sign_prehash_with_rng(&mut getrandom::SysRng, &Sha384::digest(message))
@@ -378,7 +340,7 @@ impl FirstKeys {
         Ok(Signature {
             mldsa87: Box::new(self.mldsa87.sign(message)?),
             ecdsa_p384: ecdsa_p384.normalize_s(),
-            hashes: None,
+            hashes,
         })
     }
 }
@@ -463,10 +425,9 @@ impl TryFrom<EncodedSignature> for Signature {
             mldsa87: boxed(&decode(&encoded.mldsa87)?)?,
             ecdsa_p384: ecdsa_signature(&decode(&encoded.ecdsa_p384)?)?,
             hashes: match (encoded.slhdsa_sha2_256s, encoded.hss_lms) {
-                (Some(part), None) => Some(HashSignature::SlhDsa(boxed(&decode(&part)?)?)),
-                (None, Some(part)) => Some(HashSignature::HssLms(boxed(&decode(&part)?)?)),
-                (None, None) => None,
-                (Some(_), Some(_)) => return Err(Error::Encoding),
+                (Some(part), None) => HashSignature::SlhDsa(boxed(&decode(&part)?)?),
+                (None, Some(part)) => HashSignature::HssLms(boxed(&decode(&part)?)?),
+                _ => return Err(Error::Encoding),
             },
         })
     }
@@ -475,9 +436,8 @@ impl TryFrom<EncodedSignature> for Signature {
 impl From<Signature> for EncodedSignature {
     fn from(signature: Signature) -> Self {
         let (slhdsa_sha2_256s, hss_lms) = match signature.hashes {
-            None => (None, None),
-            Some(HashSignature::SlhDsa(part)) => (Some(STANDARD.encode(part.as_slice())), None),
-            Some(HashSignature::HssLms(part)) => (None, Some(STANDARD.encode(part.as_slice()))),
+            HashSignature::SlhDsa(part) => (Some(STANDARD.encode(part.as_slice())), None),
+            HashSignature::HssLms(part) => (None, Some(STANDARD.encode(part.as_slice()))),
         };
         Self {
             key_id: None,

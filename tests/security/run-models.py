@@ -19,6 +19,7 @@ recovery = (base / "recovery.pv").read_text()
 records = (base / "records.pv").read_text()
 native_tls = (base / "native_tls.pv").read_text()
 registration = (base / "registration.pv").read_text()
+provisioning = (base / "provisioning.pv").read_text()
 receipts = (base / "receipts.pv").read_text()
 binding = (base / "binding.pv").read_text()
 BREAK_MLKEM, BREAK_SNTRUP = "(* BREAK_MLKEM *)", "(* BREAK_SNTRUP *)"
@@ -40,6 +41,10 @@ OPEN_SIGNER = "(* BREAK_OPEN_SIGNER *)"
 assert native_tls.count(CHALLENGE) == 2
 MEASUREMENT_CHECK = "  if measurement = approved then\n"
 assert registration.count(MEASUREMENT_CHECK) == 2
+# The delivery of a boot's secrets discloses the gateway's private key of the curve, as the setup
+# discloses the clients'.
+assert provisioning.count(CURVE) == 1
+assert all(provisioning.count(name) == 1 for name in (BREAK_MLKEM, BREAK_SNTRUP, BREAK_HARDWARE))
 SALT, EVENTS_SALT = "commit(request,salt1)", "commit(events,salt2)"
 assert receipts.count(SALT) == receipts.count(EVENTS_SALT) == 1
 # The commitment to the events that the gateway sent, and to those that a verifier read.
@@ -182,6 +187,31 @@ variants = {
     "registration-measurement-unchecked": (
         registration.replace(MEASUREMENT_CHECK, ""),
         [True, False],
+    ),
+    # The delivery keeps its secrets while one of the lattices holds, or the curve while no quantum
+    # computer exists.
+    "provisioning-curve-broken": (provisioning, [True, True]),
+    "provisioning-curve-and-mlkem-broken": (
+        provisioning.replace(BREAK_MLKEM, "out(net,kem);"),
+        [True, True],
+    ),
+    "provisioning-curve-and-sntrup-broken": (
+        provisioning.replace(BREAK_SNTRUP, "out(net,ntru);"),
+        [True, True],
+    ),
+    "provisioning-lattices-broken-curve-holds": (
+        provisioning.replace(BREAK_MLKEM, "out(net,kem);")
+        .replace(BREAK_SNTRUP, "out(net,ntru);")
+        .replace(CURVE, ""),
+        [True, True],
+    ),
+    "provisioning-every-algorithm-broken": (
+        provisioning.replace(BREAK_MLKEM, "out(net,kem);").replace(BREAK_SNTRUP, "out(net,ntru);"),
+        [False, False],
+    ),
+    "provisioning-hardware-broken": (
+        provisioning.replace(BREAK_HARDWARE, "out(net,attestation);"),
+        [False, False],
     ),
     "receipts": (receipts, [True, True, True]),
     "receipts-unsalted": (

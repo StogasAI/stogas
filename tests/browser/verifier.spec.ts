@@ -273,9 +273,10 @@ test('encrypted setup cannot release a browser session without its own verified 
 			second = new api.EncryptedSetup('staging');
 			const hello = pending.hello;
 			const response = Uint8Array.from(
-				atob(fixture.e2ee.response.replaceAll('-', '+').replaceAll('_', '/')),
-				(value) => value.charCodeAt(0)
+				fixture.encrypted_setup.response_hex.match(/../g),
+				(pair: string) => parseInt(pair, 16)
 			);
+			const file = new TextEncoder().encode(JSON.stringify(fixture.boot_archive));
 			let rejected = 0;
 			// The archived response has genuine hardware evidence, but belongs to another
 			// client's hello. Neither that evidence nor malformed framing can create keys.
@@ -286,7 +287,7 @@ test('encrypted setup cannot release a browser session without its own verified 
 				new Uint8Array(64 * 1024)
 			]) {
 				try {
-					pending.complete(candidate, snapshot);
+					pending.complete(pending.read(candidate), file, snapshot);
 				} catch {
 					rejected++;
 				}
@@ -329,9 +330,9 @@ test('encrypted setup cannot release a browser session without its own verified 
 		}
 	}, fixture);
 	// The hello has the client's public keys after 7 bytes, and the reply the server's keys and
-	// ciphertexts after 42. A confirmation of 32 bytes, a length of 4 bytes and 56 KiB of evidence
-	// follow. The keys and ciphertexts are those of ML-KEM-1024, P-384, X448 and sntrup1277.
-	const end = 32 + 4 + 56 * 1024;
+	// ciphertexts after 42. A confirmation of 32 bytes and up to 16 KiB of evidence follow. The keys
+	// and ciphertexts are those of ML-KEM-1024, P-384, X448 and sntrup1277.
+	const end = 32 + 16 * 1024;
 	const hedged = [7 + 1568 + 56 + 2067, 42 + 1568 + 56 + 2067 + 1568 + 1847 + end];
 	const p384 = [7 + 1568 + 97, 42 + 1568 + 97 + 1568 + end];
 	expect(result).toEqual({

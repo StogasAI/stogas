@@ -77,29 +77,20 @@ fn session_evidence_reproduces_the_independent_certificate_extension() {
     let parsed = SessionEvidence::from_extension(&extension).unwrap();
     let proof = parsed.proof.to_bytes();
     let signature = parsed.boot_signature.to_bytes();
-    let encode = |certificate| {
-        session_evidence(
-            parsed.report,
-            &signature,
-            &proof,
-            parsed.boot_document,
-            parsed.boot_inclusion,
-            certificate,
-        )
+    let signature: [u8; signing::SIGNATURE_BYTES] = signature.try_into().unwrap();
+    let encode = |report, proof, certificate| {
+        session_evidence(report, &parsed.boot_sha512, &signature, proof, certificate)
     };
-    assert_eq!(encode(true).unwrap(), extension);
-    let payload = encode(false).unwrap();
+    assert_eq!(encode(parsed.report, &proof, true).unwrap(), extension);
+    let payload = encode(parsed.report, &proof, false).unwrap();
+    assert!(extension.ends_with(&payload));
     let decoded = SessionEvidence::from_bytes(&payload).unwrap();
-    assert_eq!(decoded.boot_inclusion, parsed.boot_inclusion);
+    assert_eq!(decoded.boot_sha512, parsed.boot_sha512);
     let der = bytes("certificate");
     let certificate = ParsedNativeCertificate::parse(&der).unwrap();
-    assert_eq!(certificate.evidence.boot_document, parsed.boot_document);
-    // Evidence beyond the transport bound is never produced.
-    let large = vec![b'x'; crate::attestation::evidence::MAX_EVIDENCE_BYTES];
-    assert!(session_evidence(parsed.report, &signature, &proof, &large, b"{}", false).is_err());
-    assert!(
-        session_evidence(&parsed.report[1..], &signature, &proof, b"{}", b"{}", false).is_err()
-    );
+    assert_eq!(certificate.evidence.boot_sha512, parsed.boot_sha512);
+    assert!(encode(&parsed.report[1..], &proof, false).is_err());
+    assert!(encode(parsed.report, &proof[1..], false).is_err());
 }
 
 #[test]
@@ -264,7 +255,9 @@ fn receipts_commit_freshly_salted_content_and_verify_under_the_boot_key() {
 #[test]
 fn provisioning_key_opens_exactly_one_envelope() {
     let keys = node_keys();
-    let recipient = URL_SAFE_NO_PAD.decode(&keys.recipient_public).unwrap();
+    let recipient = URL_SAFE_NO_PAD
+        .decode(&keys.provisioning_public_key)
+        .unwrap();
     let envelope = serde_json::to_vec(
         &secret_release::seal_provisioning(&recipient, &[1; 64], b"{\"secret\":1}").unwrap(),
     )
@@ -281,7 +274,9 @@ fn provisioning_key_opens_exactly_one_envelope() {
 #[test]
 fn provisioning_rejects_other_boots_and_recipients_without_spending_the_key() {
     let keys = node_keys();
-    let recipient = URL_SAFE_NO_PAD.decode(&keys.recipient_public).unwrap();
+    let recipient = URL_SAFE_NO_PAD
+        .decode(&keys.provisioning_public_key)
+        .unwrap();
     let envelope = serde_json::to_vec(
         &secret_release::seal_provisioning(&recipient, &[1; 64], b"{}").unwrap(),
     )
