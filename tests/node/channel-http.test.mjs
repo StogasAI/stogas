@@ -206,12 +206,9 @@ test('outer errors and lost connections never claim nonexecution', async () => {
 	for (const [fetch, reason] of [
 		[
 			async () => new Response('Request Entity Too Large', { status: 413 }),
-			'the gateway or a reverse proxy answered with HTTP 413 and no encryption'
+			'unencrypted answer: HTTP 413'
 		],
-		[
-			async () => redirect,
-			'the gateway or a reverse proxy answered with a redirect and no encryption'
-		],
+		[async () => redirect, 'unencrypted answer: a redirect'],
 		[
 			async () => {
 				throw new TypeError('network lost');

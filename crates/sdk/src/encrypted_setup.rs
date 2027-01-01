@@ -26,7 +26,7 @@ pub enum Error {
     Deadline,
     #[error("encrypted setup HTTP failed: {0}")]
     Http(#[from] https::Error),
-    #[error("the gateway or a reverse proxy refused the encrypted setup with HTTP {}", .0.as_u16())]
+    #[error("encrypted setup refused: HTTP {}", .0.as_u16())]
     Response(StatusCode),
     #[error("the gateways take no new encrypted session at the moment")]
     Refused,

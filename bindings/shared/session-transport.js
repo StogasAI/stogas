@@ -259,7 +259,7 @@ export class SessionTransport {
 				throw new Error(
 					response.status === 503
 						? 'the gateways take no new encrypted session at the moment'
-						: `the gateway or a reverse proxy refused the encrypted setup with ${answered(response)}`
+						: `encrypted setup refused: ${answered(response)}`
 				);
 			}
 			answer = setup.read(await readBoundedBody(response, setup.maxResponseBytes, signal));

@@ -653,8 +653,8 @@ test('a setup that a gateway refuses goes out once more, and any other answer is
 	for (const [answers, setups, failure] of [
 		[[refused, accepted], 2],
 		[[refused, refused, accepted], 2, /take no new encrypted session/],
-		[[refused, unknown, accepted], 2, /a reverse proxy refused the encrypted setup with HTTP 400$/],
-		[[unknown, accepted], 1, /a reverse proxy refused the encrypted setup with HTTP 400$/]
+		[[refused, unknown, accepted], 2, /encrypted setup refused: HTTP 400$/],
+		[[unknown, accepted], 1, /encrypted setup refused: HTTP 400$/]
 	]) {
 		const state = fixture({ fetchSetup: () => answers[state.setups - 1]() });
 		if (failure)

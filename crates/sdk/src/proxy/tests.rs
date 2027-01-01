@@ -345,7 +345,7 @@ fn typed_failures_keep_revocation_separate_from_delivery_and_execution_uncertain
     assert_eq!(response.submission, "execution_unknown");
     assert_eq!(
         response.message,
-        "the gateway or a reverse proxy answered with HTTP 413 and no encryption; the request may have run"
+        "unencrypted answer: HTTP 413; the request may have run"
     );
     let invalid = Failure::encrypted(&encrypted_client::Error::Http(
         encrypted_http::Error::Request,

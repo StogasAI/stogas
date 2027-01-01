@@ -226,9 +226,7 @@ export async function sendSessionRequest({
 			!outer.body
 		) {
 			await outer.body?.cancel().catch(() => {});
-			throw new Error(
-				`the gateway or a reverse proxy answered with ${answered(outer)} and no encryption`
-			);
+			throw new Error(`unencrypted answer: ${answered(outer)}`);
 		}
 		reader = abortableReader(outer.body, signal);
 		if (signal?.aborted) abortResponse();

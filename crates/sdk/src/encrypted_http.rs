@@ -90,10 +90,7 @@ pub enum Error {
     Deadline,
     #[error("encrypted HTTP failed; the request may have run: {0}")]
     Http(#[from] https::Error),
-    #[error(
-        "the gateway or a reverse proxy answered with HTTP {} and no encryption; the request may have run",
-        .0.as_u16()
-    )]
+    #[error("unencrypted answer: HTTP {}; the request may have run", .0.as_u16())]
     Response(StatusCode),
     #[error("invalid encrypted response metadata; the request may have run")]
     Metadata,
