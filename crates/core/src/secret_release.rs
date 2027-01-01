@@ -1,9 +1,9 @@
-//! The delivery of a boot's secrets. Control seals them to the keys in the gateway's hardware
-//! report, and only the gateway that holds the private halves opens them.
+//! The delivery of a boot's secrets. Whoever keeps them verifies the gateway's hardware report and
+//! seals them to the keys in it, and only the gateway that holds the private halves opens them.
 //!
-//! It is the first step of an encrypted session and nothing after it: Control's fresh keys, and its
-//! ciphertexts for the gateway's keys, give the one key that encrypts the one message. It uses the
-//! key exchange with the widest margin, as sessions do by default, because whoever could open a
+//! It is the first step of an encrypted session and nothing after it: the sender's fresh keys, and
+//! its ciphertexts for the gateway's keys, give the one key that encrypts the one message. It uses
+//! the key exchange with the widest margin, as sessions do by default, because whoever could open a
 //! recording of this delivery later would have every secret of the gateway.
 
 #[cfg(any(feature = "gateway", test))]
@@ -33,7 +33,7 @@ const NONCE: [u8; 12] = [0; 12];
 pub struct Provisioning {
     pub schema: String,
     pub boot_sha512: String,
-    /// Unpadded base64url of Control's fresh public keys, then the ciphertexts for the gateway's.
+    /// Unpadded base64url of the sender's fresh public keys, then the ciphertexts for the gateway's.
     pub encapsulated_key: String,
     /// Unpadded base64url AES-256-GCM ciphertext and tag.
     pub ciphertext: String,

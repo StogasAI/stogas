@@ -263,7 +263,7 @@ impl NodeKeys {
         })
     }
 
-    /// Open Control's provisioning envelope for this exact boot, then erase the
+    /// Open the envelope of secrets for this exact boot, then erase the
     /// provisioning keys. A rejected envelope leaves them in place.
     ///
     /// # Errors

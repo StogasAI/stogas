@@ -88,7 +88,7 @@ pub struct BootReportData {
     pub schema: String,
     pub environment: Environment,
     pub signing_public_key: PublicKey,
-    /// Canonical unpadded base64url of the keys that Control seals the boot's secrets to, as
+    /// Canonical unpadded base64url of the keys that the boot's secrets are sealed to, as
     /// [`secret_release`] describes.
     pub provisioning_public_key: String,
     pub tls_spki_sha512: TlsKeyDigests,

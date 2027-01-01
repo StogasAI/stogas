@@ -111,7 +111,7 @@ pub struct RootKey {
 
 /// Where a root's documents count in Rekor v2.
 ///
-/// Rekor v2 has no search index, so Control's Rekor watcher reads every entry in this scope
+/// Rekor v2 has no search index, so our watcher reads every entry in this scope
 /// instead: a stolen submission key cannot log a document that clients accept anywhere the
 /// watcher does not read.
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]

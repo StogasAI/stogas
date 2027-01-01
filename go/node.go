@@ -189,7 +189,7 @@ func (k *NodeKeys) SignReceipt(bootSHA512 [64]byte, request, response ContentDig
 	return takeBuffer(buffer), nil
 }
 
-// OpenProvisioning authenticates and decrypts Control's envelope for this boot.
+// OpenProvisioning authenticates and decrypts the envelope of this boot's secrets.
 // The caller owns erasure of the returned plaintext.
 func (k *NodeKeys) OpenProvisioning(bootSHA512 [64]byte, envelope []byte) ([]byte, error) {
 	var buffer C.StogasBuffer

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 const BOOT: [u8; 64] = [66; 64];
 
-/// What an independent implementation sealed, from the random bytes of Control's seed.
+/// What an independent implementation sealed, from the random bytes of the sender's seed.
 fn vector() -> Value {
     serde_json::from_str(include_str!(
         "../../../../tests/fixtures/boot-provisioning-v1.json"
@@ -60,7 +60,7 @@ fn a_delivery_opens_for_its_boot_and_gateway_alone() {
     let mut moved = sealed.clone();
     moved["boot_sha512"] = json!(hex::encode([1; 64]));
     assert!(authentication(recipient.open(&[1; 64], &bytes(&moved))));
-    // Every part of what Control sent, at its first and last byte: its three public keys, the two
+    // Every part of what the sender sent, at its first and last byte: its three public keys, the two
     // ciphertexts, and the message with its tag.
     let field = |name: &str| {
         URL_SAFE_NO_PAD
@@ -110,7 +110,7 @@ fn a_delivery_opens_for_its_boot_and_gateway_alone() {
     for changed in [&message[..message.len() - 1], &message[..15], &[]] {
         assert!(authentication(with("ciphertext", changed)));
     }
-    // Control's own keys must be sound too: a point of low order would take X448 out of the secret.
+    // The sender's keys must be sound too: a point of low order would take X448 out of the secret.
     let mut weak = keys;
     weak[mlkem::PUBLIC_KEY_BYTES..][..X448_BYTES].fill(0);
     assert!(authentication(with("encapsulated_key", &weak)));
