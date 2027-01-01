@@ -1,7 +1,4 @@
-//! ML-DSA-87 (FIPS 204) over whole messages, without a context.
-//!
-//! It is one part of every signature, and alone it signs each attested TLS connection, because TLS
-//! has no standard that combines it with P-384.
+//! ML-DSA-87 (FIPS 204) over whole messages, without a context. It is one part of every signature.
 
 use super::Error;
 // libcrux builds add AVX2 on x86-64 and NEON on ARM64, and pick a backend at run time.
@@ -45,16 +42,6 @@ impl SigningKey {
         }
     }
 
-    /// Generate a key from fresh operating-system randomness.
-    ///
-    /// # Errors
-    /// Fails only when randomness is unavailable.
-    pub fn generate() -> Result<Self, Error> {
-        let mut seed = Zeroizing::new([0; SEED_BYTES]);
-        getrandom::fill(seed.as_mut()).map_err(|_| Error::Randomness)?;
-        Ok(Self::from_seed(&seed))
-    }
-
     /// The FIPS 204 public key encoding, without an ASN.1 wrapper.
     #[must_use]
     pub const fn public_key(&self) -> &[u8; PUBLIC_KEY_BYTES] {
@@ -91,14 +78,4 @@ pub fn verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<(),
         MLDSA87VerificationKey::new(public_key.try_into().map_err(|_| Error::PublicKey)?);
     let signature = MLDSA87Signature::new(signature.try_into().map_err(|_| Error::Encoding)?);
     ml_dsa::verify(&public_key, message, &[], &signature).map_err(|_| Error::Verification)
-}
-
-/// Extract an ML-DSA-87 public key from its strict RFC 9881 `SubjectPublicKeyInfo`.
-///
-/// # Errors
-/// Rejects trailing bytes, algorithm parameters, other algorithms and wrong key lengths.
-pub fn public_key_from_spki(der: &[u8]) -> Result<&[u8; PUBLIC_KEY_BYTES], Error> {
-    der.strip_prefix(&SPKI_PREFIX)
-        .and_then(|key| key.try_into().ok())
-        .ok_or(Error::PublicKey)
 }

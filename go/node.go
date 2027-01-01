@@ -6,7 +6,6 @@ package stogas
 #include <stddef.h>
 #include <stdint.h>
 typedef struct StogasNodeKeys StogasNodeKeys;
-typedef struct StogasTlsKey StogasTlsKey;
 typedef struct StogasBuffer { uint8_t *data; size_t len; } StogasBuffer;
 uint32_t stogas_node_keys_new(uint8_t *, uint8_t *, StogasNodeKeys **);
 uint32_t stogas_node_report_data(const StogasNodeKeys *, uint8_t, const uint8_t *, const uint8_t *, const uint8_t *, uint8_t *);
@@ -16,9 +15,6 @@ uint32_t stogas_node_sign_quote_batch(const StogasNodeKeys *, const uint8_t *, u
 uint32_t stogas_node_sign_receipt(const StogasNodeKeys *, const uint8_t *, const uint8_t *, const uint8_t *, size_t, const uint8_t *, const uint8_t *, size_t, StogasBuffer *);
 uint32_t stogas_node_open_provisioning(const StogasNodeKeys *, const uint8_t *, const uint8_t *, size_t, StogasBuffer *);
 void stogas_node_keys_free(StogasNodeKeys *);
-uint32_t stogas_tls_key_generate(StogasTlsKey **, uint8_t *);
-uint32_t stogas_tls_key_sign(const StogasTlsKey *, const uint8_t *, size_t, uint8_t *);
-void stogas_tls_key_free(StogasTlsKey *);
 void stogas_buffer_free(StogasBuffer);
 void stogas_secret_buffer_free(StogasBuffer);
 */
@@ -41,9 +37,6 @@ const (
 	QuoteSignatureBytes = 4627 + 96 + 5688
 	// The secrets of a boot's three signing keys: ML-DSA-87, ECDSA P-384 and HSS/LMS.
 	signingSecretBytes = 32 + 48 + 32
-	// ML-DSA-87 alone signs with the per-connection TLS keys.
-	tlsPublicKeyBytes = 2592
-	tlsSignatureBytes = 4627
 )
 
 var (
@@ -218,37 +211,4 @@ func (k *NodeKeys) Close() {
 		C.stogas_node_keys_free(k.handle)
 		k.handle = nil
 	}
-}
-
-// TLSKey is a fresh per-connection ML-DSA-87 key for one native TLS certificate
-// and handshake. Rust erases it when the key becomes unreachable.
-type TLSKey struct {
-	handle *C.StogasTlsKey
-	public []byte
-}
-
-// GenerateTLSKey creates one per-connection key.
-func GenerateTLSKey() (*TLSKey, error) {
-	var handle *C.StogasTlsKey
-	public := make([]byte, tlsPublicKeyBytes)
-	if err := gatewayStatus(C.stogas_tls_key_generate(&handle, bytePointer(public))); err != nil {
-		return nil, err
-	}
-	key := &TLSKey{handle: handle, public: public}
-	runtime.AddCleanup(key, func(handle *C.StogasTlsKey) { C.stogas_tls_key_free(handle) }, handle)
-	return key, nil
-}
-
-// PublicKey returns the FIPS 204 encoded public key.
-func (k *TLSKey) PublicKey() []byte { return append([]byte(nil), k.public...) }
-
-// Sign signs a message with pure ML-DSA-87 and an empty context, as TLS 1.3 and X.509 require.
-func (k *TLSKey) Sign(message []byte) ([]byte, error) {
-	signature := make([]byte, tlsSignatureBytes)
-	err := gatewayStatus(C.stogas_tls_key_sign(k.handle, bytePointer(message), C.size_t(len(message)), bytePointer(signature)))
-	runtime.KeepAlive(k)
-	if err != nil {
-		return nil, err
-	}
-	return signature, nil
 }

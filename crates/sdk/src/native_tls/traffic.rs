@@ -42,11 +42,6 @@ impl<T> TrafficStream<T> {
         }
     }
 
-    /// Inspect the transport and negotiated TLS state without bypassing key updates.
-    pub fn get_ref(&self) -> (&T, &rustls::ClientConnection) {
-        self.stream.get_ref()
-    }
-
     fn before_write(&mut self) -> io::Result<()> {
         if self.read && self.written && self.updated_at.elapsed() >= KEY_UPDATE_INTERVAL {
             self.stream

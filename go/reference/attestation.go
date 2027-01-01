@@ -3,7 +3,6 @@ package reference
 import (
 	"bytes"
 	"crypto/sha512"
-	"encoding/asn1"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -19,11 +18,10 @@ const (
 	Platform             = "sev_snp"
 	ReportBytes          = 1184
 	batchSignatureDomain = "stogas.quote-batch-signature.v1\x00"
-	MediaType            = "application/vnd.stogas.native-tls.v1"
 	maxBatchLeaves       = 1024
 	maxProofHashes       = 10
 	batchDomain          = "stogas.quote-batch.v1\x00"
-	tlsLeafDomain        = "stogas.native-tls.v1\x00"
+	tlsLeafDomain        = "stogas.attested-tls.v1\x00"
 	e2eeLeafDomain       = "stogas.e2ee-session.v1\x00"
 	leafPrefix           = 0
 	interiorPrefix       = 1
@@ -40,10 +38,13 @@ func leaf(domain string, environment byte, fields ...[]byte) [64]byte {
 	return [64]byte(h.Sum(nil))
 }
 
-// TLSLeaf binds a boot, the client's challenge and the certificate key, by the SHA-512 hashes of
-// the boot document and the key.
-func TLSLeaf(environment byte, boot [64]byte, challenge [32]byte, signerSPKI [64]byte) [64]byte {
-	return leaf(tlsLeafDomain, environment, boot[:], challenge[:], signerSPKI[:])
+// TLSExporterLabel is for what a TLS 1.3 connection exports of its secrets.
+const TLSExporterLabel = "EXPERIMENTAL-stogas-attested-tls-v1"
+
+// TLSLeaf binds a boot, by its SHA-512 hash, and the 64 bytes that a connection exports under
+// TLSExporterLabel without a context.
+func TLSLeaf(environment byte, boot, exported [64]byte) [64]byte {
+	return leaf(tlsLeafDomain, environment, boot[:], exported[:])
 }
 
 // E2EELeaf binds a boot and an encrypted setup transcript, both as SHA-512 hashes.
@@ -101,8 +102,8 @@ func depth(count, index uint16) int {
 	return levels
 }
 
-// SessionEvidence is the decoded payload of a certificate or encrypted setup. BootSHA512 is the hash
-// of the gateway's boot document, which is public under this name.
+// SessionEvidence is what a gateway proves one channel with. BootSHA512 is the hash of its boot
+// document, which is public under this name.
 type SessionEvidence struct {
 	Report        []byte
 	BootSHA512    [sha512.Size]byte
@@ -145,20 +146,6 @@ func VerifyBatchSignature(bootPublicKey PublicKey, reportData [64]byte, signatur
 // SignBatch signs a batch's report data as a boot does.
 func (s *Signer) SignBatch(reportData [64]byte) []byte {
 	return s.Sign(append([]byte(batchSignatureDomain), reportData[:]...)).Bytes()
-}
-
-// ParseCertificateExtension decodes the CMW record carried in a native certificate.
-func ParseCertificateExtension(value []byte) (SessionEvidence, error) {
-	var cmw []byte
-	if rest, err := asn1.Unmarshal(value, &cmw); err != nil || len(rest) != 0 {
-		return SessionEvidence{}, errors.New("invalid CMW octet string")
-	}
-	prefix := append([]byte{0x82, 0x78, byte(len(MediaType))}, MediaType...)
-	if !bytes.HasPrefix(cmw, prefix) || len(cmw) < len(prefix)+3 || cmw[len(prefix)] != 0x59 ||
-		int(binary.BigEndian.Uint16(cmw[len(prefix)+1:])) != len(cmw)-len(prefix)-3 {
-		return SessionEvidence{}, errors.New("invalid CMW record")
-	}
-	return ParseSessionEvidence(cmw[len(prefix)+3:])
 }
 
 var nodeAdjectives = [...]string{

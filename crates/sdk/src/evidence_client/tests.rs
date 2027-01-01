@@ -1,5 +1,9 @@
 use super::*;
-use crate::{native_http::Channel, native_tls};
+use crate::{
+    encrypted_setup::CONTENT_TYPE,
+    native_http::{self, Channel},
+    native_tls,
+};
 use axum::{
     Router,
     body::{Body, Bytes, to_bytes},
@@ -7,26 +11,23 @@ use axum::{
     http::{HeaderMap, Request, Response},
     routing::{get, post},
 };
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::stream;
 use hardware::Hardware;
 use rustls::{
-    ServerConfig,
-    crypto::aws_lc_rs::kx_group::SECP384R1MLKEM1024,
-    pki_types::{PrivatePkcs8KeyDer, ServerName},
-    server::{ClientHello, ResolvesServerCert},
-    sign::CertifiedKey,
+    ServerConfig, crypto::aws_lc_rs::kx_group::SECP384R1MLKEM1024, pki_types::PrivatePkcs8KeyDer,
 };
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     mem::take,
     sync::{
         LazyLock,
         atomic::{AtomicUsize, Ordering},
     },
 };
+use stogas_core::attestation::{TLS_EXPORTER_LABEL, evidence::MAX_EVIDENCE_BYTES};
 use tokio::{
-    io::{AsyncReadExt as _, DuplexStream},
+    io::DuplexStream,
     task::{JoinHandle, JoinSet},
 };
 use tokio_rustls::TlsAcceptor;
@@ -498,86 +499,124 @@ async fn canceling_the_waiter_does_not_release_the_running_verification_permit()
     assert_eq!(cpu.available_permits(), 1);
 }
 
-/// Shows a genuine ML-DSA certificate whose hardware report nobody signed.
-#[derive(Debug)]
-struct Impostor {
-    key: Arc<dyn rustls::sign::SigningKey>,
-    /// The boot to claim in a certificate for the client's own handshake, or nothing to show the
-    /// certificate of another handshake.
-    boot_sha512: Option<[u8; 64]>,
+/// What a server that is no gateway answers to the request for its proof.
+#[derive(Clone)]
+enum Claim {
+    /// Evidence that nobody signed, for the connection itself and from this boot.
+    Evidence([u8; 64]),
+    /// Such evidence for another connection.
+    Another([u8; 64]),
+    Http(StatusCode, &'static str, Bytes),
+    /// It closes the connection.
+    Nothing,
 }
 
-impl Impostor {
-    fn acceptor(boot_sha512: Option<[u8; 64]>) -> TlsAcceptor {
-        let signer: Value =
-            serde_json::from_str(include_str!("../../../../tests/fixtures/mldsa87-v1.json"))
-                .unwrap();
-        let key = PrivatePkcs8KeyDer::from(hex::decode(signer["pkcs8"].as_str().unwrap()).unwrap());
+/// Servers that speak TLS and HTTP/2 as a gateway does. Each connection leads to the next one, and
+/// then to nobody.
+struct Impostors {
+    claims: Mutex<VecDeque<Claim>>,
+    /// What each was asked, once its connection has ended.
+    peers: Mutex<Vec<JoinHandle<Vec<String>>>>,
+    tls: TlsAcceptor,
+}
+
+impl Impostors {
+    fn new(claims: impl IntoIterator<Item = Claim>) -> Arc<Self> {
+        let certificate = rcgen::generate_simple_self_signed(vec!["api.example.test".into()]);
+        let certificate = certificate.unwrap();
         let mut provider = rustls::crypto::aws_lc_rs::default_provider();
         provider.kx_groups = vec![SECP384R1MLKEM1024];
         let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
             .with_no_client_auth()
-            .with_cert_resolver(Arc::new(Self {
-                key: rustls::crypto::aws_lc_rs::sign::any_supported_type(&key.into()).unwrap(),
-                boot_sha512,
-            }));
+            .with_single_cert(
+                vec![certificate.cert.der().clone()],
+                PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()).into(),
+            )
+            .unwrap();
         config.alpn_protocols = vec![b"h2".to_vec()];
-        TlsAcceptor::from(Arc::new(config))
+        Arc::new(Self {
+            claims: Mutex::new(claims.into_iter().collect()),
+            peers: Mutex::default(),
+            tls: TlsAcceptor::from(Arc::new(config)),
+        })
+    }
+
+    fn dial(&self) -> std::io::Result<DuplexStream> {
+        let claim = self.claims.lock().unwrap().pop_front();
+        let claim = claim.ok_or(std::io::ErrorKind::ConnectionRefused)?;
+        let (client, socket) = tokio::io::duplex(64 * 1024);
+        let peer = tokio::spawn(impersonate(self.tls.clone(), socket, claim));
+        self.peers.lock().unwrap().push(peer);
+        Ok(client)
+    }
+
+    /// Everything that the servers were asked.
+    async fn asked(&self) -> Vec<Vec<String>> {
+        let peers = take(&mut *self.peers.lock().unwrap());
+        futures_util::future::try_join_all(peers).await.unwrap()
     }
 }
 
-impl ResolvesServerCert for Impostor {
-    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        let vector: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/native-certificate-v1.json"
-        ))
+async fn impersonate(tls: TlsAcceptor, socket: DuplexStream, claim: Claim) -> Vec<String> {
+    let stream = tls.accept(socket).await.unwrap();
+    let connection = stream.get_ref().1;
+    let exported = connection
+        .export_keying_material([0; 64], TLS_EXPORTER_LABEL, None)
         .unwrap();
-        let text = |field: &str| vector[field].as_str().unwrap();
-        let bytes = |field| hex::decode(text(field)).unwrap();
-        let mut certificate = URL_SAFE_NO_PAD.decode(text("certificate")).unwrap();
-        if let Some(claimed) = self.boot_sha512 {
-            let challenge = hello.alpn()?.next()?.strip_prefix(b"stogas-attest-v1.")?;
-            let challenge = URL_SAFE_NO_PAD.decode(challenge).unwrap();
-            let signer = bytes("signer_spki_sha512");
-            let report_data = |environment, boot: &[u8], challenge: &[u8]| {
-                let domain = b"stogas.native-tls.v1\0";
-                synthetic::report_data(&[domain, &[environment], boot, challenge, &signer])
-            };
-            let boot = bytes("boot_sha512");
-            let recorded = report_data(1, &boot, &bytes("challenge"));
-            let bound = report_data(2, &claimed, &challenge);
-            for (old, new) in [(recorded.as_slice(), bound), (&boot, claimed)] {
-                let mut parts = certificate.windows(old.len());
-                let at = parts.position(|part| part == old).unwrap();
-                certificate[at..at + old.len()].copy_from_slice(&new);
-            }
-        }
-        let key = Arc::clone(&self.key);
-        Some(Arc::new(CertifiedKey::new(vec![certificate.into()], key)))
+    let mut connection = h2::server::handshake(stream).await.unwrap();
+    let mut asked = Vec::new();
+    while let Some(Ok((request, mut respond))) = connection.accept().await {
+        let (request, body) = request.into_parts();
+        let (method, url, headers) = (request.method, request.uri, request.headers);
+        let empty = body.is_end_stream();
+        asked.push(format!("{method} {url} {headers:?} {empty}"));
+        let (status, content, body) = match claim.clone() {
+            Claim::Evidence(boot) => (
+                StatusCode::OK,
+                CONTENT_TYPE,
+                synthetic::of_tls(&boot, &exported).into(),
+            ),
+            Claim::Another(boot) => (
+                StatusCode::OK,
+                CONTENT_TYPE,
+                synthetic::of_tls(&boot, &[7; 64]).into(),
+            ),
+            Claim::Http(status, content, body) => (status, content, body),
+            Claim::Nothing => break,
+        };
+        let response = Response::builder()
+            .status(status)
+            .header("content-type", content);
+        let response = response.body(()).unwrap();
+        let mut stream = respond.send_response(response, false).unwrap();
+        stream.send_data(body, true).unwrap();
     }
+    asked
 }
 
-/// A connection to `acceptor`, and what its end read after the handshake, or why that failed.
-fn dial(acceptor: TlsAcceptor) -> (DuplexStream, JoinHandle<std::io::Result<Vec<u8>>>) {
-    let (client, server) = tokio::io::duplex(16 * 1024);
-    let peer = tokio::spawn(async move {
-        let mut stream = acceptor.accept(server).await?;
-        let mut read = Vec::new();
-        // A client that gives up drops the connection without closing TLS.
-        let _ = stream.read_to_end(&mut read).await;
-        Ok(read)
-    });
-    (client, peer)
-}
-
-async fn connect(
-    client: &Arc<EvidenceClient>,
-    dial: impl Future<Output = std::io::Result<DuplexStream>>,
-) -> Result<native_tls::Connection<DuplexStream>, native_tls::Error> {
-    let name = ServerName::try_from("api.example.test").unwrap();
-    native_tls::connect_with_evidence(client, dial, name, SECP384R1MLKEM1024, deadline()).await
+/// Sends a request with secrets over attested TLS, and returns why that failed.
+async fn attempt(client: &Arc<EvidenceClient>, servers: &Arc<Impostors>) -> native_http::Error {
+    let endpoint = Url::parse("https://api.example.test/v1/session").unwrap();
+    let servers = Arc::clone(servers);
+    let pool = native_http::Client::new(
+        Arc::clone(client),
+        native_tls::Connector::new(&endpoint, SECP384R1MLKEM1024).unwrap(),
+        move || {
+            let servers = Arc::clone(&servers);
+            async move { servers.dial() }
+        },
+        std::num::NonZeroUsize::MIN,
+        Duration::from_secs(15),
+    );
+    let request = Request::post("https://api.example.test/v1/chat/completions")
+        .header("authorization", "Bearer secret")
+        .body(Bytes::from_static(b"a secret prompt"))
+        .unwrap();
+    let error = pool.send(request, deadline()).await.err().unwrap();
+    pool.close(deadline()).await.unwrap();
+    error
 }
 
 /// A file that reads like that of a gateway's boot, which nobody approved, and the digest that
@@ -599,100 +638,70 @@ fn unapproved_boot(release: u8) -> ([u8; 64], Vec<u8>) {
     (*BootArchive::parse(&file).unwrap().boot_sha512(), file)
 }
 
-#[tokio::test]
-async fn native_setup_dials_nobody_without_evidence() {
-    let server = Server::new(both(status(StatusCode::SERVICE_UNAVAILABLE))).await;
-    let client = server.client(fixture().0);
-    let dialed = AtomicUsize::new(0);
-    let result = connect(&client, async {
-        dialed.fetch_add(1, Ordering::SeqCst);
-        Ok(tokio::io::duplex(1).0)
-    })
-    .await;
-    assert!(matches!(
-        result,
-        Err(native_tls::Error::Evidence(Error::Http(_)))
-    ));
-    assert_eq!(dialed.load(Ordering::SeqCst), 0);
+/// The code with which a client refuses these servers, the number of them that it asked for their
+/// proof alone, and the hosts that it asked for the file of a boot.
+async fn refusal(
+    (server, client): &(Server, Arc<EvidenceClient>),
+    claims: Vec<Claim>,
+) -> (&'static str, usize, Vec<usize>) {
+    let servers = Impostors::new(claims);
+    let error = attempt(client, &servers).await;
+    let asked = servers.asked().await;
+    let question = r#"GET https://api.example.test/v1/session {"accept": "application/vnd.stogas.session"} true"#;
+    assert_eq!(asked, vec![vec![question]; asked.len()], "{error}");
+    (error.code(), asked.len(), server.asked())
 }
 
 #[tokio::test]
-async fn native_setup_sends_nothing_to_a_gateway_that_is_not_verified() {
-    let (root, document) = fixture();
-    let server = Server::new(both(reply(signed(&document), "\"evidence\""))).await;
-    let client = server.client(root);
+async fn attested_tls_dials_nobody_without_evidence() {
+    let parties = serving(StatusCode::SERVICE_UNAVAILABLE).await;
+    let refused = refusal(&parties, vec![Claim::Nothing]).await;
+    assert_eq!(refused, ("evidence_unavailable", 0, vec![]));
+}
+
+#[tokio::test]
+async fn a_server_that_is_no_gateway_is_asked_for_its_proof_alone() {
+    let parties = serving(StatusCode::OK).await;
+    let (server, client) = &parties;
     client.refresh(deadline()).await.unwrap();
-    server.state.requests.lock().unwrap().clear();
-
-    // The report is for another handshake, which newer evidence cannot change.
-    let (stream, peer) = dial(Impostor::acceptor(None));
-    let error = connect(&client, async { Ok(stream) }).await.err().unwrap();
-    assert!(matches!(error, native_tls::Error::Verification(_)));
-    assert_eq!(error.code(), "invalid_attestation");
-    assert!(peer.await.unwrap().is_err(), "the handshake failed");
-    assert_eq!(server.asked(), [0; 0]);
-    assert!(server.state.requests.lock().unwrap().is_empty());
-
-    // The report is for this handshake. Either no host has the file of the boot that it names, or
+    let (boot, file) = unapproved_boot(1);
+    let undelivered = "setup_delivery_failed";
+    let proof = |status, size| Claim::Http(status, CONTENT_TYPE, vec![0; size].into());
+    let page = |status| Claim::Http(status, "text/html", "<html></html>".into());
+    for (claim, code) in [
+        // Newer evidence cannot change that the proof is of another connection.
+        (Claim::Another(boot), "invalid_attestation"),
+        (proof(StatusCode::OK, 12_000), "invalid_attestation"),
+        (proof(StatusCode::OK, MAX_EVIDENCE_BYTES + 1), undelivered),
+        (proof(StatusCode::BAD_REQUEST, 0), undelivered),
+        (page(StatusCode::OK), undelivered),
+        (page(StatusCode::NOT_FOUND), undelivered),
+    ] {
+        assert_eq!(refusal(&parties, vec![claim]).await, (code, 1, vec![]));
+    }
+    // The proof is of this connection. Either no host has the file of the boot that it names, or
     // nobody approved that boot.
-    let (boot_sha512, file) = unapproved_boot(1);
-    for (boots, hosts, code) in [
+    for (hosted, code, hosts) in [
         (
             status(StatusCode::NOT_FOUND),
-            vec![0, 1],
             "evidence_unavailable",
+            vec![0, 1],
         ),
-        (reply(file, ""), vec![0], "invalid_evidence"),
+        (reply(file, ""), "invalid_evidence", vec![0]),
     ] {
-        server.serve_boots(both(boots));
-        let (stream, peer) = dial(Impostor::acceptor(Some(boot_sha512)));
-        let error = connect(&client, async { Ok(stream) }).await.err().unwrap();
-        assert!(matches!(error, native_tls::Error::Evidence(_)), "{error}");
-        assert_eq!(error.code(), code);
-        let read = peer.await.unwrap().expect("the handshake completed");
-        assert!(read.is_empty(), "nothing may reach this gateway");
-        assert_eq!(server.asked(), hosts);
+        server.serve_boots(both(hosted));
+        let refused = refusal(&parties, vec![Claim::Evidence(boot)]).await;
+        assert_eq!(refused, (code, 1, hosts));
     }
-}
-
-#[tokio::test]
-async fn native_pool_never_assigns_an_unattested_connection() {
-    let (root, document) = fixture();
-    let server = Server::new(both(reply(signed(&document), "\"evidence\""))).await;
-    let peers = Arc::new(Mutex::new(Vec::new()));
-    let dialed = Arc::clone(&peers);
-    let pool = crate::native_http::Client::new(
-        server.client(root),
-        move || {
-            let (stream, peer) = dial(Impostor::acceptor(None));
-            dialed.lock().unwrap().push(peer);
-            async { Ok(stream) }
-        },
-        ServerName::try_from("api.example.test").unwrap(),
-        SECP384R1MLKEM1024,
-        std::num::NonZeroUsize::MIN,
-        Duration::from_secs(15),
-    );
-    let result = pool
-        .send(
-            Request::builder()
-                .uri("https://api.example.test/v1/chat/completions")
-                .body(Bytes::from_static(b"never sent"))
-                .unwrap(),
-            deadline(),
-        )
-        .await;
-    assert!(
-        matches!(result, Err(crate::native_http::Error::Pool(crate::http2_pool::Error::Connect(error)))
-        if matches!(error.downcast_ref(), Some(native_tls::Error::Verification(_))))
-    );
-    let peers = take(&mut *peers.lock().unwrap());
-    let [peer] = <[_; 1]>::try_from(peers).unwrap();
-    assert!(
-        peer.await.unwrap().is_err(),
-        "no unverified channel may reach HTTP/2 setup"
-    );
-    pool.close(deadline()).await.unwrap();
+    // One that has no room, or that the connection is lost with, gets one more try.
+    let busy = Claim::Http(StatusCode::SERVICE_UNAVAILABLE, "text/plain", Bytes::new());
+    for (claims, code) in [
+        (vec![busy.clone(); 3], undelivered),
+        (vec![Claim::Nothing; 3], undelivered),
+        (vec![busy, Claim::Another(boot)], "invalid_attestation"),
+    ] {
+        assert_eq!(refusal(&parties, claims).await, (code, 2, vec![]));
+    }
 }
 
 #[tokio::test]

@@ -36,9 +36,8 @@ lattices_broken = mlkem_broken.replace(BREAK_SNTRUP, "out(net,ntru);")
 # What the transcript and the derivation hold of the public keys and of the ciphertexts.
 HELD, HELD_CT = "letfun held(k:bitstring) = k.", "letfun heldct(c:bitstring) = c."
 assert setup.count(HELD) == 1 and setup.count(HELD_CT) == 1
-CHALLENGE = "binding(environment,boot,challenge,"
-OPEN_SIGNER = "(* BREAK_OPEN_SIGNER *)"
-assert native_tls.count(CHALLENGE) == 2
+EXPORTED = "binding(environment,boot,exported(key))"
+assert native_tls.count(EXPORTED) == 2
 MEASUREMENT_CHECK = "  if measurement = approved then\n"
 assert registration.count(MEASUREMENT_CHECK) == 2
 # The delivery of a boot's secrets discloses the gateway's private key of the curve, as the setup
@@ -161,16 +160,12 @@ variants = {
         ),
         [False, False],
     ),
-    # The model hands the network the signers of older connections. They open no new connection,
-    # because each attestation names its connection's challenge. Without the challenge they would.
-    "native-tls-without-challenge": (
-        native_tls.replace(CHALLENGE, "binding(environment,boot,boot,"),
-        [False, False],
-    ),
-    # A signer that is stolen or forged while a client's handshake is open, as a break of ML-DSA
-    # within seconds would allow, opens that connection.
-    "native-tls-open-signer-leaked": (
-        native_tls.replace(OPEN_SIGNER, "out(net,signer);"),
+    # The model hands the network the key of the gateway's certificate, which alone opens nothing.
+    # A proof that names this key instead of the connection would let the network pass it on.
+    "native-tls-certificate-bound": (
+        native_tls.replace(EXPORTED, "binding(environment,boot,named(certificate))").replace(
+            "fun exported(", "fun named(pk): bitstring.\nfun exported("
+        ),
         [False, False],
     ),
     "registration": (registration, [True, True]),

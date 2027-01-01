@@ -3,7 +3,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest as _, Sha512};
 use stogas_core::{
     attestation::{
-        BatchProof, Binding,
+        BatchProof, Binding, Channel,
         evidence::{MAX_EVIDENCE_BYTES, SessionEvidence},
     },
     authority::Environment,
@@ -319,13 +319,18 @@ fn opens_its_provisioning_into_an_erasable_buffer(boot: &Boot) {
 
 #[test]
 fn quote_batches_frame_each_proof_for_session_evidence() {
+    // The first channel is a TLS connection, the others are encrypted setups.
     let leaves: Vec<[u8; 64]> = (0..3u8)
         .map(|index| {
             let mut leaf = [0; 64];
-            // SAFETY: both inputs and the leaf output address 64 bytes.
-            let status = unsafe {
-                stogas_e2ee_leaf(1, [index; 64].as_ptr(), [7; 64].as_ptr(), leaf.as_mut_ptr())
+            let commit = if index == 0 {
+                stogas_tls_leaf
+            } else {
+                stogas_e2ee_leaf
             };
+            // SAFETY: both inputs and the leaf output address 64 bytes.
+            let status =
+                unsafe { commit(1, [index; 64].as_ptr(), [7; 64].as_ptr(), leaf.as_mut_ptr()) };
             assert_eq!(status, 0);
             leaf
         })
@@ -363,7 +368,6 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
                 signature.as_ptr(),
                 proof.as_ptr(),
                 proof.len(),
-                0,
                 &raw mut output,
             )
         };
@@ -380,10 +384,15 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
         let parsed = SessionEvidence::from_bytes(&payload).unwrap();
         assert_eq!(parsed.proof.to_bytes(), proof);
         assert_eq!(parsed.boot_sha512, [3; 64]);
-        let binding = Binding::E2eeSession {
+        let channel = if index == 0 {
+            Channel::Tls([7; 64])
+        } else {
+            Channel::E2ee([7; 64])
+        };
+        let binding = Binding {
             environment: Environment::Production,
             boot_sha512: [index; 64],
-            transcript_sha512: [7; 64],
+            channel,
         };
         assert!(
             BatchProof::from_bytes(proof)
@@ -415,28 +424,4 @@ fn signs_quote_batches(boot: &Boot) {
     let message = [&b"stogas.quote-batch-signature.v1\0"[..], &report_data].concat();
     let signature = Signature::from_bytes(&signature).unwrap();
     assert!(boot.signing_key().verify(&message, &signature).is_ok());
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "too slow under Miri; CI runs it under Valgrind")]
-fn native_tls_keys_sign_only_through_a_live_owner() {
-    let (mut key, mut public) = (ptr::null_mut(), [0; mldsa::PUBLIC_KEY_BYTES]);
-    let mut signature = [0; mldsa::SIGNATURE_BYTES];
-    // SAFETY: outputs address their documented sizes; the key is freed once.
-    unsafe {
-        assert_eq!(
-            stogas_tls_key_generate(&raw mut key, public.as_mut_ptr()),
-            0
-        );
-        assert_eq!(
-            stogas_tls_key_sign(key, b"hello".as_ptr(), 5, signature.as_mut_ptr()),
-            0
-        );
-        assert_eq!(
-            stogas_tls_key_sign(ptr::null(), b"hello".as_ptr(), 5, signature.as_mut_ptr()),
-            1
-        );
-        stogas_tls_key_free(key);
-    }
-    assert!(mldsa::verify(&public, b"hello", &signature).is_ok());
 }

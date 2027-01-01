@@ -10,7 +10,7 @@ use super::{
     ratchet::{Fresh, KeyPair, PublicKeys, Random, system},
 };
 use crate::{
-    attestation::{Binding, evidence::SessionEvidence},
+    attestation::{Binding, Channel, evidence::SessionEvidence},
     authority::Environment,
     evidence::ChannelEvidence,
 };
@@ -206,10 +206,10 @@ impl PendingSetup {
         }
         let (keys, ciphertexts) = rest.split_at(self.exchange.public_key_bytes());
         let transcript = transcript_hash(&self.hello, prefix, &evidence.boot_sha512);
-        let binding = Binding::E2eeSession {
+        let binding = Binding {
             environment: self.environment,
             boot_sha512: evidence.boot_sha512,
-            transcript_sha512: transcript,
+            channel: Channel::E2ee(transcript),
         };
         Ok(Answer {
             server: PublicKeys::new(self.exchange, keys)?,

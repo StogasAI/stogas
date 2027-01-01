@@ -3,24 +3,16 @@ package main
 
 import (
 	"bytes"
-	"crypto"
-	"crypto/mldsa"
 	"crypto/sha512"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/asn1"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
-	"math/big"
 	"math/bits"
 	"os"
 	"path/filepath"
-	"time"
 
 	ref "github.com/StogasAI/stogas/go/reference"
 )
@@ -127,7 +119,6 @@ func main() {
 	write(*out, "channel-ratchet.json", map[string]any{"description": "Transcripts of the ratchet of each key exchange, from an independent implementation: ML-KEM-1024 and P-384 of Go's standard library, X448 and sntrup1277 written from their specifications. One stream gives all random bytes: SHA-512 of the seed and a 64-bit counter, with a new block for each draw. The server draws its first keys, then each step draws what it needs. The root and the key of the first turn's headers stand for the setup's step. A step names the number of its request, and the header and key that it gives.", "transcripts": transcripts})
 	setups(*out)
 	boot(*out)
-	certificate(*out)
 	batches(*out)
 }
 
@@ -155,15 +146,15 @@ func inclusionPath(index int, leaves [][64]byte) []byte {
 	return append(inclusionPath(index-split, leaves[split:]), sibling[:]...)
 }
 
-// Quote batches of up to 1,024 leaves, which alternate native TLS and encrypted setup bindings.
+// Quote batches of up to 1,024 leaves, which alternate attested TLS and encrypted setups.
 func batches(out string) {
-	boot, signer := [64]byte(bytes.Repeat([]byte{17}, 64)), [64]byte(bytes.Repeat([]byte{34}, 64))
+	boot := [64]byte(digest(17))
 	leaf := func(index uint16) [64]byte {
-		digest := sha512.Sum512(binary.BigEndian.AppendUint16(nil, index))
+		channel := sha512.Sum512(binary.BigEndian.AppendUint16(nil, index))
 		if index%2 == 0 {
-			return ref.TLSLeaf(1, boot, [32]byte(digest[:32]), signer)
+			return ref.TLSLeaf(1, boot, channel)
 		}
-		return ref.E2EELeaf(1, boot, digest)
+		return ref.E2EELeaf(1, boot, channel)
 	}
 	var vectors []map[string]any
 	for _, count := range []uint16{1, 2, 3, 63, 64, 65, 1023, 1024} {
@@ -188,13 +179,6 @@ func batches(out string) {
 	write(out, "attestation-batch-v1.json", vectors)
 }
 
-// deterministic makes the certificate the same on every run.
-type deterministic struct{ *mldsa.PrivateKey }
-
-func (key deterministic) Sign(_ io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
-	return key.SignDeterministic(message, opts)
-}
-
 // node signs as the boots of the vectors, whose secrets are all bytes of 42.
 var node = ref.NewSigner(bytes.Repeat([]byte{42}, ref.SecretBytes))
 
@@ -207,50 +191,6 @@ func evidence(boot, leaf [64]byte) []byte {
 	binary.LittleEndian.PutUint32(report[0x34:], 1)
 	copy(report[0x50:0x90], data[:])
 	return ref.SessionEvidence{Report: report, BootSHA512: boot, BootSignature: node.SignBatch(data), Proof: []byte{0, 1, 0, 0}}.Bytes()
-}
-
-// A native TLS certificate as the gateway issues it, under the public test key of
-// mldsa87-v1.json.
-func certificate(out string) {
-	var signer struct {
-		Seed string `json:"seed"`
-	}
-	encoded, err := os.ReadFile(filepath.Join(out, "mldsa87-v1.json"))
-	if err != nil || json.Unmarshal(encoded, &signer) != nil {
-		panic("mldsa87-v1.json")
-	}
-	seed, err := hex.DecodeString(signer.Seed)
-	if err != nil {
-		panic(err)
-	}
-	key, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), seed)
-	if err != nil {
-		panic(err)
-	}
-	spki, err := x509.MarshalPKIXPublicKey(key.Public())
-	if err != nil {
-		panic(err)
-	}
-	boot, challenge, signerHash := [64]byte(digest(17)), [32]byte{1}, sha512.Sum512(spki)
-	payload := evidence(boot, ref.TLSLeaf(1, boot, challenge, signerHash))
-	cmw := append([]byte{0x82, 0x78, byte(len(ref.MediaType))}, ref.MediaType...)
-	cmw = binary.BigEndian.AppendUint16(append(cmw, 0x59), uint16(len(payload)))
-	extension, err := asn1.Marshal(append(cmw, payload...))
-	if err != nil {
-		panic(err)
-	}
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1), DNSNames: []string{"gateway.test"},
-		NotBefore: time.Date(2025, 6, 15, 15, 6, 40, 0, time.UTC), NotAfter: time.Date(2099, 12, 31, 23, 59, 59, 0, time.UTC),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		ExtraExtensions: []pkix.Extension{{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 1, 35}, Value: extension}},
-	}
-	der, err := x509.CreateCertificate(nil, template, template, key.Public(), deterministic{key})
-	if err != nil {
-		panic(err)
-	}
-	b64 := base64.RawURLEncoding.EncodeToString
-	write(out, "native-certificate-v1.json", map[string]any{"boot_sha512": hx(boot[:]), "challenge": hx(challenge[:]), "certificate": b64(der), "extension": b64(extension), "signer_spki_sha512": hx(signerHash[:])})
 }
 
 func codec(out string, header []byte) {

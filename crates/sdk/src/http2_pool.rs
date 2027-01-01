@@ -1,5 +1,5 @@
 //! HTTP/2 connections, as many as the requests need under the peer's stream limit. The connector
-//! owns authentication. Submitted requests are never replayed.
+//! authenticates each before it takes a request. Submitted requests are never replayed.
 use crate::network::{self, CONNECTION_WINDOW, PING_AFTER, Pulse, REPLY_WINDOW, UnderWay};
 use axum::http::{Request, Response};
 use futures_util::{future::BoxFuture, task::AtomicWaker};
@@ -12,6 +12,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use std::{
     future::{Future, poll_fn},
     num::NonZeroUsize,
+    ops::Deref,
     pin::Pin,
     sync::{
         Arc, Mutex, PoisonError,
@@ -88,6 +89,9 @@ struct Activity {
     active: AtomicUsize,
     /// When its last stream ended, or when it opened.
     used: Mutex<SystemTime>,
+    /// Whether the peer has sent something, which begins with its SETTINGS.
+    answered: AtomicBool,
+    /// How many streams the peer takes at once, or none before it has said so.
     maximum: AtomicUsize,
     pulse: Arc<Pulse>,
     retired: AtomicBool,
@@ -98,14 +102,40 @@ struct Activity {
     observer: AtomicWaker,
     changed: Arc<Notify>,
 }
+type Sender = Arc<Mutex<Option<http2::SendRequest<Upload>>>>;
+/// A connection whose other end is authenticated.
 struct Channel<M> {
-    sender: Mutex<Option<http2::SendRequest<Upload>>>,
+    sender: Sender,
     metadata: Arc<M>,
-    activity: Arc<Activity>,
+    activity: Owned,
 }
-impl<M> Drop for Channel<M> {
+/// An open connection, which closes once nobody owns it.
+struct Owned(Arc<Activity>);
+impl Deref for Owned {
+    type Target = Arc<Activity>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl Drop for Owned {
     fn drop(&mut self) {
-        self.activity.force_close();
+        self.0.force_close();
+    }
+}
+/// The request that authenticates a new connection, before any of the pool's goes out on it.
+pub struct FirstRequest(http2::SendRequest<Upload>);
+impl FirstRequest {
+    /// # Errors
+    /// The connection ended, or its other end speaks no HTTP/2.
+    pub async fn send(
+        mut self,
+        request: Request<Bytes>,
+    ) -> Result<Response<Incoming>, hyper::Error> {
+        let request = request.map(|body| OwnedBody {
+            body: Full::new(body),
+            lease: None,
+        });
+        self.0.send_request(request).await
     }
 }
 /// What a request does next.
@@ -119,13 +149,20 @@ impl<M: Send + Sync + 'static> Pool<M> {
     /// Spread requests over `connections`, each opened once all before it are busy. More open only
     /// while each open one carries as many requests as its peer allows.
     ///
-    /// The connector must finish authentication before returning the stream and its context.
-    /// Opening one connection takes at most `setup`, however long a request may wait for it.
-    pub fn new<T, F, Fut>(connections: NonZeroUsize, setup: Duration, connect: F) -> Self
+    /// The connector returns a stream and what authenticates its other end over the new connection,
+    /// which gives the connection's context. No request goes out on it before that. Opening one
+    /// connection takes at most `setup`, however long a request may wait for it.
+    pub fn new<T, A, Context, F, Fut>(
+        connections: NonZeroUsize,
+        setup: Duration,
+        connect: F,
+    ) -> Self
     where
         T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        A: FnOnce(FirstRequest) -> Context + Send + 'static,
+        Context: Future<Output = Result<M, Error>> + Send + 'static,
         F: Fn(Instant) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<(T, M), Error>> + Send + 'static,
+        Fut: Future<Output = Result<(T, A), Error>> + Send + 'static,
     {
         let changed = Arc::new(Notify::new());
         let notify = Arc::clone(&changed);
@@ -148,8 +185,15 @@ impl<M: Send + Sync + 'static> Pool<M> {
                     Box::pin(async move {
                         let deadline = deadline.min(Instant::now() + setup);
                         timeout_at(deadline, async {
-                            let (io, metadata) = connect(deadline).await?;
-                            Channel::open(io, metadata, changed, setup, deadline).await
+                            let (io, authenticate) = connect(deadline).await?;
+                            let (sender, activity, first) = open(io, changed, setup).await?;
+                            let metadata = Arc::new(authenticate(first).await?);
+                            activity.settled().await?;
+                            Ok(Arc::new(Channel {
+                                sender,
+                                metadata,
+                                activity,
+                            }))
                         })
                         .await
                         .map_err(|_| Error::Deadline)?
@@ -307,84 +351,71 @@ impl<M: Send + Sync + 'static> Channel<M> {
             },
         }
     }
-    async fn open<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
-        io: T,
-        metadata: M,
-        changed: Arc<Notify>,
-        setup: Duration,
-        deadline: Instant,
-    ) -> Result<Arc<Self>, Error> {
-        let activity = Arc::new(Activity {
-            active: AtomicUsize::new(0),
-            used: Mutex::new(SystemTime::now()),
-            maximum: AtomicUsize::new(0),
-            pulse: Pulse::new(),
-            retired: AtomicBool::new(false),
-            finished: AtomicBool::new(false),
-            force_close: AtomicBool::new(false),
-            read: AtomicWaker::new(),
-            write: AtomicWaker::new(),
-            observer: AtomicWaker::new(),
-            changed,
-        });
-        let io = OwnedIo {
-            io,
-            activity: Arc::clone(&activity),
-        };
-        let (sender, mut connection) = http2::Builder::new(TokioExecutor::new())
-            .initial_max_send_streams(0)
-            .initial_stream_window_size(REPLY_WINDOW)
-            .initial_connection_window_size(CONNECTION_WINDOW)
-            .timer(TokioTimer::new())
-            .keep_alive_interval(PING_AFTER)
-            .keep_alive_timeout(network::ping_limit(setup))
-            .handshake(TokioIo::new(io))
-            .await?;
-        let channel = Arc::new(Self {
-            sender: Mutex::new(Some(sender)),
-            metadata: Arc::new(metadata),
-            activity: Arc::clone(&activity),
-        });
-        let weak = Arc::downgrade(&channel);
-        tokio::spawn(async move {
-            let _ = poll_fn(|cx| {
-                activity.observer.register(cx.waker());
-                let result = Pin::new(&mut connection).poll(cx);
-                let maximum = connection.current_max_send_streams();
-                if activity.maximum.swap(maximum, Ordering::AcqRel) != maximum {
-                    activity.changed.notify_waiters();
-                }
-                if let Some(channel) = weak.upgrade()
-                    && let Ok(sender) = channel.sender.lock()
-                    && sender.as_ref().is_some_and(http2::SendRequest::is_closed)
-                    && !activity.retired.swap(true, Ordering::AcqRel)
-                {
-                    activity.changed.notify_waiters();
-                }
-                result
-            })
-            .await;
-            activity.retired.store(true, Ordering::Release);
-            activity.changed.notify_waiters();
-        });
-        timeout_at(deadline, async {
-            loop {
-                let notified = channel.activity.changed.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                if channel.activity.finished.load(Ordering::Acquire) {
-                    return Err(Error::Closed);
-                }
-                if channel.activity.maximum.load(Ordering::Acquire) > 0 {
-                    return Ok(());
-                }
-                notified.await;
+}
+/// Speak HTTP/2 over a new stream.
+async fn open<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    io: T,
+    changed: Arc<Notify>,
+    setup: Duration,
+) -> Result<(Sender, Owned, FirstRequest), Error> {
+    let activity = Arc::new(Activity {
+        active: AtomicUsize::new(0),
+        used: Mutex::new(SystemTime::now()),
+        answered: AtomicBool::new(false),
+        maximum: AtomicUsize::new(0),
+        pulse: Pulse::new(),
+        retired: AtomicBool::new(false),
+        finished: AtomicBool::new(false),
+        force_close: AtomicBool::new(false),
+        read: AtomicWaker::new(),
+        write: AtomicWaker::new(),
+        observer: AtomicWaker::new(),
+        changed,
+    });
+    let io = OwnedIo {
+        io,
+        activity: Arc::clone(&activity),
+    };
+    let (sender, mut connection) = http2::Builder::new(TokioExecutor::new())
+        // The first request does not wait a round trip for the peer's SETTINGS.
+        .initial_max_send_streams(1)
+        .initial_stream_window_size(REPLY_WINDOW)
+        .initial_connection_window_size(CONNECTION_WINDOW)
+        .timer(TokioTimer::new())
+        .keep_alive_interval(PING_AFTER)
+        .keep_alive_timeout(network::ping_limit(setup))
+        .handshake(TokioIo::new(io))
+        .await?;
+    let first = FirstRequest(sender.clone());
+    let sender = Arc::new(Mutex::new(Some(sender)));
+    let weak = Arc::downgrade(&sender);
+    let owned = Owned(Arc::clone(&activity));
+    tokio::spawn(async move {
+        let _ = poll_fn(|cx| {
+            activity.observer.register(cx.waker());
+            let result = Pin::new(&mut connection).poll(cx);
+            let maximum = if activity.answered.load(Ordering::Acquire) {
+                connection.current_max_send_streams()
+            } else {
+                0
+            };
+            if activity.maximum.swap(maximum, Ordering::AcqRel) != maximum {
+                activity.changed.notify_waiters();
             }
+            if let Some(sender) = weak.upgrade()
+                && let Ok(sender) = sender.lock()
+                && sender.as_ref().is_some_and(http2::SendRequest::is_closed)
+                && !activity.retired.swap(true, Ordering::AcqRel)
+            {
+                activity.changed.notify_waiters();
+            }
+            result
         })
-        .await
-        .map_err(|_| Error::Deadline)??;
-        Ok(channel)
-    }
+        .await;
+        activity.retired.store(true, Ordering::Release);
+        activity.changed.notify_waiters();
+    });
+    Ok((sender, owned, first))
 }
 // Hyper's dispatcher can finish on GOAWAY while its separate HTTP/2 I/O task still
 // serves responses. Count actual I/O ownership, not the dispatch future's lifetime.
@@ -393,6 +424,21 @@ struct OwnedIo<T> {
     activity: Arc<Activity>,
 }
 impl Activity {
+    /// Wait until the peer takes streams.
+    async fn settled(&self) -> Result<(), Error> {
+        loop {
+            let notified = self.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.finished.load(Ordering::Acquire) {
+                return Err(Error::Closed);
+            }
+            if self.maximum.load(Ordering::Acquire) > 0 {
+                return Ok(());
+            }
+            notified.await;
+        }
+    }
     fn has_room(&self) -> bool {
         self.active.load(Ordering::Acquire) < self.maximum.load(Ordering::Acquire)
     }
@@ -435,6 +481,7 @@ impl<T: AsyncRead + Unpin> AsyncRead for OwnedIo<T> {
         // The separate Hyper I/O task processes SETTINGS/GOAWAY. Wake the pool's
         // dispatcher observer after input so idle pools see the changed state too.
         if matches!(result, Poll::Ready(_)) && buffer.filled().len() != before {
+            self.activity.answered.store(true, Ordering::Release);
             self.activity.pulse.heard();
             self.activity.observer.wake();
         }

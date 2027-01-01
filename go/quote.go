@@ -6,10 +6,10 @@ package stogas
 #include <stddef.h>
 #include <stdint.h>
 typedef struct StogasBuffer { uint8_t *data; size_t len; } StogasBuffer;
-uint32_t stogas_tls_leaf(uint8_t, const uint8_t *, const uint8_t *, const uint8_t *, uint8_t *);
+uint32_t stogas_tls_leaf(uint8_t, const uint8_t *, const uint8_t *, uint8_t *);
 uint32_t stogas_e2ee_leaf(uint8_t, const uint8_t *, const uint8_t *, uint8_t *);
 uint32_t stogas_quote_batch(const uint8_t *, size_t, uint8_t *, StogasBuffer *);
-uint32_t stogas_session_evidence(const uint8_t *, size_t, const uint8_t *, const uint8_t *, const uint8_t *, size_t, uint8_t, StogasBuffer *);
+uint32_t stogas_session_evidence(const uint8_t *, size_t, const uint8_t *, const uint8_t *, const uint8_t *, size_t, StogasBuffer *);
 void stogas_buffer_free(StogasBuffer);
 */
 import "C"
@@ -22,12 +22,15 @@ import (
 // MaxQuoteBatchLeaves bounds the channels committed by one SNP report.
 const MaxQuoteBatchLeaves = 1024
 
-// TLSLeaf commits one native TLS handshake: the boot document's and the fresh
-// certificate key's SHA-512 hashes, and the client's challenge. Environment is
-// 1 (production) or 2 (staging).
-func TLSLeaf(environment byte, bootSHA512 [64]byte, challenge [32]byte, signerSPKISHA512 [64]byte) ([64]byte, error) {
+// TLSExporterLabel is for the 64 bytes, without a context, that an attested TLS 1.3 connection
+// exports of its secrets. Both ends have them, and nobody else.
+const TLSExporterLabel = "EXPERIMENTAL-stogas-attested-tls-v1"
+
+// TLSLeaf commits one TLS connection, by the SHA-512 of the boot document and what the connection
+// exports under TLSExporterLabel. Environment is 1 (production) or 2 (staging).
+func TLSLeaf(environment byte, bootSHA512, exported [64]byte) ([64]byte, error) {
 	var leaf [64]byte
-	err := gatewayStatus(C.stogas_tls_leaf(C.uint8_t(environment), bytePointer(bootSHA512[:]), bytePointer(challenge[:]), bytePointer(signerSPKISHA512[:]), bytePointer(leaf[:])))
+	err := gatewayStatus(C.stogas_tls_leaf(C.uint8_t(environment), bytePointer(bootSHA512[:]), bytePointer(exported[:]), bytePointer(leaf[:])))
 	return leaf, err
 }
 
@@ -67,18 +70,13 @@ func QuoteBatch(leaves [][64]byte) ([64]byte, [][]byte, error) {
 
 // SessionEvidence encodes a quoted channel's report, the SHA-512 of the boot document, the boot
 // key's signature over the report data from NodeKeys.SignQuoteBatch, and the channel's proof.
-// Certificate selects the native TLS extension value instead of the setup payload.
-func SessionEvidence(report []byte, bootSHA512 [64]byte, bootSignature *[QuoteSignatureBytes]byte, proof []byte, certificate bool) ([]byte, error) {
+func SessionEvidence(report []byte, bootSHA512 [64]byte, bootSignature *[QuoteSignatureBytes]byte, proof []byte) ([]byte, error) {
 	if bootSignature == nil {
 		return nil, ErrGatewayInput
 	}
-	form := C.uint8_t(0)
-	if certificate {
-		form = 1
-	}
 	var buffer C.StogasBuffer
 	err := gatewayStatus(C.stogas_session_evidence(bytePointer(report), C.size_t(len(report)), bytePointer(bootSHA512[:]), bytePointer(bootSignature[:]),
-		bytePointer(proof), C.size_t(len(proof)), form, &buffer))
+		bytePointer(proof), C.size_t(len(proof)), &buffer))
 	if err != nil {
 		return nil, err
 	}

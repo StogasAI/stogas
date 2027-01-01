@@ -406,12 +406,11 @@ fn setup_recipient_policy_matches_wycheproof_mlkem_encapsulation_keys() {
     }
 }
 
-// The same guest answered this setup and a TLS handshake, so the two differ only in the channel that
-// its hardware reported.
+// The same guest answered this setup and proved a TLS connection, so the two differ only in the
+// channel that its hardware reported.
 #[cfg(feature = "staging")]
 #[test]
 fn a_gateway_on_real_hardware_opens_a_session_once_it_is_verified() {
-    use crate::attestation::certificate::ParsedNativeCertificate;
     let mut hardware = crate::evidence::hardware::load();
     let snapshot = hardware.snapshot();
     let recorded = hardware.fixture["encrypted_setup"].clone();
@@ -436,22 +435,9 @@ fn a_gateway_on_real_hardware_opens_a_session_once_it_is_verified() {
         setup.complete(answer, |evidence| tls.covers(evidence)),
         Err(SetupError::Unverified)
     ));
-    // The evidence of its TLS handshake is genuine, and proves another channel.
-    let certificate = ParsedNativeCertificate::parse(&hardware.certificate).unwrap();
-    let report = certificate.evidence.report;
-    let start = hardware
-        .certificate
-        .windows(report.len())
-        .position(|window| window == report)
-        .unwrap()
-        - 12;
+    // The evidence of its TLS connection is genuine, and proves another channel.
     let prefix = KeyExchange::default().server_prefix_bytes() + 32;
-    let size = response.len() - prefix;
-    let moved = [
-        &response[..prefix],
-        &hardware.certificate[start..start + size],
-    ]
-    .concat();
+    let moved = [&response[..prefix], &hardware.proof].concat();
     assert!(matches!(
         setup.read(&moved),
         Err(SetupError::Evidence(EvidenceError::Proof(_)))

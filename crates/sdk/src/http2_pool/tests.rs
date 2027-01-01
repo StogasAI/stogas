@@ -2,7 +2,10 @@ use super::*;
 use crate::network::{MAX_IDLE, REPLY_WINDOW};
 use http_body_util::BodyExt as _;
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream},
+    sync::{mpsc, oneshot},
+};
 
 struct Started {
     channel: usize,
@@ -34,6 +37,16 @@ struct Harness {
 }
 const SETUP: Duration = Duration::from_secs(15);
 const HOUR: Duration = Duration::from_hours(1);
+type Ready<M> = std::future::Ready<Result<M, Error>>;
+/// Takes a connection without asking who its other end is.
+fn trusted<M: Send + 'static>(metadata: M) -> impl FnOnce(FirstRequest) -> Ready<M> + Send {
+    move |_| std::future::ready(Ok(metadata))
+}
+type Connected = (DuplexStream, fn(FirstRequest) -> Ready<()>);
+/// A connector that never connects.
+fn stuck() -> std::future::Pending<Result<Connected, Error>> {
+    std::future::pending()
+}
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
@@ -80,7 +93,7 @@ fn harness(connections: usize, streams: u32) -> (Pool<usize>, Harness) {
                 }
                 live.fetch_sub(1, Ordering::SeqCst);
             });
-            async move { Ok((client, number)) }
+            async move { Ok((client, trusted(number))) }
         }
     });
     (
@@ -151,7 +164,7 @@ async fn until(mut condition: impl FnMut() -> bool) {
 async fn text(response: Response<OwnedBody<Incoming>>) -> Bytes {
     response.into_body().collect().await.unwrap().to_bytes()
 }
-fn channels(pool: &Pool<usize>) -> usize {
+fn channels<M>(pool: &Pool<M>) -> usize {
     pool.inner.state.lock().unwrap().channels.len()
 }
 
@@ -260,7 +273,7 @@ async fn a_connection_that_fails_to_open_beside_another_fails_no_request() {
                 let mut server = h2::server::handshake(server).await.unwrap();
                 while server.accept().await.is_some() {}
             });
-            async move { first.then_some((client, 0)).ok_or(Error::Closed) }
+            async move { first.then_some((client, trusted(0))).ok_or(Error::Closed) }
         }
     });
     let mut held = vec![pool.acquire(deadline()).await.unwrap()];
@@ -312,7 +325,7 @@ async fn cancelling_the_request_that_connects_leaves_the_setup_to_one_that_waits
         let entered = Arc::clone(&entered);
         move |_| {
             entered.fetch_add(1, Ordering::SeqCst);
-            std::future::pending::<Result<(tokio::io::DuplexStream, ()), Error>>()
+            stuck()
         }
     });
     let request = || {
@@ -394,28 +407,147 @@ async fn only_a_refused_stream_is_not_sent_and_its_connection_stays_usable() {
     pool.close(deadline()).await.unwrap();
 }
 
+/// SETTINGS that allow `maximum` streams at once.
+fn settings(maximum: u32) -> [u8; 15] {
+    let mut frame = [0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0];
+    frame[11..].copy_from_slice(&maximum.to_be_bytes());
+    frame
+}
+
+/// The other end of a connection, which reads and writes single frames.
+struct Peer(DuplexStream);
+impl Peer {
+    async fn preface(&mut self) {
+        let mut preface = [0; 24];
+        self.0.read_exact(&mut preface).await.unwrap();
+        assert_eq!(&preface, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+    }
+    /// The stream of the next request, or nothing once the connection has closed.
+    async fn request(&mut self) -> Option<u32> {
+        loop {
+            let mut header = [0; 9];
+            self.0.read_exact(&mut header).await.ok()?;
+            let length = u32::from_be_bytes([0, header[0], header[1], header[2]]);
+            let mut payload = vec![0; length as usize];
+            self.0.read_exact(&mut payload).await.unwrap();
+            if header[3] == 1 {
+                return Some(u32::from_be_bytes(header[5..].try_into().unwrap()));
+            }
+        }
+    }
+    async fn write(&mut self, frame: &[u8]) {
+        self.0.write_all(frame).await.unwrap();
+    }
+    /// Answer a request with status 200 and nothing else.
+    async fn answer(&mut self, stream: u8) {
+        self.write(&[0, 0, 1, 1, 5, 0, 0, 0, stream, 0x88]).await;
+    }
+}
+
+/// A pool of one connection, whose other end authenticates itself by what it answers to the first
+/// request. Each connection that opens goes to the receiver.
+fn authenticated_pool() -> (Pool<hyper::StatusCode>, mpsc::UnboundedReceiver<Peer>) {
+    let (sockets, accepted) = mpsc::unbounded_channel();
+    let pool = Pool::new(NonZeroUsize::MIN, SETUP, move |_| {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        sockets.send(Peer(server)).unwrap();
+        let authenticate = async |first: FirstRequest| {
+            let request = Request::get("https://gateway.test/who").body(Bytes::new());
+            let answer = first.send(request.unwrap()).await?;
+            match answer.status() {
+                hyper::StatusCode::OK => Ok(answer.status()),
+                _ => Err(Error::Connect("another peer".into())),
+            }
+        };
+        async move { Ok((client, authenticate)) }
+    });
+    (pool, accepted)
+}
+
+// A connection saves a round trip when its first request does not wait for the peer's SETTINGS.
+#[tokio::test]
+async fn a_connection_takes_requests_once_its_peer_is_authenticated_and_allows_them() {
+    let (pool, mut accepted) = authenticated_pool();
+    let waiting = tokio::spawn({
+        let pool = pool.clone();
+        async move { pool.acquire(deadline()).await }
+    });
+    let mut peer = accepted.recv().await.unwrap();
+    peer.preface().await;
+    assert_eq!(peer.request().await, Some(1));
+    // First a peer that takes no stream yet, then its answer, then room for requests.
+    peer.write(&settings(0)).await;
+    peer.answer(1).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!waiting.is_finished(), "the peer takes no request yet");
+    peer.write(&settings(2)).await;
+    let permit = waiting.await.unwrap().unwrap();
+    assert_eq!(*permit.metadata, hyper::StatusCode::OK);
+    let request = Request::get("https://gateway.test/").body(Bytes::new());
+    let answer = tokio::spawn(permit.send(request.unwrap(), deadline()));
+    assert_eq!(peer.request().await, Some(3));
+    peer.answer(3).await;
+    assert_eq!(answer.await.unwrap().unwrap().status(), 200);
+    pool.close(deadline()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_peer_that_does_not_authenticate_itself_gets_no_request_and_loses_its_connection() {
+    let (pool, mut accepted) = authenticated_pool();
+    for lost in [false, true] {
+        let waiting = tokio::spawn({
+            let pool = pool.clone();
+            async move { pool.acquire(deadline()).await.err().unwrap() }
+        });
+        let mut peer = accepted.recv().await.unwrap();
+        peer.preface().await;
+        peer.write(&settings(100)).await;
+        assert_eq!(peer.request().await, Some(1));
+        if lost {
+            drop(peer);
+            assert!(matches!(waiting.await.unwrap(), Error::Protocol(_)));
+        } else {
+            // Status 404, and room for many requests.
+            peer.write(&[0, 0, 1, 1, 5, 0, 0, 0, 1, 0x8d]).await;
+            assert!(matches!(waiting.await.unwrap(), Error::Connect(_)));
+            assert_eq!(peer.request().await, None, "another request went out");
+        }
+        assert_eq!(channels(&pool), 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_owes_its_first_answer_or_its_settings_ends_at_the_setups_deadline() {
+    for owes_answer in [true, false] {
+        let (pool, mut accepted) = authenticated_pool();
+        let since = Instant::now();
+        let waiting = tokio::spawn({
+            let pool = pool.clone();
+            async move { pool.acquire(since + HOUR).await.err().unwrap() }
+        });
+        let mut peer = accepted.recv().await.unwrap();
+        peer.preface().await;
+        assert_eq!(peer.request().await, Some(1));
+        peer.write(&settings(u32::from(owes_answer))).await;
+        if !owes_answer {
+            peer.answer(1).await;
+        }
+        assert!(matches!(waiting.await.unwrap(), Error::Deadline));
+        assert_eq!(since.elapsed(), SETUP);
+        assert_eq!(peer.request().await, None);
+        assert!(!pool.inner.state.lock().unwrap().connecting);
+    }
+}
+
 // Go's server sends one GOAWAY naming the highest stream it accepted and ignores later
 // streams, so a request sent while that GOAWAY is in flight was never processed.
 #[tokio::test]
 async fn goaway_proves_later_streams_unprocessed_and_retires_the_connection_at_once() {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    async fn headers(server: &mut tokio::io::DuplexStream) -> u32 {
-        loop {
-            let mut header = [0; 9];
-            server.read_exact(&mut header).await.unwrap();
-            let mut payload =
-                vec![0; u32::from_be_bytes([0, header[0], header[1], header[2]]) as usize];
-            server.read_exact(&mut payload).await.unwrap();
-            if header[3] == 1 {
-                return u32::from_be_bytes(header[5..].try_into().unwrap());
-            }
-        }
-    }
     let (sockets, mut accepted) = mpsc::unbounded_channel();
     let pool = Pool::new(NonZeroUsize::MIN, SETUP, move |_| {
         let (client, server) = tokio::io::duplex(64 * 1024);
-        sockets.send(server).unwrap();
-        async move { Ok((client, ())) }
+        sockets.send(Peer(server)).unwrap();
+        async move { Ok((client, trusted(()))) }
     });
     let request = |path: &'static str| {
         let pool = pool.clone();
@@ -431,22 +563,15 @@ async fn goaway_proves_later_streams_unprocessed_and_retires_the_connection_at_o
         })
     };
     let kept = request("/kept");
-    let mut server = accepted.recv().await.unwrap();
-    let mut preface = [0; 24];
-    server.read_exact(&mut preface).await.unwrap();
-    // SETTINGS allowing two concurrent streams.
-    server
-        .write_all(&[0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 2])
-        .await
-        .unwrap();
-    assert_eq!(headers(&mut server).await, 1);
+    let mut peer = accepted.recv().await.unwrap();
+    peer.preface().await;
+    peer.write(&settings(2)).await;
+    assert_eq!(peer.request().await, Some(1));
     let refused = request("/refused");
-    assert_eq!(headers(&mut server).await, 3);
+    assert_eq!(peer.request().await, Some(3));
     // GOAWAY with last stream 1 and NO_ERROR.
-    server
-        .write_all(&[0, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0])
-        .await
-        .unwrap();
+    peer.write(&[0, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0])
+        .await;
     assert!(matches!(
         refused.await.unwrap(),
         Err(Error::Request { not_sent: true, .. })
@@ -457,11 +582,8 @@ async fn goaway_proves_later_streams_unprocessed_and_retires_the_connection_at_o
             .retired
             .load(Ordering::Acquire)
     );
-    // Stream 1 still completes: HEADERS with `:status: 200` and END_STREAM.
-    server
-        .write_all(&[0, 0, 1, 1, 5, 0, 0, 0, 1, 0x88])
-        .await
-        .unwrap();
+    // Stream 1 still completes.
+    peer.answer(1).await;
     assert_eq!(kept.await.unwrap().unwrap().status(), 200);
     pool.close(deadline()).await.unwrap();
 }
@@ -544,7 +666,7 @@ async fn setup_deadline_cancels_the_connector_and_does_not_leave_a_waiter() {
         let ownership = owned.lock().unwrap().take();
         async move {
             let _ownership = ownership;
-            std::future::pending::<Result<(tokio::io::DuplexStream, ()), Error>>().await
+            stuck().await
         }
     });
     assert!(matches!(
@@ -574,9 +696,7 @@ async fn close_cancels_setup_and_prevents_a_reserved_permit_from_submitting() {
     close.await.unwrap().unwrap();
     assert!(server.started.try_recv().is_err());
 
-    let pool: Pool<()> = Pool::new(NonZeroUsize::MIN, SETUP, |_| {
-        std::future::pending::<Result<(tokio::io::DuplexStream, ()), Error>>()
-    });
+    let pool: Pool<()> = Pool::new(NonZeroUsize::MIN, SETUP, |_| stuck());
     let setup = tokio::spawn({
         let pool = pool.clone();
         async move { pool.acquire(deadline()).await }
@@ -611,12 +731,6 @@ async fn close_deadline_closes_the_actual_socket_while_a_response_is_stalled() {
 
 #[tokio::test]
 async fn a_peers_lower_limit_leaves_its_connection_to_the_streams_that_it_has() {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    fn settings(maximum: u32) -> [u8; 15] {
-        let mut frame = [0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0];
-        frame[11..].copy_from_slice(&maximum.to_be_bytes());
-        frame
-    }
     // The first connection's limit follows `updates`, and any other one keeps its first.
     let (updates, receiver) = mpsc::unbounded_channel::<u32>();
     let receiver = Arc::new(Mutex::new(Some(receiver)));
@@ -646,7 +760,7 @@ async fn a_peers_lower_limit_leaves_its_connection_to_the_streams_that_it_has() 
                     }
                 }
             });
-            async move { Ok((client, number)) }
+            async move { Ok((client, trusted(number))) }
         }
     });
     let limit = |expected| {
@@ -749,7 +863,7 @@ async fn graceful_pool_close_completes_the_tls_shutdown() {
                     io: crate::native_tls::TrafficStream::new(tls),
                     completed: clean_shutdown,
                 },
-                (),
+                trusted(()),
             ))
         }
     });
@@ -810,7 +924,6 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for ObserveShutdown<T> {
 
 #[tokio::test(start_paused = true)]
 async fn long_request_deadline_does_not_extend_setup_or_restart_it_for_http2_settings() {
-    use tokio::io::AsyncReadExt as _;
     let origin = Instant::now();
     let (accepted, mut sockets) = mpsc::unbounded_channel();
     let pool = Pool::new(NonZeroUsize::MIN, SETUP, move |deadline| {
@@ -820,7 +933,7 @@ async fn long_request_deadline_does_not_extend_setup_or_restart_it_for_http2_set
             tokio::time::sleep(Duration::from_secs(7)).await;
             let (client, server) = tokio::io::duplex(1024);
             accepted.send(server).unwrap();
-            Ok((client, ()))
+            Ok((client, trusted(())))
         }
     });
     let waiting = tokio::spawn({

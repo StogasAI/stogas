@@ -296,20 +296,20 @@ fn genuine_hardware_boot_and_fresh_native_evidence_verify_as_one_guest() {
             .verify_registration(document.as_bytes(), &[0; 32], now)
             .is_err()
     );
-    // The certificate ends an hour after its issue, and answers one challenge.
-    let expired = now + 2 * 60 * 60_000;
-    for (challenge, now) in [([0; 32], now), (hardware.challenge, expired)] {
-        let environment = Environment::Staging;
-        assert!(
-            ChannelEvidence::of_certificate(environment, &hardware.certificate, challenge, now)
-                .is_err()
-        );
+    // The proof is of one connection, and newer evidence still appraises that.
+    let mut other = hardware.exported;
+    other[63] ^= 1;
+    for (environment, exported) in [
+        (Environment::Staging, other),
+        (Environment::Production, hardware.exported),
+    ] {
+        let refused = ChannelEvidence::of_tls(environment, &hardware.proof, exported);
+        assert_eq!(refused.unwrap_err().code(), "invalid_attestation");
     }
-    // A fresh connection needs a valid certificate; an already-established channel does not
-    // repeat that handshake just because its short-lived certificate subsequently expires.
-    let retained = snapshot.reappraise_session(&peer, expired).unwrap();
+    let later = now + 2 * 60 * 60_000;
+    let retained = snapshot.reappraise_session(&peer, later).unwrap();
     assert!(retained.covers(&channel));
-    snapshot.check_session(&retained, expired).unwrap();
+    snapshot.check_session(&retained, later).unwrap();
 }
 
 // An evidence host may answer with anything. It can refuse a session, and start none that the
@@ -355,20 +355,12 @@ fn a_session_needs_the_public_file_of_exactly_its_boot() {
 #[test]
 fn a_gateway_on_another_platform_asks_for_a_newer_version() {
     let Hardware {
-        certificate,
-        challenge,
-        now,
-        ..
+        proof, exported, ..
     } = hardware::load();
-    let name = b"sev_snp";
-    let place = certificate
-        .windows(name.len())
-        .position(|window| window == name)
-        .unwrap();
     let with = |name: &[u8]| {
-        let mut changed = certificate.clone();
-        changed[place..place + name.len()].copy_from_slice(name);
-        ChannelEvidence::of_certificate(Environment::Staging, &changed, challenge, now).unwrap_err()
+        let mut changed = proof.clone();
+        changed[1..=name.len()].copy_from_slice(name);
+        ChannelEvidence::of_tls(Environment::Staging, &changed, exported).unwrap_err()
     };
     assert_eq!(with(b"tdx_1_5").code(), "newer_format");
     assert_eq!(with(b"SEV_SNP").code(), "invalid_attestation");
@@ -531,20 +523,18 @@ fn a_session_needs_the_boot_keys_signature_over_its_own_report_data() {
     use crate::signing::{SIGNATURE_BYTES, Signature, SigningKey, tests::signer};
     let mut hardware = hardware::load();
     let (snapshot, now) = (hardware.snapshot(), hardware.now);
-    let certificate = &hardware.certificate;
-    let parsed = ParsedNativeCertificate::parse(certificate).unwrap();
-    let report_data = *parsed.evidence.report_data().unwrap();
-    let original = parsed.evidence.boot_signature.to_bytes();
-    let offset = certificate
+    let proof = &hardware.proof;
+    let parsed = SessionEvidence::from_bytes(proof).unwrap();
+    let report_data = *parsed.report_data().unwrap();
+    let original = parsed.boot_signature.to_bytes();
+    let offset = proof
         .windows(SIGNATURE_BYTES)
         .position(|window| window == original)
         .unwrap();
     let with = |signature: &[u8]| {
-        let mut changed = certificate.clone();
+        let mut changed = proof.clone();
         changed[offset..offset + SIGNATURE_BYTES].copy_from_slice(signature);
-        let environment = Environment::Staging;
-        let channel =
-            ChannelEvidence::of_certificate(environment, &changed, hardware.challenge, now)?;
+        let channel = ChannelEvidence::of_tls(Environment::Staging, &changed, hardware.exported)?;
         snapshot.verify_session(&Arc::new(channel), &hardware.archive, now)
     };
     let refused = |signature: &Signature| matches!(with(&signature.to_bytes()), Err(Error::Attestation(reason)) if reason.contains("boot key"));

@@ -4,8 +4,7 @@ use super::{
 };
 use crate::{
     attestation::{
-        Binding, batch_signature_message,
-        certificate::{self, ParsedNativeCertificate},
+        Binding, Channel, batch_signature_message,
         evidence::{self, SessionEvidence},
     },
     authority::Environment,
@@ -24,29 +23,29 @@ pub struct ChannelEvidence {
 }
 
 impl ChannelEvidence {
-    /// The evidence in a TLS certificate for this fresh client challenge. The TLS connector must
-    /// independently require the hybrid TLS 1.3 profile and verify `CertificateVerify`.
+    /// What the other end of a TLS 1.3 connection sent to prove that it holds the connection's
+    /// keys, and what this end exports of them under [`TLS_EXPORTER_LABEL`]. The connection's own
+    /// certificate adds nothing to that, so whoever steals its key gains nothing.
+    ///
+    /// [`TLS_EXPORTER_LABEL`]: crate::attestation::TLS_EXPORTER_LABEL
     ///
     /// # Errors
-    /// Rejects malformed certificates, another challenge or key, and expired certificates.
-    pub fn of_certificate(
+    /// Rejects malformed evidence and that of another connection.
+    pub fn of_tls(
         environment: Environment,
-        certificate: &[u8],
-        challenge: [u8; 32],
-        now_unix_ms: i64,
+        evidence: &[u8],
+        exported: [u8; 64],
     ) -> Result<Self, Error> {
-        let parsed = ParsedNativeCertificate::parse(certificate).map_err(|error| match error {
-            certificate::Error::Evidence(evidence::Error::Platform(error)) => error.into(),
+        let evidence = SessionEvidence::from_bytes(evidence).map_err(|error| match error {
+            evidence::Error::Platform(error) => error.into(),
             error => invalid(error),
         })?;
-        parsed.valid_at(now_unix_ms).map_err(invalid)?;
-        let binding = Binding::NativeTls {
+        let binding = Binding {
             environment,
-            boot_sha512: parsed.evidence.boot_sha512,
-            challenge,
-            signer_spki_sha512: parsed.signer_spki_sha512,
+            boot_sha512: evidence.boot_sha512,
+            channel: Channel::Tls(exported),
         };
-        Self::bound(parsed.evidence, &binding).map_err(invalid)
+        Self::bound(evidence, &binding).map_err(invalid)
     }
 
     /// Evidence whose report data commits to `binding`.
@@ -125,8 +124,8 @@ impl Snapshot {
             )?))
     }
 
-    /// Recheck an existing channel under updated evidence and collateral, retaining its original
-    /// verified challenge/key binding. This does not authenticate a new transport connection.
+    /// Recheck an existing channel under updated evidence and collateral. That it is bound to this
+    /// boot was verified when it opened. This does not authenticate a new transport connection.
     ///
     /// # Errors
     /// Rejects withdrawn releases/platforms, untrusted boot history or invalid current collateral.

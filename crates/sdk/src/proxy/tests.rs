@@ -329,7 +329,7 @@ fn typed_failures_keep_revocation_separate_from_delivery_and_execution_uncertain
     ));
     assert_eq!(absent.reason, "evidence_unavailable");
     let setup = Failure::native(&native_http::Error::Pool(http2_pool::Error::Connect(
-        Box::new(crate::native_tls::Error::Profile),
+        Box::new(crate::native_tls::Error::Protocol),
     )));
     assert_eq!(
         (setup.reason, setup.submission),

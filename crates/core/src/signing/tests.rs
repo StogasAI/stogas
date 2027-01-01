@@ -551,14 +551,18 @@ fn joins_the_parts_of_remote_signers() {
 fn imports_the_mldsa_key_of_rfc_9881() {
     // https://www.rfc-editor.org/rfc/rfc9881.html#appendix-C.2
     let encoded = fixture_bytes("rfc9881-mldsa87-spki.der");
+    let import = |der: &[u8]| {
+        let key = decode_key(&STANDARD.encode(der), &mldsa::SPKI_PREFIX)?;
+        boxed::<{ mldsa::PUBLIC_KEY_BYTES }>(&key)
+    };
     assert_eq!(encoded.len(), 2614);
-    assert_eq!(mldsa::public_key_from_spki(&encoded).unwrap().len(), 2592);
-    assert!(mldsa::public_key_from_spki(&encoded[..2613]).is_err());
-    assert!(mldsa::public_key_from_spki(&[encoded.as_slice(), &[0]].concat()).is_err());
+    assert!(import(&encoded).is_ok());
+    assert!(import(&encoded[..2613]).is_err());
+    assert!(import(&[encoded.as_slice(), &[0]].concat()).is_err());
     // An ML-DSA-65 key keeps its own identifier and length.
     let mut other = encoded;
     other[16] = 0x12;
-    assert!(mldsa::public_key_from_spki(&other).is_err());
+    assert!(import(&other).is_err());
 }
 
 fn fixture_bytes(name: &str) -> Vec<u8> {

@@ -109,7 +109,7 @@ impl KeyExchange {
     }
 
     /// The header, the session ID, the idle seconds, the server's public keys and its ciphertexts.
-    pub(super) const fn server_prefix_bytes(self) -> usize {
+    pub(crate) const fn server_prefix_bytes(self) -> usize {
         HEADER_BYTES + 32 + 4 + self.public_key_bytes() + self.ciphertext_bytes()
     }
 

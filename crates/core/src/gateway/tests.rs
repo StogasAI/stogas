@@ -1,6 +1,5 @@
 use super::*;
-use crate::attestation::certificate::ParsedNativeCertificate;
-use crate::receipt::Side;
+use crate::{channel::KeyExchange, receipt::Side};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest as _, Sha256, Sha512};
@@ -23,17 +22,13 @@ struct BatchVector {
 // The leaves of the Go reference's vector generator, which built the committed batches with
 // RFC 9162's recursive tree hash and audit path.
 fn leaf(index: u16) -> [u8; 64] {
-    let digest: [u8; 64] = Sha512::digest(index.to_be_bytes()).into();
-    if index.is_multiple_of(2) {
-        tls_leaf(
-            Environment::Production,
-            &[17; 64],
-            &digest[..32].try_into().unwrap(),
-            &[34; 64],
-        )
+    let digest = Sha512::digest(index.to_be_bytes()).into();
+    let channel = if index.is_multiple_of(2) {
+        Channel::Tls(digest)
     } else {
-        e2ee_leaf(Environment::Production, &[17; 64], &digest)
-    }
+        Channel::E2ee(digest)
+    };
+    channel_leaf(Environment::Production, &[17; 64], channel)
 }
 
 #[test]
@@ -63,34 +58,23 @@ fn quote_batches_reproduce_independent_vectors_and_verify_every_leaf() {
 }
 
 #[test]
-fn session_evidence_reproduces_the_independent_certificate_extension() {
-    let vector: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/native-certificate-v1.json"
+fn session_evidence_reproduces_the_independent_encoding() {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/channel-setup.json"
     ))
     .unwrap();
-    let bytes = |field: &str| {
-        URL_SAFE_NO_PAD
-            .decode(vector[field].as_str().unwrap())
-            .unwrap()
-    };
-    let extension = bytes("extension");
-    let parsed = SessionEvidence::from_extension(&extension).unwrap();
-    let proof = parsed.proof.to_bytes();
-    let signature = parsed.boot_signature.to_bytes();
-    let signature: [u8; signing::SIGNATURE_BYTES] = signature.try_into().unwrap();
-    let encode = |report, proof, certificate| {
-        session_evidence(report, &parsed.boot_sha512, &signature, proof, certificate)
-    };
-    assert_eq!(encode(parsed.report, &proof, true).unwrap(), extension);
-    let payload = encode(parsed.report, &proof, false).unwrap();
-    assert!(extension.ends_with(&payload));
-    let decoded = SessionEvidence::from_bytes(&payload).unwrap();
-    assert_eq!(decoded.boot_sha512, parsed.boot_sha512);
-    let der = bytes("certificate");
-    let certificate = ParsedNativeCertificate::parse(&der).unwrap();
-    assert_eq!(certificate.evidence.boot_sha512, parsed.boot_sha512);
-    assert!(encode(&parsed.report[1..], &proof, false).is_err());
-    assert!(encode(parsed.report, &proof[1..], false).is_err());
+    for (setup, exchange) in (vectors["setups"].as_array().unwrap().iter()).zip(KeyExchange::ALL) {
+        let response = hex::decode(setup["response_hex"].as_str().unwrap()).unwrap();
+        let payload = &response[exchange.server_prefix_bytes() + 32..];
+        let parsed = SessionEvidence::from_bytes(payload).unwrap();
+        let proof = parsed.proof.to_bytes();
+        let signature = parsed.boot_signature.to_bytes().try_into().unwrap();
+        let encode =
+            |report, proof| session_evidence(report, &parsed.boot_sha512, &signature, proof);
+        assert_eq!(encode(parsed.report, &proof).unwrap(), payload);
+        assert!(encode(&parsed.report[1..], &proof).is_err());
+        assert!(encode(parsed.report, &proof[1..]).is_err());
+    }
 }
 
 #[test]
@@ -289,15 +273,6 @@ fn provisioning_rejects_other_boots_and_recipients_without_spending_the_key() {
     let other = node_keys();
     assert!(other.open_provisioning(&[1; 64], &envelope).is_err());
     assert!(keys.open_provisioning(&[1; 64], &envelope).is_ok());
-}
-
-#[test]
-fn native_tls_keys_are_fresh_context_free_signers() {
-    let (first, second) = (TlsKey::generate().unwrap(), TlsKey::generate().unwrap());
-    assert_ne!(first.public_key(), second.public_key());
-    let signature = first.sign(b"transcript").unwrap();
-    assert!(mldsa::verify(first.public_key(), b"transcript", &signature).is_ok());
-    assert!(mldsa::verify(second.public_key(), b"transcript", &signature).is_err());
 }
 
 #[test]

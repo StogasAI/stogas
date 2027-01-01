@@ -17,23 +17,18 @@ fn vectors() -> Vec<Vector> {
     .unwrap()
 }
 
-// The leaves of the Go reference's generator: even ones bind a native TLS challenge, odd ones an
-// encrypted setup transcript.
+// The leaves of the Go reference's generator: even ones bind a TLS connection, odd ones an
+// encrypted setup.
 fn binding(index: u16) -> Binding {
-    let digest: [u8; 64] = Sha512::digest(index.to_be_bytes()).into();
-    if index.is_multiple_of(2) {
-        Binding::NativeTls {
-            environment: Environment::Production,
-            boot_sha512: [17; 64],
-            challenge: digest[..32].try_into().unwrap(),
-            signer_spki_sha512: [34; 64],
-        }
-    } else {
-        Binding::E2eeSession {
-            environment: Environment::Production,
-            boot_sha512: [17; 64],
-            transcript_sha512: digest,
-        }
+    let digest = Sha512::digest(index.to_be_bytes()).into();
+    Binding {
+        environment: Environment::Production,
+        boot_sha512: [17; 64],
+        channel: if index.is_multiple_of(2) {
+            Channel::Tls(digest)
+        } else {
+            Channel::E2ee(digest)
+        },
     }
 }
 
@@ -96,42 +91,45 @@ fn parser_rejects_excessive_or_incomplete_data_before_retaining_hashes() {
 }
 
 #[test]
-fn native_binding_commits_boot_challenge_and_signer() {
+fn a_binding_commits_the_boot_the_kind_of_channel_and_all_of_its_bytes() {
     let vector = vectors().remove(0);
     let proof = BatchProof::from_bytes(&hex::decode(&vector.proof).unwrap()).unwrap();
     let report: [u8; 64] = hex::decode(&vector.report_data)
         .unwrap()
         .try_into()
         .unwrap();
-    for field in 0..3 {
-        let Binding::NativeTls {
-            environment,
-            mut boot_sha512,
-            mut challenge,
-            mut signer_spki_sha512,
-        } = binding(0)
-        else {
-            unreachable!()
-        };
-        match field {
-            0 => boot_sha512[63] ^= 1,
-            1 => challenge[0] ^= 1,
-            _ => signer_spki_sha512[63] ^= 1,
-        }
-        assert_eq!(
-            proof
-                .verify(
-                    &Binding::NativeTls {
-                        environment,
-                        boot_sha512,
-                        challenge,
-                        signer_spki_sha512
-                    },
-                    &report
-                )
-                .unwrap_err(),
-            Error::Binding
-        );
+    let genuine = binding(0);
+    proof.verify(&genuine, &report).unwrap();
+    let Channel::Tls(exported) = genuine.channel else {
+        unreachable!()
+    };
+    let other = |index: usize| {
+        let mut exported = exported;
+        exported[index] ^= 1;
+        Channel::Tls(exported)
+    };
+    let mut boot_sha512 = genuine.boot_sha512;
+    boot_sha512[63] ^= 1;
+    for changed in [
+        Binding {
+            boot_sha512,
+            ..genuine
+        },
+        Binding {
+            channel: other(0),
+            ..genuine
+        },
+        Binding {
+            channel: other(63),
+            ..genuine
+        },
+        Binding {
+            channel: Channel::E2ee(exported),
+            ..genuine
+        },
+    ] {
+        let refused = proof.verify(&changed, &report).unwrap_err();
+        assert_eq!(refused, Error::Binding, "{changed:?}");
     }
 }
 
@@ -144,12 +142,10 @@ fn production_proofs_cannot_authorize_staging() {
             .unwrap()
             .try_into()
             .unwrap();
-        let mut changed = binding(vector.index);
-        match &mut changed {
-            Binding::NativeTls { environment, .. } | Binding::E2eeSession { environment, .. } => {
-                *environment = Environment::Staging;
-            }
-        }
+        let changed = Binding {
+            environment: Environment::Staging,
+            ..binding(vector.index)
+        };
         assert_eq!(proof.verify(&changed, &report).unwrap_err(), Error::Binding);
     }
 }

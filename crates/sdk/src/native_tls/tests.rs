@@ -1,202 +1,175 @@
 use super::*;
+use crate::evidence_client::tests::hardware_session;
 use rustls::{
-    ServerConfig,
+    ServerConfig, SupportedProtocolVersion,
     crypto::aws_lc_rs::{
         cipher_suite::{
             TLS13_AES_128_GCM_SHA256, TLS13_AES_256_GCM_SHA384, TLS13_CHACHA20_POLY1305_SHA256,
         },
         kx_group::{MLKEM1024, SECP384R1, SECP384R1MLKEM1024, X25519, X25519MLKEM768},
+        sign::any_supported_type,
     },
-    server::{ClientHello, ResolvesServerCert},
-    sign::CertifiedKey,
+    pki_types::PrivatePkcs8KeyDer,
+    sign::{CertifiedKey, SingleCertAndKey},
+    version::{TLS12, TLS13},
 };
-use std::{
-    sync::atomic::{AtomicUsize, Ordering},
-    time::Duration,
-};
-use tokio::io::AsyncReadExt as _;
+use std::time::Duration;
+use tokio::{io::DuplexStream, task::JoinHandle};
 use tokio_rustls::TlsAcceptor;
 
-#[test]
-fn every_attempt_has_a_fresh_nonce_and_offers_only_the_chosen_tls13_profile() {
-    for exchange in [SECP384R1MLKEM1024, MLKEM1024] {
-        let first = Handshake::new(Environment::Staging, exchange).unwrap();
-        let second = Handshake::new(Environment::Staging, exchange).unwrap();
-        assert_ne!(first.verifier.challenge, second.verifier.challenge);
-        for handshake in [first, second] {
-            let config = handshake.config;
-            assert_eq!(config.alpn_protocols[0].len(), 60);
-            assert_eq!(
-                config.alpn_protocols[0],
-                format!(
-                    "stogas-attest-v1.{}",
-                    URL_SAFE_NO_PAD.encode(handshake.verifier.challenge)
-                )
-                .as_bytes()
-            );
-            assert_eq!(
-                &config.alpn_protocols[1..],
-                &[b"h2".to_vec(), b"http/1.1".to_vec()]
-            );
-            assert!(!config.enable_early_data);
-            let offered: Vec<_> = config
-                .crypto_provider()
-                .kx_groups
-                .iter()
-                .map(|group| group.name())
-                .collect();
-            assert_eq!(offered, [exchange.name()]);
-            assert_eq!(
-                handshake.verifier.supported_verify_schemes(),
-                [SignatureScheme::ML_DSA_87]
-            );
-        }
-    }
+const EXCHANGES: [&dyn SupportedKxGroup; 2] = [SECP384R1MLKEM1024, MLKEM1024];
+
+fn connector(exchange: &'static dyn SupportedKxGroup) -> Connector {
+    let endpoint = Url::parse("https://api.example.test/v1/session").unwrap();
+    Connector::new(&endpoint, exchange).unwrap()
 }
 
-#[tokio::test(start_paused = true)]
-async fn absolute_setup_deadline_closes_an_unresponsive_peer_without_blocking_the_runtime() {
-    for duration in [Duration::ZERO, Duration::from_secs(1)] {
-        let (client, mut peer) = tokio::io::duplex(16 * 1024);
-        let start = Instant::now();
-        let result = shake(
-            client,
-            ServerName::try_from("api.example.test").unwrap(),
-            SECP384R1MLKEM1024,
-            Environment::Staging,
-            start + duration,
-        )
+/// A certificate for a name that no client asks for, which ended long ago, and its key.
+fn certificate(algorithm: &'static rcgen::SignatureAlgorithm) -> CertifiedKey {
+    let key = rcgen::KeyPair::generate_for(algorithm).unwrap();
+    let mut parameters = rcgen::CertificateParams::new(vec!["elsewhere.test".into()]).unwrap();
+    parameters.not_before = rcgen::date_time_ymd(2001, 1, 1);
+    parameters.not_after = rcgen::date_time_ymd(2002, 1, 1);
+    let certificate = parameters.self_signed(&key).unwrap();
+    let key = PrivatePkcs8KeyDer::from(key.serialize_der()).into();
+    CertifiedKey::new(
+        vec![certificate.der().clone()],
+        any_supported_type(&key).unwrap(),
+    )
+}
+
+/// A server that differs from a gateway in what `change` makes of it.
+fn server(
+    version: &'static SupportedProtocolVersion,
+    change: impl FnOnce(&mut rustls::crypto::CryptoProvider),
+) -> ServerConfig {
+    let mut provider = aws_lc_rs::default_provider();
+    provider.kx_groups = EXCHANGES.to_vec();
+    change(&mut provider);
+    let certificate = SingleCertAndKey::from(certificate(&rcgen::PKCS_ECDSA_P384_SHA384));
+    let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[version])
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(certificate));
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    config
+}
+
+/// A connection to a server, and what that exported of it, or why its handshake failed.
+fn dial(config: ServerConfig) -> (DuplexStream, JoinHandle<std::io::Result<[u8; 64]>>) {
+    let (client, socket) = tokio::io::duplex(16 * 1024);
+    let peer = tokio::spawn(async move {
+        let stream = TlsAcceptor::from(Arc::new(config)).accept(socket).await?;
+        let connection = stream.get_ref().1;
+        let exported = connection.export_keying_material([0; 64], TLS_EXPORTER_LABEL, None);
+        exported.map_err(std::io::Error::other)
+    });
+    (client, peer)
+}
+
+async fn open(
+    connector: &Connector,
+    config: ServerConfig,
+) -> (Result<[u8; 64], Error>, std::io::Result<[u8; 64]>) {
+    let (evidence, ..) = hardware_session().await;
+    let (stream, peer) = dial(config);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let connection = connector
+        .connect(&evidence, async { Ok(stream) }, deadline)
         .await;
-        assert!(matches!(result, Err(Error::Deadline)));
-        assert_eq!(Instant::now() - start, duration);
-        let mut bytes = Vec::new();
-        peer.read_to_end(&mut bytes).await.unwrap();
-        assert_eq!(bytes.is_empty(), duration.is_zero());
+    // The server sends session tickets before it is done.
+    let peer = peer.await.unwrap();
+    (connection.map(|(_, exported)| exported), peer)
+}
+
+#[test]
+fn a_client_offers_only_the_chosen_exchange_and_the_cipher_of_encrypted_sessions() {
+    for exchange in EXCHANGES {
+        let config = config(exchange).unwrap();
+        assert_eq!(config.alpn_protocols, [b"h2"]);
+        assert!(!config.enable_early_data);
+        let provider = config.crypto_provider();
+        let offered: Vec<_> = provider
+            .kx_groups
+            .iter()
+            .map(|group| group.name())
+            .collect();
+        assert_eq!(offered, [exchange.name()]);
+        assert_eq!(provider.cipher_suites, [TLS13_AES_256_GCM_SHA384]);
     }
-}
-
-#[derive(Debug)]
-struct CertificateResolver {
-    calls: Arc<AtomicUsize>,
-    key: Arc<CertifiedKey>,
-}
-
-impl ResolvesServerCert for CertificateResolver {
-    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        let alpn: Vec<_> = hello.alpn().unwrap().collect();
-        assert!(alpn[0].starts_with(b"stogas-attest-v1."));
-        assert_eq!(alpn[0].len(), 60);
-        Some(Arc::clone(&self.key))
-    }
-}
-
-/// A genuine ML-DSA certificate and its key. Its synthetic evidence names another handshake.
-fn unattested_key() -> Arc<CertifiedKey> {
-    let certificate: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/native-certificate-v1.json"
-    ))
-    .unwrap();
-    let signer: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../tests/fixtures/mldsa87-v1.json")).unwrap();
-    Arc::new(CertifiedKey::new(
-        vec![CertificateDer::from(
-            URL_SAFE_NO_PAD
-                .decode(certificate["certificate"].as_str().unwrap())
-                .unwrap(),
-        )],
-        rustls::crypto::aws_lc_rs::sign::any_supported_type(
-            &rustls::pki_types::PrivatePkcs8KeyDer::from(
-                hex::decode(signer["pkcs8"].as_str().unwrap()).unwrap(),
-            )
-            .into(),
-        )
-        .unwrap(),
-    ))
 }
 
 #[tokio::test]
-async fn real_tls_rejects_unsupported_profiles_and_certificates_of_another_handshake() {
-    let key = unattested_key();
-    let tls13 = &rustls::version::TLS13;
-    for (offered, version, group, suite, certificate_expected) in [
-        (
-            SECP384R1MLKEM1024,
-            &rustls::version::TLS12,
-            X25519,
-            None,
-            false,
-        ),
-        (SECP384R1MLKEM1024, tls13, X25519, None, false),
-        (SECP384R1MLKEM1024, tls13, X25519MLKEM768, None, false),
+async fn both_ends_export_the_same_which_no_other_connection_does() {
+    let mut seen = Vec::new();
+    for exchange in [EXCHANGES, EXCHANGES].concat() {
+        let (own, peer) = open(&connector(exchange), server(&TLS13, |_| {})).await;
+        let own = own.unwrap();
+        assert_eq!(own, peer.unwrap());
+        assert!(!seen.contains(&own) && own != [0; 64]);
+        seen.push(own);
+    }
+}
+
+#[tokio::test]
+async fn a_server_without_the_profile_gets_no_connection() {
+    let other: [(&dyn SupportedKxGroup, &[&dyn SupportedKxGroup]); 3] = [
         // Neither exchange falls back to the other, nor to a curve that it holds.
-        (SECP384R1MLKEM1024, tls13, MLKEM1024, None, false),
-        (SECP384R1MLKEM1024, tls13, SECP384R1, None, false),
-        (MLKEM1024, tls13, SECP384R1MLKEM1024, None, false),
-        (
-            SECP384R1MLKEM1024,
-            tls13,
-            SECP384R1MLKEM1024,
-            Some(TLS13_AES_128_GCM_SHA256),
-            false,
-        ),
-        (
-            SECP384R1MLKEM1024,
-            tls13,
-            SECP384R1MLKEM1024,
-            Some(TLS13_CHACHA20_POLY1305_SHA256),
-            false,
-        ),
-        (
-            SECP384R1MLKEM1024,
-            tls13,
-            SECP384R1MLKEM1024,
-            Some(TLS13_AES_256_GCM_SHA384),
-            true,
-        ),
-        (
-            MLKEM1024,
-            tls13,
-            MLKEM1024,
-            Some(TLS13_AES_256_GCM_SHA384),
-            true,
-        ),
+        (SECP384R1MLKEM1024, &[X25519MLKEM768, SECP384R1, X25519]),
+        (SECP384R1MLKEM1024, &[MLKEM1024]),
+        (MLKEM1024, &[SECP384R1MLKEM1024, X25519MLKEM768]),
+    ];
+    for (offered, groups) in other {
+        let server = server(&TLS13, |provider| provider.kx_groups = groups.to_vec());
+        let (client, peer) = open(&connector(offered), server).await;
+        assert!(matches!(client, Err(Error::Handshake(_))), "{groups:?}");
+        assert!(peer.is_err());
+    }
+    for suite in [TLS13_AES_128_GCM_SHA256, TLS13_CHACHA20_POLY1305_SHA256] {
+        let server = server(&TLS13, |provider| provider.cipher_suites = vec![suite]);
+        let (client, _) = open(&connector(SECP384R1MLKEM1024), server).await;
+        let error = client.unwrap_err();
+        assert_eq!(error.code(), "tls_failed", "{error}");
+    }
+    let (client, _) = open(&connector(SECP384R1MLKEM1024), server(&TLS12, |_| {})).await;
+    assert!(matches!(client, Err(Error::Handshake(_))));
+}
+
+#[tokio::test]
+async fn a_certificate_says_nothing_about_a_server_but_its_key_must_have_signed() {
+    for algorithm in [
+        &rcgen::PKCS_ECDSA_P256_SHA256,
+        &rcgen::PKCS_ECDSA_P384_SHA384,
+        &rcgen::PKCS_ED25519,
     ] {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-        provider.kx_groups = vec![group];
-        if let Some(suite) = suite {
-            provider.cipher_suites = vec![suite];
-        }
-        let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
-            .with_protocol_versions(&[version])
-            .unwrap()
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::new(CertificateResolver {
-                calls: Arc::clone(&calls),
-                key: Arc::clone(&key),
-            }));
-        config.alpn_protocols = vec![b"h2".to_vec()];
-        let acceptor = TlsAcceptor::from(Arc::new(config));
-        let (client, server) = tokio::io::duplex(16 * 1024);
-        let (client, server) = tokio::join!(
-            shake(
-                client,
-                ServerName::try_from("api.example.test").unwrap(),
-                offered,
-                Environment::Staging,
-                Instant::now() + Duration::from_secs(2)
-            ),
-            acceptor.accept(server)
-        );
-        assert!(server.is_err());
-        if certificate_expected {
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
-            assert!(
-                matches!(client, Err(Error::Verification(error)) if error.code() == "invalid_attestation")
-            );
-        } else {
-            assert!(matches!(client, Err(Error::Tls(_))));
-        }
+        let mut config = server(&TLS13, |_| {});
+        let key = certificate(algorithm);
+        config.cert_resolver = Arc::new(SingleCertAndKey::from(key));
+        let (client, peer) = open(&connector(SECP384R1MLKEM1024), config).await;
+        assert_eq!(client.unwrap(), peer.unwrap());
+    }
+    // A server that shows a certificate of somebody else.
+    let mut config = server(&TLS13, |_| {});
+    let mut stolen = certificate(&rcgen::PKCS_ECDSA_P384_SHA384);
+    stolen.key = certificate(&rcgen::PKCS_ECDSA_P384_SHA384).key;
+    config.cert_resolver = Arc::new(SingleCertAndKey::from(stolen));
+    let (client, _) = open(&connector(SECP384R1MLKEM1024), config).await;
+    assert!(matches!(client, Err(Error::Handshake(_))));
+}
+
+#[tokio::test]
+async fn a_server_without_http2_is_no_gateway() {
+    for (protocols, code) in [
+        (vec![], "unsupported_profile"),
+        (vec![b"http/1.1".to_vec()], "tls_failed"),
+    ] {
+        let mut config = server(&TLS13, |_| {});
+        config.alpn_protocols = protocols;
+        let (client, _) = open(&connector(SECP384R1MLKEM1024), config).await;
+        let error = client.unwrap_err();
+        assert_eq!(error.code(), code, "{error}");
+        assert!(error.to_string().ends_with("use E2EE"), "{error}");
+        assert!(!error.may_pass_elsewhere());
     }
 }

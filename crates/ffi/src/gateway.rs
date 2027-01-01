@@ -1,5 +1,5 @@
-//! Gateway builds only: server channel, boot keys, native TLS signers, quote batches
-//! and session evidence. Status for boot, TLS and quote calls: 0 success, 1 invalid
+//! Gateway builds only: server channel, boot keys, quote batches and session evidence. Status
+//! for boot and quote calls: 0 success, 1 invalid
 //! input, 2 authentication, 7 cryptographic failure, 255 panic (discard the owner).
 
 use std::{
@@ -7,12 +7,13 @@ use std::{
     ptr, slice,
 };
 use stogas_core::{
+    attestation::Channel,
     authority::Environment,
     evidence::boot::{BootRequestPurpose, TlsKeyDigests},
-    gateway::{self, Error, NodeKeys, TlsKey},
+    gateway::{self, Error, NodeKeys},
     log_batch,
     receipt::{MAX_METADATA_BYTES, ResponseDigest, Salt, canonical::DIGEST_BYTES},
-    signing::{self, mldsa},
+    signing,
 };
 use zeroize::Zeroize as _;
 
@@ -22,7 +23,6 @@ mod channel;
 pub use channel::*;
 
 pub struct StogasNodeKeys(NodeKeys);
-pub struct StogasTlsKey(TlsKey);
 
 /// Owned bytes. Release with `stogas_buffer_free`, or `stogas_secret_buffer_free`
 /// for opened provisioning.
@@ -444,97 +444,25 @@ pub unsafe extern "C" fn stogas_node_keys_free(keys: *mut StogasNodeKeys) {
     }
 }
 
+/// The leaf of a TLS connection, by the 64 bytes that the connection exports under
+/// `EXPERIMENTAL-stogas-attested-tls-v1` without a context.
+///
 /// # Safety
-/// The key output is writable; the public key output addresses 2,592 writable bytes.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn stogas_tls_key_generate(
-    key: *mut *mut StogasTlsKey,
-    public_key: *mut u8,
-) -> u32 {
-    status(|| {
-        if key.is_null() || public_key.is_null() {
-            return Err(Status::Input);
-        }
-        // SAFETY: the output pointer is writable.
-        unsafe { key.write(ptr::null_mut()) };
-        let owner = Box::new(StogasTlsKey(TlsKey::generate()?));
-        // SAFETY: the outputs are writable and disjoint.
-        unsafe {
-            public_key
-                .copy_from_nonoverlapping(owner.0.public_key().as_ptr(), mldsa::PUBLIC_KEY_BYTES);
-            key.write(Box::into_raw(owner));
-        }
-        Ok(())
-    })
-}
-
-/// # Safety
-/// The key is live; the message addresses its readable length; the signature
-/// output addresses 4,627 writable bytes.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn stogas_tls_key_sign(
-    key: *const StogasTlsKey,
-    message: *const u8,
-    message_len: usize,
-    signature: *mut u8,
-) -> u32 {
-    status(|| {
-        if signature.is_null() || message_len > stogas_core::MAX_INPUT_BYTES {
-            return Err(Status::Input);
-        }
-        // SAFETY: the caller supplies a live key and readable message.
-        let bytes = unsafe {
-            key.as_ref()
-                .ok_or(Status::Input)?
-                .0
-                .sign(input(message, message_len)?)?
-        };
-        // SAFETY: the output addresses 4,627 writable bytes.
-        unsafe { signature.copy_from_nonoverlapping(bytes.as_ptr(), mldsa::SIGNATURE_BYTES) };
-        Ok(())
-    })
-}
-
-/// # Safety
-/// Release a live key exactly once, after concurrent calls finish.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn stogas_tls_key_free(key: *mut StogasTlsKey) {
-    if !key.is_null() {
-        // SAFETY: the caller returns the owner exactly once.
-        drop(unsafe { Box::from_raw(key) });
-    }
-}
-
-/// # Safety
-/// The SHA-512 digests address 64 readable bytes and the challenge 32; the leaf addresses 64
+/// The boot's SHA-512 and the exported bytes address 64 readable bytes each; the leaf addresses 64
 /// writable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_tls_leaf(
     environment_id: u8,
     boot_sha512: *const u8,
-    challenge: *const u8,
-    signer_spki_sha512: *const u8,
+    exported: *const u8,
     leaf: *mut u8,
 ) -> u32 {
-    status(|| {
-        if leaf.is_null() {
-            return Err(Status::Input);
-        }
-        // SAFETY: the caller supplies fixed-size readable inputs.
-        let hash = unsafe {
-            gateway::tls_leaf(
-                environment(environment_id)?,
-                array(boot_sha512)?,
-                array(challenge)?,
-                array(signer_spki_sha512)?,
-            )
-        };
-        // SAFETY: the output addresses 64 writable bytes.
-        unsafe { leaf.copy_from_nonoverlapping(hash.as_ptr(), hash.len()) };
-        Ok(())
-    })
+    // SAFETY: the caller's promises are the same.
+    unsafe { channel_leaf(environment_id, boot_sha512, exported, leaf, Channel::Tls) }
 }
 
+/// The leaf of an encrypted session, by the SHA-512 of its setup transcript.
+///
 /// # Safety
 /// The SHA-512 digests address 64 readable bytes; the leaf addresses 64 writable bytes.
 #[unsafe(no_mangle)]
@@ -544,16 +472,37 @@ pub unsafe extern "C" fn stogas_e2ee_leaf(
     transcript_sha512: *const u8,
     leaf: *mut u8,
 ) -> u32 {
+    // SAFETY: the caller's promises are the same.
+    unsafe {
+        channel_leaf(
+            environment_id,
+            boot_sha512,
+            transcript_sha512,
+            leaf,
+            Channel::E2ee,
+        )
+    }
+}
+
+/// # Safety
+/// The inputs address 64 readable bytes each and the leaf 64 writable bytes.
+unsafe fn channel_leaf(
+    environment_id: u8,
+    boot_sha512: *const u8,
+    exchanged: *const u8,
+    leaf: *mut u8,
+    channel: fn([u8; 64]) -> Channel,
+) -> u32 {
     status(|| {
         if leaf.is_null() {
             return Err(Status::Input);
         }
         // SAFETY: the caller supplies fixed-size readable inputs.
         let hash = unsafe {
-            gateway::e2ee_leaf(
+            gateway::channel_leaf(
                 environment(environment_id)?,
                 array(boot_sha512)?,
-                array(transcript_sha512)?,
+                channel(*array(exchanged)?),
             )
         };
         // SAFETY: the output addresses 64 writable bytes.
@@ -631,8 +580,8 @@ pub unsafe extern "C" fn stogas_node_sign_quote_batch(
     })
 }
 
-/// Certificate 1 returns the native TLS CMW extension value; 0 returns the
-/// bare payload used by encrypted setup.
+/// The evidence for one channel, which the gateway sends over a TLS connection or ends the answer to
+/// an encrypted setup with.
 ///
 /// # Safety
 /// The boot digest addresses 64 bytes, its signature 10,411 and each other input its declared
@@ -645,11 +594,10 @@ pub unsafe extern "C" fn stogas_session_evidence(
     boot_signature: *const u8,
     proof: *const u8,
     proof_len: usize,
-    certificate: u8,
     evidence: *mut StogasBuffer,
 ) -> u32 {
     status(|| {
-        if evidence.is_null() || certificate > 1 {
+        if evidence.is_null() {
             return Err(Status::Input);
         }
         // SAFETY: the output is writable.
@@ -664,7 +612,6 @@ pub unsafe extern "C" fn stogas_session_evidence(
                 array(boot_sha512)?,
                 array(boot_signature)?,
                 input(proof, proof_len)?,
-                certificate == 1,
             )?
         };
         // SAFETY: the output is writable.

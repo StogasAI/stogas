@@ -1,238 +1,203 @@
-//! Fresh attested TLS over a caller-owned byte stream, independent of HTTP request formats.
+//! TLS connections whose other end proves, over the connection's own keys, that it is a gateway.
+//!
+//! The handshake is ordinary TLS 1.3. The client then asks for the gateway's evidence, in which the
+//! hardware reports what both ends export of the connection's secrets, and sends nothing else
+//! before it has verified that.
 
-use std::sync::{Arc, Mutex};
-
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use crate::{
+    encrypted_setup::CONTENT_TYPE,
+    evidence_client::{self, EvidenceClient},
+    http2_pool::FirstRequest,
+};
+use axum::http::{HeaderValue, Request, StatusCode, Uri, header};
+use http_body_util::BodyExt as _;
+use hyper::body::Bytes;
 use rustls::{
-    CertificateError, CipherSuite, ClientConfig, DigitallySignedStruct, Error as TlsError,
-    ProtocolVersion, SignatureScheme,
+    ClientConfig, DigitallySignedStruct, Error as TlsError, SignatureScheme,
     client::{
         Resumption,
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     },
-    crypto::SupportedKxGroup,
+    crypto::{SupportedKxGroup, WebPkiSupportedAlgorithms, aws_lc_rs},
     pki_types::{CertificateDer, ServerName, UnixTime},
 };
+use std::sync::Arc;
 use stogas_core::{
-    authority::Environment,
+    attestation::{TLS_EXPORTER_LABEL, evidence::MAX_EVIDENCE_BYTES},
     evidence::{self, ChannelEvidence, Snapshot, VerifiedSession},
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    time::{Instant, timeout_at},
+    time::Instant,
 };
-use tokio_rustls::{TlsConnector, client::TlsStream};
+use tokio_rustls::TlsConnector;
+use url::Url;
 
 mod traffic;
 pub use traffic::TrafficStream;
 
-use crate::evidence_client::{self, EvidenceClient};
-
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("attested TLS setup deadline expired")]
-    Deadline,
-    #[error("could not create an attestation challenge")]
-    Entropy,
-    /// The certificate does not show that the hardware of a gateway made it for this handshake.
-    #[error("attested TLS verification failed: {0}")]
+    #[error("attested TLS handshake failed: {0}. On a network that inspects TLS, use E2EE")]
+    Handshake(#[from] std::io::Error),
+    #[error("the server speaks no HTTP/2. On a network that inspects TLS, use E2EE")]
+    Protocol,
+    #[error("the gateway's proof did not arrive: {0}")]
+    Http(#[from] hyper::Error),
+    #[error("the gateways take no new connection at the moment")]
+    Refused,
+    #[error("no gateway proved this connection: HTTP {}. On a network that inspects TLS, use E2EE", .0.as_u16())]
+    Response(StatusCode),
+    /// The proof is malformed or of another connection.
+    #[error("no gateway proved this connection: {0}. On a network that inspects TLS, use E2EE")]
     Verification(evidence::Error),
     #[error(transparent)]
     Evidence(#[from] evidence_client::Error),
-    #[error("attested TLS handshake failed: {0}. On a network that inspects TLS, use E2EE")]
-    Tls(#[from] std::io::Error),
-    #[error("could not configure attested TLS: {0}")]
-    Configuration(#[from] TlsError),
-    #[error("attested TLS did not complete the required handshake profile")]
-    Profile,
-    #[error("attested TLS verification state is unavailable")]
-    State,
 }
 
 impl Error {
+    /// Whether a new connection may reach a gateway that proves it.
+    pub const fn may_pass_elsewhere(&self) -> bool {
+        matches!(self, Self::Refused | Self::Http(_))
+    }
+
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
+            Self::Handshake(_) => "tls_failed",
+            Self::Protocol => "unsupported_profile",
+            Self::Http(_) | Self::Refused | Self::Response(_) => "setup_delivery_failed",
             Self::Verification(error) => error.code(),
             Self::Evidence(error) => error.code(),
-            Self::Profile => "unsupported_profile",
-            Self::Deadline => "setup_deadline",
-            Self::Tls(_) => "tls_failed",
-            _ => "verification_unavailable",
         }
     }
 }
 
-/// Available only after hardware appraisal, TLS signature verification and handshake completion.
-pub struct Connection<T> {
-    pub stream: TrafficStream<T>,
-    pub session: Arc<VerifiedSession>,
-    pub snapshot: Arc<Snapshot>,
+/// Opens connections to one server with one key exchange.
+pub struct Connector {
+    tls: TlsConnector,
+    server_name: ServerName<'static>,
+    /// Where the gateway proves a connection.
+    endpoint: Uri,
 }
 
-/// Set up a verified channel over the byte stream that `dial` opens. Credentials and inference
-/// remain the caller's next step.
-///
-/// # Errors
-/// The deadline covers the dial, the handshake and the evidence.
-pub async fn connect_with_evidence<T>(
-    evidence: &Arc<EvidenceClient>,
-    dial: impl Future<Output = std::io::Result<T>>,
-    server_name: ServerName<'static>,
-    exchange: &'static dyn SupportedKxGroup,
-    deadline: Instant,
-) -> Result<Connection<T>, Error>
-where
-    T: AsyncRead + AsyncWrite + Unpin,
-{
-    if Instant::now() >= deadline {
-        return Err(Error::Deadline);
+impl Connector {
+    /// # Errors
+    /// The endpoint names no server.
+    pub fn new(endpoint: &Url, exchange: &'static dyn SupportedKxGroup) -> anyhow::Result<Self> {
+        let host = endpoint.host_str().unwrap_or_default().to_owned();
+        Ok(Self {
+            tls: TlsConnector::from(Arc::new(config(exchange)?)),
+            server_name: ServerName::try_from(host)?,
+            endpoint: endpoint.as_str().parse()?,
+        })
     }
-    if evidence.current()?.is_none() {
-        evidence.recover(deadline, |_| Ok(())).await?;
-    }
-    // Evidence that a pause left old is renewed while the connection opens.
-    let (stream, ()) = timeout_at(deadline, async {
-        tokio::try_join!(dial, async {
+
+    /// Connect over the byte stream that `dial` opens, while evidence that a pause left old is
+    /// renewed. Nothing says yet who the other end is. Beside the connection, this returns what
+    /// both ends export of its secrets, which no other connection has.
+    ///
+    /// # Errors
+    /// Without evidence, or when the handshake fails.
+    pub async fn connect<T>(
+        &self,
+        evidence: &Arc<EvidenceClient>,
+        dial: impl Future<Output = std::io::Result<T>>,
+        deadline: Instant,
+    ) -> Result<(TrafficStream<T>, [u8; 64]), Error>
+    where
+        T: AsyncRead + AsyncWrite + Unpin,
+    {
+        if evidence.current()?.is_none() {
+            evidence.recover(deadline, |_| Ok(())).await?;
+        }
+        let (stream, ()) = tokio::try_join!(dial, async {
             evidence.keep_recent(deadline).await;
             Ok(())
-        })
-    })
-    .await
-    .map_err(|_| Error::Deadline)??;
-    let environment = evidence.environment();
-    let (stream, channel) = shake(stream, server_name, exchange, environment, deadline).await?;
-    let (snapshot, session) = evidence.verify_channel(channel, deadline).await?;
-    Ok(Connection {
-        stream: TrafficStream::new(stream),
-        session,
-        snapshot,
-    })
-}
-
-/// Complete one fresh TLS 1.3 handshake that offers `exchange` alone, and read what the other
-/// end's hardware reported of it. Nothing says yet whose hardware that is, so nothing may be sent.
-async fn shake<T>(
-    stream: T,
-    server_name: ServerName<'static>,
-    exchange: &'static dyn SupportedKxGroup,
-    environment: Environment,
-    deadline: Instant,
-) -> Result<(TlsStream<T>, Arc<ChannelEvidence>), Error>
-where
-    T: AsyncRead + AsyncWrite + Unpin,
-{
-    if Instant::now() >= deadline {
-        return Err(Error::Deadline);
+        })?;
+        let stream = self.tls.connect(self.server_name.clone(), stream).await?;
+        let connection = stream.get_ref().1;
+        if connection.alpn_protocol() != Some(b"h2") {
+            return Err(Error::Protocol);
+        }
+        let exported = connection
+            .export_keying_material([0; 64], TLS_EXPORTER_LABEL, None)
+            .map_err(std::io::Error::other)?;
+        Ok((TrafficStream::new(stream), exported))
     }
-    let handshake = Handshake::new(environment, exchange)?;
-    let result = timeout_at(
-        deadline,
-        TlsConnector::from(Arc::clone(&handshake.config)).connect(server_name, stream),
-    )
-    .await
-    .map_err(|_| Error::Deadline)?;
-    let read = handshake
-        .verifier
-        .result
-        .lock()
-        .map_err(|_| Error::State)?
-        .take()
-        .transpose()
-        .map_err(Error::Verification)?;
-    let stream = result?;
-    let tls = &stream.get_ref().1;
-    if tls.protocol_version() != Some(ProtocolVersion::TLSv1_3)
-        || tls.negotiated_cipher_suite().map(|suite| suite.suite())
-            != Some(CipherSuite::TLS13_AES_256_GCM_SHA384)
-        || tls
-            .negotiated_key_exchange_group()
-            .map(SupportedKxGroup::name)
-            != Some(exchange.name())
-        || !matches!(tls.alpn_protocol(), Some(b"h2" | b"http/1.1"))
-    {
-        return Err(Error::Profile);
-    }
-    Ok((stream, Arc::new(read.ok_or(Error::State)?)))
-}
 
-struct Handshake {
-    config: Arc<ClientConfig>,
-    verifier: Arc<CertificateVerifier>,
-}
-
-impl Handshake {
-    fn new(
-        environment: Environment,
-        exchange: &'static dyn SupportedKxGroup,
-    ) -> Result<Self, Error> {
-        let mut challenge = [0; 32];
-        getrandom::fill(&mut challenge).map_err(|_| Error::Entropy)?;
-        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-        // The cipher of encrypted sessions too, and the one that every regulator accepts.
-        provider.cipher_suites =
-            vec![rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384];
-        provider.kx_groups = vec![exchange];
-        let verifier = Arc::new(CertificateVerifier {
-            environment,
-            challenge,
-            result: Mutex::new(None),
-        });
-        let mut config = ClientConfig::builder_with_provider(Arc::new(provider))
-            .with_protocol_versions(&[&rustls::version::TLS13])?
-            .dangerous()
-            .with_custom_certificate_verifier(verifier.clone())
-            .with_no_client_auth();
-        config.resumption = Resumption::disabled();
-        config.enable_early_data = false;
-        config.alpn_protocols = vec![
-            format!("stogas-attest-v1.{}", URL_SAFE_NO_PAD.encode(challenge)).into_bytes(),
-            b"h2".to_vec(),
-            b"http/1.1".to_vec(),
-        ];
-        Ok(Self {
-            config: Arc::new(config),
-            verifier,
-        })
+    /// Ask the other end of a new connection for its proof, and verify it.
+    ///
+    /// # Errors
+    /// When the other end is no gateway that current evidence approves.
+    pub async fn authenticate(
+        &self,
+        evidence: &Arc<EvidenceClient>,
+        first: FirstRequest,
+        exported: [u8; 64],
+        deadline: Instant,
+    ) -> Result<(Arc<Snapshot>, Arc<VerifiedSession>), Error> {
+        let content = HeaderValue::from_static(CONTENT_TYPE);
+        let mut request = Request::new(Bytes::new());
+        *request.uri_mut() = self.endpoint.clone();
+        request
+            .headers_mut()
+            .insert(header::ACCEPT, content.clone());
+        let response = first.send(request).await?;
+        let status = response.status();
+        if status == StatusCode::SERVICE_UNAVAILABLE {
+            return Err(Error::Refused);
+        }
+        if status != StatusCode::OK
+            || response.headers().get(header::CONTENT_TYPE) != Some(&content)
+        {
+            return Err(Error::Response(status));
+        }
+        let (mut body, mut proof) = (response.into_body(), Vec::new());
+        while let Some(frame) = body.frame().await {
+            let data = frame?.into_data().unwrap_or_default();
+            if data.len() > MAX_EVIDENCE_BYTES - proof.len() {
+                return Err(Error::Response(status));
+            }
+            proof.extend_from_slice(&data);
+        }
+        let channel = ChannelEvidence::of_tls(evidence.environment(), &proof, exported)
+            .map_err(Error::Verification)?;
+        Ok(evidence.verify_channel(Arc::new(channel), deadline).await?)
     }
 }
 
-/// Accepts a certificate whose hardware report commits to this handshake's challenge and to the key
-/// that signs the handshake. Who owns the hardware is verified after the handshake.
+/// TLS 1.3 with one key exchange, the cipher of encrypted sessions and no resumption.
+fn config(exchange: &'static dyn SupportedKxGroup) -> Result<ClientConfig, TlsError> {
+    let mut provider = aws_lc_rs::default_provider();
+    provider.cipher_suites = vec![aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384];
+    provider.kx_groups = vec![exchange];
+    let certificates = AnyCertificate(provider.signature_verification_algorithms);
+    let mut config = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(certificates))
+        .with_no_client_auth();
+    config.resumption = Resumption::disabled();
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    Ok(config)
+}
+
+/// Accepts every certificate whose key signed the handshake. The proof says who the other end is,
+/// and nobody gains anything with a certificate or its key.
 #[derive(Debug)]
-struct CertificateVerifier {
-    environment: Environment,
-    challenge: [u8; 32],
-    result: Mutex<Option<Result<ChannelEvidence, evidence::Error>>>,
-}
+struct AnyCertificate(WebPkiSupportedAlgorithms);
 
-impl ServerCertVerifier for CertificateVerifier {
+impl ServerCertVerifier for AnyCertificate {
     fn verify_server_cert(
         &self,
-        end_entity: &CertificateDer<'_>,
-        intermediates: &[CertificateDer<'_>],
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
         _server_name: &ServerName<'_>,
         _ocsp_response: &[u8],
-        now: UnixTime,
+        _now: UnixTime,
     ) -> Result<ServerCertVerified, TlsError> {
-        let rejected =
-            || TlsError::InvalidCertificate(CertificateError::ApplicationVerificationFailure);
-        if !intermediates.is_empty() {
-            return Err(rejected());
-        }
-        let now_ms = i64::try_from(now.as_secs())
-            .ok()
-            .and_then(|n| n.checked_mul(1000))
-            .ok_or_else(rejected)?;
-        let result =
-            ChannelEvidence::of_certificate(self.environment, end_entity, self.challenge, now_ms);
-        let accepted = result.is_ok();
-        *self.result.lock().map_err(|_| rejected())? = Some(result);
-        if accepted {
-            Ok(ServerCertVerified::assertion())
-        } else {
-            Err(rejected())
-        }
+        Ok(ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
@@ -247,22 +212,14 @@ impl ServerCertVerifier for CertificateVerifier {
     fn verify_tls13_signature(
         &self,
         message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, TlsError> {
-        if dss.scheme != SignatureScheme::ML_DSA_87 {
-            return Err(TlsError::General("attested TLS requires ML-DSA-87".into()));
-        }
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms,
-        )
+        rustls::crypto::verify_tls13_signature(message, certificate, signature, &self.0)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        vec![SignatureScheme::ML_DSA_87]
+        self.0.supported_schemes()
     }
 }
 

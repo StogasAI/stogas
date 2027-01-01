@@ -35,10 +35,8 @@ async fn client(answers: Vec<Answer>) -> (Client, Arrivals, Arc<AtomicUsize>) {
         let connection = answers.get(number).map(|&answer| {
             let (client, server) = tokio::io::duplex(64 * 1024);
             tokio::spawn(serve(server, number, answer, Arc::clone(&observed)));
-            (
-                client,
-                Channel::new(Arc::clone(&snapshot), Arc::clone(&session)),
-            )
+            let channel = Channel::new(Arc::clone(&snapshot), Arc::clone(&session));
+            (client, move |_| std::future::ready(Ok(channel)))
         });
         async move { connection.ok_or_else(|| http2_pool::Error::Connect("no gateway".into())) }
     });

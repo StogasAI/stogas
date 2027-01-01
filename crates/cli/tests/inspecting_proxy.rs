@@ -33,8 +33,9 @@ type Seen = Arc<Mutex<Vec<u8>>>;
 #[derive(Clone, Copy)]
 enum Requests {
     Answer,
+    /// Over this protocol.
     #[cfg(feature = "staging")]
-    PassOn,
+    PassOn(&'static str),
 }
 
 struct Company {
@@ -70,11 +71,16 @@ impl Company {
                 let (authority, seen) = (Arc::clone(&authority), Arc::clone(&reads));
                 // A client that refuses the certificate ends the connection, which is no error here.
                 tokio::spawn(async move {
-                    let client = end_tls(stream, &authority).await?;
+                    let protocol = match requests {
+                        Requests::Answer => "http/1.1",
+                        #[cfg(feature = "staging")]
+                        Requests::PassOn(protocol) => protocol,
+                    };
+                    let client = end_tls(stream, &authority, protocol).await?;
                     match requests {
                         Requests::Answer => answer(client, &seen).await,
                         #[cfg(feature = "staging")]
-                        Requests::PassOn => staging::pass_on(client, &seen).await,
+                        Requests::PassOn(_) => staging::pass_on(client, &seen).await,
                     }
                 });
             }
@@ -127,6 +133,7 @@ async fn head(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<String> {
 async fn end_tls(
     mut stream: TcpStream,
     authority: &Issuer<'static, KeyPair>,
+    protocol: &str,
 ) -> io::Result<TlsStream<TcpStream>> {
     let request = head(&mut stream).await?;
     let host = request.split([' ', ':']).nth(1).unwrap().to_owned();
@@ -136,7 +143,7 @@ async fn end_tls(
         .unwrap()
         .signed_by(&key, authority)
         .unwrap();
-    // It even speaks the key exchange of attested TLS, so only its certificate differs.
+    // It even speaks the key exchange of attested TLS.
     let mut provider = default_provider();
     provider.kx_groups.push(SECP384R1MLKEM1024);
     let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
@@ -148,8 +155,7 @@ async fn end_tls(
             PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
         )
         .unwrap();
-    // HTTP/2 would compress the headers, which would hide a key in them from `Company::read`.
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.alpn_protocols = vec![protocol.into()];
     TlsAcceptor::from(Arc::new(config)).accept(stream).await
 }
 
@@ -207,12 +213,18 @@ mod staging {
     pub async fn pass_on(client: TlsStream<TcpStream>, seen: &Seen) -> io::Result<()> {
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
+        let mut config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth();
-        let host = client.get_ref().1.server_name().unwrap().to_owned();
+        let connection = client.get_ref().1;
+        config.alpn_protocols = connection
+            .alpn_protocol()
+            .map(<[u8]>::to_vec)
+            .into_iter()
+            .collect();
+        let host = connection.server_name().unwrap().to_owned();
         let stream = TcpStream::connect((host.as_str(), 443)).await?;
         let server = TlsConnector::from(Arc::new(config))
             .connect(ServerName::try_from(host).unwrap(), stream)
@@ -290,7 +302,7 @@ mod staging {
 
     #[test]
     fn e2ee_works_and_the_company_reads_nothing() {
-        let company = Company::new(Requests::PassOn);
+        let company = Company::new(Requests::PassOn("http/1.1"));
         let response = ask(&company, "e2ee");
         assert!(response.starts_with("HTTP/1.1 401 "), "{response}");
         assert!(response.contains("authentication_error"), "{response}");
@@ -302,20 +314,26 @@ mod staging {
 
     #[test]
     fn attested_tls_sends_nothing_and_names_the_way_out() {
-        let company = Company::new(Requests::PassOn);
-        let response = ask(&company, "tls");
-        assert!(response.starts_with("HTTP/1.1 502 "), "{response}");
-        for part in [
-            r#""code":"tls_failed""#,
-            r#""submission":"not_sent""#,
-            "On a network that inspects TLS, use E2EE",
-        ] {
-            assert!(response.contains(part), "{response}");
-        }
-        // The proxy read the public evidence alone.
-        assert!(company.read("GET /evidence/latest.json HTTP/1.1"));
-        for unsent in ["POST ", KEY, PROMPT] {
-            assert!(!company.read(unsent), "the proxy read {unsent}");
+        // The proof that a proxy gets from the gateway is of the proxy's own connection.
+        for (protocol, code) in [("http/1.1", "tls_failed"), ("h2", "invalid_attestation")] {
+            let company = Company::new(Requests::PassOn(protocol));
+            let response = ask(&company, "tls");
+            assert!(response.starts_with("HTTP/1.1 502 "), "{response}");
+            for part in [
+                &format!(r#""code":"{code}""#),
+                r#""submission":"not_sent""#,
+                "On a network that inspects TLS, use E2EE",
+            ] {
+                assert!(response.contains(part), "{response}");
+            }
+            // Only the second one reached the gateway, and read its proof.
+            assert_eq!(company.read("\x07sev_snp"), protocol == "h2");
+            assert!(!company.read(PROMPT), "the proxy read the prompt");
+            // HTTP/2 compresses the headers.
+            if protocol == "http/1.1" {
+                assert!(company.read("GET /evidence/latest.json HTTP/1.1"));
+                assert!(!company.read("POST ") && !company.read(KEY));
+            }
         }
     }
 }

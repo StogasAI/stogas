@@ -12,54 +12,47 @@ pub const MAX_BATCH_LEAVES: u16 = 1_024;
 pub const MAX_PROOF_HASHES: usize = 10;
 const BATCH_DOMAIN: &[u8] = b"stogas.quote-batch.v1\0";
 const BATCH_SIGNATURE_DOMAIN: &[u8] = b"stogas.quote-batch-signature.v1\0";
-const TLS_DOMAIN: &[u8] = b"stogas.native-tls.v1\0";
+const TLS_DOMAIN: &[u8] = b"stogas.attested-tls.v1\0";
 const E2EE_DOMAIN: &[u8] = b"stogas.e2ee-session.v1\0";
 
+/// What both ends of a TLS connection export under this label (RFC 9846, Section 7.5) names it.
+///
+/// The value comes from the connection's secrets, so whoever shares it holds the connection's keys.
+/// RFC 5705 keeps labels that begin like this one for private use.
+pub const TLS_EXPORTER_LABEL: &[u8] = b"EXPERIMENTAL-stogas-attested-tls-v1";
+
+/// One channel of a client, by what its key exchange gives both ends.
 #[derive(Clone, Copy, Debug)]
-pub enum Binding {
-    NativeTls {
-        environment: Environment,
-        boot_sha512: [u8; 64],
-        challenge: [u8; 32],
-        signer_spki_sha512: [u8; 64],
-    },
-    E2eeSession {
-        environment: Environment,
-        boot_sha512: [u8; 64],
-        /// Complete setup transcript: challenge, recipient, session/node, suite and idle time.
-        transcript_sha512: [u8; 64],
-    },
+pub enum Channel {
+    /// What a TLS connection exports under [`TLS_EXPORTER_LABEL`], without a context.
+    Tls([u8; 64]),
+    /// The SHA-512 of an encrypted session's setup: challenge, recipient, session, node, key
+    /// exchange and idle time.
+    E2ee([u8; 64]),
+}
+
+/// A channel and the boot that holds its other end.
+#[derive(Clone, Copy, Debug)]
+pub struct Binding {
+    pub environment: Environment,
+    pub boot_sha512: [u8; 64],
+    pub channel: Channel,
 }
 
 impl Binding {
     pub(crate) fn leaf_hash(&self) -> [u8; 64] {
-        let mut hash = Sha512::new();
-        hash.update([0]);
-        match self {
-            Self::NativeTls {
-                environment,
-                boot_sha512,
-                challenge,
-                signer_spki_sha512,
-            } => {
-                hash.update(TLS_DOMAIN);
-                hash.update([environment_byte(*environment)]);
-                hash.update(boot_sha512);
-                hash.update(challenge);
-                hash.update(signer_spki_sha512);
-            }
-            Self::E2eeSession {
-                environment,
-                boot_sha512,
-                transcript_sha512,
-            } => {
-                hash.update(E2EE_DOMAIN);
-                hash.update([environment_byte(*environment)]);
-                hash.update(boot_sha512);
-                hash.update(transcript_sha512);
-            }
-        }
-        hash.finalize().into()
+        let (domain, channel) = match &self.channel {
+            Channel::Tls(exported) => (TLS_DOMAIN, exported),
+            Channel::E2ee(transcript) => (E2EE_DOMAIN, transcript),
+        };
+        Sha512::new()
+            .chain_update([0])
+            .chain_update(domain)
+            .chain_update([environment_byte(self.environment)])
+            .chain_update(self.boot_sha512)
+            .chain_update(channel)
+            .finalize()
+            .into()
     }
 }
 
@@ -221,5 +214,4 @@ fn parent_hash(left: &[u8; 64], right: &[u8; 64]) -> [u8; 64] {
 #[cfg(test)]
 mod tests;
 
-pub mod certificate;
 pub mod evidence;

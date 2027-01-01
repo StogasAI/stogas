@@ -3,7 +3,7 @@
 //! Only the gateway's native build enables this module.
 
 use crate::{
-    attestation::{BatchProof, Binding, MAX_BATCH_LEAVES, evidence::SessionEvidence},
+    attestation::{BatchProof, Binding, Channel, MAX_BATCH_LEAVES, evidence::SessionEvidence},
     authority::Environment,
     evidence::boot::{self, BootRecord, BootReportData, BootRequestPurpose, TlsKeyDigests},
     log_batch::{self, Batch},
@@ -13,7 +13,7 @@ use crate::{
         canonical,
     },
     secret_release::{self, Recipient},
-    signing::{self, Signature, SigningKey, mldsa},
+    signing::{self, Signature, SigningKey},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use std::sync::Mutex;
@@ -304,59 +304,17 @@ impl NodeKeys {
     }
 }
 
-/// Fresh per-connection native TLS signer using pure ML-DSA-87. Its SPKI digest
-/// enters the quote batch.
-pub struct TlsKey(mldsa::SigningKey);
-
-impl TlsKey {
-    /// # Errors
-    /// Fails only when randomness is unavailable.
-    pub fn generate() -> Result<Self, Error> {
-        Ok(Self(mldsa::SigningKey::generate()?))
-    }
-
-    #[must_use]
-    pub const fn public_key(&self) -> &[u8; mldsa::PUBLIC_KEY_BYTES] {
-        self.0.public_key()
-    }
-
-    /// Sign a TLS 1.3 handshake transcript or this connection's certificate, with no context.
-    ///
-    /// # Errors
-    /// Fails only when signing fails.
-    pub fn sign(&self, message: &[u8]) -> Result<[u8; mldsa::SIGNATURE_BYTES], Error> {
-        Ok(self.0.sign(message)?)
-    }
-}
-
-/// Leaf for one native TLS handshake.
+/// Leaf of one channel of this boot, which the batch's report and signature commit.
 #[must_use]
-pub fn tls_leaf(
+pub fn channel_leaf(
     environment: Environment,
     boot_sha512: &[u8; 64],
-    challenge: &[u8; 32],
-    signer_spki_sha512: &[u8; 64],
+    channel: Channel,
 ) -> [u8; 64] {
-    Binding::NativeTls {
+    Binding {
         environment,
         boot_sha512: *boot_sha512,
-        challenge: *challenge,
-        signer_spki_sha512: *signer_spki_sha512,
-    }
-    .leaf_hash()
-}
-
-/// Leaf for one encrypted session setup transcript.
-#[must_use]
-pub fn e2ee_leaf(
-    environment: Environment,
-    boot_sha512: &[u8; 64],
-    transcript_sha512: &[u8; 64],
-) -> [u8; 64] {
-    Binding::E2eeSession {
-        environment,
-        boot_sha512: *boot_sha512,
-        transcript_sha512: *transcript_sha512,
+        channel,
     }
     .leaf_hash()
 }
@@ -381,10 +339,9 @@ pub fn quote_batch(leaves: &[[u8; 64]]) -> Result<([u8; 64], Vec<BatchProof>), E
     Ok((crate::attestation::batch_report_data(count, &root), proofs))
 }
 
-/// Encode the session evidence shared by native certificates and encrypted setup.
+/// Encode the evidence that one channel's client receives.
 ///
-/// The boot signature is the quote batch's, as [`Signature::to_bytes`] writes it. `certificate`
-/// selects the CMW extension value instead of the bare payload.
+/// The boot signature is the quote batch's, as [`Signature::to_bytes`] writes it.
 ///
 /// # Errors
 /// Rejects invalid fields and evidence beyond the transport limit.
@@ -393,20 +350,14 @@ pub fn session_evidence(
     boot_sha512: &[u8; 64],
     boot_signature: &[u8; signing::SIGNATURE_BYTES],
     proof: &[u8],
-    certificate: bool,
 ) -> Result<Vec<u8>, Error> {
     let proof = BatchProof::from_bytes(proof).map_err(|_| Error::Input("quote proof"))?;
-    let payload = SessionEvidence::encode(
+    SessionEvidence::encode(
         Platform::SevSnp,
         report,
         boot_sha512,
         boot_signature,
         &proof,
     )
-    .map_err(|_| Error::Input("session evidence"))?;
-    if certificate {
-        SessionEvidence::extension(&payload).map_err(|_| Error::Input("session evidence"))
-    } else {
-        Ok(payload)
-    }
+    .map_err(|_| Error::Input("session evidence"))
 }

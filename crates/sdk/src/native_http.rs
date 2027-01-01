@@ -1,4 +1,4 @@
-//! Reusable native HTTP/2 over fresh attested TLS. Evidence changes reappraise live channels;
+//! Reusable native HTTP/2 over attested TLS. Evidence changes reappraise live channels;
 //! they do not re-execute requests or discard evidence already owned by a response.
 use crate::{
     evidence_client::{self, EvidenceClient},
@@ -10,7 +10,6 @@ use axum::{
     http::{Request, Response, StatusCode, header::CONTENT_ENCODING},
 };
 use hyper::body::Bytes;
-use rustls::{crypto::SupportedKxGroup, pki_types::ServerName};
 use std::{future::Future, num::NonZeroUsize, sync::Arc, time::Duration};
 use stogas_core::evidence::{Snapshot, VerifiedSession};
 use tokio::{
@@ -59,6 +58,19 @@ impl Error {
             Self::Metadata | Self::Content(_) => "invalid_request",
         }
     }
+
+    /// Whether the request never left this client, and a new connection may still carry it.
+    fn may_pass_elsewhere(&self) -> bool {
+        match self {
+            Self::Pool(
+                http2_pool::Error::Closed | http2_pool::Error::Request { not_sent: true, .. },
+            ) => true,
+            Self::Pool(http2_pool::Error::Connect(error)) => error
+                .downcast_ref()
+                .is_some_and(native_tls::Error::may_pass_elsewhere),
+            _ => false,
+        }
+    }
 }
 
 /// Immutable per-request appraisal, also retained by the response body after headers are dropped.
@@ -77,12 +89,12 @@ pub struct Client {
     pool: Pool<Channel>,
 }
 impl Client {
-    /// Authentication always completes before any HTTP bytes. A dialer opens only a byte stream.
+    /// The gateway proves each connection before a request goes out on it. A dialer opens only a
+    /// byte stream.
     pub fn new<T, F, Fut>(
         evidence: Arc<EvidenceClient>,
+        connector: native_tls::Connector,
         dial: F,
-        server_name: ServerName<'static>,
-        exchange: &'static dyn SupportedKxGroup,
         connections: NonZeroUsize,
         setup: Duration,
     ) -> Self
@@ -91,31 +103,27 @@ impl Client {
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = std::io::Result<T>> + Send + 'static,
     {
-        let dial = Arc::new(dial);
+        let failed = |error: native_tls::Error| http2_pool::Error::Connect(Box::new(error));
         let authority = Arc::clone(&evidence);
+        let server = Arc::new((connector, dial));
         let pool = Pool::new(connections, setup, move |deadline| {
             let evidence = Arc::clone(&authority);
-            let dial = Arc::clone(&dial);
-            let server_name = server_name.clone();
+            let server = Arc::clone(&server);
             async move {
-                let connection = native_tls::connect_with_evidence(
-                    &evidence,
-                    dial(),
-                    server_name,
-                    exchange,
-                    deadline,
-                )
-                .await
-                .map_err(|error| http2_pool::Error::Connect(Box::new(error)))?;
-                if connection.stream.get_ref().1.alpn_protocol() != Some(b"h2") {
-                    return Err(http2_pool::Error::Connect(Box::new(
-                        native_tls::Error::Profile,
-                    )));
-                }
-                Ok((
-                    connection.stream,
-                    Channel::new(connection.snapshot, connection.session),
-                ))
+                let (connector, dial) = &*server;
+                let (stream, exported) = connector
+                    .connect(&evidence, dial(), deadline)
+                    .await
+                    .map_err(failed)?;
+                let authenticate = async move |first| {
+                    let (connector, _) = &*server;
+                    let (snapshot, session) = connector
+                        .authenticate(&evidence, first, exported, deadline)
+                        .await
+                        .map_err(failed)?;
+                    Ok(Channel::new(snapshot, session))
+                };
+                Ok((stream, authenticate))
             }
         });
         Self { evidence, pool }
@@ -143,9 +151,7 @@ impl Client {
         let request = padded(request);
         // Hyper consumes a submitted request, so the first attempt sends a clone.
         let (response, context) = match self.submit(request.clone(), deadline).await {
-            Err(Error::Pool(
-                http2_pool::Error::Closed | http2_pool::Error::Request { not_sent: true, .. },
-            )) => self.submit(request, deadline).await?,
+            Err(error) if error.may_pass_elsewhere() => self.submit(request, deadline).await?,
             Ok((response, context)) if refused(&response) => {
                 let refusal = read_refusal(response, deadline).await;
                 match self.acquire(deadline).await {
