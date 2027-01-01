@@ -19,7 +19,7 @@ export function deadlineSignal(signal, milliseconds) {
 	const abort = () => controller.abort(signal.reason);
 	signal?.addEventListener('abort', abort, { once: true });
 	const timeout = setTimeout(
-		() => controller.abort(new DOMException('Setup deadline expired', 'TimeoutError')),
+		() => controller.abort(new DOMException('Timed out connecting to the gateway', 'TimeoutError')),
 		Math.max(0, milliseconds)
 	);
 	timeout.unref?.();
@@ -155,7 +155,7 @@ export class EvidenceClient {
 	}
 
 	check(check) {
-		if (!this.#current) throw new Error('evidence has not been initialized');
+		if (!this.#current) throw new Error('the evidence is not loaded yet');
 		this.#current.require_current_keys();
 		return check(this.#current);
 	}
@@ -217,7 +217,7 @@ export class EvidenceClient {
 			// explicitly wants an answer about the evidence now.
 			const now = Date.now();
 			if (check && now >= this.#failedAt && now < this.#retryAt)
-				throw new Error('evidence recovery is cooling down');
+				throw new Error('the last evidence download failed. Try again in a few seconds');
 			const pending = this.#load(combined, check);
 			this.#pending = pending;
 			try {
@@ -244,7 +244,7 @@ export class EvidenceClient {
 				},
 				accept: (bytes) => {
 					if (this.#bootPath(bytes) !== path)
-						throw new Error('evidence origin returned the file of another gateway');
+						throw new Error('the evidence server sent the file of another gateway');
 					return bytes;
 				},
 				signal: this.#closed.signal,
@@ -356,7 +356,7 @@ export class EvidenceClient {
 	async #read(response, limit, signal) {
 		if (response.status === 200) return readBoundedBody(response, limit, signal);
 		await response.body?.cancel().catch(() => {});
-		throw new Error(`evidence origin returned HTTP ${response.status}`);
+		throw new Error(`could not download the evidence: HTTP ${response.status}`);
 	}
 
 	close() {

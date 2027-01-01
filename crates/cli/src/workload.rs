@@ -60,7 +60,7 @@ impl Options {
                 if given.is_empty() {
                     "is empty"
                 } else {
-                    "takes the ID of an API key, a UUID, and not the key itself"
+                    "must be the ID of an API key, a UUID, not the key itself"
                 }
             );
         };
@@ -85,7 +85,7 @@ pub struct Args {
 /// as their API key.
 pub async fn run(args: Args, network: Network) -> Result<()> {
     let Some(mut identity) = args.options.identity()? else {
-        usage!("name the API key with --api-key-id or STOGAS_API_KEY_ID");
+        usage!("set --api-key-id or STOGAS_API_KEY_ID");
     };
     // One exchange can take the platform's token from standard input, which holds it once.
     let piped = identity

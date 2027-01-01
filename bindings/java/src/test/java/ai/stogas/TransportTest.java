@@ -24,10 +24,10 @@ class TransportTest {
     @Test void passesTheProxyAndOnionToTheNativeTransport() {
         var cases = Map.of(
             Map.of("proxy", "socks5://127.0.0.1:9050"), "use socks5h://",
-            Map.of("proxy", "socks5h://127.0.0.1"), "needs a host and a port",
+            Map.of("proxy", "socks5h://127.0.0.1"), "must have a host and a port",
             Map.of("onion", true), "onion needs a proxy",
             Map.of("proxy", "socks5://127.0.0.1:9050", "onion", true), "use socks5h://",
-            Map.of("workload_identity", Map.of("api_key_id", "key")), "api_key_id must be the API key's ID");
+            Map.of("workload_identity", Map.of("api_key_id", "key")), "api_key_id must be the ID of an API key");
         cases.forEach((options, message) -> {
             var error = assertThrows(Transport.VerificationException.class, () -> new Transport(options));
             assertTrue(error.getMessage().contains(message), error.getMessage());

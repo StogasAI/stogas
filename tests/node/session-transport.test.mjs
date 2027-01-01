@@ -652,9 +652,9 @@ test('a setup that a gateway refuses goes out once more, and any other answer is
 	const unknown = () => new Response('unknown key exchange', { status: 400 });
 	for (const [answers, setups, failure] of [
 		[[refused, accepted], 2],
-		[[refused, refused, accepted], 2, /take no new encrypted session/],
-		[[refused, unknown, accepted], 2, /encrypted setup refused: HTTP 400$/],
-		[[unknown, accepted], 1, /encrypted setup refused: HTTP 400$/]
+		[[refused, refused, accepted], 2, /accepts no new E2EE sessions/],
+		[[refused, unknown, accepted], 2, /could not start the E2EE session: HTTP 400$/],
+		[[unknown, accepted], 1, /could not start the E2EE session: HTTP 400$/]
 	]) {
 		const state = fixture({ fetchSetup: () => answers[state.setups - 1]() });
 		if (failure)

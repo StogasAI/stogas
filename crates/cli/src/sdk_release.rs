@@ -24,13 +24,13 @@ async fn sigstore(evidence: Option<&Path>, network: Network) -> Result<Arc<Verif
         let deadline = network.patient(EVIDENCE_DEADLINE);
         let current = stogas::current_evidence(Environment::Production, network, deadline)
             .await
-            .context("current evidence is unavailable")?;
+            .context("could not get current evidence")?;
         return Ok(Arc::clone(current.evidence().sigstore()));
     };
     let bytes = read_bounded_file(path, MAX_INPUT_BYTES, "evidence").await?;
     Verifier::stogas(Environment::Production)?
         .archived_sigstore(&bytes, wall_clock_ms()?)
-        .with_context(|| format!("{} is not evidence that Stogas published", path.display()))
+        .with_context(|| format!("{} is not evidence that Stogas signed", path.display()))
 }
 
 /// Verify the release proofs and each release artifact beside them.
@@ -59,12 +59,11 @@ pub async fn verify_directory(
     )?;
     let mut verified = verify_artifacts(directory, &manifest).await?;
     verified.sort();
-    out!(
-        "Verified {} of the {} files of SDK {}, with its GitHub and GitLab build attestations and its Stogas signature",
-        verified.len(),
-        manifest.artifacts.len(),
-        manifest.version
-    )?;
+    let files = match verified.len() {
+        1 => "1 file".to_owned(),
+        count => format!("{count} files"),
+    };
+    out!("{files} of SDK {} verified", manifest.version)?;
     for name in verified {
         out!("  {name}")?;
     }
@@ -141,7 +140,7 @@ async fn verify_artifacts(
     }
     if verified.is_empty() {
         bail!(
-            "the directory holds only the proofs of SDK {}; download at least one of its files into it",
+            "the directory has no file of SDK {} to verify. Download one into it",
             manifest.version
         );
     }
@@ -150,7 +149,7 @@ async fn verify_artifacts(
 
 fn differs(name: &str, manifest: &sdk_release::Manifest) -> String {
     format!(
-        "{name} is not the file that SDK {} was released with; download it again",
+        "{name} differs from the file in SDK {}. Download it again",
         manifest.version
     )
 }

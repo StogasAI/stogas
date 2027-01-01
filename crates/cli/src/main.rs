@@ -133,7 +133,7 @@ fn refuse_unused_gateway_options(matches: &clap::ArgMatches, command: &Command) 
             matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine)
         })
     {
-        usage!("{option} goes with --policy, because encrypting a credential reaches no gateway");
+        usage!("{option} works only with --policy");
     }
     Ok(())
 }
@@ -142,7 +142,7 @@ fn refuse_unused_gateway_options(matches: &clap::ArgMatches, command: &Command) 
 #[cfg(feature = "staging")]
 fn parse_environment(value: &str) -> Result<Environment, String> {
     serde_json::from_value(serde_json::Value::String(value.to_owned()))
-        .map_err(|_| "environment is unsupported by this build".into())
+        .map_err(|_| "this build does not support that environment".into())
 }
 
 /// A time limit with its unit, because a bare number means seconds in one tool and milliseconds
@@ -162,7 +162,7 @@ fn parse_timeout(value: &str) -> Result<Duration, String> {
         .filter(|count| *count > 0)
         .zip(milliseconds)
         .map(|(count, milliseconds)| Duration::from_millis(u64::from(count) * milliseconds))
-        .ok_or_else(|| "give milliseconds, seconds or minutes, such as 500ms, 8s or 1m".to_owned())
+        .ok_or_else(|| "use milliseconds, seconds or minutes, such as 500ms, 8s or 1m".to_owned())
 }
 
 fn method_parser() -> impl TypedValueParser<Value = Method> {
@@ -511,7 +511,7 @@ async fn run_serve(input: ServeArgs, route: &Route) -> Result<()> {
     let workload_identity = input.workload.identity()?;
     if !input.encryption_key.is_empty() && workload_identity.is_some() {
         usage!(
-            "--encryption-key sends the keys of the organization whose API key a request sends, and --api-key-id replaces that key; give the keys with --encryption-key-file"
+            "--encryption-key cannot be used with --api-key-id. Use --encryption-key-file instead"
         );
     }
     let saved_keys = (!input.encryption_key.is_empty()).then(|| {
@@ -528,7 +528,8 @@ async fn run_serve(input: ServeArgs, route: &Route) -> Result<()> {
         .is_some_and(|file| file.as_os_str() == "-")
     {
         usage!(
-            "--identity-token-file must name a file, not -, because serve reads it again to renew its access token"
+            "--identity-token-file must name a file, not -. The token is read again for each new \
+             access token"
         );
     }
     let proof_key = input

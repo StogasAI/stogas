@@ -196,19 +196,19 @@ fn takes_a_socks5h_or_http_url_with_a_host_a_port_and_a_login() {
         ),
         ("localhost:9050", "must be a socks5h:// or http:// URL"),
         ("127.0.0.1:9050", "invalid proxy URL"),
-        ("socks5h://127.0.0.1", "needs a host and a port"),
+        ("socks5h://127.0.0.1", "must have a host and a port"),
         ("socks5h://:9050", "invalid proxy URL"),
         (
             "socks5h://user@127.0.0.1:9050",
-            "a username and a password of 1 to 255 bytes each",
+            "username and password must each have 1 to 255 bytes",
         ),
         (
             "socks5h://:secret@127.0.0.1:9050",
-            "a username and a password of 1 to 255 bytes each",
+            "username and password must each have 1 to 255 bytes",
         ),
         (
             &format!("socks5h://{long}:secret@127.0.0.1:9050"),
-            "a username and a password of 1 to 255 bytes each",
+            "username and password must each have 1 to 255 bytes",
         ),
         (
             "http://us%3Aer:secret@proxy.example:3128",
@@ -217,15 +217,15 @@ fn takes_a_socks5h_or_http_url_with_a_host_a_port_and_a_login() {
         ("socks5h://%FF:secret@127.0.0.1:9050", "must be UTF-8"),
         (
             "socks5h://127.0.0.1:9050/tor",
-            "takes only a login, a host and a port",
+            "cannot have a path, a query or a fragment",
         ),
         (
             "socks5h://127.0.0.1:9050?isolate=1",
-            "takes only a login, a host and a port",
+            "cannot have a path, a query or a fragment",
         ),
         (
             "http://user:secret@127.0.0.1:9050#tor",
-            "takes only a login, a host and a port",
+            "cannot have a path, a query or a fragment",
         ),
     ] {
         let refusal = refusal_of(Environment::Production, Some(proxy), false);
@@ -478,7 +478,10 @@ async fn the_onion_address_replaces_only_its_environment_s_hosts() {
     }
     for host in ["api.stogas.ai", "API.Stogas.AI"] {
         let refusal = proxied_target(true, &[], host).await.unwrap_err();
-        assert!(refusal.contains("waits for verified evidence"), "{refusal}");
+        assert!(
+            refusal.contains("before the evidence is verified"),
+            "{refusal}"
+        );
     }
     // Once evidence names it, every host of the environment goes to the onion address.
     for host in [
@@ -547,18 +550,16 @@ async fn other_proxies_fail_clearly() {
         (
             [5, 2],
             vec![],
-            "the proxy requires a login; give it in the URL, as \
-             socks5h://username:password@host:port",
+            "the proxy requires authentication. Use socks5h://username:password@host:port",
         ),
         (
             [5, 0xFF],
             vec![],
-            "the proxy requires a login; give it in the URL, as \
-             socks5h://username:password@host:port",
+            "the proxy requires authentication. Use socks5h://username:password@host:port",
         ),
         // An HTTP proxy answers in text.
-        (*b"HT", vec![], "the proxy does not speak SOCKS5"),
-        ([5, 0], vec![4, 0, 0, 1], "the proxy does not speak SOCKS5"),
+        (*b"HT", vec![], "the server is not a SOCKS5 proxy"),
+        ([5, 0], vec![4, 0, 0, 1], "the server is not a SOCKS5 proxy"),
         (
             [5, 0],
             vec![5, 0, 0, 9],
@@ -599,7 +600,7 @@ async fn host_names_have_one_to_255_bytes() {
     for host in [String::new(), "a".repeat(256)] {
         let error = network.connect(&host, 443).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-        assert_eq!(error.to_string(), "a host name has 1 to 255 bytes");
+        assert_eq!(error.to_string(), "a host name must have 1 to 255 bytes");
     }
     let accepted = tokio::time::timeout(Duration::from_millis(50), listener.accept()).await;
     assert!(accepted.is_err(), "the proxy saw no connection");
@@ -683,7 +684,10 @@ async fn a_socks5_login_goes_to_the_proxy() {
     let network = Network::new(Environment::Production, Some(&url), false).unwrap();
     let error = network.connect("api.stogas.ai", 443).await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-    assert_eq!(error.to_string(), "the proxy rejected its login");
+    assert_eq!(
+        error.to_string(),
+        "the proxy rejected the username or password"
+    );
     proxy.await.unwrap();
 }
 
@@ -700,7 +704,11 @@ async fn a_proxy_without_logins_refuses_one() {
     });
     let network = Network::new(Environment::Production, Some(&url), false).unwrap();
     let error = network.connect("api.stogas.ai", 443).await.unwrap_err();
-    assert_eq!(error.to_string(), "the proxy accepts no login");
+    assert_eq!(
+        error.to_string(),
+        "the proxy does not support authentication with a username and \
+                                   password"
+    );
 }
 
 /// An HTTP proxy for one connection. It answers the CONNECT request with `response`, then sends
@@ -764,39 +772,38 @@ async fn http_proxy_refusals_explain_themselves() {
             LOGIN,
             false,
             io::ErrorKind::PermissionDenied,
-            "the proxy requires a login; give it in the URL, as \
-             http://username:password@host:port",
+            "the proxy requires authentication. Use http://username:password@host:port",
         ),
         (
             LOGIN,
             true,
             io::ErrorKind::PermissionDenied,
-            "the proxy rejected its login",
+            "the proxy rejected the username or password",
         ),
         (
             &b"HTTP/1.1 403 Forbidden\r\n\r\n"[..],
             false,
             io::ErrorKind::ConnectionRefused,
-            "the proxy could not connect to api.stogas.ai: HTTP status 403",
+            "the proxy could not connect to api.stogas.ai: HTTP 403 Forbidden",
         ),
         // Tor's SOCKS port answers an HTTP request so.
         (
             &b"HTTP/1.0 501 Tor is not an HTTP Proxy\r\nContent-Type: text/html\r\n\r\n"[..],
             false,
             io::ErrorKind::ConnectionRefused,
-            "the proxy could not connect to api.stogas.ai: HTTP status 501",
+            "the proxy could not connect to api.stogas.ai: HTTP 501 Not Implemented",
         ),
         (
             &b"\x05\xff\r\n\r\n"[..],
             false,
             io::ErrorKind::InvalidData,
-            "the proxy does not speak HTTP",
+            "the server is not an HTTP proxy",
         ),
         (
             &b"HTTP/1.1 2000 OK\r\n\r\n"[..],
             false,
             io::ErrorKind::InvalidData,
-            "the proxy does not speak HTTP",
+            "the server is not an HTTP proxy",
         ),
     ] {
         let (url, _proxy) = http_answering(response, false).await;

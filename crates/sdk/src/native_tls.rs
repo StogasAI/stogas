@@ -8,6 +8,7 @@ use crate::{
     encrypted_setup::CONTENT_TYPE,
     evidence_client::{self, EvidenceClient},
     http2_pool::FirstRequest,
+    https,
 };
 use axum::http::{HeaderValue, Request, StatusCode, Uri, header};
 use http_body_util::BodyExt as _;
@@ -38,18 +39,18 @@ pub use traffic::TrafficStream;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("attested TLS handshake failed: {0}. On a network that inspects TLS, use E2EE")]
+    #[error("the attested TLS handshake failed: {0}. If your network inspects TLS, use E2EE")]
     Handshake(#[from] std::io::Error),
-    #[error("the server speaks no HTTP/2. On a network that inspects TLS, use E2EE")]
+    #[error("the server does not support HTTP/2. If your network inspects TLS, use E2EE")]
     Protocol,
-    #[error("the gateway's proof did not arrive: {0}")]
+    #[error("could not read the gateway's attestation: {0}")]
     Http(#[from] hyper::Error),
-    #[error("the gateways take no new connection at the moment")]
+    #[error("the gateway accepts no new connections right now. Try again later")]
     Refused,
-    #[error("no gateway proved this connection: HTTP {}. On a network that inspects TLS, use E2EE", .0.as_u16())]
+    #[error("could not verify the gateway: {}. If your network inspects TLS, use E2EE", https::status(*.0))]
     Response(StatusCode),
     /// The proof is malformed or of another connection.
-    #[error("no gateway proved this connection: {0}. On a network that inspects TLS, use E2EE")]
+    #[error("could not verify the gateway: {0}. If your network inspects TLS, use E2EE")]
     Verification(evidence::Error),
     #[error(transparent)]
     Evidence(#[from] evidence_client::Error),

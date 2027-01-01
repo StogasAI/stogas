@@ -200,7 +200,7 @@ export function createTransportClass({
 				Array.isArray(keys) ||
 				Object.entries(keys).some(([label, key]) => !label || typeof key !== 'string' || !key)
 			)
-				throw new TypeError('encryptionKeys must give a key for each label');
+				throw new TypeError('each entry of encryptionKeys must have a label and a key');
 			if (Object.keys(keys).length)
 				this.#encryptionKeys = `"encryption_keys":${JSON.stringify(keys)}`;
 			this.#keyExchange = keyExchangeName(options.keyExchange);
@@ -210,9 +210,7 @@ export function createTransportClass({
 			if (options.workloadIdentity !== undefined) {
 				const identity = workloadIdentity(options.workloadIdentity);
 				if (!platform && !identity.identityToken)
-					throw new TypeError(
-						'workloadIdentity needs identityToken in browsers and Workers, which have no token file or GitHub Actions variables'
-					);
+					throw new TypeError('workloadIdentity needs identityToken in browsers and Workers');
 				this.#workload = new Workload(identity, {
 					origin: config.app_origin,
 					fetch,
@@ -333,10 +331,7 @@ export function createTransportClass({
 				url.password
 			) {
 				await request.body?.cancel().catch(() => {});
-				throw new TransportError(
-					'Unsupported confidential request origin, method or path',
-					'not_sent'
-				);
+				throw new TransportError('The transport does not support this URL or method', 'not_sent');
 			}
 			const keyed = this.#encryptionKeys && KEYED.has(url.pathname);
 			if (!keyed && !url.search && !this.#workload)

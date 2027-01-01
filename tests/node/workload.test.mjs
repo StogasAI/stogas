@@ -58,7 +58,7 @@ test('an identity names a key by its ID, and a token file holds one token', () =
 		audience: 'stogas'
 	});
 	for (const [value, message] of [
-		[{ apiKeyId: 'sk-stogas-secret' }, /apiKeyId must be the API key's ID, a UUID/],
+		[{ apiKeyId: 'sk-stogas-secret' }, /apiKeyId must be the ID of an API key, a UUID/],
 		[
 			{ apiKeyId: KEY_ID, apiKey: 'secret' },
 			/takes apiKeyId, identityTokenFile, identityToken and audience/
@@ -79,14 +79,17 @@ test('an identity names a key by its ID, and a token file holds one token', () =
 		identityTokenText(bytes('header.payload.signature\r\n'), 'token'),
 		'header.payload.signature'
 	);
-	assert.throws(() => identityTokenText(bytes(' \n'), 'token'), /token holds no token/);
+	assert.throws(
+		() => identityTokenText(bytes(' \n'), 'token'),
+		/^StogasTransportError: token is empty$/
+	);
 	assert.throws(
 		() => identityTokenText(bytes('a'.repeat(MAX_TOKEN_BYTES + 1)), 'token'),
 		/longer than 16 KiB/
 	);
 	assert.throws(
 		() => identityTokenText(new Uint8Array([0xff, 0xfe]), 'token'),
-		/token: it is not UTF-8 text/
+		/token is not UTF-8/
 	);
 });
 
@@ -140,22 +143,22 @@ test('an exchange sends the platform token for the key and names each refusal', 
 		],
 		[
 			{ status: 429, body: { message: 'Too many requests' } },
-			'the token endpoint answered 429: Too many requests'
+			'the token endpoint returned HTTP 429: Too many requests'
 		],
-		[{ status: 503, body: null }, 'the token endpoint answered 503'],
+		[{ status: 503, body: null }, 'the token endpoint returned HTTP 503'],
 		[
 			{ status: 200, body: { access_token: 't', token_type: 'mac', expires_in: 60 } },
-			'the token endpoint sent a mac token, not a bearer token'
+			'the token endpoint returned a mac token instead of a bearer token'
 		],
 		[
 			{ status: 200, body: { access_token: 't', token_type: 'bearer' } },
-			'the token endpoint sent an access token without its lifetime'
+			'the token endpoint returned no expires_in'
 		],
-		[{ status: 302, body: null }, 'the token endpoint answered 302'],
-		[{ status: 200, body: { token: 't' } }, 'the token endpoint sent an unexpected response'],
+		[{ status: 302, body: null }, 'the token endpoint returned HTTP 302'],
+		[{ status: 200, body: { token: 't' } }, 'the token endpoint returned an invalid response'],
 		// Neither could go in a header, and an empty one would leave the client's own key in it.
-		[granted('', 60), 'the token endpoint sent an unexpected response'],
-		[granted('line\nbreak', 60), 'the token endpoint sent an unexpected response']
+		[granted('', 60), 'the token endpoint returned an invalid response'],
+		[granted('line\nbreak', 60), 'the token endpoint returned an invalid response']
 	]) {
 		state.answer = answer;
 		await assert.rejects(exchanging.exchange(), (error) => {
@@ -196,7 +199,7 @@ test("in GitHub Actions without a file, the job's token is requested for the aud
 	});
 	await assert.rejects(outside.exchange(), {
 		message:
-			"the workload identity needs the platform's token: name its file, set STOGAS_IDENTITY_TOKEN, or in GitHub Actions give the job the `id-token: write` permission"
+			'no identity token found. Set identityTokenFile or STOGAS_IDENTITY_TOKEN. In GitHub Actions, give the job the permission `id-token: write`'
 	});
 });
 
@@ -229,7 +232,7 @@ test("a variable can hold the platform's token, after a named file and before Gi
 			fetch,
 			platform
 		}).exchange(),
-		{ message: 'STOGAS_IDENTITY_TOKEN holds no token' }
+		{ message: 'STOGAS_IDENTITY_TOKEN is empty' }
 	);
 });
 
@@ -251,8 +254,8 @@ test('a function can give the platform token in any runtime', async () => {
 			() => Promise.reject(new Error('metadata unavailable')),
 			'identityToken failed: metadata unavailable'
 		],
-		[() => 42, "identityToken must return the platform's token as a string"],
-		[() => ' ', 'the token that identityToken returned holds no token']
+		[() => 42, 'identityToken must return a string'],
+		[() => ' ', 'the token from identityToken is empty']
 	]) {
 		const failing = new Workload(workloadIdentity({ apiKeyId: KEY_ID, identityToken: value }), {
 			origin: 'https://app.example',
@@ -267,8 +270,8 @@ test('a function can give the platform token in any runtime', async () => {
 	const silent = (_url, { signal }) =>
 		new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
 	for (const [identityToken, fetch, message] of [
-		[() => new Promise(() => {}), silent, 'identityToken returned no token in time'],
-		[() => 'platform-token', silent, 'the token exchange got no answer in time']
+		[() => new Promise(() => {}), silent, 'identityToken timed out'],
+		[() => 'platform-token', silent, 'the token exchange timed out']
 	]) {
 		const waiting = new Workload(workloadIdentity({ apiKeyId: KEY_ID, identityToken }), {
 			origin: 'https://app.example',
@@ -423,7 +426,7 @@ for (const [lifetime, earliest, latest, end] of [
 			assert.equal(await renewing.token(), 'held');
 			await settled();
 			t.mock.timers.tick(1);
-			await assert.rejects(renewing.token(), /the token endpoint answered 503/);
+			await assert.rejects(renewing.token(), /the token endpoint returned HTTP 503/);
 		}
 	);
 
@@ -602,8 +605,8 @@ test('transports of one identity object share its token and its last failure', a
 	await assert.rejects(ended, /Transport closed/);
 	state.before = async () => {};
 	state.answer = { status: 503, body: {} };
-	await assert.rejects(open().token(), /answered 503/);
-	await assert.rejects(open().token(), /answered 503/);
+	await assert.rejects(open().token(), /returned HTTP 503/);
+	await assert.rejects(open().token(), /returned HTTP 503/);
 	assert.equal(exchanges.length, 2);
 	alone.close();
 });

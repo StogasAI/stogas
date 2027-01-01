@@ -44,10 +44,10 @@ func TestTransportPassesTheProxyAndOnionToTheNativeTransport(t *testing.T) {
 		message string
 	}{
 		{TransportOptions{Proxy: "socks5://127.0.0.1:9050"}, "use socks5h://"},
-		{TransportOptions{Proxy: "socks5h://127.0.0.1"}, "needs a host and a port"},
+		{TransportOptions{Proxy: "socks5h://127.0.0.1"}, "must have a host and a port"},
 		{TransportOptions{Onion: true}, "onion needs a proxy"},
 		{TransportOptions{Proxy: "socks5://127.0.0.1:9050", Onion: true}, "use socks5h://"},
-		{TransportOptions{WorkloadIdentity: &WorkloadIdentity{APIKeyID: "key"}}, "api_key_id must be the API key's ID"},
+		{TransportOptions{WorkloadIdentity: &WorkloadIdentity{APIKeyID: "key"}}, "api_key_id must be the ID of an API key"},
 	} {
 		options, message := test.options, test.message
 		t.Run(fmt.Sprintf("%+v", options), func(t *testing.T) {

@@ -317,7 +317,7 @@ pub async fn pay(
 
 /// Why the command ends before it knows whether the card was charged.
 const UNCHECKED: &str =
-    "could not check the payment; look at the Balance page before you pay again";
+    "look at the Balance page before you pay again. The payment could not be checked";
 
 /// Sends the payment that the payer agrees to, and asks for its outcome `every` so long, or
 /// without it only until the first answer.
@@ -370,7 +370,7 @@ async fn charge(
             Err(error) if topup::unanswered(&error) || (open && topup::transient(&error)) => {
                 open = true;
                 missed
-                    .note(error, "No answer yet. Still checking, so don't pay again.")
+                    .note(error, "No answer yet. Still checking. Don't pay again.")
                     .context(UNCHECKED)?;
             }
             Err(error) if open && !topup::has_code(&error, "CARD_PAYMENT_ENDED") => {
@@ -478,9 +478,9 @@ async fn add(dashboard: &Dashboard, base: &str, no_wait: bool) -> Result<()> {
         let returned: Returned = match dashboard.post(&path, &json!({})).await {
             Ok(returned) => returned,
             Err(error) if topup::transient(&error) => {
-                missed
-                    .note(error, topup::NO_ANSWER)
-                    .context("could not check for the card; `stogas cards list` shows it")?;
+                missed.note(error, topup::NO_ANSWER).context(
+                    "run `stogas cards list` to see whether the card was saved. The check failed",
+                )?;
                 continue;
             }
             Err(error) => return Err(error),
@@ -503,7 +503,7 @@ async fn add(dashboard: &Dashboard, base: &str, no_wait: bool) -> Result<()> {
             return Ok(());
         }
         if SystemTime::now() > closes + topup::CARD_SWEEP {
-            bail!("the page closed without a card; run the command again to save one");
+            bail!("the page closed without a card. Run the command again to save one");
         }
     }
 }
@@ -520,14 +520,14 @@ fn choose<'a>(cards: &'a [Card], named: &str) -> Result<&'a Card> {
     match matching.as_slice() {
         [card] => Ok(card),
         [] if cards.is_empty() => {
-            usage!("the organization has no saved card; save one with `stogas cards add`")
+            usage!("the organization has no saved card. Save one with `stogas cards add`")
         }
         [] => usage!(
-            "no saved card ends in or has the ID {}; `stogas cards list` shows them",
+            "no saved card ends in {0} or has the ID {0}. See `stogas cards list`",
             printable(named)
         ),
         _ => usage!(
-            "several saved cards end in {}; name one by its ID from `stogas cards list`",
+            "several saved cards end in {}. Use an ID from `stogas cards list`",
             printable(named)
         ),
     }

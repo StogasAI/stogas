@@ -38,13 +38,11 @@ pub enum Error {
     Invalid,
     #[error("{}", .0.mismatch("receipt"))]
     Content(Side),
-    #[error("the `stogas` object has no {0} salt, so the {0} cannot be checked")]
+    #[error("the {0} cannot be verified. The `stogas` object has no {0} salt")]
     Salt(Side),
-    #[error("the receipt names another gateway boot than the verified one")]
+    #[error("the receipt is from a different gateway boot")]
     Identity,
-    #[error(
-        "the receipt's signature is not valid, so the gateway did not sign this `stogas` object"
-    )]
+    #[error("the receipt's signature is not valid. The gateway did not sign this `stogas` object")]
     Signature,
     #[error(transparent)]
     Canonical(#[from] CanonicalError),

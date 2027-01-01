@@ -5,7 +5,10 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use http::{HeaderMap, StatusCode};
-use stogas::{https::HttpsClient, network::Network};
+use stogas::{
+    https::{self, HttpsClient},
+    network::Network,
+};
 use stogas_core::{
     MAX_INPUT_BYTES,
     authority::Environment,
@@ -36,7 +39,7 @@ pub async fn download<T: Send>(
     // It becomes part of an address.
     ensure!(
         is_sha512(boot_sha512),
-        "boot_sha512 must be 128 lowercase hexadecimal characters"
+        "a boot hash has 128 lowercase hexadecimal characters"
     );
     let deadline = network.patient(ORIGIN_DEADLINE);
     // With --onion, current evidence names the onion address before the files are asked for, so
@@ -44,7 +47,7 @@ pub async fn download<T: Send>(
     if network.awaits_onion_address() {
         stogas::current_evidence(environment, network.clone(), deadline)
             .await
-            .context("current evidence, which names the onion address, is unavailable")?;
+            .context("could not get the onion address from current evidence")?;
     }
     let client = &HttpsClient::public(network)?;
     let get = move |url: Url, max_bytes: usize| async move {
@@ -52,8 +55,8 @@ pub async fn download<T: Send>(
             let response = client.get(&url, HeaderMap::new()).await?;
             ensure!(
                 response.status() == StatusCode::OK,
-                "HTTP {}",
-                response.status()
+                "{}",
+                https::status(response.status())
             );
             Ok(response.decoded(max_bytes).await?)
         };
@@ -85,7 +88,7 @@ async fn first_complete<T: Send, File: Future<Output = Result<Vec<u8>>> + Send>(
         let host = origin.host_str().unwrap_or_default();
         failures.push(format!("{host}: {failure}"));
     }
-    bail!("archived evidence is unavailable ({})", failures.join("; "))
+    bail!("could not verify the boot: {}", failures.join("; "))
 }
 
 async fn read<File: Future<Output = Result<Vec<u8>>> + Send>(
@@ -98,7 +101,7 @@ async fn read<File: Future<Output = Result<Vec<u8>>> + Send>(
     let named = BootArchive::parse(&boot)?;
     ensure!(
         hex::encode(named.boot_sha512()) == boot_sha512,
-        "the host answered with another gateway's file"
+        "the host sent the file of another boot"
     );
     let path = format!("/ledger/evidence/{}.json", named.evidence_sha512());
     let evidence = get(origin.join(&path)?, MAX_INPUT_BYTES).await?;

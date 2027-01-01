@@ -103,15 +103,18 @@ impl Side {
     /// right.
     pub(crate) fn mismatch(self, holder: &str) -> String {
         match self {
-            Self::Request => format!(
-                "the request does not match the {holder}, so the gateway received a different one"
-            ),
-            Self::Response => format!(
-                "the response does not match the {holder}, so the gateway sent a different one"
-            ),
+            Self::Request => {
+                format!(
+                    "the request does not match the {holder}. The gateway received a different one"
+                )
+            }
+            Self::Response => {
+                format!(
+                    "the response does not match the {holder}. The gateway sent a different one"
+                )
+            }
             Self::Events => format!(
-                "the stream's events do not match the {holder}, so the gateway sent different \
-                 ones. The final response matches"
+                "the stream's events do not match the {holder}, but its final response does"
             ),
         }
     }
@@ -129,10 +132,10 @@ impl core::fmt::Display for Side {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum CanonicalError {
-    #[error("content is not one JSON object without duplicate keys")]
+    #[error("the JSON is not an object, or an object repeats a key")]
     Json,
     /// RFC 8785 writes every number as a double, so two such integers could share one form.
-    #[error("content has an integer beyond -9007199254740991 to 9007199254740991")]
+    #[error("the JSON has an integer outside -9007199254740991 to 9007199254740991")]
     Integer,
 }
 

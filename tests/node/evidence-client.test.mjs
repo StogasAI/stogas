@@ -158,12 +158,12 @@ test('304 without origin representation fails and failed lookups share a cooldow
 	const lookup = () => client.acquire(undefined, requireRevision(1));
 	await assert.rejects(lookup(), /HTTP 304/);
 	wall += 4_499;
-	await assert.rejects(lookup(), /cooling down/);
+	await assert.rejects(lookup(), /the last evidence download failed/);
 	assert.equal(calls, 2);
 	// A clock that moved back ends the cooldown instead of extending it.
 	wall -= 3_600_000;
 	await assert.rejects(lookup(), /HTTP 304/);
-	await assert.rejects(lookup(), /cooling down/);
+	await assert.rejects(lookup(), /the last evidence download failed/);
 	assert.equal(calls, 4);
 	wall += 5_501;
 	await assert.rejects(lookup(), /HTTP 304/);
@@ -172,7 +172,7 @@ test('304 without origin representation fails and failed lookups share a cooldow
 	await assert.rejects(client.acquire(), /HTTP 304/);
 	await assert.rejects(client.acquire(), /HTTP 304/);
 	assert.equal(calls, 10);
-	await assert.rejects(lookup(), /cooling down/);
+	await assert.rejects(lookup(), /the last evidence download failed/);
 	assert.equal(calls, 10);
 	client.close();
 });
@@ -691,8 +691,8 @@ function failureOf(error) {
 	if (error instanceof TypeError) return 'delivery';
 	const message = String(error?.message);
 	if (/unknown release|invalid evidence/.test(message)) return 'verification';
-	if (/byte limit/.test(message)) return 'too large';
-	if (/cooling down/.test(message)) return 'cooldown';
+	if (/too large/.test(message)) return 'too large';
+	if (/the last evidence download failed/.test(message)) return 'cooldown';
 	const status = /HTTP (\d+)/.exec(message);
 	if (status) return `http ${status[1]}`;
 	throw error;
@@ -804,7 +804,11 @@ test(
 			assert.ok(took >= elapsed - 2 && took < elapsed + slack, `${label} took ${took} ms`);
 			if (result.failure) {
 				// A failed acquisition pauses every lookup without contacting either origin.
-				await assert.rejects(client.acquire(undefined, requireRevision(2)), /cooling down/, label);
+				await assert.rejects(
+					client.acquire(undefined, requireRevision(2)),
+					/the last evidence download failed/,
+					label
+				);
 				assert.equal(log.length, 0, label);
 			}
 			// After every pause, a request to each origin shows the copy the client kept for it.

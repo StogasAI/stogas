@@ -21,8 +21,7 @@ const decoder = new TextDecoder('utf-8', { fatal: true });
 
 async function encodeRequest(exchange, request, signal) {
 	const url = new URL(request.url);
-	if (url.search || url.hash)
-		throw new Error('encrypted requests cannot contain a query or fragment');
+	if (url.search || url.hash) throw new Error('an E2EE request cannot have a query or a fragment');
 	const headers = Object.fromEntries(request.headers);
 	// Fetch may add a body length. HTTP framing belongs to the outer exchange.
 	delete headers['content-length'];
@@ -36,7 +35,7 @@ async function encodeRequest(exchange, request, signal) {
 		})
 	);
 	if (metadata.byteLength > MAX_METADATA_BYTES)
-		throw new Error('request headers exceed their byte limit');
+		throw new Error('the request headers are too large');
 	signal?.throwIfAborted();
 	const parts = [exchange.prefix, await exchange.seal(1, metadata)];
 	let size = 0;
@@ -47,7 +46,7 @@ async function encodeRequest(exchange, request, signal) {
 	if (source === undefined) {
 		const blob = await request.blob();
 		signal?.throwIfAborted();
-		if (blob.size > MAX_REQUEST_BYTES) throw new Error('request exceeds its byte limit');
+		if (blob.size > MAX_REQUEST_BYTES) throw new Error('the request is too large');
 		source = blob.stream();
 	}
 	if (source) {
@@ -61,13 +60,13 @@ async function encodeRequest(exchange, request, signal) {
 		let filled = 0;
 		try {
 			if (Number(request.headers.get('content-length')) > MAX_REQUEST_BYTES) {
-				throw new Error('request exceeds its byte limit');
+				throw new Error('the request is too large');
 			}
 			for (;;) {
 				const { value, done } = await reader.read();
 				if (done) break;
 				if (!(value instanceof Uint8Array) || value.byteLength > MAX_REQUEST_BYTES - size) {
-					throw new Error('request exceeds its byte limit');
+					throw new Error('the request is too large');
 				}
 				size += value.byteLength;
 				let offset = 0;
@@ -104,8 +103,7 @@ async function encodeRequest(exchange, request, signal) {
 }
 
 function responseMetadata(bytes) {
-	if (bytes.byteLength > MAX_METADATA_BYTES)
-		throw new Error('response headers exceed their byte limit');
+	if (bytes.byteLength > MAX_METADATA_BYTES) throw new Error('the response headers are too large');
 	const value = JSON.parse(decoder.decode(bytes));
 	if (
 		!value ||
@@ -120,13 +118,13 @@ function responseMetadata(bytes) {
 		typeof value.headers !== 'object' ||
 		Array.isArray(value.headers)
 	) {
-		throw new Error('invalid encrypted response metadata');
+		throw new Error('the encrypted response is malformed');
 	}
 	const headers = new Headers();
 	let compressed = false;
 	for (const [name, content] of Object.entries(value.headers)) {
 		if (name.toLowerCase() === 'content-encoding') {
-			if (content !== 'gzip') throw new Error('unsupported encrypted response encoding');
+			if (content !== 'gzip') throw new Error('the response has an unsupported content encoding');
 			compressed = true;
 			continue;
 		}
@@ -134,7 +132,7 @@ function responseMetadata(bytes) {
 		// HTTP's own recipients do, so a gateway can send a new one without breaking clients.
 		if (!RESPONSE_HEADERS.includes(name.toLowerCase())) continue;
 		if (typeof content !== 'string' || headers.has(name)) {
-			throw new Error('invalid encrypted response header');
+			throw new Error('the encrypted response has an invalid header');
 		}
 		headers.set(name, content);
 	}
@@ -226,7 +224,7 @@ export async function sendSessionRequest({
 			!outer.body
 		) {
 			await outer.body?.cancel().catch(() => {});
-			throw new Error(`unencrypted answer: ${answered(outer)}`);
+			throw new Error(`the response was not encrypted: ${answered(outer)}`);
 		}
 		reader = abortableReader(outer.body, signal);
 		if (signal?.aborted) abortResponse();
@@ -239,17 +237,17 @@ export async function sendSessionRequest({
 		let authenticated = false;
 		const emit = (kind, content) => {
 			signal?.throwIfAborted();
-			if (exchangeClosed) throw new Error('encrypted request is closed');
+			if (exchangeClosed) throw new Error('the encrypted request is closed');
 			authenticated = true;
 			if (kind === 1) {
-				if (metadata) throw new Error('duplicate encrypted response metadata');
+				if (metadata) throw new Error('the encrypted response has two heads');
 				metadata = responseMetadata(content);
 				sse =
 					metadata.headers.get('content-type')?.split(';')[0].trim().toLowerCase() ===
 					'text/event-stream';
 			} else if (kind === 2) {
 				if (!metadata || [204, 205, 304].includes(metadata.status))
-					throw new Error('unexpected encrypted response body');
+					throw new Error('the encrypted response has an unexpected body');
 				if (sse) pending.push(...completion.push_sse(content));
 				else pending.push(content);
 			}
@@ -266,7 +264,7 @@ export async function sendSessionRequest({
 					cleanup();
 					return;
 				}
-				if (!(next.value instanceof Uint8Array)) throw new Error('invalid response bytes');
+				if (!(next.value instanceof Uint8Array)) throw new Error('the response has invalid bytes');
 				input = next.value;
 				inputOffset = 0;
 			}
@@ -274,7 +272,7 @@ export async function sendSessionRequest({
 			const end = Math.min(inputOffset + 65_536, input.byteLength);
 			await exchange.push(input.subarray(inputOffset, end), emit);
 			signal?.throwIfAborted();
-			if (exchangeClosed) throw new Error('encrypted request is closed');
+			if (exchangeClosed) throw new Error('the encrypted request is closed');
 			inputOffset = end;
 			// Run observers after the Rust borrow ends. The first record says that the gateway
 			// has the request or refuses it, and nothing about the provider.
@@ -282,17 +280,17 @@ export async function sendSessionRequest({
 				acknowledged = true;
 				notifyRequestProgress(onProgress, 'acknowledged');
 				signal?.throwIfAborted();
-				if (exchangeClosed) throw new Error('encrypted request is closed');
+				if (exchangeClosed) throw new Error('the encrypted request is closed');
 			}
 		};
 		while (!metadata && !finished) await advance();
-		if (!metadata) throw new Error('encrypted response ended before metadata');
+		if (!metadata) throw new Error('the encrypted response ended early');
 		// The gateway authenticated this request and refused it without processing it.
 		// Session closure can enter Wasm; run it after the record callback's borrow ends.
 		if (metadata.refused) refuse();
 		if ([204, 205, 304].includes(metadata.status)) {
 			while (!finished) await advance();
-			if (receipt) throw new Error('receipt response has no content');
+			if (receipt) throw new Error('the response has no body for its receipt');
 			return new Response(null, metadata);
 		}
 		const content = new ReadableStream(

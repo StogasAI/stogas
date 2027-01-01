@@ -47,19 +47,19 @@ export function abortableReader(body, signal) {
 }
 
 export async function readBoundedBody(response, limit, signal) {
-	if (!response.body) throw new Error('response body is unavailable');
+	if (!response.body) throw new Error('the response has no body');
 	const reader = abortableReader(response.body, signal);
 	const chunks = [];
 	let size = 0;
 	try {
 		if (Number(response.headers.get('content-length')) > limit) {
-			throw new Error('response exceeds its byte limit');
+			throw new Error('the response is too large');
 		}
 		for (;;) {
 			const { value, done } = await reader.read();
 			if (done) break;
 			if (!(value instanceof Uint8Array) || value.byteLength > limit - size) {
-				throw new Error('response exceeds its byte limit');
+				throw new Error('the response is too large');
 			}
 			size += value.byteLength;
 			chunks.push(value);

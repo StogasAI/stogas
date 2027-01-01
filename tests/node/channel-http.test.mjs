@@ -206,9 +206,9 @@ test('outer errors and lost connections never claim nonexecution', async () => {
 	for (const [fetch, reason] of [
 		[
 			async () => new Response('Request Entity Too Large', { status: 413 }),
-			'unencrypted answer: HTTP 413'
+			'the response was not encrypted: HTTP 413'
 		],
-		[async () => redirect, 'unencrypted answer: a redirect'],
+		[async () => redirect, 'the response was not encrypted: a redirect'],
 		[
 			async () => {
 				throw new TypeError('network lost');
@@ -365,7 +365,7 @@ test('bounded downloads enforce decoded bytes and abort physical readers', async
 	for (const headers of [{}, { 'content-length': '2' }, { 'content-length': '100' }]) {
 		await assert.rejects(
 			readBoundedBody(new Response(new Uint8Array(10), { headers }), 5),
-			/byte limit/
+			/too large/
 		);
 	}
 	const abort = new AbortController();

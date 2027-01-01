@@ -386,14 +386,14 @@ impl Default for TransportOptions {
 impl TransportOptions {
     fn validate(&self) -> Result<(), TransportError> {
         if self.connections == 0 {
-            return Err(TransportError::options("connections must be positive"));
+            return Err(TransportError::options("connections must be at least 1"));
         }
         // A key exchange of the other mode is an error, never a silent default.
         if let Some(exchange) = self.key_exchange
             && !exchange.serves(self.security)
         {
             return Err(TransportError::options(format!(
-                "{} is not a key exchange of security mode {}",
+                "{} cannot be used with security mode {}",
                 exchange.name(),
                 self.security.name()
             )));
@@ -405,12 +405,12 @@ impl TransportOptions {
             .any(|(label, key)| label.is_empty() || key.is_empty())
         {
             return Err(TransportError::options(
-                "encryption_keys needs a label and a key for each entry",
+                "each entry of encryption_keys must have a label and a key",
             ));
         }
         if self.onion && self.base_url.is_some() {
             return Err(TransportError::options(
-                "onion reaches only the environment's own hosts, so it cannot use base_url",
+                "onion cannot be used with base_url",
             ));
         }
         if let Some(identity) = &self.workload_identity {

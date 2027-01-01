@@ -25,11 +25,11 @@ pub fn requests_metadata(headers: &HeaderMap) -> Option<bool> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("response deadline expired; the request may have run")]
+    #[error("timed out waiting for the response. The request may have run")]
     Deadline,
-    #[error("response body failed; the request may have run: {0}")]
+    #[error("could not read the response: {0}. The request may have run")]
     Body(#[from] axum::Error),
-    #[error("content receipt verification failed; inference was not retried: {0}")]
+    #[error("the receipt could not be verified: {0}. The request ran and was not sent again")]
     Receipt(#[from] receipt::Error),
 }
 

@@ -32,17 +32,17 @@ use url::Url;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("encrypted transport is closed; request was not sent")]
+    #[error("the transport is closed. The request was not sent")]
     Closed,
-    #[error("encrypted session state is unavailable; request was not sent")]
+    #[error("the E2EE session state is unavailable. The request was not sent")]
     State,
-    #[error("encrypted session setup deadline expired; request was not sent")]
+    #[error("timed out starting the E2EE session. The request was not sent")]
     Deadline,
-    #[error("encrypted transport close deadline expired")]
+    #[error("timed out closing the E2EE sessions")]
     CloseDeadline,
-    #[error("Stogas-Metadata must be v1; request was not sent")]
+    #[error("Stogas-Metadata must be v1. The request was not sent")]
     Metadata,
-    #[error("the request cannot carry a receipt: {0}; request was not sent")]
+    #[error("the request cannot have a receipt: {0}. The request was not sent")]
     Content(#[from] stogas_core::receipt::CanonicalError),
     #[error(transparent)]
     Setup(#[from] encrypted_setup::Error),

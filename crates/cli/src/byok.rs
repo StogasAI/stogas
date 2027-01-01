@@ -51,7 +51,7 @@ pub struct CheckArgs {
 }
 
 fn parse_id(value: &str) -> Result<String, String> {
-    uuid(value).ok_or_else(|| "an ID is a UUID, as Copy ID copies it on the dashboard".into())
+    uuid(value).ok_or_else(|| "use the UUID that Copy ID copies in the dashboard".into())
 }
 
 /// A credential as the dashboard lists it.
@@ -137,16 +137,16 @@ impl Keys {
         let (key, saved) = self.source.read(&grant.key_label).await?;
         if key.id != grant.encryption_key_id && saved {
             bail!(
-                "the key saved as {label} is not the key that encrypted {name}; replace it with \
-                 the key that your organization registered as {label}, using `stogas \
-                 encryption-key delete` and `import`",
+                "the key saved as {label} did not encrypt {name}. Replace it with the key that \
+                 your organization registered as {label}: run `stogas encryption-key delete`, then \
+                 `stogas encryption-key import`",
                 label = grant.key_label
             );
         }
         if key.id != grant.encryption_key_id {
             bail!(
-                "this is not the key that encrypted {name}: that is the key that your \
-                 organization registered as {}",
+                "this key did not encrypt {name}. Use the key that your organization registered as \
+                 {}",
                 grant.key_label
             );
         }
@@ -163,12 +163,12 @@ impl Keys {
 fn prompt_key(label: &str, terminal: bool) -> Result<customer_encryption::OrganizationKey> {
     if !terminal {
         usage!(
-            "the credential is encrypted with your key labeled {label}; save it with `stogas \
+            "the credential is encrypted with your key {label}. Save the key with `stogas \
              encryption-key import`, or pass its file with --key-file"
         );
     }
     let typed = Zeroizing::new(rpassword::prompt_password(format!(
-        "The key labeled {label} (hidden): "
+        "Key {label} (hidden): "
     ))?);
     customer_encryption::parse_key(&typed)
 }
@@ -253,7 +253,9 @@ pub async fn run(args: CheckArgs, route: &Route) -> Result<()> {
                 continue;
             }
             Err(error) if named || !error.is::<NotFound>() => error,
-            Err(error) => error.context("name the credentials' organization with --organization"),
+            Err(error) => {
+                error.context("add --organization with the ID of the credentials' organization")
+            }
         };
         if total == 1 {
             return Err(error);
@@ -275,7 +277,7 @@ struct NotFound;
 
 impl std::fmt::Display for NotFound {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("the organization has no credential with this ID that you can see")
+        formatter.write_str("the organization has no credential with this ID, or you cannot see it")
     }
 }
 
@@ -293,7 +295,7 @@ pub async fn check(
     let name = printable(&credential.name);
     if credential.kind != "encrypted" {
         if matches!(keys.source, KeySource::File(_)) {
-            usage!("Stogas stores {name}, so its check needs no key; run it without --key-file");
+            usage!("{name} is not encrypted with a key of yours. Remove --key-file");
         }
         let checked = api.check_stored().await?;
         return outcome(provider, &name, checked.check_error);
@@ -473,7 +475,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(error.to_string().contains("needs no key"), "{error}");
+        assert!(error.to_string().ends_with("Remove --key-file"), "{error}");
         assert!(unused.sent.lock().unwrap().is_empty());
         assert_eq!(
             *refused.calls.lock().unwrap(),
@@ -603,8 +605,8 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             error.to_string(),
-            "this is not the key that encrypted Production\u{fffd}[31m: that is the key that your \
-             organization registered as prod"
+            "this key did not encrypt Production\u{fffd}[31m. Use the key that your organization \
+             registered as prod"
         );
         assert!(unused.sent.lock().unwrap().is_empty());
     }
@@ -655,9 +657,9 @@ mod tests {
             .await
             .unwrap_err()
             .to_string(),
-            "the key saved as prod is not the key that encrypted Production\u{fffd}[31m; replace it \
-             with the key that your organization registered as prod, using `stogas encryption-key \
-             delete` and `import`"
+            "the key saved as prod did not encrypt Production\u{fffd}[31m. Replace it with the key \
+             that your organization registered as prod: run `stogas encryption-key delete`, then \
+             `stogas encryption-key import`"
         );
         assert!(unused.sent.lock().unwrap().is_empty());
     }
@@ -666,7 +668,7 @@ mod tests {
     fn names_the_key_file_to_pass_without_a_terminal() {
         assert_eq!(
             prompt_key("prod", false).err().unwrap().to_string(),
-            "the credential is encrypted with your key labeled prod; save it with `stogas \
+            "the credential is encrypted with your key prod. Save the key with `stogas \
              encryption-key import`, or pass its file with --key-file"
         );
     }

@@ -107,12 +107,12 @@ async fn exchange(
         Upstream::E2ee(client) => client.send(request, deadline).await?,
     };
     if response.extensions().get::<Arc<RequestContext>>().is_none() {
-        bail!("the gateway's response did not come from a verified session");
+        bail!("the response did not come from a verified gateway");
     }
     let status = response.status();
     let body = timeout_at(deadline, to_bytes(response.into_body(), RESPONSE_LIMIT))
         .await
-        .context("the gateway did not answer in time")?
-        .map_err(|error| anyhow::anyhow!("could not read the gateway's answer: {error}"))?;
+        .context("timed out waiting for the gateway")?
+        .map_err(|error| anyhow::anyhow!("could not read the gateway's response: {error}"))?;
     Ok(GatewayResponse { status, body })
 }

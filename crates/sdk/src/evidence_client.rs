@@ -41,31 +41,31 @@ const KEPT_BOOTS: usize = 32;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("evidence acquisition deadline expired")]
+    #[error("timed out downloading the evidence")]
     Deadline,
-    #[error("evidence acquisition is cooling down after a failed attempt")]
+    #[error("the last evidence download failed. Try again in a few seconds")]
     Cooldown,
-    #[error("evidence delivery failed: {0}")]
+    #[error("could not download the evidence: {0}")]
     Delivery(#[from] https::Error),
-    #[error("could not configure evidence HTTPS: {0}")]
+    #[error("could not set up TLS for the evidence download: {0}")]
     Configuration(#[from] rustls::Error),
-    #[error("evidence origin returned HTTP {0}")]
+    #[error("could not download the evidence: {}", https::status(*.0))]
     Http(StatusCode),
-    #[error("evidence exceeds the decoded input limit")]
+    #[error("the evidence is too large")]
     TooLarge,
-    #[error("evidence origin returned 304 without its own cached representation")]
+    #[error("the evidence server returned 304 Not Modified, but no evidence is cached")]
     MissingRepresentation,
     #[error("evidence verification failed: {0}")]
     Verification(#[from] evidence::Error),
     /// The current evidence refused a session, and no newer evidence accepts it either.
-    #[error("evidence recovery failed: {acquisition}; original failure: {verification}")]
+    #[error("{verification}. Newer evidence could not be downloaded: {acquisition}")]
     Recovery {
         verification: evidence::Error,
         acquisition: Box<Self>,
     },
-    #[error("evidence verification task failed")]
+    #[error("the evidence verification stopped unexpectedly")]
     Worker,
-    #[error("evidence state is unavailable")]
+    #[error("the evidence state is unavailable")]
     State,
 }
 
@@ -327,7 +327,7 @@ impl EvidenceClient {
             run_cpu(Arc::clone(&self.cpu), move || {
                 let boot = BootArchive::parse(&bytes)?;
                 if *boot.boot_sha512() != boot_sha512 {
-                    let reason = "the evidence host sent the file of another gateway";
+                    let reason = "the evidence server sent the file of another gateway";
                     return Err(evidence::Error::Invalid(reason.into()).into());
                 }
                 Ok(Arc::new(boot))

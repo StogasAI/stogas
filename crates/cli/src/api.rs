@@ -115,8 +115,8 @@ async fn follow<W: Write, F: Future<Output = Result<Reply>>>(
             printer.body(&reply.body)?;
             return printer.flush();
         }
-        let page: Value =
-            serde_json::from_slice(&reply.body).context("--paginate needs JSON pages")?;
+        let page: Value = serde_json::from_slice(&reply.body)
+            .context("--paginate works only with JSON responses")?;
         let cursor = next_cursor(&page).map(str::to_owned);
         printer.page(&reply.body)?;
         let Some(cursor) = cursor else { break };
@@ -147,14 +147,12 @@ fn request_method(args: &Args) -> Result<Method> {
     };
     if args.paginate && method != Method::GET {
         if !named && args.input.is_none() {
-            usage!(
-                "--paginate follows the pages of a GET request; add -X GET to query with fields"
-            );
+            usage!("--paginate works only with GET. Add -X GET to send the fields as a query");
         }
-        usage!("--paginate follows the pages of a GET request");
+        usage!("--paginate works only with GET");
     }
     if method == Method::GET && args.input.is_some() {
-        usage!("a GET request has no body; pass its query with -f or -F instead");
+        usage!("a GET request has no body. Use -f or -F for its query");
     }
     Ok(method)
 }
@@ -273,7 +271,10 @@ fn method_and_path(request: &[String]) -> Result<(Option<Method>, &str)> {
     match request {
         [path] => Ok((None, path)),
         [method, path] => Ok((Some(parse_method(method)?), path)),
-        _ => usage!("pass a path such as /api/account, with its method before it if you want one"),
+        _ => usage!(
+            "name a path, such as {{org}}/keys, or a method and a path, such as DELETE \
+             {{org}}/keys/<id>"
+        ),
     }
 }
 
@@ -555,7 +556,7 @@ impl<W: Write> Printer<W> {
         let text = std::str::from_utf8(body)
             .ok()
             .filter(|text| !text.contains('\0'))
-            .context("the response is binary; send it to a file instead")?;
+            .context("the response is binary. Redirect it to a file")?;
         for line in text.lines() {
             writeln!(self.out, "{}", dashboard::printable(line))?;
         }
@@ -660,13 +661,13 @@ mod tests {
         assert_eq!(
             method(&["x", "-F", "limit=5", "--paginate"]),
             Err(
-                "--paginate follows the pages of a GET request; add -X GET to query with fields"
+                "--paginate works only with GET. Add -X GET to send the fields as a query"
                     .to_owned()
             )
         );
         assert_eq!(
             method(&["POST", "x", "--paginate"]),
-            Err("--paginate follows the pages of a GET request".to_owned())
+            Err("--paginate works only with GET".to_owned())
         );
         assert!(method(&["x", "-X", "GET", "--input", "body.json"]).is_err());
     }
@@ -1018,7 +1019,7 @@ mod tests {
         for binary in [&b"PAR1\0\x15"[..], &[0xff, 0xfe]] {
             assert_eq!(
                 printer(true).body(binary).unwrap_err().to_string(),
-                "the response is binary; send it to a file instead"
+                "the response is binary. Redirect it to a file"
             );
             let mut piped = printer(false);
             piped.body(binary).unwrap();

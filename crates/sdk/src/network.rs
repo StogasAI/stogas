@@ -5,9 +5,10 @@
 //! connections go direct. The SDK reads no proxy environment variables; the CLI reads them and
 //! names what it found.
 
-use crate::TransportError;
+use crate::{TransportError, https::status};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use futures_util::{StreamExt as _, stream::FuturesUnordered};
+use http::StatusCode;
 use percent_encoding::percent_decode_str;
 use socket2::{SockRef, TcpKeepalive};
 use std::{
@@ -424,8 +425,8 @@ impl Proxy {
             "http" => Protocol::Http,
             "socks5" => {
                 return Err(TransportError::options(
-                    "use socks5h:// so the proxy looks up host names; socks5:// would look them \
-                     up on this computer, where its network can see them",
+                    "use socks5h:// instead of socks5://. The proxy then resolves host names, so \
+                     your network does not see them",
                 ));
             }
             _ => {
@@ -442,13 +443,12 @@ impl Proxy {
         };
         let (Some(host), Some(port)) = (url.host_str(), port) else {
             return Err(TransportError::options(
-                "the proxy URL needs a host and a port, such as socks5h://127.0.0.1:9050",
+                "the proxy URL must have a host and a port, such as socks5h://127.0.0.1:9050",
             ));
         };
         if !matches!(url.path(), "" | "/") || url.query().is_some() || url.fragment().is_some() {
             return Err(TransportError::options(
-                "the proxy URL takes only a login, a host and a port, such as \
-                 socks5h://127.0.0.1:9050",
+                "the proxy URL cannot have a path, a query or a fragment",
             ));
         }
         let login = match (url.username(), url.password()) {
@@ -459,7 +459,12 @@ impl Proxy {
                     percent_decode_str(text)
                         .decode_utf8()
                         .map(std::borrow::Cow::into_owned)
-                        .map_err(|_| TransportError::options("the proxy login must be UTF-8"))
+                        .map_err(|_| {
+                            TransportError::options(
+                                "the proxy's username and password \
+                                                              must be UTF-8",
+                            )
+                        })
                 };
                 let login = Login {
                     username: decode(username)?,
@@ -471,7 +476,7 @@ impl Proxy {
                 match protocol {
                     Protocol::Socks5h if !fits(&login.username) || !fits(&login.password) => {
                         return Err(TransportError::options(
-                            "a SOCKS5 login has a username and a password of 1 to 255 bytes each",
+                            "a SOCKS5 username and password must each have 1 to 255 bytes",
                         ));
                     }
                     Protocol::Http if login.username.contains(':') => {
@@ -543,7 +548,10 @@ impl Onion {
             Address::Unknown if evidence => Ok(host.into()),
             Address::Unknown => Err(io::Error::new(
                 io::ErrorKind::NotConnected,
-                format!("{host} waits for verified evidence to name the onion address"),
+                format!(
+                    "cannot connect to {host} before the evidence is verified, because the \
+                         evidence names its onion address"
+                ),
             )),
         }
     }
@@ -628,7 +636,7 @@ where
 {
     let mut queue = alternate_families(addresses).into_iter();
     let mut attempts = FuturesUnordered::new();
-    let mut failure = io::Error::new(io::ErrorKind::NotFound, "the host has no addresses");
+    let mut failure = io::Error::new(io::ErrorKind::NotFound, "no address found for the host");
     loop {
         match queue.next() {
             Some(address) => attempts.push(connect(address)),
@@ -669,7 +677,7 @@ fn connect_request(host: &str, port: u16) -> io::Result<Vec<u8>> {
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "a host name has 1 to 255 bytes",
+                "a host name must have 1 to 255 bytes",
             )
         })?;
     let mut request = Vec::with_capacity(7 + host.len());
@@ -695,18 +703,27 @@ async fn socks5_connect(
         ([5, chosen], _) if chosen == method => {}
         ([5, _], None) => {
             return Err(proxy_error(
-                "the proxy requires a login; give it in the URL, as \
-                 socks5h://username:password@host:port",
+                "the proxy requires authentication. Use socks5h://username:password@host:port",
             ));
         }
-        ([5, _], Some(_)) => return Err(proxy_error("the proxy accepts no login")),
-        _ => return Err(proxy_error("the proxy does not speak SOCKS5")),
+        ([5, _], Some(_)) => {
+            return Err(proxy_error(
+                "the proxy does not support authentication \
+                                                     with a username and password",
+            ));
+        }
+        _ => return Err(proxy_error("the server is not a SOCKS5 proxy")),
     }
     if let Some(login) = login {
         // RFC 1929. Parsing kept each part within 255 bytes.
         let mut message = vec![1];
         for part in [&login.username, &login.password] {
-            message.push(u8::try_from(part.len()).map_err(|_| proxy_error("login too long"))?);
+            message.push(u8::try_from(part.len()).map_err(|_| {
+                proxy_error(
+                    "the proxy's username or \
+                                                                           password is too long",
+                )
+            })?);
             message.extend_from_slice(part.as_bytes());
         }
         stream.write_all(&message).await?;
@@ -715,7 +732,7 @@ async fn socks5_connect(
         if status[1] != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "the proxy rejected its login",
+                "the proxy rejected the username or password",
             ));
         }
     }
@@ -723,7 +740,7 @@ async fn socks5_connect(
     let mut reply = [0; 4];
     stream.read_exact(&mut reply).await?;
     if reply[0] != 5 {
-        return Err(proxy_error("the proxy does not speak SOCKS5"));
+        return Err(proxy_error("the server is not a SOCKS5 proxy"));
     }
     if reply[1] != 0 {
         return Err(io::Error::new(
@@ -751,7 +768,7 @@ fn connect_head(host: &str, port: u16, login: Option<&Login>) -> io::Result<Vec<
     if !(1..=255).contains(&host.len()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "a host name has 1 to 255 bytes",
+            "a host name must have 1 to 255 bytes",
         ));
     }
     // A name or an IPv6 literal, never anything that could end the request line.
@@ -761,7 +778,7 @@ fn connect_head(host: &str, port: u16, login: Option<&Login>) -> io::Result<Vec<
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "a host name has only letters, digits, hyphens and dots",
+            "a host name can have only letters, digits, hyphens and dots",
         ));
     }
     let authority = if host.contains(':') {
@@ -799,28 +816,27 @@ async fn http_connect(stream: &mut TcpStream, head: &[u8], host: &str) -> io::Re
         (Some(version), Some(code)) if version.starts_with(b"HTTP/1.") && code.len() == 3 => {
             std::str::from_utf8(code)
                 .ok()
-                .and_then(|code| code.parse::<u16>().ok())
+                .and_then(|code| code.parse::<StatusCode>().ok())
         }
         _ => None,
     }
-    .ok_or_else(|| proxy_error("the proxy does not speak HTTP"))?;
+    .ok_or_else(|| proxy_error("the server is not an HTTP proxy"))?;
     let sent_login = head
         .windows(b"Proxy-Authorization:".len())
         .any(|window| window == b"Proxy-Authorization:");
-    match code {
+    match code.as_u16() {
         200..=299 => Ok(()),
         407 if sent_login => Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "the proxy rejected its login",
+            "the proxy rejected the username or password",
         )),
         407 => Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "the proxy requires a login; give it in the URL, as \
-             http://username:password@host:port",
+            "the proxy requires authentication. Use http://username:password@host:port",
         )),
         _ => Err(io::Error::new(
             io::ErrorKind::ConnectionRefused,
-            format!("the proxy could not connect to {host}: HTTP status {code}"),
+            format!("the proxy could not connect to {host}: {}", status(code)),
         )),
     }
 }
@@ -838,7 +854,7 @@ const fn refusal(code: u8) -> &'static str {
         4 => "host unreachable",
         5 => "connection refused",
         6 => "the connection's time to live expired",
-        7 => "the proxy does not support connecting",
+        7 => "the proxy does not support the CONNECT command",
         8 => "the proxy does not support host names",
         0xF0 => "the onion service is not published",
         0xF1 => "the onion service's descriptor is invalid",

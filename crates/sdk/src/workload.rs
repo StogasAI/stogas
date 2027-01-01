@@ -85,7 +85,7 @@ impl WorkloadIdentity {
     pub(crate) fn validate(&self) -> Result<(), TransportError> {
         if !is_uuid(&self.api_key_id) {
             return Err(TransportError::options(
-                "the workload identity's api_key_id must be the API key's ID, a UUID",
+                "the workload identity's api_key_id must be the ID of an API key, a UUID",
             ));
         }
         if self.audience.is_empty() {
@@ -255,10 +255,11 @@ impl Workload {
             // A refusal before the token endpoint, such as a rate limit, has the API's own form.
             return Err(unavailable(
                 serde_json::from_slice::<Problem>(&body).map_or_else(
-                    |_| format!("the token endpoint answered {status}"),
+                    |_| format!("the token endpoint returned {}", https::status(status)),
                     |problem| {
                         format!(
-                            "the token endpoint answered {status}: {}",
+                            "the token endpoint returned {}: {}",
+                            https::status(status),
                             printable(&problem.message)
                         )
                     },
@@ -268,18 +269,18 @@ impl Workload {
         let granted: Granted = serde_json::from_slice(&body)
             .ok()
             .filter(|granted: &Granted| is_bearer_token(&granted.access_token))
-            .ok_or_else(|| unavailable("the token endpoint sent an unexpected response".into()))?;
+            .ok_or_else(|| unavailable("the token endpoint returned an invalid response".into()))?;
         if !granted.token_type.eq_ignore_ascii_case("bearer") {
             return Err(unavailable(format!(
-                "the token endpoint sent a {} token, not a bearer token",
+                "the token endpoint returned a {} token instead of a bearer token",
                 printable(&granted.token_type)
             )));
         }
         Ok(AccessToken {
             token: Zeroizing::new(granted.access_token),
-            expires_in: granted.expires_in.ok_or_else(|| {
-                unavailable("the token endpoint sent an access token without its lifetime".into())
-            })?,
+            expires_in: granted
+                .expires_in
+                .ok_or_else(|| unavailable("the token endpoint returned no expires_in".into()))?,
         })
     }
 
@@ -310,8 +311,8 @@ impl Workload {
         }
         let (Some(url), Some(token)) = (variable(GITHUB_URL), variable(GITHUB_TOKEN)) else {
             return Err(WorkloadError::IdentityToken(format!(
-                "the workload identity needs the platform's token: name its file, set \
-                 {IDENTITY_TOKEN}, or in GitHub Actions give the job the `id-token: write` permission"
+                "no identity token found. Set the identity token file or {IDENTITY_TOKEN}. In \
+                 GitHub Actions, give the job the permission `id-token: write`"
             )));
         };
         self.github_token(&url, &token)
@@ -328,12 +329,12 @@ impl Workload {
             value: String,
         }
         let mut url =
-            Url::parse(url).map_err(|_| "GitHub's token request URL is not a URL".to_owned())?;
+            Url::parse(url).map_err(|_| "GitHub's token request URL is invalid".to_owned())?;
         url.query_pairs_mut()
             .append_pair("audience", &self.identity.audience);
         let mut headers = HeaderMap::new();
         let mut value = HeaderValue::from_str(&Zeroizing::new(format!("Bearer {token}")))
-            .map_err(|_| "GitHub's request token has characters that a header cannot carry")?;
+            .map_err(|_| "GitHub's request token has characters that an HTTP header cannot have")?;
         value.set_sensitive(true);
         headers.insert(header::AUTHORIZATION, value);
         headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
@@ -343,12 +344,15 @@ impl Workload {
             .await
             .map_err(|problem| format!("the request to GitHub's token service {problem}"))?;
         if !status.is_success() {
-            return Err(format!("GitHub's token service answered {status}"));
+            return Err(format!(
+                "GitHub's token service returned {}",
+                https::status(status)
+            ));
         }
         let issued: Issued = serde_json::from_slice(&body)
             .ok()
             .filter(|issued: &Issued| !issued.value.is_empty())
-            .ok_or("GitHub's token service sent an unexpected response")?;
+            .ok_or("GitHub's token service returned an invalid response")?;
         Ok(Zeroizing::new(issued.value))
     }
 
@@ -375,7 +379,7 @@ impl Workload {
         };
         tokio::time::timeout(self.client.network().patient(REQUEST_BUDGET), exchange)
             .await
-            .unwrap_or_else(|_| Err("got no answer in time".into()))
+            .unwrap_or_else(|_| Err("timed out".into()))
     }
 }
 
@@ -408,20 +412,14 @@ pub async fn read_identity_token(
         .take(MAX_TOKEN_BYTES + 1)
         .read_to_string(&mut text)
         .await
-        .map_err(|error| {
-            WorkloadError::IdentityToken(format!(
-                "could not read the platform's token from {name}: {error}"
-            ))
-        })?;
+        .map_err(|error| WorkloadError::IdentityToken(format!("could not read {name}: {error}")))?;
     let token = text.trim();
     if token.is_empty() {
-        return Err(WorkloadError::IdentityToken(format!(
-            "{name} holds no token"
-        )));
+        return Err(WorkloadError::IdentityToken(format!("{name} is empty")));
     }
     if text.len() as u64 > MAX_TOKEN_BYTES {
         return Err(WorkloadError::IdentityToken(format!(
-            "the token in {name} is longer than 16 KiB"
+            "{name} is longer than 16 KiB"
         )));
     }
     Ok(Zeroizing::new(token.to_owned()))

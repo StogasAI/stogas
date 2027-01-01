@@ -48,7 +48,7 @@ pub(super) struct ProofFile {
 /// Why nothing else can name the content of a file that --share wrote.
 pub(super) fn holds_content(path: &Path) -> String {
     format!(
-        "{} already holds the content that it proves, so leave out --request and --response",
+        "{} already includes the content that it proves. Remove --request and --response",
         path.display()
     )
 }

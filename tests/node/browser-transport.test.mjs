@@ -357,12 +357,12 @@ test('each request may choose its key exchange, and every session uses the same 
 			body: '{}',
 			...init
 		});
-	await assert.rejects(send(), /Encrypted setup failed/);
-	await assert.rejects(send({ keyExchange: 'mlkem1024-p384' }), /Encrypted setup failed/);
+	await assert.rejects(send(), /Could not start the E2EE session/);
+	await assert.rejects(send({ keyExchange: 'mlkem1024-p384' }), /Could not start the E2EE session/);
 	// Naming the default is the same as naming none.
 	await assert.rejects(
 		send({ keyExchange: 'mlkem1024-x448-sntrup1277' }),
-		/Encrypted setup failed/
+		/Could not start the E2EE session/
 	);
 	assert.deepEqual([...new Set(setups)], ['mlkem1024-x448-sntrup1277', 'mlkem1024-p384']);
 	assert.deepEqual(evidence, ['https://r2.example/evidence']);

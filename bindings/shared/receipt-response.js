@@ -23,7 +23,7 @@ export async function verifyReceiptResponse(response, receipt, signal) {
 		receipt.free();
 	};
 	const fail = (cause) =>
-		new TransportError('Response receipt verification failed', 'execution_unknown', cause);
+		new TransportError('The receipt could not be verified', 'execution_unknown', cause);
 	if (!response.ok) {
 		dispose();
 		return response;
@@ -42,7 +42,7 @@ export async function verifyReceiptResponse(response, receipt, signal) {
 	}
 	if (!response.body) {
 		dispose();
-		throw fail(new Error('stream body is unavailable'));
+		throw fail(new Error('the stream has no body'));
 	}
 	const reader = abortableReader(response.body, signal);
 	let closed = false;

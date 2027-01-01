@@ -29,19 +29,19 @@ use tokio::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("HTTP/2 pool is closed")]
+    #[error("the transport is closed")]
     Closed,
-    #[error("HTTP/2 setup or wait deadline expired before submission")]
+    #[error("timed out connecting to the gateway. The request was not sent")]
     Deadline,
-    #[error("HTTP/2 response deadline expired; the request may have run")]
+    #[error("timed out waiting for the response. The request may have run")]
     ResponseDeadline,
-    #[error("HTTP/2 pool state is unavailable")]
+    #[error("the connection state is unavailable")]
     State,
-    #[error("connection setup failed: {0}")]
+    #[error("could not connect to the gateway: {0}")]
     Connect(Box<dyn std::error::Error + Send + Sync>),
-    #[error("HTTP/2 setup failed: {0}")]
+    #[error("could not set up HTTP/2: {0}")]
     Protocol(#[from] hyper::Error),
-    #[error("HTTP/2 request failed: {source}")]
+    #[error("the HTTP/2 request failed: {source}")]
     Request {
         #[source]
         source: hyper::Error,
@@ -49,7 +49,7 @@ pub enum Error {
         /// before processing it. Otherwise the request may have run.
         not_sent: bool,
     },
-    #[error("HTTP/2 close deadline expired")]
+    #[error("timed out closing the connections")]
     CloseDeadline,
 }
 /// How long after a connection failed to open beside busy ones the next one tries.

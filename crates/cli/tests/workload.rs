@@ -54,7 +54,7 @@ fn the_id_comes_from_the_option_or_its_variable_and_is_no_secret() {
     refuses(
         &stogas(&["token"], &[], ""),
         2,
-        "name the API key with --api-key-id or STOGAS_API_KEY_ID",
+        "set --api-key-id or STOGAS_API_KEY_ID",
     );
     // A variable that the job left empty stops both commands: a proxy without the workload's
     // identity would send every request without a key.
@@ -66,7 +66,7 @@ fn the_id_comes_from_the_option_or_its_variable_and_is_no_secret() {
         );
         let secret = "sk_stogas_v1_c2VjcmV0";
         let output = stogas(&[command, "--api-key-id", secret], &[(id, KEY)], "");
-        refuses(&output, 2, "takes the ID of an API key, a UUID");
+        refuses(&output, 2, "must be the ID of an API key, a UUID");
         assert!(!String::from_utf8_lossy(&output.stderr).contains(secret));
     }
     // The option wins, and an ID is fine in capitals.
@@ -77,7 +77,7 @@ fn the_id_comes_from_the_option_or_its_variable_and_is_no_secret() {
             "",
         ),
         1,
-        "the workload identity needs the platform's token",
+        "no identity token found",
     );
 }
 
@@ -96,13 +96,13 @@ fn the_platform_s_token_comes_from_a_file_the_variable_or_github() {
             &["--identity-token-file", path],
             &[id, ("STOGAS_IDENTITY_TOKEN", &long)],
             "",
-            "holds no token",
+            " is empty",
         ),
         (
             &[],
             &[id, ("STOGAS_IDENTITY_TOKEN_FILE", path)],
             "",
-            "holds no token",
+            " is empty",
         ),
         (
             &["--identity-token-file", "/missing/token"],
@@ -115,7 +115,7 @@ fn the_platform_s_token_comes_from_a_file_the_variable_or_github() {
             &["--identity-token-file", "-"],
             &[id],
             " \n",
-            "standard input holds no token",
+            "standard input is empty",
         ),
         (
             &[],
@@ -126,7 +126,7 @@ fn the_platform_s_token_comes_from_a_file_the_variable_or_github() {
                 ("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "x"),
             ],
             "",
-            "the token in STOGAS_IDENTITY_TOKEN is longer than 16 KiB",
+            "STOGAS_IDENTITY_TOKEN is longer than 16 KiB",
         ),
         (
             &[],
@@ -137,14 +137,14 @@ fn the_platform_s_token_comes_from_a_file_the_variable_or_github() {
                 ("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "x"),
             ],
             "",
-            "GitHub's token request URL is not a URL",
+            "GitHub's token request URL is invalid",
         ),
         // A job without the permission has no request token.
         (
             &[],
             &[id, ("ACTIONS_ID_TOKEN_REQUEST_URL", "https://example.com")],
             "",
-            "give the job the `id-token: write` permission",
+            "give the job the permission `id-token: write`",
         ),
     ];
     for (arguments, variables, input, message) in cases {
@@ -178,7 +178,7 @@ fn options_that_need_an_api_key_or_exclude_one_say_so() {
         ),
         (
             &["--api-key-id", KEY, "--encryption-key", "main"],
-            "give the keys with --encryption-key-file",
+            "Use --encryption-key-file instead",
         ),
     ] {
         let arguments = [&["serve", "--listen", "127.0.0.1:0"], arguments].concat();

@@ -50,7 +50,7 @@ export function workloadIdentity(value) {
 		);
 	const { apiKeyId, identityTokenFile, identityToken, audience = 'stogas' } = value;
 	if (typeof apiKeyId !== 'string' || !UUID.test(apiKeyId))
-		throw new TypeError("workloadIdentity.apiKeyId must be the API key's ID, a UUID");
+		throw new TypeError('workloadIdentity.apiKeyId must be the ID of an API key, a UUID');
 	if (
 		identityTokenFile !== undefined &&
 		(typeof identityTokenFile !== 'string' || !identityTokenFile)
@@ -109,15 +109,14 @@ const printable = (text) => text.replace(/\p{Cc}/gu, '�');
  * The platform's token from `bytes`, which `name` describes, without the line end that files add.
  */
 export function identityTokenText(bytes, name) {
-	if (bytes.byteLength > MAX_TOKEN_BYTES)
-		throw failure(`the token in ${name} is longer than 16 KiB`);
+	if (bytes.byteLength > MAX_TOKEN_BYTES) throw failure(`${name} is longer than 16 KiB`);
 	let text;
 	try {
 		text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim();
 	} catch {
-		throw failure(`could not read the platform's token from ${name}: it is not UTF-8 text`);
+		throw failure(`${name} is not UTF-8`);
 	}
-	if (!text) throw failure(`${name} holds no token`);
+	if (!text) throw failure(`${name} is empty`);
 	return text;
 }
 
@@ -265,8 +264,8 @@ export class Workload {
 			// A refusal before the token endpoint, such as a rate limit, has the API's own form.
 			throw failure(
 				typeof answer?.message === 'string'
-					? `the token endpoint answered ${status}: ${printable(answer.message)}`
-					: `the token endpoint answered ${status}`
+					? `the token endpoint returned HTTP ${status}: ${printable(answer.message)}`
+					: `the token endpoint returned HTTP ${status}`
 			);
 		}
 		if (
@@ -274,13 +273,13 @@ export class Workload {
 			!BEARER_TOKEN.test(answer.access_token) ||
 			typeof answer.token_type !== 'string'
 		)
-			throw failure('the token endpoint sent an unexpected response');
+			throw failure('the token endpoint returned an invalid response');
 		if (answer.token_type.toLowerCase() !== 'bearer')
 			throw failure(
-				`the token endpoint sent a ${printable(answer.token_type)} token, not a bearer token`
+				`the token endpoint returned a ${printable(answer.token_type)} token instead of a bearer token`
 			);
 		if (!Number.isSafeInteger(answer.expires_in) || answer.expires_in < 0)
-			throw failure('the token endpoint sent an access token without its lifetime');
+			throw failure('the token endpoint returned no expires_in');
 		return { token: answer.access_token, expiresIn: answer.expires_in };
 	}
 
@@ -288,19 +287,18 @@ export class Workload {
 	async #identityToken() {
 		const { identityToken } = this.#identity;
 		if (identityToken) {
-			const name = 'the token that identityToken returned';
+			const name = 'the token from identityToken';
 			const { signal, dispose } = deadlineSignal(this.#shutdown.signal, this.#budget);
 			let token;
 			try {
 				token = await waitWithSignal(Promise.resolve(identityToken()), signal);
 			} catch (error) {
-				if (isTimeout(signal)) throw failure('identityToken returned no token in time');
+				if (isTimeout(signal)) throw failure('identityToken timed out');
 				throw failure(`identityToken failed: ${error?.message ?? error}`);
 			} finally {
 				dispose();
 			}
-			if (typeof token !== 'string')
-				throw failure("identityToken must return the platform's token as a string");
+			if (typeof token !== 'string') throw failure('identityToken must return a string');
 			return identityTokenText(new TextEncoder().encode(token), name);
 		}
 		const file = this.#identity.identityTokenFile;
@@ -319,7 +317,7 @@ export class Workload {
 		const token = this.#platform.variable(GITHUB_TOKEN);
 		if (!url || !token)
 			throw failure(
-				`the workload identity needs the platform's token: name its file, set ${IDENTITY_TOKEN}, or in GitHub Actions give the job the \`id-token: write\` permission`
+				`no identity token found. Set identityTokenFile or ${IDENTITY_TOKEN}. In GitHub Actions, give the job the permission \`id-token: write\``
 			);
 		return this.#githubToken(url, token);
 	}
@@ -331,7 +329,7 @@ export class Workload {
 		try {
 			url = new URL(address);
 		} catch {
-			throw failure("GitHub's token request URL is not a URL");
+			throw failure("GitHub's token request URL is invalid");
 		}
 		url.searchParams.append('audience', this.#identity.audience);
 		const { status, body } = await this.#request(
@@ -339,10 +337,11 @@ export class Workload {
 			{ headers: { accept: 'application/json', authorization: `Bearer ${token}` } },
 			"the request to GitHub's token service"
 		);
-		if (status < 200 || status > 299) throw failure(`GitHub's token service answered ${status}`);
+		if (status < 200 || status > 299)
+			throw failure(`GitHub's token service returned HTTP ${status}`);
 		const value = parsed(body)?.value;
 		if (typeof value !== 'string' || !value)
-			throw failure("GitHub's token service sent an unexpected response");
+			throw failure("GitHub's token service returned an invalid response");
 		return value;
 	}
 
@@ -364,7 +363,7 @@ export class Workload {
 					: new Uint8Array()
 			};
 		} catch (error) {
-			if (isTimeout(signal)) throw failure(`${name} got no answer in time`);
+			if (isTimeout(signal)) throw failure(`${name} timed out`);
 			throw failure(`${name} failed: ${error?.message ?? error}`);
 		} finally {
 			dispose();

@@ -20,10 +20,10 @@ foreach (var options in new[] {
 
 foreach (var (options, message) in new[] {
     (new TransportOptions { Proxy = "socks5://127.0.0.1:9050" }, "use socks5h://"),
-    (new TransportOptions { Proxy = "socks5h://127.0.0.1" }, "needs a host and a port"),
+    (new TransportOptions { Proxy = "socks5h://127.0.0.1" }, "must have a host and a port"),
     (new TransportOptions { Onion = true }, "onion needs a proxy"),
     (new TransportOptions { Proxy = "socks5://127.0.0.1:9050", Onion = true }, "use socks5h://"),
-    (new TransportOptions { WorkloadIdentity = new WorkloadIdentity { ApiKeyId = "key" } }, "api_key_id must be the API key's ID"),
+    (new TransportOptions { WorkloadIdentity = new WorkloadIdentity { ApiKeyId = "key" } }, "api_key_id must be the ID of an API key"),
 })
 {
     try

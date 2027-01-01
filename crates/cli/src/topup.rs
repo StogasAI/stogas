@@ -27,7 +27,7 @@ pub const NO_ANSWER: &str = "No answer yet. Still checking.";
 /// How long a command that waits goes on without an answer.
 const GIVE_UP_AFTER: Duration = Duration::from_mins(5);
 /// Why the command fails after it stated the status of a payment that ended the wait.
-pub const NO_CREDIT: &str = "no credit was added; the Balance page shows the payment";
+pub const NO_CREDIT: &str = "no credit was added. The Balance page shows the payment";
 /// The dashboard's minute sweep records a payment made just before its page closed within two
 /// minutes.
 pub const CARD_SWEEP: Duration = Duration::from_mins(2);
@@ -146,7 +146,7 @@ pub async fn run(args: Args, network: &Network, onion: bool) -> Result<()> {
     let card = currency == "CARD";
     one_network(&currency, args.network.as_deref())?;
     if args.saved.is_some() && !card {
-        usage!("--saved names a saved card; use it with `card`");
+        usage!("--saved works only with `card`");
     }
     let dashboard = signed_in(network).await?;
     let organization = match args.organization {
@@ -204,7 +204,7 @@ async fn instructions<T: serde::de::DeserializeOwned>(
         with_location(dashboard, base, async || dashboard.post(path, body).await).await?
     };
     let read = serde_json::from_value(answer.clone())
-        .context("the dashboard sent an unexpected answer")?;
+        .context("the dashboard sent an unexpected response")?;
     Ok((read, answer))
 }
 
@@ -216,8 +216,8 @@ fn print_answer(answer: &Value) -> Result<()> {
 /// A card and the coins with one network take no `--network`.
 fn one_network(currency: &str, network: Option<&str>) -> Result<()> {
     match (currency, network) {
-        ("CARD", Some(_)) => usage!("a card payment has no network; leave out --network"),
-        ("BTC" | "XMR", Some(_)) => usage!("{currency} has one network; leave out --network"),
+        ("CARD", Some(_)) => usage!("--network does not work with `card`"),
+        ("BTC" | "XMR", Some(_)) => usage!("{currency} has only one network. Remove --network"),
         _ => Ok(()),
     }
 }
@@ -384,10 +384,7 @@ pub async fn ccpayment(
         asset.credit_minutes,
     )?;
     if !deposit.memo.is_empty() {
-        out!(
-            "Memo: {} (required; send it with the payment)",
-            printable(&deposit.memo)
-        )?;
+        out!("Memo: {} (required)", printable(&deposit.memo))?;
     }
     // A zero minimum means none, as for testnet tokens.
     if let Some(minimum) = minimum_usd(&asset.minimum_deposit, &deposit.estimate.rate_usd) {
@@ -424,7 +421,7 @@ fn choose(assets: Vec<Asset>, currency: &str, network: Option<&str>) -> Result<A
         symbols.sort();
         symbols.dedup();
         usage!(
-            "{currency} is not available; choose one of BTC, XMR, {}",
+            "{currency} is not available. Use BTC, XMR, {}",
             symbols.join(", ")
         );
     }
@@ -449,9 +446,9 @@ fn choose(assets: Vec<Asset>, currency: &str, network: Option<&str>) -> Result<A
     }
     match matching.len() {
         1 => Ok(matching.remove(0)),
-        0 => usage!("{currency} is not available on that network; choose one of {networks}"),
+        0 => usage!("{currency} is not available on that network. Use {networks}"),
         _ => usage!(
-            "{currency} is available on several networks; choose one with --network: {networks}"
+            "{currency} is available on several networks. Choose one with --network: {networks}"
         ),
     }
 }
@@ -669,7 +666,7 @@ pub async fn wait(
             Err(error) if transient(&error) => {
                 missed
                     .note(error, NO_ANSWER)
-                    .context("could not check for the payment; the Balance page shows it")?;
+                    .context("look for the payment on the Balance page. The check failed")?;
                 continue;
             }
             Err(error) => return Err(error),
@@ -685,7 +682,7 @@ pub async fn wait(
         }
         match next {
             Next::Wait if closed(expected, reported.is_empty(), now) => {
-                bail!("the payment page closed without a payment; run the command again to pay")
+                bail!("the payment page closed without a payment. Run the command again to pay")
             }
             Next::Wait => {}
             Next::Done => return Ok(()),
@@ -1048,14 +1045,11 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            missing.contains("choose one of ETH (Ethereum), TRX (Tron), BSC (BNB Smart Chain)"),
+            missing.contains("Use ETH (Ethereum), TRX (Tron), BSC (BNB Smart Chain)"),
             "{missing}"
         );
         let unknown = choose(assets(), "DOGE", None).unwrap_err().to_string();
-        assert_eq!(
-            unknown,
-            "DOGE is not available; choose one of BTC, XMR, USDC, USDT"
-        );
+        assert_eq!(unknown, "DOGE is not available. Use BTC, XMR, USDC, USDT");
     }
 
     fn payment(record: Value) -> Payment {

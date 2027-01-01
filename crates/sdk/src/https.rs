@@ -49,6 +49,16 @@ type BoxError = Box<dyn StdError + Send + Sync>;
 /// A request body.
 pub type Body = UnsyncBoxBody<Bytes, BoxError>;
 
+/// A status as an error names it, such as `HTTP 413 Payload Too Large`. A status without a
+/// registered name is its number.
+#[must_use]
+pub fn status(status: StatusCode) -> String {
+    status.canonical_reason().map_or_else(
+        || format!("HTTP {}", status.as_str()),
+        |name| format!("HTTP {} {name}", status.as_str()),
+    )
+}
+
 #[must_use]
 pub fn empty() -> Body {
     Empty::new().map_err(|never| match never {}).boxed_unsync()

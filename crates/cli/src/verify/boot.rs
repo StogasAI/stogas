@@ -33,10 +33,11 @@ pub(super) fn print(SigningBoot { verified, .. }: &SigningBoot, json: bool) -> R
         .ok()
         .and_then(|time| rfc3339::from_unix_time(Duration::from_millis(time)))
         .context("the time of the log entry is invalid")?;
-    out!("Verified a boot of {}", verified.hardware().node_id())?;
-    out!("  release: {}", verified.record().gateway_release_id)?;
-    out!("  logged: {logged}")?;
-    out!("  TLS key, P-256: {}", keys.ecdsa_p256)?;
-    out!("  TLS key, P-384: {}", keys.ecdsa_p384)?;
+    out!("Boot verified")?;
+    out!("Gateway: {}", verified.hardware().node_id())?;
+    out!("Release: {}", verified.record().gateway_release_id)?;
+    out!("Logged: {logged}")?;
+    out!("TLS key SHA-512 (P-256): {}", keys.ecdsa_p256)?;
+    out!("TLS key SHA-512 (P-384): {}", keys.ecdsa_p384)?;
     Ok(())
 }

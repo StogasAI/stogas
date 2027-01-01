@@ -18,10 +18,10 @@ final class TransportTests: XCTestCase {
     func testProxyAndOnionReachTheNativeTransport() {
         let cases: [(TransportOptions, String)] = [
             (.init(proxy: "socks5://127.0.0.1:9050"), "use socks5h://"),
-            (.init(proxy: "socks5h://127.0.0.1"), "needs a host and a port"),
+            (.init(proxy: "socks5h://127.0.0.1"), "must have a host and a port"),
             (.init(onion: true), "onion needs a proxy"),
             (.init(proxy: "socks5://127.0.0.1:9050", onion: true), "use socks5h://"),
-            (.init(workloadIdentity: .init(apiKeyID: "key")), "api_key_id must be the API key's ID"),
+            (.init(workloadIdentity: .init(apiKeyID: "key")), "api_key_id must be the ID of an API key"),
         ]
         for (options, expected) in cases {
             XCTAssertThrowsError(try Transport(options: options)) { error in

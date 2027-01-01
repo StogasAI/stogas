@@ -2,8 +2,8 @@
 //! request, the response and the policies against the record.
 
 use super::{
-    Content as Part, Evidence, Output, SavedResponse, Share, SigningBoot, content_line, json_text,
-    proof_file, proof_file::ProofFile,
+    Evidence, Output, SavedResponse, Share, SigningBoot, json_text, proof_file,
+    proof_file::ProofFile,
 };
 use crate::{
     account, dashboard::printable, files::read_bounded_file, organizations, proof_key,
@@ -84,6 +84,15 @@ pub(super) struct Record {
     boot: SigningBoot,
 }
 
+impl Record {
+    /// Whether the record proved the request, and the response.
+    pub(super) fn sides(&self) -> (bool, bool) {
+        self.content.as_ref().map_or((false, false), |content| {
+            (content.request.is_some(), content.response.is_some())
+        })
+    }
+}
+
 pub async fn run(args: Args, route: &Route) -> Result<()> {
     args.share.refuse_existing()?;
     let bytes = match &args.record {
@@ -108,7 +117,7 @@ pub(super) async fn verify(
     let (bytes, content, evidence) = match &shared {
         Some(file) => {
             let Some(record) = &file.record else {
-                bail!("this file proves a receipt; check it with `stogas verify receipt`");
+                bail!("this file proves a receipt. Use `stogas verify receipt`");
             };
             if args.request.is_some() || args.response.is_some() {
                 let file = match &args.record {
@@ -143,7 +152,7 @@ pub(super) async fn verify(
 async fn fetch(args: &Args, id: &str, route: &Route) -> Result<Vec<u8>> {
     // The dashboard serves production accounts, whose records production gateways sign.
     if args.output.environment != Environment::Production {
-        usage!("a request ID names a production request; leave out --environment");
+        usage!("a request ID works only for production. Remove --environment, or name a file");
     }
     let dashboard = account::signed_in(&route.network(Environment::Production)?).await?;
     let organization = match &args.organization {
@@ -161,7 +170,7 @@ async fn fetch(args: &Args, id: &str, route: &Route) -> Result<Vec<u8>> {
 pub(super) async fn read_file(args: &Args, path: &Path) -> Result<Vec<u8>> {
     if args.organization.is_some() {
         usage!(
-            "--organization goes with a request's ID, and {} is a file",
+            "--organization needs a request ID, and {} is a file",
             path.display()
         );
     }
@@ -258,8 +267,8 @@ impl Content {
             None => match saved.as_ref().and_then(SavedResponse::salts) {
                 Some(salts) => Salts::Known(salts),
                 None => usage!(
-                    "the response has no `stogas` object with salts, so add --proof-key-file with \
-                     the proof key that the request sent"
+                    "the response has no `stogas` object with salts. Add --proof-key-file with the \
+                     proof key that the request sent"
                 ),
             },
         };
@@ -299,7 +308,7 @@ impl Content {
                     .request_id
                     .as_deref()
                     .and_then(|id| key.salts(id))
-                    .context("the record names no request ID, which a proof key needs")?;
+                    .context("a proof key needs the request ID, which the record does not have")?;
                 receipt::Salts {
                     request: Some(hex::encode(request)),
                     response: Some(hex::encode(response)),
@@ -331,6 +340,20 @@ pub(super) struct NamedPolicy {
     pub(super) revision: Option<u64>,
 }
 
+impl NamedPolicy {
+    fn line(&self) -> String {
+        let file = printable(&self.file);
+        match (&self.id, self.revision) {
+            (Some(id), Some(revision)) => format!(
+                "Policy: {file} matches revision {revision} of the policy of {} {}",
+                printable(&self.scope),
+                printable(id)
+            ),
+            _ => format!("Policy: {file} matches the policy that the request sent"),
+        }
+    }
+}
+
 // Four times the largest policy that the dashboard saves.
 const MAX_POLICY_FILE_BYTES: usize = 1 << 20;
 
@@ -352,7 +375,7 @@ pub(super) async fn named_policies(files: &[PathBuf], row: &Value) -> Result<Vec
             policy => policy,
         };
         let canonical = canonical_json::to_vec(&policy)
-            .with_context(|| format!("{} has no canonical JSON form", path.display()))?;
+            .with_context(|| format!("{} cannot be hashed", path.display()))?;
         let sha512 = hex::encode(Sha512::digest(canonical));
         let found = named.len();
         for version in versions {
@@ -368,7 +391,7 @@ pub(super) async fn named_policies(files: &[PathBuf], row: &Value) -> Result<Vec
         }
         if named.len() == found {
             bail!(
-                "no policy with the content of {} applied to the request",
+                "the policy in {} did not apply to the request",
                 path.display()
             );
         }
@@ -377,31 +400,28 @@ pub(super) async fn named_policies(files: &[PathBuf], row: &Value) -> Result<Vec
 }
 
 fn print(record: &Record, shared: Option<&str>, json: bool) -> Result<()> {
-    let Record {
-        row,
-        policies,
-        content,
-        shared: from_shared,
-        ..
-    } = record;
-    let content = content.as_ref();
-    let request_verified = content.is_some_and(|content| content.request.is_some());
-    let response = content.and_then(|content| content.response.as_ref());
-    // Only the record of a Responses stream commits the stream's events.
-    let events_verified = row
-        .receipt_commitments
-        .as_ref()
-        .and_then(|commitments| commitments.events.as_ref())
-        .map(|_| response.is_some_and(|response| response.events.is_some()));
+    let row = &record.row;
     if json {
         let mut output = serde_json::to_value(row)?;
-        output["request_verified"] = request_verified.into();
-        output["response_verified"] = response.is_some().into();
-        if let Some(verified) = events_verified {
-            output["events_verified"] = verified.into();
+        let (request, response) = record.sides();
+        output["request_verified"] = request.into();
+        output["response_verified"] = response.into();
+        // Only the record of a Responses stream commits the stream's events.
+        if row
+            .receipt_commitments
+            .as_ref()
+            .is_some_and(|commitments| commitments.events.is_some())
+        {
+            let response = record
+                .content
+                .as_ref()
+                .and_then(|content| content.response.as_ref());
+            output["events_verified"] = response
+                .is_some_and(|response| response.events.is_some())
+                .into();
         }
-        if !policies.is_empty() {
-            output["policies"] = serde_json::to_value(policies)?;
+        if !record.policies.is_empty() {
+            output["policies"] = serde_json::to_value(&record.policies)?;
         }
         if let Some(command) = shared {
             output["verify_command"] = command.into();
@@ -409,42 +429,30 @@ fn print(record: &Record, shared: Option<&str>, json: bool) -> Result<()> {
         out!("{output}")?;
         return Ok(());
     }
-    match &row.request_id {
-        Some(id) => out!("Verified the record of request {}", printable(id))?,
-        None => out!("Verified a request record")?,
+    out!("{}", text(record, shared))?;
+    Ok(())
+}
+
+pub(super) fn text(record: &Record, shared: Option<&str>) -> String {
+    let row = &record.row;
+    let (request, response) = record.sides();
+    let verified = match (request, response) {
+        (true, true) => "Record, request and response verified",
+        (true, false) => "Record and request verified",
+        (false, true) => "Record and response verified",
+        (false, false) => "Record verified",
+    };
+    let mut lines = vec![verified.to_owned()];
+    if let Some(id) = &row.request_id {
+        lines.push(format!("Request ID: {}", printable(id)));
     }
-    if content.is_some() {
-        let line = |part, verified: bool| content_line(part, verified, "record", *from_shared);
-        out!("{}", line(Part::Request, request_verified))?;
-        out!("{}", line(Part::Response, response.is_some()))?;
-        if let Some(verified) = events_verified {
-            out!("{}", line(Part::Events, verified))?;
-        }
-    }
-    for policy in policies {
-        match (&policy.id, policy.revision) {
-            (Some(id), Some(revision)) => out!(
-                "  policy: {} is revision {} of the {} policy {}",
-                printable(&policy.file),
-                revision,
-                printable(&policy.scope),
-                printable(id)
-            )?,
-            _ => out!(
-                "  policy: {} is the policy that the request sent",
-                printable(&policy.file)
-            )?,
-        }
-    }
-    out!("  gateway: {}", row.node_id)?;
-    out!("  boot: {}", row.boot_sha512)?;
-    out!(
-        "  batch: {}, leaf index {} of {}",
-        row.sequence,
-        row.index,
-        row.leaf_count
-    )?;
-    out!("  batch opened: {}", row.opened_at)?;
-    out!("  batch signed: {}", row.sealed_at)?;
-    super::print_shared(shared)
+    lines.extend(record.policies.iter().map(NamedPolicy::line));
+    lines.push(format!("Gateway: {}", row.node_id));
+    lines.push(format!("Boot hash: {}", row.boot_sha512));
+    lines.push(format!("Signed: {}", row.sealed_at));
+    // Without any content, the command verified all that it was asked to.
+    let unverified = (request || response)
+        .then(|| super::unverified(request, response, record.shared))
+        .flatten();
+    super::result(&lines, unverified, shared)
 }

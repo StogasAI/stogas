@@ -31,8 +31,8 @@ const WAIT: Duration = Duration::from_mins(10);
 /// names, or else the first organization you joined that the access token covers.
 pub async fn default_organization(dashboard: &Dashboard) -> Result<String> {
     selected(dashboard).await?.context(
-        "you belong to no organization that your access token covers; create one in the \
-         dashboard, or name one with --organization",
+        "your access token covers none of your organizations. Create one in the dashboard, or name \
+         one with --organization",
     )
 }
 
@@ -137,8 +137,8 @@ impl Organization {
     }
 }
 
-const TWO_FACTOR: &str = "To use an organization that requires two-factor authentication, add a passkey or an \
-     authenticator app on your Account page.";
+const TWO_FACTOR: &str = "To use an organization that requires two-factor authentication, add a \
+                          passkey or an authenticator app on your Account page.";
 
 /// The access token in one organization.
 #[derive(Deserialize)]
@@ -210,7 +210,7 @@ fn sign_in_page(page: &str, dashboard: &Dashboard) -> Result<Url> {
             let origin = page.origin();
             origin == clearnet || origin == dashboard.origin().origin()
         })
-        .context("the dashboard named a sign-in page elsewhere")
+        .context("the dashboard sent a sign-in link to another site")
 }
 
 /// Asks `every` so often, for `wait` at most, until single sign-on no longer keeps the access
@@ -235,7 +235,7 @@ async fn signed_in_there(
         }
         if Instant::now() >= deadline {
             bail!(
-                "nobody signed in to {} within {} minutes; the link still works",
+                "nobody signed in to {} within {} minutes. The link still works",
                 organization.name(),
                 wait.as_secs() / 60
             );
@@ -357,7 +357,7 @@ pub async fn run(args: &Args, network: &Network) -> Result<()> {
             if search.is_some() {
                 "No organization has that name."
             } else {
-                "You belong to no organization that your access token covers."
+                "Your access token covers none of your organizations."
             }
         );
     }
@@ -590,7 +590,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             error.to_string(),
-            "nobody signed in to Team 1 within 0 minutes; the link still works"
+            "nobody signed in to Team 1 within 0 minutes. The link still works"
         );
     }
 

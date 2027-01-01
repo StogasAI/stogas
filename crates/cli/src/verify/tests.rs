@@ -19,6 +19,10 @@ static BOOT_KEY: LazyLock<SigningKey> =
     LazyLock::new(|| SigningKey::from_secrets(&[42; SECRET_BYTES]).unwrap());
 /// The request whose record the tests prove: the second row of their batch.
 const RECORDED_REQUEST: &str = "01a1a1a1-0000-7000-8000-000000000001";
+/// When the gateway signed that batch.
+const SEALED_AT: &str = "2026-11-03T08:36:00.004Z";
+/// The SHA-512 of `{}`, from `sha512sum`: the hash of a policy without settings.
+const EMPTY_POLICY: &str = "27c74670adb75075fad058d5ceaf7b20c4e7786c83bae8a32f626f9782af34c9a33c2046ef60fd2a7878d378e29fec851806bbd9a67878f3a9f1cda4830763fd";
 /// A request as a client writes it, with a customer key that a proof must never reveal.
 const REQUEST: &[u8] =
     b"{\n  \"messages\": [],\n  \"encryption_keys\": {\"default\": \"secret-root\"}\n}\n";
@@ -272,7 +276,10 @@ async fn offline_files_verify_buffered_streamed_and_detached_content_by_meaning(
     // One saved response holds its receipt and its content, so a second one has no place.
     files.input.response = Some(files.path("response"));
     let error = files.verify().await.unwrap_err().to_string();
-    assert!(error.contains("leave out --response"), "{error}");
+    assert!(
+        error.ends_with("already includes the response. Remove --response"),
+        "{error}"
+    );
 
     // Detached: the bag on its own and the response without it. Windows PowerShell starts a file
     // with a byte order mark.
@@ -342,81 +349,6 @@ async fn offline_files_verify_buffered_streamed_and_detached_content_by_meaning(
     }
 }
 
-/// Each part of the content says that it matches, or what a check of it takes.
-#[test]
-fn a_part_that_was_not_checked_says_what_a_check_takes() {
-    for (part, verified, holder, shared, line) in [
-        (
-            Content::Request,
-            true,
-            "receipt",
-            false,
-            "request: matches the receipt",
-        ),
-        (
-            Content::Response,
-            true,
-            "record",
-            true,
-            "response: matches the record",
-        ),
-        (
-            Content::Events,
-            true,
-            "receipt",
-            false,
-            "stream events: match the receipt",
-        ),
-        (
-            Content::Request,
-            false,
-            "receipt",
-            false,
-            "request: not checked. To check it, add --request <file>",
-        ),
-        (
-            Content::Response,
-            false,
-            "record",
-            false,
-            "response: not checked. To check it, add --response <file>",
-        ),
-        (
-            Content::Request,
-            false,
-            "receipt",
-            true,
-            "request: left out of this file",
-        ),
-        (
-            Content::Response,
-            false,
-            "record",
-            true,
-            "response: left out of this file",
-        ),
-        (
-            Content::Events,
-            false,
-            "receipt",
-            false,
-            "stream events: not checked. Only the whole stream proves them",
-        ),
-        (
-            Content::Events,
-            false,
-            "receipt",
-            true,
-            "stream events: not checked. Only the whole stream proves them",
-        ),
-    ] {
-        assert_eq!(
-            content_line(part, verified, holder, shared),
-            format!("  {line}")
-        );
-    }
-}
-
 /// The last event of a Responses stream holds the whole response, so its receipt signs every event
 /// too: a changed delta fails although the response is right, and the response alone proves only
 /// itself.
@@ -435,8 +367,7 @@ async fn a_saved_responses_stream_proves_every_event() {
     let error = files.verify().await.unwrap_err().to_string();
     assert_eq!(
         error,
-        "the stream's events do not match the receipt, so the gateway sent different ones. The \
-         final response matches"
+        "the stream's events do not match the receipt, but its final response does"
     );
 
     // A shared file holds the response alone, which reads as such.
@@ -467,6 +398,7 @@ async fn a_saved_responses_stream_proves_every_event() {
 }
 
 /// One file holds everything that a check needs, and of the content only what its holder named.
+/// Each result says what is right, how to verify the rest and what a file leaves out.
 #[tokio::test]
 async fn a_shared_file_reveals_only_the_sides_it_was_made_with() {
     let mut files = Files::new();
@@ -475,9 +407,35 @@ async fn a_shared_file_reveals_only_the_sides_it_was_made_with() {
     buffered["stogas"] = files.bag(&response.clone().into());
     files.write_response(buffered.to_string());
     std::fs::write(files.path("object"), buffered["stogas"].to_string()).unwrap();
-    for (case, shown) in [(true, true), (false, true), (true, false), (false, false)]
-        .into_iter()
-        .enumerate()
+    let facts = format!(
+        "Request ID: {RECORDED_REQUEST}\nGateway: {}\nBoot hash: {}",
+        sample_node(&files),
+        files.boot_hash
+    );
+    for (case, (shown, verified, rest, left_out)) in [
+        ((true, true), "Request and response verified", "", ""),
+        (
+            (false, true),
+            "Response verified",
+            "To verify the request too, add --request <file>.\n\n",
+            "\n\nThis file does not include the request.",
+        ),
+        (
+            (true, false),
+            "Request verified",
+            "To verify the response too, add --response <file>.\n\n",
+            "\n\nThis file does not include the response.",
+        ),
+        (
+            (false, false),
+            "Receipt verified",
+            "To verify the request and the response too, add --request <file> and --response \
+             <file>.\n\n",
+            "\n\nThis file does not include the request or the response.",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let name = format!("proof {case}.json");
         files.input.request = shown.0.then(|| files.path("request"));
@@ -486,12 +444,21 @@ async fn a_shared_file_reveals_only_the_sides_it_was_made_with() {
         files.input.share = Files::share(Some(files.path(&name)));
         let proof = files.verify().await.unwrap();
         // The command trusts the environment that verified the proof, and needs nothing else.
+        let command = receipt_command::share(&proof, &files.input)
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            receipt_command::share(&proof, &files.input).unwrap(),
-            Some(format!(
+            command,
+            format!(
                 "stogas verify receipt {} --environment staging",
                 shell_word(&files.path(&name))
-            ))
+            )
+        );
+        assert_eq!(
+            receipt_command::text(&proof, Some(&command)),
+            format!(
+                "{verified}\n{facts}\n\n{rest}Proof saved. Anyone can verify it with:\n  {command}"
+            )
         );
         let shared = files.read(&name);
         let salts = &shared["stogas"]["salts"];
@@ -507,27 +474,48 @@ async fn a_shared_file_reveals_only_the_sides_it_was_made_with() {
         assert_eq!(salts.get("response").is_some(), shown.1);
         assert_eq!(salts.is_null(), !shown.0 && !shown.1);
         assert_eq!(shared["stogas"]["receipt"], buffered["stogas"]["receipt"]);
-        assert_eq!(sides(&files.check_shared(&name).await.unwrap()), shown);
+        let read = files.check_shared(&name).await.unwrap();
+        assert_eq!(sides(&read), shown);
+        assert_eq!(
+            receipt_command::text(&read, None),
+            format!("{verified}\n{facts}{left_out}")
+        );
 
         // What it leaves out stays hidden from whoever has its content.
         let mut reader = files.shared(&name);
         reader.request = Some(files.path("request"));
         let error = files.check(&reader).await.unwrap_err().to_string();
-        assert!(error.contains("already holds the content"), "{error}");
+        assert!(error.contains("already includes the content"), "{error}");
         if !shown.0 {
             std::fs::write(files.path("bag"), shared["stogas"].to_string()).unwrap();
             reader.receipt = files.path("bag");
             let error = files.check(&reader).await.unwrap_err().to_string();
-            assert!(error.contains("no request salt"), "{error}");
+            assert_eq!(
+                error,
+                "the request cannot be verified. The `stogas` object has no request salt"
+            );
         }
     }
-    let proof = files.check_shared("proof 0.json").await.unwrap();
+}
+
+/// Whoever received a proof can share it again. A person can read the content at the top of the
+/// file, and never the customer's key. No file is overwritten.
+#[tokio::test]
+async fn a_shared_file_is_readable_and_can_be_shared_again() {
+    let mut files = Files::new();
+    let response = json!({"choices": []});
+    let mut buffered = response.clone();
+    buffered["stogas"] = files.bag(&response.into());
+    files.write_response(buffered.to_string());
+    files.input.share = Files::share(Some(files.path("proof.json")));
+    let proof = files.verify().await.unwrap();
+    receipt_command::share(&proof, &files.input).unwrap();
+    let proof = files.check_shared("proof.json").await.unwrap();
     files.input.share = Files::share(Some(files.path("again.json")));
     receipt_command::share(&proof, &files.input).unwrap();
-    assert_eq!(files.read("again.json"), files.read("proof 0.json"));
+    assert_eq!(files.read("again.json"), files.read("proof.json"));
 
-    // A person can read the content at the top of the file, and never the customer's key.
-    let text = std::fs::read_to_string(files.path("proof 0.json")).unwrap();
+    let text = std::fs::read_to_string(files.path("proof.json")).unwrap();
     let lines: Vec<_> = text.lines().collect();
     assert_eq!(lines[2], r#"  "request": {"messages":[]},"#);
     assert!(
@@ -537,7 +525,7 @@ async fn a_shared_file_reveals_only_the_sides_it_was_made_with() {
     );
     assert!(!text.contains("encryption_keys") && !text.contains("secret-root"));
 
-    // Production is the default, so its command names no environment. No file is overwritten.
+    // Production is the default, so its command names no environment.
     files.input.output.environment = Environment::Production;
     let error = receipt_command::share(&proof, &files.input)
         .unwrap_err()
@@ -628,7 +616,11 @@ async fn offline_files_fail_closed_on_changed_evidence_content_and_oversized_rec
     // A request that a receipt cannot hold exactly is refused before any evidence is read.
     std::fs::write(files.path("request"), br#"{"seed":9007199254740993}"#).unwrap();
     let error = format!("{:#}", files.verify().await.unwrap_err());
-    assert!(error.contains("integer beyond"), "{error}");
+    assert_eq!(
+        error,
+        "the request body cannot be verified: the JSON has an integer outside -9007199254740991 to \
+         9007199254740991"
+    );
     std::fs::write(files.path("request"), REQUEST).unwrap();
     let original = std::fs::read(&proof).unwrap();
     let mut padded: Value = serde_json::from_slice(&original).unwrap();
@@ -710,7 +702,7 @@ fn batch_proof(files: &Files, node: &str, rows: &[Value]) -> impl Fn(&Value) -> 
         boot_sha512: files.boot_hash.clone(),
         sequence: 4,
         opened_at: "2026-11-03T08:35:00.000Z".into(),
-        sealed_at: "2026-11-03T08:36:00.004Z".into(),
+        sealed_at: SEALED_AT.into(),
         leaf_count: u32::try_from(rows.len()).unwrap(),
         root: hex::encode(log_batch::root(&leaves)),
         signature: BOOT_KEY.sign(b"").unwrap(),
@@ -791,7 +783,7 @@ async fn a_saved_response_brings_the_salts_of_its_record() {
         (
             &Value::Null,
             stream.clone(),
-            "so its record cannot prove its content",
+            "this record cannot prove the request or the response",
         ),
         (
             &other_events,
@@ -801,12 +793,12 @@ async fn a_saved_response_brings_the_salts_of_its_record() {
         (
             &held,
             responses_stream("Hello", Some(&without_salts)),
-            "so add --proof-key-file",
+            "Add --proof-key-file",
         ),
         (
             &held,
             responses_stream("Hello", None),
-            "so add --proof-key-file",
+            "Add --proof-key-file",
         ),
     ] {
         let error = verify(commitments, response).await.unwrap_err().to_string();
@@ -825,6 +817,10 @@ async fn a_log_rows_proof_verifies_under_its_boot_and_stands_alone() {
                 "request_id": format!("01a1a1a1-0000-7000-8000-00000000000{index}"),
                 "node_id": node,
                 "usage": {"billed_cost_usd": "0.01"},
+                "policy_versions": [
+                    {"scope": "key", "id": "key-1", "revision": 7, "sha512": EMPTY_POLICY},
+                    {"scope": "request", "id": null, "revision": null, "sha512": EMPTY_POLICY},
+                ],
                 "log_batch": {"sequence": 4, "index": index},
                 "receipt_commitments": {"request": "aa".repeat(64), "response": "bb".repeat(64)},
             })
@@ -837,8 +833,22 @@ async fn a_log_rows_proof_verifies_under_its_boot_and_stands_alone() {
         format!("\u{feff}{:#}\n", proof(&rows[1])),
     )
     .unwrap();
-    let input = files.record(files.path("log-proof.json"));
-    let row = check(&files, &input, evidence()).await.unwrap().row;
+    let policy = files.path("policy.json");
+    std::fs::write(&policy, "{}").unwrap();
+    let mut input = files.record(files.path("log-proof.json"));
+    input.policy = vec![policy.clone()];
+    let record = check(&files, &input, evidence()).await.unwrap();
+    let policy = policy.display();
+    assert_eq!(
+        record_command::text(&record, None),
+        format!(
+            "Record verified\nRequest ID: {RECORDED_REQUEST}\nPolicy: {policy} matches revision 7 of \
+             the policy of key key-1\nPolicy: {policy} matches the policy that the request \
+             sent\nGateway: {node}\nBoot hash: {}\nSigned: {SEALED_AT}",
+            files.boot_hash
+        )
+    );
+    let row = record.row;
     assert_eq!((row.sequence, row.index, row.leaf_count), (4, 1, 3));
     assert_eq!(row.boot_sha512, files.boot_hash);
     assert_eq!(
@@ -906,7 +916,10 @@ async fn a_record_is_a_requests_id_or_a_file() {
         .await
         .unwrap_err()
         .to_string();
-    assert!(error.contains("--organization goes with"), "{error}");
+    assert!(
+        error.contains("--organization needs a request ID"),
+        "{error}"
+    );
 }
 
 /// A record names each policy by the SHA-512 of its RFC 8785 form. The hashes here come from
@@ -914,10 +927,9 @@ async fn a_record_is_a_requests_id_or_a_file() {
 #[tokio::test]
 async fn a_policy_file_is_found_among_a_records_policies_by_its_content() {
     const SETTINGS: &str = "0cab021f807acece550f2e029a69dbfeba26e5dffdbbe991a434a2249a9a12c2cdeb933735378a90442dfe137cf5b97e9cf00790efd1b3d37f30226e2347887a";
-    const EMPTY: &str = "27c74670adb75075fad058d5ceaf7b20c4e7786c83bae8a32f626f9782af34c9a33c2046ef60fd2a7878d378e29fec851806bbd9a67878f3a9f1cda4830763fd";
     let files = Files::new();
     let row = json!({"policy_versions": [
-        {"scope": "organization", "id": "org-1", "revision": 3, "sha512": EMPTY},
+        {"scope": "organization", "id": "org-1", "revision": 3, "sha512": EMPTY_POLICY},
         {"scope": "folder", "id": "folder-1", "revision": 2, "sha512": SETTINGS},
         {"scope": "key", "id": "key-1", "revision": 7, "sha512": SETTINGS},
         {"scope": "request", "id": null, "revision": null, "sha512": SETTINGS},
@@ -963,7 +975,7 @@ async fn a_policy_file_is_found_among_a_records_policies_by_its_content() {
             .await
             .unwrap_err()
             .to_string();
-        assert!(error.contains("no policy with the content of"), "{error}");
+        assert!(error.contains(" did not apply to the request"), "{error}");
     }
 }
 
@@ -1028,24 +1040,42 @@ async fn a_proof_key_proves_a_records_content_without_its_receipt() {
     let verify = async |input: &record_command::Args| {
         check(&files, input, Evidence::Included(files.archive.clone())).await
     };
-    let sides = |record: &Record| {
-        let content = record.content.as_ref().unwrap();
-        (content.request.is_some(), content.response.is_some())
+    let text = |verified: &str, rest: &str| {
+        format!(
+            "{verified}\nRequest ID: {RECORDED_REQUEST}\nGateway: {node}\nBoot hash: {}\nSigned: \
+             {SEALED_AT}{rest}",
+            files.boot_hash
+        )
     };
     let record = verify(&input).await.unwrap();
-    assert_eq!(sides(&record), (true, true));
+    assert_eq!(
+        record_command::text(&record, None),
+        text("Record, request and response verified", "")
+    );
     assert_eq!(
         record.content.as_ref().unwrap().salts.request,
         Some(hex::encode(salts[0]))
     );
     // A saved stream proves the same response, and either side checks alone.
     input.response = Some(files.path("stream"));
-    assert_eq!(sides(&verify(&input).await.unwrap()), (true, true));
+    assert_eq!(verify(&input).await.unwrap().sides(), (true, true));
     input.request = None;
-    assert_eq!(sides(&verify(&input).await.unwrap()), (false, true));
+    assert_eq!(
+        record_command::text(&verify(&input).await.unwrap(), None),
+        text(
+            "Record and response verified",
+            "\n\nTo verify the request too, add --request <file>."
+        )
+    );
     input.request = Some(files.path("request"));
     input.response = None;
-    assert_eq!(sides(&verify(&input).await.unwrap()), (true, false));
+    assert_eq!(
+        record_command::text(&verify(&input).await.unwrap(), None),
+        text(
+            "Record and request verified",
+            "\n\nTo verify the response too, add --response <file>."
+        )
+    );
     input.response = Some(files.path("response"));
 
     // Changed content, another key and a record without commitments each fail.
@@ -1053,7 +1083,7 @@ async fn a_proof_key_proves_a_records_content_without_its_receipt() {
     let error = verify(&input).await.unwrap_err().to_string();
     assert_eq!(
         error,
-        "the response does not match the record, so the gateway sent a different one"
+        "the response does not match the record. The gateway sent a different one"
     );
     files.write_response(completion.to_string());
     std::fs::write(
@@ -1065,13 +1095,13 @@ async fn a_proof_key_proves_a_records_content_without_its_receipt() {
     let error = verify(&input).await.unwrap_err().to_string();
     assert_eq!(
         error,
-        "the request does not match the record, so the gateway received a different one"
+        "the request does not match the record. The gateway received a different one"
     );
     input.proof_key_file = Some(files.path("proof.key"));
     write_record(&Value::Null);
     let error = verify(&input).await.unwrap_err().to_string();
     assert!(
-        error.contains("so its record cannot prove its content"),
+        error.contains("this record cannot prove the request or the response"),
         "{error}"
     );
     write_record(&held);
@@ -1094,8 +1124,7 @@ async fn a_proof_key_proves_a_records_content_without_its_receipt() {
     let error = verify(&input).await.unwrap_err().to_string();
     assert_eq!(
         error,
-        "the stream's events do not match the record, so the gateway sent different ones. The \
-         final response matches"
+        "the stream's events do not match the record, but its final response does"
     );
     files.write_response(completion.to_string());
     write_record(&held);
@@ -1112,18 +1141,32 @@ async fn a_proof_key_proves_a_records_content_without_its_receipt() {
     assert!(shared.get("response").is_none());
     let mut reader = files.record(files.path("proof.json"));
     let read = check(&files, &reader, nothing()).await.unwrap();
-    assert_eq!(sides(&read), (true, false));
+    assert_eq!(
+        record_command::text(&read, None),
+        text(
+            "Record and request verified",
+            "\n\nThis file does not include the response."
+        )
+    );
     // The other side has no salt to check it with, and the file is the whole proof.
     reader.response = Some(files.path("response"));
     let error = check(&files, &reader, nothing()).await.unwrap_err();
     assert!(
-        error.to_string().contains("already holds the content"),
+        error.to_string().contains("already includes the content"),
         "{error}"
     );
     reader.response = None;
     for (name, part, reason) in [
-        ("response", completion, "no response salt was given"),
-        ("salts", json!({}), "no request salt was given"),
+        (
+            "response",
+            completion,
+            "the response cannot be verified without its salt",
+        ),
+        (
+            "salts",
+            json!({}),
+            "the request cannot be verified without its salt",
+        ),
         (
             "salts",
             json!({"events": ""}),

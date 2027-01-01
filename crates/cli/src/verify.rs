@@ -26,7 +26,7 @@ use stogas::{Environment, network::Network};
 use stogas_core::{
     MAX_INPUT_BYTES,
     evidence::{BootArchive, Snapshot, Verifier, boot::VerifiedBoot},
-    receipt::{self as signed, MAX_BUFFERED_BYTES, ResponseContent, Side as Content, canonical},
+    receipt::{self as signed, MAX_BUFFERED_BYTES, ResponseContent, canonical},
 };
 
 #[derive(clap::Subcommand)]
@@ -101,7 +101,7 @@ struct SigningBoot {
 
 #[derive(clap::Args)]
 struct Share {
-    /// Write one file that lets anyone verify what you name here
+    /// Write a proof that anyone can verify to this file
     #[arg(id = "share", long, value_name = "FILE")]
     file: Option<PathBuf>,
 }
@@ -157,9 +157,10 @@ fn print_evidence(snapshot: &Snapshot, json: bool, now: i64) -> Result<()> {
         return Ok(());
     }
     let document = snapshot.evidence().document();
-    out!("Verified revision {} of the evidence", document.revision)?;
-    out!("  gateway releases: {}", document.gateways.len())?;
-    out!("  catalogs: {}", document.catalogs.len())?;
+    out!("Evidence verified")?;
+    out!("Revision: {}", document.revision)?;
+    out!("Gateway releases: {}", document.gateways.len())?;
+    out!("Catalogs: {}", document.catalogs.len())?;
     Ok(())
 }
 
@@ -198,8 +199,8 @@ async fn read_request(path: &Path) -> Result<Value> {
 }
 
 fn parse_request(bytes: &[u8]) -> Result<Value> {
-    let mut request = canonical::parse_object(json_text(bytes))
-        .context("no receipt can cover this request body")?;
+    let mut request =
+        canonical::parse_object(json_text(bytes)).context("the request body cannot be verified")?;
     if let Some(object) = request.as_object_mut() {
         object.remove("encryption_keys");
     }
@@ -230,8 +231,8 @@ impl SavedResponse {
                 stogas,
             });
         }
-        let mut response = canonical::parse_object(json_text(bytes))
-            .context("no receipt can cover this response")?;
+        let mut response =
+            canonical::parse_object(json_text(bytes)).context("the response cannot be verified")?;
         let stogas = response
             .as_object_mut()
             .and_then(|object| object.remove("stogas"));
@@ -249,7 +250,8 @@ impl SavedResponse {
     }
 }
 
-const NOT_A_RESPONSE: &str = "the response is neither JSON nor a complete stream. Save a stream as it arrives, up to its last event";
+const NOT_A_RESPONSE: &str =
+    "the response is neither JSON nor a complete stream. Save a stream up to its last event";
 
 /// What a saved stream proves. The last event of a Responses stream repeats the whole response, so a
 /// file of that event alone proves the response, and nothing about the events before it.
@@ -302,29 +304,32 @@ pub fn wall_clock_ms() -> Result<i64> {
         .duration_since(UNIX_EPOCH)
         .ok()
         .and_then(|duration| i64::try_from(duration.as_millis()).ok())
-        .context("this computer's clock is set before 1970; set it and run the command again")
+        .context("this computer's clock is set before 1970. Set the clock and try again")
 }
 
-/// Says that a part of the content matches `holder`, which is a receipt or a record, or what a
-/// check of it takes. A file that --share wrote can leave a side out.
-fn content_line(content: Content, verified: bool, holder: &str, shared: bool) -> String {
-    let (name, matches) = match content {
-        Content::Request => ("request", "matches"),
-        Content::Response => ("response", "matches"),
-        Content::Events => ("stream events", "match"),
-    };
-    match content {
-        _ if verified => format!("  {name}: {matches} the {holder}"),
-        Content::Events => format!("  {name}: not checked. Only the whole stream proves them"),
-        _ if shared => format!("  {name}: left out of this file"),
-        _ => format!("  {name}: not checked. To check it, add --{name} <file>"),
-    }
+/// How to verify the side of the content that a command did not, or which side a file that --share
+/// wrote leaves out.
+const fn unverified(request: bool, response: bool, shared: bool) -> Option<&'static str> {
+    Some(match (request, response, shared) {
+        (true, true, _) => return None,
+        (false, true, false) => "To verify the request too, add --request <file>.",
+        (true, false, false) => "To verify the response too, add --response <file>.",
+        (false, false, false) => {
+            "To verify the request and the response too, add --request <file> and --response <file>."
+        }
+        (false, true, true) => "This file does not include the request.",
+        (true, false, true) => "This file does not include the response.",
+        (false, false, true) => "This file does not include the request or the response.",
+    })
 }
 
-fn print_shared(command: Option<&str>) -> Result<()> {
-    if let Some(command) = command {
-        out!("Proof written. Anyone can verify it with:")?;
-        out!("  {command}")?;
-    }
-    Ok(())
+/// A result as a person reads it: its lines, then the content that the command did not verify, then
+/// the command that verifies the file of --share.
+fn result(lines: &[String], unverified: Option<&str>, share: Option<&str>) -> String {
+    let mut parts = vec![lines.join("\n")];
+    parts.extend(unverified.map(str::to_owned));
+    parts.extend(
+        share.map(|command| format!("Proof saved. Anyone can verify it with:\n  {command}")),
+    );
+    parts.join("\n\n")
 }

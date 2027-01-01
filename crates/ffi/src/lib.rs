@@ -178,7 +178,7 @@ mod tests {
         for (configuration, message) in [
             (
                 &br#"{"security":"tls","connections":0}"#[..],
-                "must be positive",
+                "must be at least 1",
             ),
             (br#"{"onion":true}"#, "onion needs a proxy"),
             (
@@ -187,12 +187,12 @@ mod tests {
             ),
             (
                 br#"{"proxy":"socks5h://127.0.0.1:9050","onion":true,"base_url":"https://example.com"}"#,
-                "cannot use base_url",
+                "cannot be used with base_url",
             ),
             (br#"{"proxy_url":"socks5h://127.0.0.1:9050"}"#, "unknown field"),
             (
                 br#"{"workload_identity":{"api_key_id":"key"}}"#,
-                "api_key_id must be the API key's ID",
+                "api_key_id must be the ID of an API key",
             ),
             (
                 br#"{"workload_identity":{"api_key_id":"0b9a8c7d-6e5f-4a3b-9c2d-1e0f2a3b4c5d","secret":"x"}}"#,

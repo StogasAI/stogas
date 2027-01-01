@@ -91,7 +91,7 @@ export class SessionTransport {
 		try {
 			selected = await this.#select(request.signal, receipt);
 		} catch (error) {
-			throw new TransportError('Encrypted setup failed', 'not_sent', error);
+			throw new TransportError('Could not start the E2EE session', 'not_sent', error);
 		}
 		if (this.#closed) {
 			selected.exchange.free();
@@ -258,8 +258,8 @@ export class SessionTransport {
 				await response.body?.cancel().catch(() => {});
 				throw new Error(
 					response.status === 503
-						? 'the gateways take no new encrypted session at the moment'
-						: `encrypted setup refused: ${answered(response)}`
+						? 'the gateway accepts no new E2EE sessions right now. Try again later'
+						: `could not start the E2EE session: ${answered(response)}`
 				);
 			}
 			answer = setup.read(await readBoundedBody(response, setup.maxResponseBytes, signal));

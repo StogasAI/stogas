@@ -322,7 +322,7 @@ mod staging {
             for part in [
                 &format!(r#""code":"{code}""#),
                 r#""submission":"not_sent""#,
-                "On a network that inspects TLS, use E2EE",
+                "If your network inspects TLS, use E2EE",
             ] {
                 assert!(response.contains(part), "{response}");
             }

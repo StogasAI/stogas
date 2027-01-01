@@ -30,10 +30,7 @@ fn exceeds(maximum: usize) -> String {
 }
 
 fn exists(path: &Path) -> anyhow::Error {
-    anyhow::anyhow!(
-        "{} already exists, and the CLI never overwrites a file",
-        path.display()
-    )
+    anyhow::anyhow!("{} already exists. Name a new file", path.display())
 }
 
 /// Refuses an output file that already exists, before any work that the file would wait for.
@@ -281,7 +278,7 @@ fn open(
             aead::Aad::from(context.as_bytes()),
             &mut blob,
         )
-        .map_err(|_| anyhow::anyhow!("it was not encrypted as this setting of this organization"))?
+        .map_err(|_| anyhow::anyhow!("it was encrypted for another setting or organization"))?
         .len();
     blob.truncate(length);
     Ok(blob)
@@ -459,7 +456,7 @@ pub fn marked_parts(mut policy: serde_json::Value) -> Result<(serde_json::Value,
         let part = policy_part(&policy, tokens)?;
         if holds_sealed(policy.pointer(&pointer(&part.section)).unwrap_or(&policy)) {
             bail!(
-                "{} also holds values that another key encrypts, so the gateway cannot check it",
+                "the gateway cannot check {}, because it also has values that another key encrypts",
                 pointer(&part.section)
             );
         }
@@ -536,8 +533,8 @@ pub fn policy_parts(policy: &serde_json::Value, paths: &[String]) -> Result<Vec<
             let part = policy_part(policy, &target)?;
             if holds_sealed(policy.pointer(&pointer(&part.section)).unwrap_or(policy)) {
                 bail!(
-                    "{} holds values encrypted before: edit them with `stogas policy edit \
-                     --key-file`, or encrypt from the policy without them",
+                    "{} already has encrypted values. Edit them with `stogas policy edit \
+                     --key-file`, or encrypt a policy without them",
                     pointer(&part.section)
                 );
             }
@@ -617,7 +614,7 @@ fn policy_part(policy: &serde_json::Value, tokens: &[String]) -> Result<PolicyPa
             .position(|token| token == "headers")
             .unwrap_or(tokens.len());
         bail!(
-            "headers can only be encrypted together with their URL, so encrypt {}",
+            "headers can only be encrypted together with their URL. Encrypt {} instead",
             pointer(&tokens[..receiver])
         );
     }
@@ -715,7 +712,7 @@ pub fn read_credential(provider: &str, input: Option<&Path>) -> Result<Zeroizing
         usage!("pass the file to encrypt with --input, or pipe it in");
     }
     let typed = Zeroizing::new(rpassword::prompt_password(format!(
-        "The {} API key (hidden): ",
+        "{} API key (hidden): ",
         provider_name(provider)
     ))?);
     if typed.len() > maximum {
@@ -919,19 +916,19 @@ mod tests {
             ),
             (
                 "/export/destinations/0/headers",
-                "encrypt /export/destinations/0",
+                "Encrypt /export/destinations/0 instead",
             ),
             (
                 "/export/destinations/0/headers/Authorization",
-                "encrypt /export/destinations/0",
+                "Encrypt /export/destinations/0 instead",
             ),
             (
                 "/screening/services/0/headers",
-                "encrypt /screening/services/0",
+                "Encrypt /screening/services/0 instead",
             ),
             (
                 "/screening/services/0/headers/Authorization",
-                "encrypt /screening/services/0",
+                "Encrypt /screening/services/0 instead",
             ),
             ("/export/destinations/7", "nothing at"),
             ("policy/export", "JSON Pointer"),
@@ -966,7 +963,7 @@ mod tests {
         assert_eq!(sealed["routing"], policy["routing"]);
         // A section that holds values encrypted before is encrypted again only from its plaintext.
         let error = policy_parts(&sealed, &["/export/destinations/0/url".into()]).unwrap_err();
-        assert!(error.to_string().contains("holds values encrypted before"));
+        assert!(error.to_string().contains("already has encrypted values"));
         let error = policy_parts(&sealed, &["/export/destinations/1".into()]).unwrap_err();
         assert!(error.to_string().contains("already encrypted"));
         // The redaction is still free to encrypt.
@@ -1040,13 +1037,13 @@ mod tests {
                 serde_json::json!({ "export": { "destinations": [
                     { "url": "https://a.example", "headers": { "A": { "encrypt": "x" } } }
                 ] } }),
-                "encrypt /export/destinations/0",
+                "Encrypt /export/destinations/0 instead",
             ),
             (
                 serde_json::json!({ "screening": { "services": [
                     { "url": "https://b.example", "headers": { "encrypt": { "A": "x" } } }
                 ] } }),
-                "encrypt /screening/services/0",
+                "Encrypt /screening/services/0 instead",
             ),
             (
                 serde_json::json!({ "redaction": { "encrypt": {
@@ -1054,7 +1051,7 @@ mod tests {
                 } } }),
                 "/redaction/literals is inside /redaction",
             ),
-            (foreign, "also holds values that another key encrypts"),
+            (foreign, "also has values that another key encrypts"),
         ] {
             let error = marked_parts(policy).unwrap_err().to_string();
             assert!(error.contains(message), "{error}");
@@ -1074,19 +1071,13 @@ mod tests {
         assert_ne!(generate().unwrap().id, key.id);
         assert_eq!(
             write_key(&path, &key).unwrap_err().to_string(),
-            format!(
-                "{} already exists, and the CLI never overwrites a file",
-                path.display()
-            )
+            format!("{} already exists. Name a new file", path.display())
         );
         assert_eq!(std::fs::read(&path).unwrap(), first);
         // `stogas encrypt` refuses the file before it asks the gateway to check anything.
         assert_eq!(
             refuse_existing(&path).unwrap_err().to_string(),
-            format!(
-                "{} already exists, and the CLI never overwrites a file",
-                path.display()
-            )
+            format!("{} already exists. Name a new file", path.display())
         );
         refuse_existing(&path.with_extension("missing")).unwrap();
         // A file's path cannot be a directory. Each system words the error its own way.

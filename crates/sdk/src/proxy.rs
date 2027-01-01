@@ -70,7 +70,7 @@ impl ServeConfig {
         let upstream = upstream::origin(options)?;
         let listen: SocketAddr = listen.parse().context("invalid listen address")?;
         if !listen.ip().is_loopback() {
-            bail!("serve listener must use a loopback address");
+            bail!("the listen address must be a loopback address, such as 127.0.0.1:0");
         }
         Ok(Self {
             options: options.clone(),
@@ -90,9 +90,7 @@ impl ServeConfig {
     /// organization whose API key it sends.
     pub fn with_saved_keys(mut self, keys: Option<SavedKeys>) -> Result<Self> {
         if keys.is_some() && self.options.workload_identity.is_some() {
-            bail!(
-                "saved keys go by the organization of the API key that the client sends, which a workload identity replaces"
-            );
+            bail!("saved encryption keys cannot be used with a workload identity");
         }
         self.saved_keys = keys.map(|keys| SavedMembers {
             keys,
@@ -156,7 +154,7 @@ impl SavedMembers {
             .map_err(missing)?;
         let keys = transport.joined(saved).map_err(|label| {
             missing(format!(
-                "the transport's keys and the organization's saved keys both have a key labeled {label}"
+                "a saved encryption key has the same label as a key of this transport: {label}"
             ))
         })?;
         let Some(member) = keys.member() else {
@@ -464,7 +462,7 @@ fn route(config: &ServeConfig, request: &Request) -> Result<Route, Failure> {
             return Err(Failure::before(
                 StatusCode::METHOD_NOT_ALLOWED,
                 "invalid_refresh",
-                "invalid refresh request",
+                "refresh requires POST and no Origin header",
             ));
         }
         return Ok(Route::Refresh);
@@ -508,7 +506,8 @@ fn route(config: &ServeConfig, request: &Request) -> Result<Route, Failure> {
         return Err(Failure::before(
             StatusCode::NOT_FOUND,
             "unsupported_path",
-            "only chat completions, responses, messages, policy validation, routing simulation, a key's limits and catalog reads are supported",
+            "this path is not supported. Use chat completions, responses, messages, policy \
+             validation, routing simulation, a key's limits or the catalog",
         ));
     };
     if request.method() == Method::OPTIONS && browser {
@@ -519,9 +518,9 @@ fn route(config: &ServeConfig, request: &Request) -> Result<Route, Failure> {
             StatusCode::METHOD_NOT_ALLOWED,
             "unsupported_method",
             if method == Method::GET {
-                "reads require GET"
+                "this path requires GET"
             } else {
-                "inference requires POST"
+                "this path requires POST"
             },
         ));
     }
@@ -566,14 +565,14 @@ async fn forward_request(
             Failure::before(
                 StatusCode::REQUEST_TIMEOUT,
                 "deadline",
-                "request upload deadline expired",
+                "timed out reading the request body",
             )
         })?
         .map_err(|_| {
             Failure::before(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "request_body",
-                "request body exceeds its byte limit or was interrupted",
+                "the request body is too large or was interrupted",
             )
         })?;
     remove_local_request_headers(&mut parts.headers);
@@ -631,7 +630,7 @@ async fn forward_request(
             Err(_) => Some((
                 Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
-                    "response deadline expired; the request may have run",
+                    "timed out waiting for the response. The request may have run",
                 )),
                 None,
             )),
@@ -696,7 +695,7 @@ fn set_credential(headers: &mut HeaderMap, credential: &str) -> Result<(), Failu
             Failure::before(
                 StatusCode::BAD_GATEWAY,
                 "credential",
-                "the access token has characters that a header cannot carry",
+                "the access token has characters that an HTTP header cannot have",
             )
         })?;
     value.set_sensitive(true);

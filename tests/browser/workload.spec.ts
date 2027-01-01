@@ -81,7 +81,7 @@ test('a page exchanges the token of its own sign-in at the dashboard', async ({ 
 		expect(await exchange('platform-token')).toBe('granted');
 		expect(await exchange('unknown')).toBe('the token exchange was refused: No identity matches');
 		// The form holds the platform's token, so it goes to no other address.
-		expect(await exchange('moved')).toMatch(/^the token endpoint answered/);
+		expect(await exchange('moved')).toMatch(/^the token endpoint returned/);
 		expect(requests.map(({ method, url, form }) => [method, url, form.subject_token])).toEqual([
 			['POST', '/api/auth/token', 'platform-token'],
 			['POST', '/api/auth/token', 'unknown'],

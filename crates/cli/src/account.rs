@@ -24,7 +24,7 @@ use zeroize::Zeroizing;
 pub async fn signed_in(network: &Network) -> Result<Dashboard> {
     let token = credentials::token(ORIGIN)
         .await?
-        .with_context(|| format!("not signed in; run `stogas login`, or set {VARIABLE}"))?;
+        .with_context(|| format!("not signed in. Run `stogas login`, or set {VARIABLE}"))?;
     Dashboard::open(Some(token), network).await
 }
 
@@ -35,7 +35,7 @@ pub async fn register_account(network: &Network) -> Result<()> {
     let previous = credentials::stored(ORIGIN).await?;
     let password = register(&dashboard).await?;
     // The password comes first, so a failed sign-in below cannot lose the account.
-    eprintln!("Account created. Save this password now; it cannot be recovered:");
+    eprintln!("Account created. Save this password now. It cannot be recovered:");
     // Unlike other output, a password that nobody read is an error, so this keeps no I/O error
     // that would let the command end quietly.
     out!("{}", password.as_str())
@@ -46,7 +46,7 @@ pub async fn register_account(network: &Network) -> Result<()> {
         lifetime: None,
     };
     let signed_in = sign_in::with_password(&dashboard, request, &password, |_, _| Ok(None)).await;
-    let token = match signed_in.context("could not sign in; run `stogas login`")? {
+    let token = match signed_in.context("could not sign in")? {
         PasswordSignIn::Token { token, .. } => token,
         PasswordSignIn::InBrowser(_) => bail!("a new account has no second factor"),
     };
@@ -106,7 +106,7 @@ fn parse_lifetime(value: &str) -> Result<String, String> {
         .filter(|seconds| (HOUR..=366 * DAY).contains(seconds))
         .map(|seconds| seconds.to_string())
         .ok_or_else(|| {
-            "give hours, days or weeks, such as 8h, 30d or 12w, up to 366d, or never".to_owned()
+            "use hours, days or weeks, such as 8h, 30d or 12w, up to 366d, or never".to_owned()
         })
 }
 
@@ -192,7 +192,7 @@ async fn approve(dashboard: &Dashboard, request: Request<'_>, browser: bool) -> 
         if let Some(token) = sign_in::in_browser(dashboard, request).await? {
             return Ok(token);
         }
-        eprintln!("No browser opened, so sign in with a code instead.");
+        eprintln!("No browser opened. Sign in with a code instead.");
     }
     sign_in::with_code(dashboard, request).await
 }
@@ -206,7 +206,7 @@ pub async fn logout(network: &Network) -> Result<()> {
     // Keep the saved token when the dashboard cannot delete it, since it would still work.
     revoke(&Dashboard::open(None, network).await?, token)
         .await
-        .context("could not delete the access token, so it still works")?;
+        .context("could not delete the access token, which still works")?;
     credentials::delete(ORIGIN).await?;
     eprintln!("Signed out.");
     Ok(())
@@ -220,7 +220,7 @@ fn environment_token() -> bool {
 /// Refuses to change a saved token that the environment's would hide.
 fn refuse_environment_token() -> Result<()> {
     if environment_token() {
-        usage!("{VARIABLE} is set, and the CLI uses it instead of a saved token; unset it first");
+        usage!("{VARIABLE} is set and overrides the saved access token. Unset it first");
     }
     Ok(())
 }
@@ -279,7 +279,7 @@ async fn save(
         out!("{}", token.token.as_str())
             .map_err(|error| anyhow::anyhow!("could not print the access token: {error}"))?;
         match lasts {
-            Some(lasts) => eprintln!("It works for {lasts}."),
+            Some(lasts) => eprintln!("It expires in {lasts}."),
             None => eprintln!("It never expires."),
         }
     }

@@ -47,7 +47,7 @@ const OPENER_TIME: Duration = Duration::from_secs(3);
 const POLL_FAILURES: u32 = 3;
 // "Stogas CLI on " and the host name fit the 100-character token name limit.
 const HOST_LENGTH: usize = 86;
-const EXPIRED: &str = "the sign-in expired; run `stogas login` again";
+const EXPIRED: &str = "the sign-in expired. Run `stogas login` again";
 
 /// This machine, as the approval page shows it.
 pub struct Machine {
@@ -329,7 +329,7 @@ pub async fn with_code(dashboard: &Dashboard, request: Request<'_>) -> Result<To
     let page = Url::parse(&authorization.verification_uri)
         .ok()
         .filter(|page| page.origin() == dashboard.origin().origin())
-        .context("the dashboard named an approval page elsewhere")?;
+        .context("the dashboard sent an approval link to another site")?;
     eprintln!(
         "To sign in, open {page} on any device and enter this code:\n\n    {}\n",
         printable(&authorization.user_code)

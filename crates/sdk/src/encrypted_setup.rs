@@ -22,13 +22,13 @@ pub const CONTENT_TYPE: &str = "application/vnd.stogas.session";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("encrypted setup deadline expired")]
+    #[error("timed out starting the E2EE session")]
     Deadline,
-    #[error("encrypted setup HTTP failed: {0}")]
+    #[error("could not start the E2EE session: {0}")]
     Http(#[from] https::Error),
-    #[error("encrypted setup refused: HTTP {}", .0.as_u16())]
+    #[error("could not start the E2EE session: {}", https::status(*.0))]
     Response(StatusCode),
-    #[error("the gateways take no new encrypted session at the moment")]
+    #[error("the gateway accepts no new E2EE sessions right now. Try again later")]
     Refused,
     #[error(transparent)]
     Setup(#[from] SetupError),

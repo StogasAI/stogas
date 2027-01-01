@@ -28,8 +28,8 @@ pub fn run(command: Command) -> Result<()> {
                 let mut stdout = io::stdout();
                 if stdout.is_terminal() {
                     bail!(
-                        "the key would show on the screen; pipe it to the program that keeps it, \
-                         or name a file with --output"
+                        "the key would show on the screen. Pipe it to another program, or name a \
+                         file with --output"
                     );
                 }
                 stdout.write_all(key.encode().as_bytes())?;
@@ -83,7 +83,7 @@ mod tests {
             output: path.clone(),
         })
         .unwrap_err();
-        assert!(error.to_string().contains("never overwrites"), "{error}");
+        assert!(error.to_string().contains("already exists"), "{error}");
         assert_eq!(read(&path).unwrap().encode(), key.encode());
         // A key that a person pasted with a line break reads as the same key.
         let pasted = directory.join("pasted.key");

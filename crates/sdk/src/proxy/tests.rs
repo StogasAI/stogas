@@ -345,7 +345,7 @@ fn typed_failures_keep_revocation_separate_from_delivery_and_execution_uncertain
     assert_eq!(response.submission, "execution_unknown");
     assert_eq!(
         response.message,
-        "unencrypted answer: HTTP 413; the request may have run"
+        "the response was not encrypted: HTTP 413 Payload Too Large. The request may have run"
     );
     let invalid = Failure::encrypted(&encrypted_client::Error::Http(
         encrypted_http::Error::Request,
@@ -745,7 +745,7 @@ async fn each_organization_s_requests_get_its_saved_keys_which_are_read_once() {
     assert!(
         failure
             .message
-            .ends_with("both have a key labeled providers")
+            .ends_with("the same label as a key of this transport: providers")
     );
     // A workload's access token replaces the client's API key, so the endpoint could not tell
     // the organization.

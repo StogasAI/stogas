@@ -104,7 +104,7 @@ impl Dashboard {
         }
         let origin = stogas::app_origin(Environment::Production, network)
             .await
-            .context("current evidence, which names the onion address, is unavailable")?;
+            .context("could not get the onion address from current evidence")?;
         Self::new(origin.as_str(), token, network.clone())
     }
 
@@ -254,9 +254,11 @@ impl Dashboard {
                 .await
                 .map_err(|error| match error {
                     https::Error::TooLarge(_) => {
-                        anyhow!("the dashboard response exceeds {MAX_BODY_BYTES} bytes")
+                        anyhow!("the dashboard's response exceeds {MAX_BODY_BYTES} bytes")
                     }
-                    error => anyhow::Error::new(error).context("the dashboard response failed"),
+                    error => {
+                        anyhow::Error::new(error).context("could not read the dashboard's response")
+                    }
                 })?;
             anyhow::Ok(Reply {
                 status,

@@ -14,11 +14,11 @@ class TransportTest < Minitest::Test
   def test_options_reach_the_native_transport
     {
       {proxy: 'socks5://127.0.0.1:9050'} => 'use socks5h://',
-      {proxy: 'socks5h://127.0.0.1'} => 'needs a host and a port',
+      {proxy: 'socks5h://127.0.0.1'} => 'must have a host and a port',
       {onion: true} => 'onion needs a proxy',
       {proxy: 'socks5://127.0.0.1:9050', onion: true} => 'use socks5h://',
-      {workload_identity: {api_key_id: 'key'}} => "api_key_id must be the API key's ID",
-      {key_exchange: 'mlkem1024-p384'} => 'not a key exchange of security mode tls'
+      {workload_identity: {api_key_id: 'key'}} => "api_key_id must be the ID of an API key",
+      {key_exchange: 'mlkem1024-p384'} => 'cannot be used with security mode tls'
     }.each do |options, message|
       error = assert_raises(Stogas::VerificationError) { Stogas::Transport.new(**options) }
       assert_includes error.message, message

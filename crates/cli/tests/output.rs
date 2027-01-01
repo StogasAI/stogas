@@ -59,7 +59,7 @@ fn a_usage_mistake_exits_with_2_and_shows_the_usage_of_its_command() {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(
-        error.starts_with("error: --paginate follows the pages of a GET request\n"),
+        error.starts_with("error: --paginate works only with GET\n"),
         "{error}"
     );
     assert!(error.contains("Usage: stogas api "), "{error}");

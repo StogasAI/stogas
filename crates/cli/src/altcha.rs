@@ -83,7 +83,7 @@ pub fn solve(challenge: &Value) -> Result<String> {
     let (counter, derived_key) = found
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .context("the proof of work expired before it was solved; try again")?;
+        .context("the proof of work expired. Try again")?;
     let payload = json!({
         "challenge": challenge,
         "solution": { "counter": counter, "derivedKey": derived_key },

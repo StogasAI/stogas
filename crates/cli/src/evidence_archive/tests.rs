@@ -142,7 +142,7 @@ async fn either_host_is_enough() {
             };
             let (alone, _) = session.download(&files).await;
             let error = alone.unwrap_err().to_string();
-            assert!(error.starts_with("archived evidence is unavailable (one.test: "));
+            assert!(error.starts_with("could not verify the boot: one.test: "));
             assert!(error.contains("; two.test: https://two.test/ledger/boots/"));
             files.extend(complete.clone());
             session.download(&files).await.0.unwrap();
@@ -186,6 +186,6 @@ async fn refuses_a_name_that_is_no_hash_before_it_connects() {
         let error = download(Environment::Staging, Network::direct(), name, |_| Ok(()))
             .await
             .unwrap_err();
-        assert!(error.to_string().starts_with("boot_sha512 must be 128"));
+        assert!(error.to_string().starts_with("a boot hash has 128"));
     }
 }

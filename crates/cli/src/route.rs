@@ -115,7 +115,8 @@ pub fn parse_tor(value: &str) -> Result<Tor, String> {
         "0" | "false" | "no" | "off" => return Ok(Tor::Off),
         _ => {}
     }
-    let refusal = || "give Tor's port, as --tor=9150, or its host and port, as --tor=[::1]:9150";
+    let refusal =
+        || "name Tor's port, such as --tor=9150, or its host and port, such as --tor=[::1]:9150";
     let (host, port) = match value.rsplit_once(':') {
         Some((host, port)) => (host.trim_start_matches('[').trim_end_matches(']'), port),
         None => ("127.0.0.1", value),
@@ -234,13 +235,13 @@ pub async fn resolve(
 ) -> Result<Route> {
     if let Some(tor) = tor.filter(|tor| **tor != Tor::Off) {
         if proxy.is_some() {
-            usage!("--tor and --proxy each choose the route; give one of them");
+            usage!("--tor cannot be used with --proxy");
         }
         let (host, port) = match tor {
             Tor::At(host, port) => (host.clone(), *port),
             _ => find_tor(&candidates(&var)).await?,
         };
-        eprintln!("Reaching Stogas through Tor at {}.", authority(&host, port));
+        eprintln!("Connecting through Tor at {}.", authority(&host, port));
         return Ok(Route {
             proxy: Some(isolated(&host, port)?),
             onion: true,
@@ -271,7 +272,7 @@ pub async fn resolve(
         },
     );
     if route.onion && route.proxy.is_none() {
-        usage!("--onion needs Tor: give --tor, or --proxy with Tor's address");
+        usage!("--onion needs --tor, or --proxy with Tor's address");
     }
     Ok(route)
 }
@@ -325,8 +326,8 @@ async fn find_tor(candidates: &[(String, u16)]) -> Result<(String, u16)> {
         .map(|(host, port)| authority(host, *port))
         .collect();
     bail!(
-        "Tor does not answer at {}. Start Tor Browser or the tor service, or give the port that \
-         Tor listens on, as --tor=9150.",
+        "Tor does not answer at {}. Start Tor Browser or the tor service, or name the port that \
+         Tor listens on, such as --tor=9150",
         tried.join(" or ")
     )
 }
@@ -347,7 +348,7 @@ async fn speaks_socks5(host: &str, port: u16) -> bool {
 /// none with other programs or other runs.
 fn isolated(host: &str, port: u16) -> Result<String> {
     let mut password = [0; 16];
-    getrandom::fill(&mut password).context("Cannot choose a Tor login")?;
+    getrandom::fill(&mut password).context("could not generate a login for Tor")?;
     Ok(format!(
         "socks5h://stogas:{}@{}",
         hex::encode(password),
@@ -430,7 +431,9 @@ mod tests {
         .await
         .unwrap_err();
         assert!(
-            refusal.to_string().contains("give one of them"),
+            refusal
+                .to_string()
+                .contains("--tor cannot be used with --proxy"),
             "{refusal}"
         );
         // A no from STOGAS_TOR leaves the other choices.
@@ -511,7 +514,7 @@ mod tests {
     async fn onion_needs_a_proxy() {
         let refusal = resolve(None, None, true, vars(&[])).await.unwrap_err();
         assert!(
-            refusal.to_string().contains("--onion needs Tor"),
+            refusal.to_string().contains("--onion needs --tor"),
             "{refusal}"
         );
         let route = resolve(

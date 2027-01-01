@@ -130,15 +130,12 @@ async fn refuses_an_empty_token_and_one_that_the_token_endpoint_would_not_take()
     let empty = read_identity_token(&b" \n"[..], "the file")
         .await
         .unwrap_err();
-    assert_eq!(empty.to_string(), "the file holds no token");
+    assert_eq!(empty.to_string(), "the file is empty");
     let long = vec![b'a'; 16 * 1024 + 1];
     let refused = read_identity_token(&long[..], "the file")
         .await
         .unwrap_err();
-    assert_eq!(
-        refused.to_string(),
-        "the token in the file is longer than 16 KiB"
-    );
+    assert_eq!(refused.to_string(), "the file is longer than 16 KiB");
 }
 
 #[test]
@@ -197,7 +194,7 @@ async fn exchanges_the_platform_token_and_names_each_refusal() {
     );
     assert_eq!(
         workload.exchange().await.err().unwrap().to_string(),
-        "the token endpoint answered 429 Too Many Requests: Too many requests"
+        "the token endpoint returned HTTP 429 Too Many Requests: Too many requests"
     );
     // A token without a lifetime could never be renewed in time.
     endpoint.answers(
@@ -211,7 +208,7 @@ async fn exchanges_the_platform_token_and_names_each_refusal() {
             .err()
             .unwrap()
             .to_string()
-            .contains("without its lifetime")
+            .contains("no expires_in")
     );
     endpoint.answers(
         StatusCode::OK,
@@ -224,7 +221,7 @@ async fn exchanges_the_platform_token_and_names_each_refusal() {
             .err()
             .unwrap()
             .to_string()
-            .contains("not a bearer token")
+            .contains("instead of a bearer token")
     );
 
     // Neither token could go in a header.
@@ -232,7 +229,7 @@ async fn exchanges_the_platform_token_and_names_each_refusal() {
         endpoint.answers(StatusCode::OK, granted(token, 60));
         assert_eq!(
             workload.exchange().await.err().unwrap().to_string(),
-            "the token endpoint sent an unexpected response"
+            "the token endpoint returned an invalid response"
         );
     }
 
@@ -267,12 +264,12 @@ async fn a_variable_can_hold_the_platform_s_token_after_a_named_file_and_before_
             .await
             .unwrap_err()
             .to_string(),
-        "STOGAS_IDENTITY_TOKEN holds no token"
+        "STOGAS_IDENTITY_TOKEN is empty"
     );
     assert_eq!(
         workload.token_from(|_| None).await.unwrap_err().to_string(),
-        "the workload identity needs the platform's token: name its file, set \
-         STOGAS_IDENTITY_TOKEN, or in GitHub Actions give the job the `id-token: write` permission"
+        "no identity token found. Set the identity token file or STOGAS_IDENTITY_TOKEN. In \
+         GitHub Actions, give the job the permission `id-token: write`"
     );
     // A named file is the token's only source.
     let missing = std::env::temp_dir().join("stogas-identity-missing");
@@ -306,12 +303,12 @@ async fn a_github_job_requests_its_token_for_the_audience() {
         (
             StatusCode::FORBIDDEN,
             json!({}),
-            "GitHub's token service answered 403 Forbidden",
+            "GitHub's token service returned HTTP 403 Forbidden",
         ),
         (
             StatusCode::OK,
             json!({ "value": "" }),
-            "GitHub's token service sent an unexpected response",
+            "GitHub's token service returned an invalid response",
         ),
     ] {
         endpoint.answers(status, body);

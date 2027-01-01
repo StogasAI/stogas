@@ -221,10 +221,9 @@ pub async fn run(command: Command) -> Result<()> {
                 match credentials::saved_key(organization, label).await? {
                     Some(None) => {}
                     Some(Some(_)) => bail!(taken(label)),
-                    None => bail!(
-                        "this system has no keychain to keep keys in; write the key to a file \
-                         with --output"
-                    ),
+                    None => {
+                        bail!("this system has no keychain. Write the key to a file with --output")
+                    }
                 }
             }
             let key = customer_encryption::generate()?;
@@ -250,8 +249,8 @@ pub async fn run(command: Command) -> Result<()> {
                 let mut stdout = io::stdout();
                 if stdout.is_terminal() {
                     bail!(
-                        "the key would show on the screen; pipe it to the program that keeps it, \
-                         or name a file with --output"
+                        "the key would show on the screen. Pipe it to another program, or name a \
+                         file with --output"
                     );
                 }
                 stdout.write_all(key.encoded.as_bytes())?;
@@ -300,7 +299,7 @@ pub async fn saved(organization: &str, label: &str) -> Result<OrganizationKey> {
         Some(Some(text)) => customer_encryption::parse_key(&text)
             .with_context(|| format!("the key saved as {label} is not a valid key")),
         Some(None) => bail!(
-            "no key is saved as {label} for organization {organization}; save it with `stogas \
+            "no key is saved as {label} for organization {organization}. Save it with `stogas \
              encryption-key import --organization {organization} --label {label}`"
         ),
         None => bail!(NO_KEYCHAIN),
@@ -323,7 +322,7 @@ pub async fn saved_keys(
     Ok(keys.into_iter().collect())
 }
 
-const NO_KEYCHAIN: &str = "this system has no keychain to keep keys in; use a key file instead";
+const NO_KEYCHAIN: &str = "this system has no keychain. Use a key file instead";
 
 /// Whether a key is saved under the label, with its identifier unless the saved text is not a key.
 async fn saved_id(organization: &str, label: &str) -> Result<Option<Option<String>>> {
@@ -338,8 +337,8 @@ async fn saved_id(organization: &str, label: &str) -> Result<Option<Option<Strin
 
 fn taken(label: &str) -> String {
     format!(
-        "a key is already saved as {label} for this organization; print its identifier with \
-         `stogas encryption-key id`, or remove it with `stogas encryption-key delete`"
+        "another key is already saved as {label} for this organization. Choose another label, or \
+         remove that key with `stogas encryption-key delete`"
     )
 }
 
@@ -356,7 +355,7 @@ async fn save(organization: &str, label: &str, key: &OrganizationKey) -> Result<
 /// The key as typed on the terminal, without echo, or as piped in.
 fn typed() -> Result<OrganizationKey> {
     let text = if io::stdin().is_terminal() {
-        Zeroizing::new(rpassword::prompt_password("The key (hidden): ")?)
+        Zeroizing::new(rpassword::prompt_password("Key (hidden): ")?)
     } else {
         let mut bytes = Zeroizing::new(Vec::new());
         io::stdin().take(1024).read_to_end(&mut bytes)?;
@@ -415,7 +414,7 @@ mod tests {
                 .unwrap()
                 .to_string(),
             format!(
-                "no key is saved as staging for organization {organization}; save it with \
+                "no key is saved as staging for organization {organization}. Save it with \
                  `stogas encryption-key import --organization {organization} --label staging`"
             )
         );

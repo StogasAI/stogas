@@ -85,7 +85,7 @@ pub struct SetArgs {
     /// Save only if the policy still has this revision.
     #[arg(long, value_name = "NUMBER")]
     revision: Option<u64>,
-    /// Report what would be encrypted, and save nothing.
+    /// Check the policy without saving it.
     #[arg(long)]
     dry_run: bool,
 }
@@ -110,7 +110,7 @@ pub struct HashArgs {
 }
 
 fn parse_id(value: &str) -> Result<String, String> {
-    uuid(value).ok_or_else(|| "an ID is a UUID, as Copy ID copies it on the dashboard".into())
+    uuid(value).ok_or_else(|| "use the UUID that Copy ID copies in the dashboard".into())
 }
 
 pub async fn run(command: Command, route: &Route) -> Result<()> {
@@ -135,13 +135,13 @@ pub async fn run(command: Command, route: &Route) -> Result<()> {
         if let (Some(id), Some(organization)) = (id, organization)
             && id != organization
         {
-            usage!("the ID and --organization are different organizations; pass only one");
+            usage!("the ID and --organization name different organizations. Use only one");
         }
         (id.clone().or_else(|| organization.clone()), None)
     } else {
         let id = id
             .clone()
-            .with_context(|| format!("name the {scope} with its ID"))?;
+            .with_context(|| format!("add the ID of the {scope}"))?;
         (organization.clone(), Some(id))
     };
     // A policy to save is read before anything is asked of the dashboard, so a missing or
@@ -201,9 +201,10 @@ fn content_sha512(document: &Value) -> Result<String> {
     let (_, marked) = customer_encryption::marked_parts(policy.clone())?;
     ensure!(
         marked.is_empty(),
-        "this policy marks values to encrypt, and each save encrypts them differently; hash what `stogas policy get` prints without a key"
+        "this policy has values that are not encrypted yet, and each save encrypts them \
+         differently. Save it, then hash what `stogas policy get` prints without a key"
     );
-    let canonical = canonical_json::to_vec(&policy).context("the policy has no canonical form")?;
+    let canonical = canonical_json::to_vec(&policy).context("the policy cannot be hashed")?;
     Ok(hex::encode(Sha512::digest(canonical)))
 }
 
@@ -261,7 +262,7 @@ pub async fn set(
         && expected != saved.revision
     {
         bail!(
-            "the policy is at revision {}, not {expected}; read it again with `stogas policy get`",
+            "the policy is at revision {}, not {expected}. Read it again with `stogas policy get`",
             saved.revision
         );
     }
@@ -295,10 +296,13 @@ async fn report_set(
             eprintln!("Saved revision {revision} of the {scope} policy.");
         }
         SetOutcome::Unchanged(revision) => {
-            eprintln!("No changes; the {scope} policy stays at revision {revision}.");
+            eprintln!("No changes. The {scope} policy is still at revision {revision}.");
         }
         SetOutcome::DryRun(revision) => {
-            eprintln!("Dry run; the {scope} policy stays at revision {revision}.");
+            eprintln!(
+                "The policy is valid. Nothing was saved, and the {scope} policy is still at \
+                 revision {revision}."
+            );
         }
     }
     Ok(())
@@ -316,9 +320,8 @@ async fn edit_in_editor(
     let mut ask = ask_on_terminal;
     if api.schema() == KEY_SCHEMA {
         eprintln!(
-            "Your key opens the values that it encrypts as {{\"encrypt\": value}}. Saving \
-             encrypts each value in export, instructions, redaction and screening that is \
-             written so{}.",
+            "Encrypted values show as {{\"encrypt\": value}}. Saving encrypts each value that you \
+             write this way in export, instructions, redaction or screening{}.",
             if several_keys {
                 ", with the first key"
             } else {
@@ -337,7 +340,7 @@ async fn edit_in_editor(
             eprintln!("Saved revision {revision} of the {scope} policy.");
         }
         Ok(Outcome::Unchanged(revision)) => {
-            eprintln!("No changes; the {scope} policy stays at revision {revision}.");
+            eprintln!("No changes. The {scope} policy is still at revision {revision}.");
             if editor.returned_at_once {
                 eprintln!(
                     "Your editor returned at once. If it opens a window, set VISUAL to a command \
@@ -346,14 +349,14 @@ async fn edit_in_editor(
             }
         }
         Ok(Outcome::Cancelled(revision)) => {
-            eprintln!("Cancelled; the {scope} policy stays at revision {revision}.");
+            eprintln!("Cancelled. The {scope} policy is still at revision {revision}.");
         }
         Ok(Outcome::AlreadySaved(revision)) => {
             eprintln!("Revision {revision} of the {scope} policy already has your changes.");
         }
         Err(failure) if kept => {
             return Err(failure.error.context(format!(
-                "nothing was saved; your edit is in {}",
+                "the policy was not saved, and your edit is in {}",
                 file.display()
             )));
         }
@@ -578,7 +581,7 @@ impl Editor for SystemEditor {
         // The shell, and cmd on Windows, end with these codes when they find no such command.
         if matches!(status.code(), Some(127 | 9009)) {
             bail!(
-                "could not find the editor `{}`; set VISUAL or EDITOR to one you have",
+                "could not find the editor `{}`. Set VISUAL or EDITOR to one you have",
                 self.command
             );
         }
@@ -641,8 +644,7 @@ fn ask_on_terminal(question: Question) -> bool {
 fn encryption_preview(pointers: &[String]) -> String {
     if pointers.is_empty() {
         return format!(
-            "Saving encrypts no value, because none is written as {{\"{}\": value}}. Every \
-             value is saved in plain text.",
+            "No value is marked as {{\"{}\": value}}, so every value is saved in plain text.",
             customer_encryption::MARK
         );
     }
@@ -804,11 +806,12 @@ pub async fn edit(
 /// Tells the author which settings moved when their changes went onto a newer revision.
 fn report_rebase(revision: u64, rebased: &Rebased) {
     eprintln!(
-        "Someone saved revision {revision} while you edited, so your changes now apply to it."
+        "Someone saved revision {revision} while you edited. Your changes now apply to that \
+         revision."
     );
     if !rebased.conflicts.is_empty() {
         eprintln!(
-            "You both changed these, and your values stay: {}",
+            "You both changed these, and your values are kept: {}",
             printable(&rebased.conflicts.join(", "))
         );
     }
@@ -1324,7 +1327,7 @@ pub mod tests {
                 .await
                 .unwrap_err()
                 .to_string(),
-            "the policy is at revision 7, not 6; read it again with `stogas policy get`"
+            "the policy is at revision 7, not 6. Read it again with `stogas policy get`"
         );
         // The same policy again, and a dry run, save nothing.
         let api = Script::new(
@@ -1588,7 +1591,7 @@ pub mod tests {
             "Saving encrypts these values:\n  /export/destinations/0\nEvery other value \
              is saved in plain text."
         );
-        assert!(encryption_preview(&[]).starts_with("Saving encrypts no value"));
+        assert!(encryption_preview(&[]).starts_with("No value is marked as"));
         let marked = json!({ "export": { "destinations": { "encrypt": [
             { "url": "https://logs.example.com/a?token=t" },
             { "url": "https://audit.example.com/b?token=u" }

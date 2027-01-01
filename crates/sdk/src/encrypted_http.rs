@@ -82,21 +82,21 @@ struct ResponseMetadata {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("invalid encrypted request metadata; request was not sent")]
+    #[error("E2EE does not support this method, path or header. The request was not sent")]
     Request,
-    #[error("encrypted request deadline expired; request was not sent")]
+    #[error("timed out before the request was sent")]
     NotSentDeadline,
-    #[error("encrypted response deadline expired; the request may have run")]
+    #[error("timed out waiting for the response. The request may have run")]
     Deadline,
-    #[error("encrypted HTTP failed; the request may have run: {0}")]
+    #[error("the connection failed: {0}. The request may have run")]
     Http(#[from] https::Error),
-    #[error("unencrypted answer: HTTP {}; the request may have run", .0.as_u16())]
+    #[error("the response was not encrypted: {}. The request may have run", https::status(*.0))]
     Response(StatusCode),
-    #[error("invalid encrypted response metadata; the request may have run")]
+    #[error("the encrypted response is malformed. The request may have run")]
     Metadata,
-    #[error("encrypted record failed; the request may have run: {0}")]
+    #[error("could not decrypt the response: {0}. The request may have run")]
     Record(#[from] channel::Error),
-    #[error("encrypted SSE completion failed; delivery is incomplete: {0}")]
+    #[error("the encrypted stream ended early: {0}")]
     Completion(#[from] stogas_core::receipt::Error),
 }
 
