@@ -18,10 +18,8 @@ const GITHUB_TOKEN = 'ACTIONS_ID_TOKEN_REQUEST_TOKEN';
 // The time that `identityToken`, the platform's token service and the token endpoint may each take
 // directly; a proxy gets more.
 const REQUEST_BUDGET_MS = 15_000;
-// A renewal starts this long before the access token expires, and a failed one may keep the token
-// until KEEP_UNTIL_BEFORE_MS before its expiry, the schedule of Anthropic's SDKs. A token that lasts
-// under ten minutes renews in its last fifth and serves until its last tenth.
-const RENEW_BEFORE_MS = 120_000;
+// The held token serves until this long before its expiry, or until the last tenth of its life if
+// that is shorter.
 const KEEP_UNTIL_BEFORE_MS = 30_000;
 // The pause after a failed exchange, which doubles with each failure in a row up to a minute.
 export const FIRST_PAUSE_MS = 2_000;
@@ -126,10 +124,10 @@ export function identityTokenText(bytes, name) {
 /**
  * The access token that a transport sends, renewed before it expires. A renewal runs beside the
  * requests while the held token still serves, so it delays none of them, and a failed one keeps
- * the token until 30 seconds before it expires: a short outage of the dashboard or the platform
- * interrupts nothing. Without a token to send, requests wait for one exchange together. After a
- * failed exchange, the next waits 2 seconds, then twice as long after each failure up to a minute,
- * and requests without a token get the failure at once.
+ * the token until 30 seconds before it expires: an outage of the dashboard or the platform that is
+ * shorter than that interrupts nothing. Without a token to send, requests wait for one exchange
+ * together. After a failed exchange, the next waits 2 seconds, then twice as long after each
+ * failure up to a minute, and requests without a token get the failure at once.
  */
 export class Workload {
 	#identity;
@@ -204,10 +202,10 @@ export class Workload {
 		const running = this.exchange().then(
 			({ token, expiresIn }) => {
 				const lifetime = Math.min(expiresIn * 1000, LONGEST_LIFETIME_MS);
-				const before = Math.min(RENEW_BEFORE_MS, lifetime / 5);
-				// Up to a quarter earlier, so that workloads which started together do not all renew
-				// in the same second.
-				const renewBefore = before + before * 0.25 * Math.random();
+				// In the last fifth of the token's life, as Kubernetes renews a pod's token, and up to
+				// a quarter earlier, so that workloads which started together do not all renew in the
+				// same second.
+				const renewBefore = (lifetime / 5) * (1 + 0.25 * Math.random());
 				this.#state.token = {
 					value: token,
 					replaceAt: now + REPLACE_AFTER_MS,

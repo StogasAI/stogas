@@ -528,7 +528,7 @@ async fn a_request_whose_access_token_the_gateway_refuses_goes_once_more_with_a_
             .unwrap()
             .status()
     };
-    workload.hold("first", Duration::from_hours(1), 3600);
+    workload.hold("first", Duration::from_mins(30));
     assert_eq!(ask().await, StatusCode::OK);
     assert_eq!(
         *credentials.lock().unwrap(),
@@ -538,7 +538,7 @@ async fn a_request_whose_access_token_the_gateway_refuses_goes_once_more_with_a_
     assert_eq!(ask().await, StatusCode::UNAUTHORIZED);
     assert_eq!(credentials.lock().unwrap().split_off(2), ["Bearer second"]);
     // A second refusal of one request is its answer.
-    workload.hold("third", Duration::from_hours(1), 3600);
+    workload.hold("third", Duration::from_mins(30));
     answers.lock().unwrap().push(401);
     assert_eq!(ask().await, StatusCode::UNAUTHORIZED);
     assert_eq!(

@@ -330,16 +330,15 @@ fn variables<'a>(set: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<Strin
 }
 
 impl Renewing {
-    /// Holds `value` as a token from `age` ago that expires in `seconds` and renews two minutes
-    /// earlier.
-    pub fn hold(&self, value: &str, age: Duration, seconds: u64) {
+    /// Holds `value` as a token that lasts an hour, from `age` ago.
+    pub fn hold(&self, value: &str, age: Duration) {
         let now = Instant::now();
-        let lifetime = Duration::from_secs(seconds);
+        let after = |minutes| now + Duration::from_secs_f64(60.0 * minutes).saturating_sub(age);
         self.held().token = Some(Token {
             value: Zeroizing::new(value.to_owned()),
-            replace: now + REPLACE_AFTER.saturating_sub(age),
-            renew: now + lifetime.saturating_sub(RENEW_BEFORE),
-            stale: now + lifetime.saturating_sub(KEEP_UNTIL_BEFORE),
+            replace: after(1.0),
+            renew: after(48.0),
+            stale: after(59.5),
         });
     }
 
@@ -394,9 +393,9 @@ async fn a_renewal_runs_beside_the_requests_that_the_held_token_serves() {
     endpoint.answers(StatusCode::OK, granted("second", 3600));
     let (workload, _file) = endpoint.workload();
     let renewing = Renewing::new(workload);
-    // Within two minutes of expiry, every request gets the held token at once, and one renewal
+    // In the last fifth of its life, every request gets the held token at once, and one renewal
     // starts.
-    renewing.hold("held", REPLACE_AFTER, 60);
+    renewing.hold("held", Duration::from_mins(48));
     let started = Instant::now();
     let tokens = futures_util::future::join_all((0..20).map(|_| renewing.token())).await;
     assert!(
@@ -420,7 +419,7 @@ async fn a_failed_renewal_keeps_the_token_until_it_is_stale_and_then_pauses() {
     );
     let (workload, _file) = endpoint.workload();
     let renewing = Renewing::new(workload);
-    renewing.hold("held", REPLACE_AFTER, 60);
+    renewing.hold("held", Duration::from_mins(59));
     assert_eq!(renewing.token().await.unwrap().as_str(), "held");
     renewing.settled().await;
     assert_eq!(endpoint.count(), 1);
@@ -434,7 +433,7 @@ async fn a_failed_renewal_keeps_the_token_until_it_is_stale_and_then_pauses() {
 
     // Within 30 seconds of expiry the token is too old to send, and requests get the failure at
     // once until the pause ends.
-    renewing.hold("held", REPLACE_AFTER, 20);
+    renewing.hold("held", Duration::from_secs(3580));
     for _ in 0..5 {
         let refused = renewing.token().await.err().unwrap();
         assert_eq!(
@@ -460,20 +459,28 @@ async fn a_failed_renewal_keeps_the_token_until_it_is_stale_and_then_pauses() {
 }
 
 #[tokio::test]
-async fn a_short_token_renews_in_its_last_fifth_and_serves_until_its_last_tenth() {
+async fn a_token_renews_in_its_last_fifth_and_serves_almost_until_its_end() {
     let endpoint = Endpoint::start().await;
-    endpoint.answers(StatusCode::OK, granted("short", 100));
-    let (workload, _file) = endpoint.workload();
-    let renewing = Renewing::new(workload);
-    let before = Instant::now();
-    renewing.token().await.unwrap();
-    let (renew, stale) = renewing.times();
-    let after = Instant::now();
-    // 20 seconds before expiry, and up to a quarter of that earlier.
-    assert!(renew >= before + Duration::from_secs(75));
-    assert!(renew <= after + Duration::from_secs(80));
-    assert!(stale >= before + Duration::from_secs(90));
-    assert!(stale <= after + Duration::from_secs(90));
+    // How long a token lasts, when its renewal may start, up to a quarter of the last fifth early,
+    // and when it is too old to send, in seconds.
+    for (lifetime, earliest, latest, end) in [
+        (100, 75, 80, 90),
+        (300, 225, 240, 270),
+        (3_600, 2_700, 2_880, 3_570),
+        (86_400, 64_800, 69_120, 86_370),
+    ] {
+        endpoint.answers(StatusCode::OK, granted("issued", lifetime));
+        let (workload, _file) = endpoint.workload();
+        let renewing = Renewing::new(workload);
+        let before = Instant::now();
+        renewing.token().await.unwrap();
+        let (renew, stale) = renewing.times();
+        let after = Instant::now();
+        assert!(renew >= before + Duration::from_secs(earliest));
+        assert!(renew <= after + Duration::from_secs(latest));
+        assert!(stale >= before + Duration::from_secs(end));
+        assert!(stale <= after + Duration::from_secs(end));
+    }
 }
 
 #[tokio::test]
@@ -483,12 +490,12 @@ async fn a_token_that_a_gateway_refuses_is_replaced_once_for_every_request() {
     let (workload, _file) = endpoint.workload();
     let renewing = Renewing::new(workload);
     // A gateway that refuses a new token would refuse another one too.
-    renewing.hold("first", Duration::ZERO, 3600);
+    renewing.hold("first", Duration::ZERO);
     assert!(renewing.replacement("first").await.is_none());
     assert_eq!(renewing.token().await.unwrap().as_str(), "first");
     assert_eq!(endpoint.count(), 0);
 
-    renewing.hold("first", REPLACE_AFTER, 3600);
+    renewing.hold("first", REPLACE_AFTER);
     let replaced =
         futures_util::future::join_all((0..20).map(|_| renewing.replacement("first"))).await;
     assert!(
@@ -511,7 +518,7 @@ async fn a_refused_token_stays_in_use_only_while_the_dashboard_gives_no_answer()
     endpoint.answers(StatusCode::SERVICE_UNAVAILABLE, Value::Null);
     let (workload, _file) = endpoint.workload();
     let renewing = Renewing::new(workload);
-    renewing.hold("held", REPLACE_AFTER, 3600);
+    renewing.hold("held", REPLACE_AFTER);
     // The pause after the first failure holds for the second refusal.
     for _ in 0..2 {
         assert!(renewing.replacement("held").await.is_none());

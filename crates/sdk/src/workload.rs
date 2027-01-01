@@ -36,10 +36,8 @@ const GITHUB_TOKEN: &str = "ACTIONS_ID_TOKEN_REQUEST_TOKEN";
 /// The time that the platform's token service and the token endpoint may each take directly; a
 /// proxy gets more.
 const REQUEST_BUDGET: Duration = Duration::from_secs(15);
-/// A renewal starts this long before the access token expires, and a failed one may keep the
-/// token until [`KEEP_UNTIL_BEFORE`] its expiry, the schedule of Anthropic's SDKs. A token that
-/// lasts under ten minutes renews in its last fifth and serves until its last tenth.
-const RENEW_BEFORE: Duration = Duration::from_mins(2);
+/// The held token serves until this long before its expiry, or until the last tenth of its life
+/// if that is shorter.
 const KEEP_UNTIL_BEFORE: Duration = Duration::from_secs(30);
 /// The pause after a failed exchange, which doubles with each failure in a row up to
 /// [`LONGEST_PAUSE`].
@@ -501,10 +499,11 @@ impl Renewing {
 
     /// The held token until its renewal time, and then a new one. A renewal runs beside the
     /// requests while the held token still serves, so it delays none of them, and a failed one
-    /// keeps the token until 30 seconds before it expires: a short outage of the dashboard or the
-    /// platform interrupts nothing. Without a token to send, requests wait for one exchange
-    /// together. After a failed exchange, the next waits 2 seconds, then twice as long after each
-    /// failure up to a minute, and requests without a token get the failure at once.
+    /// keeps the token until 30 seconds before it expires: an outage of the dashboard or the
+    /// platform that is shorter than that interrupts nothing. Without a token to send, requests
+    /// wait for one exchange together. After a failed exchange, the next waits 2 seconds, then
+    /// twice as long after each failure up to a minute, and requests without a token get the
+    /// failure at once.
     pub(crate) async fn token(self: &Arc<Self>) -> Result<Zeroizing<String>, WorkloadError> {
         match self.now() {
             Now::Token(token) => return Ok(token),
@@ -564,10 +563,10 @@ impl Renewing {
         match issued {
             Ok(issued) => {
                 let lifetime = Duration::from_secs(issued.expires_in).min(LONGEST_LIFETIME);
-                let renew_before = RENEW_BEFORE.min(lifetime / 5);
-                // Up to a quarter earlier, so that workloads which started together do not all
-                // renew in the same second.
-                let renew_before = renew_before + renew_before.mul_f64(0.25 * random());
+                // In the last fifth of the token's life, as Kubernetes renews a pod's token, and up
+                // to a quarter earlier, so that workloads which started together do not all renew
+                // in the same second.
+                let renew_before = (lifetime / 5).mul_f64(0.25_f64.mul_add(random(), 1.0));
                 *self.held() = Held {
                     token: Some(Token {
                         value: issued.token.clone(),

@@ -343,12 +343,12 @@ timed('a renewal runs beside the requests that the held token serves', async (t)
 	const { workload: renewing, exchanges, state } = workload();
 	assert.equal(await renewing.token(), 'first');
 	state.answer = granted('second', 3600);
-	// More than two and a half minutes before expiry, no renewal starts.
-	t.mock.timers.tick(3600_000 - 151_000);
+	// In the first three quarters of its life, no renewal starts.
+	t.mock.timers.tick(2_699_999);
 	assert.equal(await renewing.token(), 'first');
 	assert.equal(exchanges.length, 1);
-	// Within two minutes of expiry, every request gets the held token at once, and one renewal starts.
-	t.mock.timers.tick(31_000 + 30_000);
+	// In its last fifth, every request gets the held token at once, and one renewal starts.
+	t.mock.timers.tick(180_001);
 	const tokens = await Promise.all(Array.from({ length: 20 }, () => renewing.token()));
 	assert.ok(tokens.every((token) => token === 'first'));
 	await settled();
@@ -397,25 +397,35 @@ timed('a failed renewal keeps the token until it is stale and then pauses', asyn
 	assert.equal(exchanges.length, 4);
 });
 
-timed('a short token renews in its last fifth and serves until its last tenth', async (t) => {
-	const { workload: renewing, exchanges, state } = workload(granted('short', 100));
-	assert.equal(await renewing.token(), 'short');
-	state.answer = { status: 503, body: null };
-	// 20 seconds before expiry, and up to a quarter of that earlier.
-	t.mock.timers.tick(74_999);
-	assert.equal(await renewing.token(), 'short');
-	await settled();
-	assert.equal(exchanges.length, 1);
-	t.mock.timers.tick(5_001);
-	assert.equal(await renewing.token(), 'short');
-	await settled();
-	assert.equal(exchanges.length, 2);
-	// 10 seconds before expiry, the token is too old to send.
-	t.mock.timers.tick(9_999);
-	assert.equal(await renewing.token(), 'short');
-	t.mock.timers.tick(1);
-	await assert.rejects(renewing.token(), /the token endpoint answered 503/);
-});
+// How long a token lasts, when its renewal may start, up to a quarter of the last fifth early, and
+// when it is too old to send, in seconds.
+for (const [lifetime, earliest, latest, end] of [
+	[100, 75, 80, 90],
+	[300, 225, 240, 270],
+	[3_600, 2_700, 2_880, 3_570],
+	[86_400, 64_800, 69_120, 86_370]
+])
+	timed(
+		`a token of ${lifetime} seconds renews in its last fifth and serves almost until its end`,
+		async (t) => {
+			const { workload: renewing, exchanges, state } = workload(granted('held', lifetime));
+			assert.equal(await renewing.token(), 'held');
+			state.answer = { status: 503, body: null };
+			t.mock.timers.tick(earliest * 1000 - 1);
+			assert.equal(await renewing.token(), 'held');
+			await settled();
+			assert.equal(exchanges.length, 1);
+			t.mock.timers.tick((latest - earliest) * 1000 + 1);
+			assert.equal(await renewing.token(), 'held');
+			await settled();
+			assert.equal(exchanges.length, 2);
+			t.mock.timers.tick((end - latest) * 1000 - 1);
+			assert.equal(await renewing.token(), 'held');
+			await settled();
+			t.mock.timers.tick(1);
+			await assert.rejects(renewing.token(), /the token endpoint answered 503/);
+		}
+	);
 
 timed('a token counts its lifetime from before its exchange', async (t) => {
 	const { workload: renewing, exchanges, state } = workload(granted('slow', 100));
