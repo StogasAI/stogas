@@ -2,7 +2,7 @@
 //! receipt in that object.
 
 use super::{
-    Content, Evidence, Output, SavedResponse, Share, Side, SigningBoot, content_line, is_stream,
+    Content, Evidence, Output, SavedResponse, Share, SigningBoot, content_line, is_stream,
     json_text, proof_file, proof_file::ProofFile,
 };
 use crate::{dashboard::printable, files::read_bounded_file, route::Route};
@@ -154,21 +154,14 @@ fn only_stogas_object(bytes: &[u8]) -> Option<Vec<u8>> {
     (members.receipt.is_some() && members.stogas.is_none()).then(|| bytes.to_owned())
 }
 
-/// Writes the file that --share names, with each side that --hide leaves in, and returns the
+/// Writes the file that --share names, with each side that the command checked, and returns the
 /// command that verifies it. Of a stream it holds the response, which says all that the events
 /// say.
 pub(super) fn share(proof: &Proof, args: &Args) -> Result<Option<String>> {
     let Some(path) = &args.share.file else {
         return Ok(None);
     };
-    let request = proof
-        .request
-        .as_ref()
-        .filter(|_| args.share.reveals(Side::Request));
-    let response = proof
-        .response
-        .as_ref()
-        .filter(|_| args.share.reveals(Side::Response));
+    let (request, response) = (&proof.request, &proof.response);
     let mut stogas = proof.stogas.clone();
     let object = stogas.as_object_mut().context("`stogas` holds no object")?;
     if let Some(Value::Object(salts)) = object.get_mut("salts") {
@@ -186,10 +179,10 @@ pub(super) fn share(proof: &Proof, args: &Args) -> Result<Option<String>> {
         path,
         "receipt",
         &[
-            ("request", request.cloned()),
+            ("request", request.clone()),
             (
                 "response",
-                response.map(|response| response.response.clone()),
+                response.as_ref().map(|response| response.response.clone()),
             ),
             ("stogas", Some(stogas)),
         ],

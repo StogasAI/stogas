@@ -87,10 +87,7 @@ impl Files {
     }
 
     const fn share(file: Option<PathBuf>) -> Share {
-        Share {
-            file,
-            hide: Vec::new(),
-        }
+        Share { file }
     }
 
     const fn output(now_unix_ms: Option<i64>) -> Output {
@@ -469,33 +466,25 @@ async fn a_saved_responses_stream_proves_every_event() {
     }
 }
 
-/// One file holds everything that a check needs, and of the content no more than its holder reveals.
+/// One file holds everything that a check needs, and of the content only what its holder named.
 #[tokio::test]
-async fn a_shared_file_reveals_only_the_sides_it_keeps() {
+async fn a_shared_file_reveals_only_the_sides_it_was_made_with() {
     let mut files = Files::new();
     let response = json!({"choices": [], "usage": {"output_tokens": 2}});
     let mut buffered = response.clone();
     buffered["stogas"] = files.bag(&response.clone().into());
     files.write_response(buffered.to_string());
-    let proof = files.verify().await.unwrap();
-    for (case, hide) in [
-        vec![],
-        vec![Side::Request],
-        vec![Side::Response],
-        vec![Side::Request, Side::Response],
-    ]
-    .into_iter()
-    .enumerate()
+    std::fs::write(files.path("object"), buffered["stogas"].to_string()).unwrap();
+    for (case, shown) in [(true, true), (false, true), (true, false), (false, false)]
+        .into_iter()
+        .enumerate()
     {
-        let shown = (
-            !hide.contains(&Side::Request),
-            !hide.contains(&Side::Response),
-        );
         let name = format!("proof {case}.json");
-        files.input.share = Share {
-            file: Some(files.path(&name)),
-            hide,
-        };
+        files.input.request = shown.0.then(|| files.path("request"));
+        // The `stogas` object on its own proves the request without the response.
+        files.input.receipt = files.path(["object", "response"][usize::from(shown.1)]);
+        files.input.share = Files::share(Some(files.path(&name)));
+        let proof = files.verify().await.unwrap();
         // The command trusts the environment that verified the proof, and needs nothing else.
         assert_eq!(
             receipt_command::share(&proof, &files.input).unwrap(),
@@ -520,8 +509,7 @@ async fn a_shared_file_reveals_only_the_sides_it_keeps() {
         assert_eq!(shared["stogas"]["receipt"], buffered["stogas"]["receipt"]);
         assert_eq!(sides(&files.check_shared(&name).await.unwrap()), shown);
 
-        // Its reader can pass on less, and never more: what is hidden stays so for whoever has its
-        // content.
+        // What it leaves out stays hidden from whoever has its content.
         let mut reader = files.shared(&name);
         reader.request = Some(files.path("request"));
         let error = files.check(&reader).await.unwrap_err().to_string();
@@ -533,13 +521,10 @@ async fn a_shared_file_reveals_only_the_sides_it_keeps() {
             assert!(error.contains("no request salt"), "{error}");
         }
     }
-    let whole = files.check_shared("proof 0.json").await.unwrap();
-    files.input.share = Share {
-        file: Some(files.path("less.json")),
-        hide: vec![Side::Request],
-    };
-    receipt_command::share(&whole, &files.input).unwrap();
-    assert_eq!(files.read("less.json"), files.read("proof 1.json"));
+    let proof = files.check_shared("proof 0.json").await.unwrap();
+    files.input.share = Files::share(Some(files.path("again.json")));
+    receipt_command::share(&proof, &files.input).unwrap();
+    assert_eq!(files.read("again.json"), files.read("proof 0.json"));
 
     // A person can read the content at the top of the file, and never the customer's key.
     let text = std::fs::read_to_string(files.path("proof 0.json")).unwrap();
@@ -1115,12 +1100,10 @@ async fn a_proof_key_proves_a_records_content_without_its_receipt() {
     files.write_response(completion.to_string());
     write_record(&held);
 
-    // The file for others holds the salt and the content of each side that it keeps, and its check
+    // The file for others holds the content and the salt of each side that was named, and its check
     // needs no key.
-    input.share = Share {
-        file: Some(files.path("proof.json")),
-        hide: vec![Side::Response],
-    };
+    input.share = Files::share(Some(files.path("proof.json")));
+    input.response = None;
     let record = verify(&input).await.unwrap();
     record_command::share(&input, &record).unwrap();
     let shared = files.read("proof.json");
@@ -1130,7 +1113,7 @@ async fn a_proof_key_proves_a_records_content_without_its_receipt() {
     let mut reader = files.record(files.path("proof.json"));
     let read = check(&files, &reader, nothing()).await.unwrap();
     assert_eq!(sides(&read), (true, false));
-    // The hidden side has no salt to check it with, and the file is the whole proof.
+    // The other side has no salt to check it with, and the file is the whole proof.
     reader.response = Some(files.path("response"));
     let error = check(&files, &reader, nothing()).await.unwrap_err();
     assert!(

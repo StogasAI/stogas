@@ -101,28 +101,15 @@ struct SigningBoot {
 
 #[derive(clap::Args)]
 struct Share {
-    /// Write one file with everything that anyone needs to verify this offline
+    /// Write one file that lets anyone verify what you name here
     #[arg(id = "share", long, value_name = "FILE")]
     file: Option<PathBuf>,
-    /// Leave this side out of the shared file
-    #[arg(long, value_enum, value_name = "SIDE", requires = "share")]
-    hide: Vec<Side>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, clap::ValueEnum)]
-enum Side {
-    Request,
-    Response,
 }
 
 impl Share {
     /// Refuses a file that exists, before any work that it would wait for.
     fn refuse_existing(&self) -> Result<()> {
         self.file.as_deref().map_or(Ok(()), refuse_existing)
-    }
-
-    fn reveals(&self, side: Side) -> bool {
-        !self.hide.contains(&side)
     }
 }
 

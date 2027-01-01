@@ -710,7 +710,7 @@ mod tests {
             "receipt response.json",
             "receipt response.json --request request.json --json",
             "receipt metadata.json --request request.json --response response.json",
-            "receipt response.json --share proof.json --hide request --hide response",
+            "receipt response.json --request request.json --share proof.json",
             "receipt proof.json",
             "record ID",
             "record ID --organization ID --share proof.json --json",
@@ -734,9 +734,6 @@ mod tests {
             "receipt --request request.json",
             "record --organization ID",
             "boot",
-            // Hiding a side means something only in a file for others.
-            "receipt response.json --hide request",
-            "receipt response.json --share proof.json --hide metadata",
             // A record holds only salted commitments. A saved response can bring its salts, a
             // request needs the proof key, and a key alone proves nothing.
             "record ID --request request.json",

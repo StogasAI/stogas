@@ -2,8 +2,8 @@
 //! request, the response and the policies against the record.
 
 use super::{
-    Content as Part, Evidence, Output, SavedResponse, Share, Side, SigningBoot, content_line,
-    json_text, proof_file, proof_file::ProofFile,
+    Content as Part, Evidence, Output, SavedResponse, Share, SigningBoot, content_line, json_text,
+    proof_file, proof_file::ProofFile,
 };
 use crate::{
     account, dashboard::printable, files::read_bounded_file, organizations, proof_key,
@@ -175,21 +175,16 @@ pub(super) async fn read_file(args: &Args, path: &Path) -> Result<Vec<u8>> {
         })
 }
 
-/// Writes the file that --share names, with each side of the content that --hide leaves in and its
-/// salt, and returns the command that verifies it.
+/// Writes the file that --share names, with each side of the content that the command checked and
+/// its salt, and returns the command that verifies it.
 pub(super) fn share(args: &Args, record: &Record) -> Result<Option<String>> {
     let Some(path) = &args.share.file else {
         return Ok(None);
     };
     let content = record.content.as_ref();
-    let request = content
-        .and_then(|content| content.request.as_ref())
-        .filter(|_| args.share.reveals(Side::Request));
-    let response = content
-        .and_then(|content| content.response.as_ref())
-        .filter(|_| args.share.reveals(Side::Response));
+    let request = content.and_then(|content| content.request.as_ref());
+    let response = content.and_then(|content| content.response.as_ref());
     let salts = content
-        .filter(|_| request.is_some() || response.is_some())
         .map(|content| {
             serde_json::to_value(receipt::Salts {
                 request: content.salts.request.clone().filter(|_| request.is_some()),
