@@ -1,7 +1,8 @@
-//! `stogas verify`: receipts, request records, saved evidence and SDK releases, each checked
+//! `stogas verify`: receipts, request records, boots, saved evidence and SDK releases, each checked
 //! against evidence that Stogas signed. The subcommand names what a file has to be, so a script
 //! that checks a receipt never accepts something else that Stogas signed in its place.
 
+mod boot;
 mod proof_file;
 mod receipt;
 mod record;
@@ -34,6 +35,8 @@ pub enum Command {
     Receipt(receipt::Args),
     /// Verify the record of a request
     Record(record::Args),
+    /// Verify a gateway's boot by its hash
+    Boot(boot::Args),
     /// Verify saved evidence
     Evidence(EvidenceArgs),
     /// Verify downloaded SDK release files
@@ -127,7 +130,7 @@ impl Command {
     /// Whether the command connects anywhere.
     pub const fn connects(&self) -> bool {
         match self {
-            Self::Receipt(_) | Self::Record(_) => true,
+            Self::Receipt(_) | Self::Record(_) | Self::Boot(_) => true,
             Self::Evidence(_) => false,
             Self::Release(args) => args.evidence.is_none(),
         }
@@ -138,6 +141,7 @@ pub async fn run(command: Command, route: &Route) -> Result<()> {
     match command {
         Command::Receipt(args) => receipt::run(args, route).await,
         Command::Record(args) => record::run(args, route).await,
+        Command::Boot(args) => boot::run(&args, route).await,
         Command::Evidence(args) => verify_evidence(&args).await,
         Command::Release(args) => {
             sdk_release::verify_directory(
@@ -180,18 +184,19 @@ async fn signing_boot(
     output: &Output,
     verifier: &Verifier,
 ) -> Result<SigningBoot> {
-    let archive = match evidence {
-        Evidence::Included(archive) => archive,
+    let now = output.now()?;
+    let check = |archive: &Archive| {
+        let boot = BootArchive::parse(&archive.boot)?;
+        anyhow::Ok(verifier.verify_boot_archive(&boot, &archive.evidence, now)?)
+    };
+    let (boot, archive) = match evidence {
+        Evidence::Included(archive) => (check(&archive)?, archive),
         Evidence::Public(network) => {
-            evidence_archive::download(output.environment, network, boot_sha512).await?
+            evidence_archive::download(output.environment, network, boot_sha512, check).await?
         }
     };
     Ok(SigningBoot {
-        verified: verifier.verify_boot_archive(
-            &BootArchive::parse(&archive.boot)?,
-            &archive.evidence,
-            output.now()?,
-        )?,
+        verified: boot,
         archive,
     })
 }

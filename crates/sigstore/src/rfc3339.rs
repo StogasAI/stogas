@@ -26,9 +26,16 @@ pub fn unix_time(value: &str) -> Option<Duration> {
     Some(time.unix_duration() + Duration::from_nanos(nanos))
 }
 
+/// A time since the Unix epoch to the second, as [`unix_time`] reads it.
+#[must_use]
+pub fn from_unix_time(time: Duration) -> Option<String> {
+    let time = DateTime::from_unix_duration(Duration::from_secs(time.as_secs())).ok()?;
+    Some(time.to_string())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::unix_time;
+    use super::{from_unix_time, unix_time};
     use std::time::Duration;
 
     #[test]
@@ -49,6 +56,23 @@ mod tests {
             time(1_709_251_199, 123_456_789)
         );
         assert_eq!(unix_time("9999-12-31T23:59:59Z"), time(253_402_300_799, 0));
+    }
+
+    #[test]
+    fn writes_what_it_reads() {
+        for value in [
+            "1970-01-01T00:00:00Z",
+            "2024-02-29T23:59:59Z",
+            "9999-12-31T23:59:59Z",
+        ] {
+            let time = unix_time(value).unwrap();
+            assert_eq!(from_unix_time(time).as_deref(), Some(value));
+            let later = time + Duration::from_millis(999);
+            assert_eq!(from_unix_time(later).as_deref(), Some(value));
+        }
+        let last = unix_time("9999-12-31T23:59:59Z").unwrap();
+        assert_eq!(from_unix_time(last + Duration::from_secs(1)), None);
+        assert_eq!(from_unix_time(Duration::MAX), None);
     }
 
     #[test]

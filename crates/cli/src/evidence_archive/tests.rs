@@ -1,158 +1,191 @@
 use super::*;
-use stogas_sigstore::canonical_json;
+use serde_json::Value;
+use std::{collections::BTreeMap, sync::Mutex};
+use stogas_core::evidence::Verifier;
 
-// The index is the ledger's published split of the hardware session evidence.
-const INDEX: &[u8] = include_bytes!("../../../../tests/fixtures/evidence-archive-v1.json");
+const HOSTS: [&str; 2] = [
+    "https://one.test/evidence/latest.json",
+    "https://two.test/evidence/latest.json",
+];
 
-fn evidence() -> Value {
-    let session: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/hardware-session-v1.json"
-    ))
-    .unwrap();
-    session["evidence"].clone()
+struct Session {
+    boot_sha512: String,
+    evidence_sha512: String,
+    archive: Archive,
+    verifier: Verifier,
+    now: i64,
 }
 
-/// Every part of the document, named by its digest, as the ledger stores the large ones.
-fn objects(document: &Value) -> BTreeMap<String, Value> {
-    let mut objects = BTreeMap::new();
-    let mut parts = vec![document];
-    while let Some(part) = parts.pop() {
-        match part {
-            Value::Array(items) => parts.extend(items),
-            Value::Object(members) => parts.extend(members.values()),
-            _ => continue,
-        }
-        objects.insert(payload_sha512(part).unwrap(), part.clone());
-    }
-    objects
-}
-
-#[test]
-fn rebuilds_the_published_evidence() {
-    let evidence = evidence();
-    let expected = payload_sha512(&evidence["document"]).unwrap();
-    let index = Index::parse(INDEX).unwrap();
-    let objects = objects(&evidence["document"]);
-    let references = index.references().unwrap();
-    // Every listed release, key, policy and certificate is an object that revisions share.
-    let platform = &evidence["document"]["platforms"]["sev_snp"];
-    for list in ["hardware_policies", "vendor_collateral"] {
-        for part in platform[list].as_array().unwrap() {
-            assert!(references.contains_key(&payload_sha512(part).unwrap()));
-        }
-    }
-    assert!(references.len() > 8);
-    for (hash, size) in &references {
-        assert_eq!(canonical_json::to_vec(&objects[hash]).unwrap().len(), *size);
-    }
-    let rebuilt = index.assemble(&objects, &expected).unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&rebuilt).unwrap(), evidence);
-}
-
-/// The ledger accepts certificates for 1,024 chips, each of which its index names.
-#[test]
-fn reads_an_index_that_names_every_chip_that_evidence_can_list() {
-    let mut index: Value = serde_json::from_slice(INDEX).unwrap();
-    let collateral = &mut index["document"]["platforms"]["sev_snp"]["vendor_collateral"];
-    *collateral = vec![collateral[0].clone(); 1024].into();
-    let bytes = serde_json::to_vec(&index).unwrap();
-    assert!(bytes.len() <= MAX_INDEX_BYTES, "{} bytes", bytes.len());
-    Index::parse(&bytes).unwrap().references().unwrap();
-}
-
-#[test]
-fn rebuilds_a_document_of_another_format() {
-    let document = json!({
-        "schema": "stogas.evidence.v9",
-        "another_member": { "nested": ["kept"] },
-        "another_list": [1, "two", { "three": { "nested": ["kept"] } }],
-    });
-    let expected = payload_sha512(&document).unwrap();
-    let object = document["another_member"].clone();
-    let hash = payload_sha512(&object).unwrap();
-    let index = json!({
-        "schema": ARCHIVE_SCHEMA,
-        "document": {
-            "schema": "stogas.evidence.v9",
-            "another_member": { "object_sha512": hash, "size_bytes": 19 },
-            "another_list": [1, "two", { "three": { "object_sha512": hash, "size_bytes": 19 } }],
-        },
-        "signature": "any",
-        "inclusion": "any",
-    });
-    let index = Index::parse(&serde_json::to_vec(&index).unwrap()).unwrap();
-    assert_eq!(
-        index.references().unwrap(),
-        BTreeMap::from([(hash.clone(), 19)])
-    );
-    let rebuilt = index
-        .assemble(&BTreeMap::from([(hash, object)]), &expected)
+impl Session {
+    fn new() -> Self {
+        let session: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/hardware-session-v1.json"
+        ))
         .unwrap();
+        let part = |name: &str| serde_json::to_vec(&session[name]).unwrap();
+        let boot = BootArchive::parse(&part("boot_archive")).unwrap();
+        Self {
+            boot_sha512: hex::encode(boot.boot_sha512()),
+            evidence_sha512: boot.evidence_sha512().into(),
+            archive: Archive {
+                boot: part("boot_archive"),
+                evidence: part("evidence"),
+            },
+            verifier: Verifier::new(
+                Environment::Staging,
+                serde_json::from_value(session["root"].clone()).unwrap(),
+            )
+            .unwrap(),
+            now: session["verified_at_ms"].as_i64().unwrap(),
+        }
+    }
+
+    /// Both files, as one host serves them.
+    fn files(&self, host: &str) -> BTreeMap<String, Vec<u8>> {
+        BTreeMap::from([
+            (
+                format!("https://{host}/ledger/boots/{}.json", self.boot_sha512),
+                self.archive.boot.clone(),
+            ),
+            (
+                format!(
+                    "https://{host}/ledger/evidence/{}.json",
+                    self.evidence_sha512
+                ),
+                self.archive.evidence.clone(),
+            ),
+        ])
+    }
+
+    /// What the hosts' files prove, and the addresses that were asked for.
+    async fn download(&self, files: &BTreeMap<String, Vec<u8>>) -> (Result<Archive>, Vec<String>) {
+        let asked = Mutex::new(Vec::new());
+        let get = |url: Url, max_bytes: usize| {
+            asked.lock().unwrap().push(url.to_string());
+            let file = files
+                .get(url.as_str())
+                .filter(|file| file.len() <= max_bytes)
+                .cloned();
+            std::future::ready(file.with_context(|| format!("{url}: HTTP 404 Not Found")))
+        };
+        let check = |archive: &Archive| {
+            let boot = BootArchive::parse(&archive.boot)?;
+            self.verifier
+                .verify_boot_archive(&boot, &archive.evidence, self.now)?;
+            Ok(())
+        };
+        let verified = first_complete(
+            &HOSTS,
+            &self.boot_sha512,
+            Duration::from_secs(1),
+            get,
+            check,
+        )
+        .await;
+        (
+            verified.map(|((), archive)| archive),
+            asked.into_inner().unwrap(),
+        )
+    }
+}
+
+#[tokio::test]
+async fn reads_a_boot_and_the_evidence_that_it_names_from_one_host() {
+    let session = Session::new();
+    let files = session.files("one.test");
+    let (archive, asked) = session.download(&files).await;
+    let archive = archive.unwrap();
+    assert_eq!(archive.boot, session.archive.boot);
+    assert_eq!(archive.evidence, session.archive.evidence);
     assert_eq!(
-        serde_json::from_slice::<Value>(&rebuilt).unwrap()["document"],
-        document
+        asked,
+        [
+            format!("https://one.test/ledger/boots/{}.json", session.boot_sha512),
+            format!(
+                "https://one.test/ledger/evidence/{}.json",
+                session.evidence_sha512
+            ),
+        ]
     );
 }
 
-#[test]
-fn rejects_substituted_indexes_and_objects() {
-    let evidence = evidence();
-    let expected = payload_sha512(&evidence["document"]).unwrap();
-    let index: Value = serde_json::from_slice(INDEX).unwrap();
-    for (pointer, value) in [
-        ("/schema", json!("stogas.evidence-archive.v2")),
-        ("/unknown", json!(true)),
-        ("/document/keys/object_sha512", json!("../outside")),
-        ("/document/keys/size_bytes", json!(MAX_INPUT_BYTES)),
-        ("/document/keys/size_bytes", json!(-1)),
-        ("/document/keys/unknown", json!(true)),
-        ("/document/gateways/0/size_bytes", json!(MAX_INPUT_BYTES)),
-        (
-            "/document/platforms/sev_snp/vendor_collateral/0/size_bytes",
-            json!(MAX_INPUT_BYTES),
-        ),
-        (
-            "/document/platforms/sev_snp/vendor_collateral/0/unknown",
-            json!(true),
-        ),
-    ] {
-        let mut change = index.clone();
-        let (parent, field) = pointer.rsplit_once('/').unwrap();
-        change.pointer_mut(parent).unwrap()[field] = value;
-        assert!(
-            Index::parse(&serde_json::to_vec(&change).unwrap())
-                .and_then(|index| index.references())
-                .is_err(),
-            "{pointer}"
+/// One host that lacks a file, or serves another one in its place, hides nothing that the other
+/// host has.
+#[tokio::test]
+async fn either_host_is_enough() {
+    let session = Session::new();
+    let complete = session.files("two.test");
+    let changes: [fn(&mut Value); 3] = [
+        |file| file["document"]["schema"] = "stogas.other.v1".into(),
+        |file| file["signature"]["key_id"] = "other".into(),
+        |file| file["inclusion"] = Value::Null,
+    ];
+    let good = session.files("one.test");
+    for path in good.keys() {
+        let mut broken = vec![None, Some(b"{".to_vec()), Some(b"{}".to_vec())];
+        broken.extend(changes.map(|change| {
+            let mut file = serde_json::from_slice(&good[path]).unwrap();
+            change(&mut file);
+            Some(serde_json::to_vec(&file).unwrap())
+        }));
+        // The host's own other file, in place of the one that was asked for.
+        broken.push(
+            good.iter()
+                .find(|(other, _)| *other != path)
+                .map(|(_, file)| file.clone()),
         );
+        for file in broken {
+            let mut files = good.clone();
+            match file {
+                Some(file) => files.insert(path.clone(), file),
+                None => files.remove(path),
+            };
+            let (alone, _) = session.download(&files).await;
+            let error = alone.unwrap_err().to_string();
+            assert!(error.starts_with("archived evidence is unavailable (one.test: "));
+            assert!(error.contains("; two.test: https://two.test/ledger/boots/"));
+            files.extend(complete.clone());
+            session.download(&files).await.0.unwrap();
+        }
     }
+}
 
-    let objects = objects(&evidence["document"]);
-    let rebuild = |index: &Value, objects: &BTreeMap<String, Value>| {
-        Index::parse(&serde_json::to_vec(index).unwrap())
-            .unwrap()
-            .assemble(objects, &expected)
-            .unwrap_err()
-            .to_string()
+#[tokio::test(start_paused = true)]
+async fn a_host_that_does_not_answer_gives_way_to_the_other() {
+    let session = Session::new();
+    let files = session.files("two.test");
+    let files = &files;
+    let get = |url: Url, _: usize| async move {
+        if url.host_str() == Some("one.test") {
+            std::future::pending::<()>().await;
+        }
+        Ok(files[url.as_str()].clone())
     };
-    let mut other_revision = index.clone();
-    other_revision["document"]["revision"] = json!(u32::MAX);
-    assert!(rebuild(&other_revision, &objects).contains("archived digest"));
-    let mut without_member = index.clone();
-    without_member["document"]
-        .as_object_mut()
-        .unwrap()
-        .remove("sigstore");
-    assert!(rebuild(&without_member, &objects).contains("archived digest"));
+    let ((), archive) = first_complete(
+        &HOSTS,
+        &session.boot_sha512,
+        Duration::from_secs(30),
+        get,
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(archive.evidence, session.archive.evidence);
+}
 
-    let hash = index["document"]["gateways"][0]["object_sha512"]
-        .as_str()
-        .unwrap();
-    let mut substituted = objects.clone();
-    let gateway = substituted.get_mut(hash).unwrap();
-    gateway["document"]["sequence"] = json!(gateway["document"]["sequence"].as_u64().unwrap() + 1);
-    assert!(rebuild(&index, &substituted).contains("archived digest"));
-    let mut missing = objects;
-    missing.remove(hash);
-    assert!(rebuild(&index, &missing).contains("missing"));
+/// What names the file is part of an address, so nothing but a hash may.
+#[tokio::test]
+async fn refuses_a_name_that_is_no_hash_before_it_connects() {
+    for name in [
+        "",
+        "..",
+        &"A".repeat(128),
+        &"a".repeat(127),
+        &"a/".repeat(64),
+    ] {
+        let error = download(Environment::Staging, Network::direct(), name, |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().starts_with("boot_sha512 must be 128"));
+    }
 }

@@ -718,6 +718,8 @@ mod tests {
             "record ID --request request.json --response response.json --share proof.json",
             "record ID --proof-key-file proof.key --request request.json",
             "record proof.json",
+            "boot 0123abcd",
+            "boot 0123abcd --json",
             "evidence latest.json --json",
             "evidence -",
             "release dist",
@@ -731,6 +733,7 @@ mod tests {
             "receipt",
             "receipt --request request.json",
             "record --organization ID",
+            "boot",
             // Hiding a side means something only in a file for others.
             "receipt response.json --hide request",
             "receipt response.json --share proof.json --hide metadata",
