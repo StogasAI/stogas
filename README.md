@@ -1,6 +1,6 @@
 # Stogas SDK
 
-Verify a Stogas confidential gateway before you send it credentials or prompts. One Rust core serves the CLI and the SDKs for Rust, Python, JavaScript, Go, C, Java, .NET, Ruby, and Swift.
+Verify a Stogas confidential gateway before you send it credentials or prompts. One Rust core serves the CLI and the SDKs for Rust, Python, JavaScript, Go, C, Java, .NET, Ruby and Swift.
 
 [Documentation](https://stogas.ai/docs/sdk-overview) · [Examples](https://github.com/StogasAI/stogas/tree/main/examples) · [Security](https://github.com/StogasAI/stogas/blob/main/SECURITY.md)
 
@@ -50,7 +50,7 @@ Maven and Swift also take the exact version.
 
 ## Standalone verifiers
 
-Two parts of the core also work without Stogas, as crates and as WebAssembly packages for browsers, Node, Bun, Deno, and Workers:
+Two parts of the core also work without Stogas, as crates and as WebAssembly packages for browsers, Node, Bun, Deno and Workers:
 
 | Verifies                             | Rust                                                                              | npm                                                                                  |
 | ------------------------------------ | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |

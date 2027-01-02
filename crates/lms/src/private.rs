@@ -20,9 +20,9 @@ const START: u8 = 0xff;
 
 /// A private key, which counts its signatures.
 ///
-/// It exists only in this process, so no signature can be made twice: there is no way to save,
-/// restore or copy it. A virtual machine that is restored from a snapshot of its memory copies it
-/// all the same, and so does a process that forks. Make a new key there.
+/// It exists only in this process and cannot be saved, exported or copied, so it signs nothing
+/// twice with one of its one-time keys. A fork copies it all the same, and so does a virtual
+/// machine that is restored from a snapshot of its memory. Generate a new key there.
 pub struct SigningKey {
     secret: Zeroizing<[u8; SECRET_BYTES]>,
     /// From the top.

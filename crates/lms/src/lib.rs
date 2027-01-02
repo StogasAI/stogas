@@ -1,12 +1,5 @@
-//! Hash-based signatures that are meant to resist quantum computers: LMS and HSS
+//! Hash-based signatures that are designed to resist quantum computers: LMS and HSS
 //! ([RFC 8554], [RFC 9858], [NIST SP 800-208]).
-//!
-//! A forger has to break the hash function, which no quantum computer is known to do. The price is
-//! that a private key makes a limited number of signatures, and each takes a one-time key of its
-//! own. Whoever signs two messages with one of those, from a restored copy or in a second process,
-//! gives the key away. So a [`SigningKey`] can be neither stored nor copied: it starts from fresh
-//! random bytes, lives in the memory of one process and ends with it. A [`VerifyingKey`] checks the
-//! signatures of any implementation.
 //!
 //! ```
 //! use stogas_lms::{HashFunction, Height::*, SigningKey, Tree, Width::*};
@@ -21,12 +14,21 @@
 //! # }
 //! ```
 //!
-//! A key has one to eight trees above each other. The lowest one signs messages, and each other one
-//! signs the keys of the trees below it, so the numbers of their leaves multiply. HSS is the name
-//! for several trees and LMS for one. This crate reads and writes the format of HSS for both: a
-//! public key is the number of trees and then the LMS key of the top one, and a signature starts
-//! with the number of trees below that. Put four bytes `00 00 00 01` before a plain LMS key and four
-//! zeros before its signature to check it.
+//! # Private keys
+//!
+//! A private key makes a limited number of signatures, because each one uses up a one-time key.
+//! Signing two messages with the same one-time key lets anyone forge signatures. That happens when
+//! a key is restored from a backup or used in two processes, so a [`SigningKey`] cannot be saved,
+//! exported or copied. Generate a new one each time your program starts.
+//!
+//! # Formats
+//!
+//! LMS is one tree, and HSS is one to eight trees above each other. The lowest tree signs messages,
+//! and each other one signs the keys of the trees below it. This crate reads and writes the format
+//! of HSS, also for one tree. To verify a plain LMS signature, put the four bytes `00 00 00 01`
+//! before the public key and four zero bytes before the signature.
+//!
+//! # Security
 //!
 //! No branch and no memory address depends on a secret, and secrets are erased when dropped. The
 //! crate has no `unsafe` code. Nobody has audited it.

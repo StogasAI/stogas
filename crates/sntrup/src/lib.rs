@@ -1,10 +1,9 @@
 //! Streamlined NTRU Prime with the parameters of `sntrup1277`, a key encapsulation mechanism (KEM)
-//! that is meant to resist quantum computers.
+//! that is designed to resist quantum computers. This is [the submission of October 2020][spec].
 //!
-//! It rests on a lattice problem, as ML-KEM does, but in a ring that has none of the subfields and
-//! symmetries of ML-KEM's ring. An attack on those leaves it standing, so it is a second KEM to
-//! combine with ML-KEM. The crate implements [the submission of October 2020][spec] and passes its
-//! test vectors.
+//! Use it together with ML-KEM, not in its place, and derive your key from both shared secrets. Both
+//! algorithms rest on lattice problems. The ring of NTRU Prime has none of the subfields and
+//! symmetries of ML-KEM's ring, so an attack on those leaves NTRU Prime standing.
 //!
 //! ```
 //! # fn main() -> Result<(), getrandom::Error> {
