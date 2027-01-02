@@ -109,6 +109,22 @@ def main(environment):
             version,
             "tests/fixtures",
         )
+        if staging:
+            # The CLI behind a proxy that inspects TLS. These tests name staging.
+            run(
+                "cargo",
+                "test",
+                "--locked",
+                "--target-dir",
+                target,
+                "--package",
+                "stogas-cli",
+                *features,
+                "--test",
+                "inspecting_proxy",
+                "--",
+                "--ignored",
+            )
         run(
             "cc",
             "-Wall",

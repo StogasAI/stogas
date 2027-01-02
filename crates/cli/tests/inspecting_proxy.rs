@@ -193,7 +193,8 @@ fn ordinary_https_works_and_the_company_reads_it() {
     assert!(company.read("a-token-for-the-dashboard"));
 }
 
-/// Like `process_shutdown`, this reaches staging, with a key that no account has.
+/// These reach staging, with a key that no account has. Its gateways must speak this version's
+/// protocol, so only `scripts/live-test.py` runs them.
 #[cfg(feature = "staging")]
 mod staging {
     use super::*;
@@ -301,6 +302,7 @@ mod staging {
     }
 
     #[test]
+    #[ignore = "needs a live gateway"]
     fn e2ee_works_and_the_company_reads_nothing() {
         let company = Company::new(Requests::PassOn("http/1.1"));
         let response = ask(&company, "e2ee");
@@ -313,6 +315,7 @@ mod staging {
     }
 
     #[test]
+    #[ignore = "needs a live gateway"]
     fn attested_tls_sends_nothing_and_names_the_way_out() {
         // The proof that a proxy gets from the gateway is of the proxy's own connection.
         for (protocol, code) in [("http/1.1", "tls_failed"), ("h2", "invalid_attestation")] {
