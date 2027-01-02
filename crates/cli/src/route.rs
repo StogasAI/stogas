@@ -217,7 +217,7 @@ impl CheckGateway for VerifiedGateway {
         let timeout = self.options.network()?.patient(budget);
         let gateway = self
             .connection
-            .get_or_try_init(|| Gateway::connect(&self.options, timeout))
+            .get_or_try_init(|| async { Gateway::new(&self.options) })
             .await?;
         Ok(gateway.post_json(path, grant, body, timeout).await?)
     }

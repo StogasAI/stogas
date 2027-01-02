@@ -451,7 +451,8 @@ pub struct Transport {
 }
 
 impl Transport {
-    /// Start a transport and verify the first evidence before returning.
+    /// Start a transport and verify the first evidence before returning. The first connection
+    /// opens meanwhile.
     ///
     /// # Errors
     ///

@@ -28,6 +28,17 @@ pub fn origin(options: &TransportOptions) -> Result<Url> {
     Ok(url)
 }
 
+/// The evidence client that the connections of a transport with these options share.
+pub fn evidence(options: &TransportOptions) -> Result<Arc<EvidenceClient>> {
+    let environment = options.environment;
+    Ok(Arc::new(EvidenceClient::new(
+        environment,
+        environment.stogas_root()?,
+        options.network()?,
+        options.requirements.clone(),
+    )?))
+}
+
 pub enum Upstream {
     Tls(native_http::Client),
     E2ee(encrypted_client::Client),

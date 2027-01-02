@@ -99,7 +99,8 @@ uint32_t stogas_abi_version(void);
  * STOGAS_IDENTITY_TOKEN, or from GitHub Actions for audience. The transport then sends the
  * workload's access token with every request, in place of the API key that the client sends, and
  * renews it.
- * Connections/sessions open lazily. There is no evidence polling or inference replay.
+ * The first connection or session opens at once, and others when requests need them. There is no
+ * evidence polling or inference replay.
  * On success, *transport_out owns a live
  * handle and the returned envelope contains {"base_url":"http://127.0.0.1:<port>/<capability>/v1",
  * "anthropic_base_url":"http://127.0.0.1:<port>/<capability>"}, the URLs for OpenAI's clients and

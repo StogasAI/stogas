@@ -4,7 +4,6 @@
 
 use crate::{
     TransportError, TransportOptions,
-    evidence_client::EvidenceClient,
     native_http::RequestContext,
     upstream::{self, Upstream},
 };
@@ -33,40 +32,24 @@ pub struct Gateway {
 }
 
 impl Gateway {
-    /// Fetches and verifies the environment's evidence. The first request opens the session.
+    /// The first request loads the environment's evidence and opens the session.
     ///
     /// # Errors
-    /// Invalid options, and evidence that no origin delivers before `timeout` ends or that does
-    /// not verify.
-    pub async fn connect(
-        options: &TransportOptions,
-        timeout: Duration,
-    ) -> Result<Self, TransportError> {
+    /// Invalid options.
+    pub fn new(options: &TransportOptions) -> Result<Self, TransportError> {
         let origin = upstream::origin(options).map_err(TransportError::options)?;
-        if timeout.is_zero() {
-            return Err(TransportError::options("the timeout must be positive"));
-        }
-        let connect = async {
-            let environment = options.environment;
-            let evidence = Arc::new(EvidenceClient::new(
-                environment,
-                environment.stogas_root()?,
-                options.network()?,
-                options.requirements.clone(),
-            )?);
-            evidence.refresh(Instant::now() + timeout).await?;
-            Upstream::new(options, &origin, evidence)
-        };
-        let client = connect.await.map_err(TransportError::internal)?;
+        let client = upstream::evidence(options)
+            .and_then(|evidence| Upstream::new(options, &origin, evidence))
+            .map_err(TransportError::internal)?;
         Ok(Self { client, origin })
     }
 
     /// Send `body` as JSON to `path` on the gateway, with `credential` as its bearer token.
     ///
     /// # Errors
-    /// A session that does not verify, network failures, and a response that the deadline cuts
-    /// off or that exceeds 64 KiB. Any answer of the verified gateway, whatever its status, is a
-    /// response.
+    /// Evidence or a session that does not verify, network failures, and a response that the
+    /// deadline cuts off or that exceeds 64 KiB. Any answer of the verified gateway, whatever its
+    /// status, is a response.
     pub async fn post_json(
         &self,
         path: &str,

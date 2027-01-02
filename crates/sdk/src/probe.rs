@@ -2,7 +2,6 @@
 
 use crate::{
     SecurityMode, TransportError, TransportOptions,
-    evidence_client::EvidenceClient,
     native_http::RequestContext,
     upstream::{self, Upstream},
 };
@@ -70,14 +69,7 @@ pub async fn check(
 
 async fn run(options: &TransportOptions, origin: &Url, deadline: Instant) -> Result<ProbeReport> {
     let mut report = ProbeReport::new(options.security);
-    let environment = options.environment;
-    let evidence = Arc::new(EvidenceClient::new(
-        environment,
-        environment.stogas_root()?,
-        options.network()?,
-        options.requirements.clone(),
-    )?);
-    let client = Upstream::new(options, origin, evidence)?;
+    let client = Upstream::new(options, origin, upstream::evidence(options)?)?;
     let request = Request::post(origin.join("/v1/chat/completions")?.as_str())
         .header(
             "authorization",

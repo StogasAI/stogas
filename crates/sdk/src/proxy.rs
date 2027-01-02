@@ -177,13 +177,7 @@ struct ProxyState {
 }
 impl ProxyState {
     async fn new(config: ServeConfig) -> Result<Self> {
-        let environment = config.options.environment;
-        let evidence = Arc::new(EvidenceClient::new(
-            environment,
-            environment.stogas_root()?,
-            config.options.network()?,
-            config.options.requirements.clone(),
-        )?);
+        let evidence = upstream::evidence(&config.options)?;
         Self::start(config, evidence).await
     }
     /// Starts once the evidence is verified. The first connection opens meanwhile, and what is
