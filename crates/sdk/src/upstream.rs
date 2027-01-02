@@ -14,7 +14,7 @@ pub fn origin(options: &TransportOptions) -> Result<Url> {
         .base_url
         .as_deref()
         .unwrap_or_else(|| options.environment.api_origin());
-    let url = Url::parse(value).context("invalid upstream URL")?;
+    let url = Url::parse(value).context("invalid base_url")?;
     if url.scheme() != "https"
         || url.host_str().is_none()
         || !url.username().is_empty()
@@ -23,7 +23,7 @@ pub fn origin(options: &TransportOptions) -> Result<Url> {
         || url.fragment().is_some()
         || !matches!(url.path(), "" | "/")
     {
-        bail!("upstream URL must be an HTTPS origin without credentials, query, fragment, or path");
+        bail!("base_url must be an HTTPS URL without credentials, path, query or fragment");
     }
     Ok(url)
 }

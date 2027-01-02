@@ -1,4 +1,4 @@
-"""Stogas SDK for managed confidential connections and explicit verification."""
+"""Stogas SDK for verified confidential AI connections and evidence."""
 
 from ._stogas import (
     EvidenceSnapshot,

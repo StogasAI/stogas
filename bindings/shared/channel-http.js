@@ -181,7 +181,7 @@ export async function sendSessionRequest({
 		// independent keys. It does not invalidate the reusable session ratchet.
 		if (submitted && !(acknowledged && signal?.aborted)) retire();
 		return new TransportError(
-			'Encrypted request failed',
+			'The E2EE request failed',
 			submitted ? 'execution_unknown' : 'not_sent',
 			error
 		);

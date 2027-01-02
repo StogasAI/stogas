@@ -475,14 +475,8 @@ impl Transport {
                     {
                         Ok(runtime) => runtime,
                         Err(error) => {
-                            let message = format!(
-                                "could not initialize the Stogas transport runtime: {error}"
-                            );
-                            ready_tx.send(Err(anyhow::anyhow!(message.clone()))).map_err(|_| {
-                                anyhow::anyhow!(
-                                    "the Stogas transport caller stopped during initialization: {message}"
-                                )
-                            })?;
+                            let message = format!("could not start the transport: {error}");
+                            ready_tx.send(Err(anyhow::anyhow!(message.clone()))).ok();
                             bail!(message);
                         }
                     };
@@ -495,9 +489,9 @@ impl Transport {
                     served
                 }));
                 let message = match outcome {
-                    Ok(Ok(())) => "managed transport stopped".to_owned(),
-                    Ok(Err(error)) => format!("managed transport stopped: {error}"),
-                    Err(_) => "managed transport worker panicked".to_owned(),
+                    Ok(Ok(())) => "the transport stopped".to_owned(),
+                    Ok(Err(error)) => format!("the transport stopped: {error}"),
+                    Err(_) => "the transport stopped unexpectedly".to_owned(),
                 };
                 record_transport_terminal_error(&worker_terminal_error, message);
             })
@@ -506,29 +500,20 @@ impl Transport {
             Ok(Ok(endpoints)) => endpoints,
             Ok(Err(error)) => {
                 if worker.join().is_err() {
-                    return Err(TransportError::local(
-                        "Stogas transport worker panicked during initialization",
-                    ));
+                    return Err(TransportError::local("the transport stopped unexpectedly"));
                 }
                 return Err(TransportError::internal(error));
             }
             Err(_) => {
                 if worker.join().is_err() {
-                    return Err(TransportError::local(
-                        "Stogas transport worker panicked during initialization",
-                    ));
+                    return Err(TransportError::local("the transport stopped unexpectedly"));
                 }
                 if let Some(error) = read_transport_terminal_error(&terminal_error) {
                     return Err(TransportError::Local(
-                        format!(
-                            "Stogas transport stopped before initialization completed: {error}"
-                        )
-                        .into(),
+                        format!("could not start the transport: {error}").into(),
                     ));
                 }
-                return Err(TransportError::local(
-                    "Stogas transport stopped before initialization completed",
-                ));
+                return Err(TransportError::local("could not start the transport"));
             }
         };
         Ok(Self {
@@ -557,7 +542,7 @@ impl Transport {
     fn stopped(&self) -> TransportError {
         TransportError::Stopped(
             read_transport_terminal_error(&self.terminal_error)
-                .unwrap_or_else(|| "managed transport is not running".to_owned()),
+                .unwrap_or_else(|| "the transport is not running".to_owned()),
         )
     }
 
@@ -605,7 +590,7 @@ impl Transport {
         {
             record_transport_terminal_error(
                 &self.terminal_error,
-                "managed transport stopped before shutdown",
+                "the transport stopped before it was closed",
             );
         }
         if let Some(worker) = self.thread.take()
@@ -613,10 +598,10 @@ impl Transport {
         {
             record_transport_terminal_error(
                 &self.terminal_error,
-                "managed transport worker panicked",
+                "the transport stopped unexpectedly",
             );
         }
-        record_transport_terminal_error(&self.terminal_error, "managed transport is closed");
+        record_transport_terminal_error(&self.terminal_error, "the transport is closed");
     }
 }
 
@@ -640,7 +625,7 @@ fn read_transport_terminal_error(terminal_error: &Mutex<Option<String>>) -> Opti
             poisoned
                 .into_inner()
                 .clone()
-                .unwrap_or_else(|| "managed transport status is unavailable".to_owned()),
+                .unwrap_or_else(|| "the transport's state is unavailable".to_owned()),
         ),
     }
 }
@@ -778,7 +763,7 @@ mod tests {
 
     #[test]
     fn refresh_reports_the_worker_terminal_error() {
-        let transport = stopped_transport(Some("managed transport stopped: verification failed"));
+        let transport = stopped_transport(Some("the transport stopped: verification failed"));
 
         let error = transport
             .refresh_evidence()
@@ -786,7 +771,7 @@ mod tests {
 
         assert_eq!(
             error.to_string(),
-            "managed transport stopped: verification failed"
+            "the transport stopped: verification failed"
         );
     }
 
@@ -854,6 +839,6 @@ mod tests {
         let error = transport
             .refresh_evidence()
             .expect_err("a closed transport must reject refresh");
-        assert_eq!(error.to_string(), "managed transport is closed");
+        assert_eq!(error.to_string(), "the transport is closed");
     }
 }

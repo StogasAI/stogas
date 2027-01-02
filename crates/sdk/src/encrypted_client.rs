@@ -651,11 +651,11 @@ impl OwnedResponse {
             .lock()
             .map_or(true, |state| state.forced)
         {
-            return Err(std::io::Error::other("encrypted transport closed"));
+            return Err(std::io::Error::other("the transport is closed"));
         }
         let next = tokio::select! {
             biased;
-            () = &mut closing => return Err(std::io::Error::other("encrypted transport closed")),
+            () = &mut closing => return Err(std::io::Error::other("the transport is closed")),
             next = self.source.next() => next,
         };
         match next {

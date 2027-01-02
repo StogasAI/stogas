@@ -122,7 +122,7 @@ pub enum WorkloadError {
     #[error("{0}")]
     IdentityToken(String),
     /// The token endpoint refused the exchange, with OAuth's error code (RFC 6749 section 5.2).
-    #[error("the token exchange was refused: {}", printable(description.as_deref().unwrap_or(error)))]
+    #[error("the token exchange failed: {}", printable(description.as_deref().unwrap_or(error)))]
     Refused {
         error: String,
         description: Option<String>,

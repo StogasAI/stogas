@@ -450,7 +450,7 @@ impl Activity {
         if self.force_close.load(Ordering::Acquire) {
             Err(std::io::Error::new(
                 std::io::ErrorKind::ConnectionAborted,
-                "HTTP/2 pool closed",
+                "the transport is closed",
             ))
         } else {
             Ok(())

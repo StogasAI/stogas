@@ -185,7 +185,7 @@ async fn exchanges_the_platform_token_and_names_each_refusal() {
     assert!(matches!(&refused, WorkloadError::Refused { error, .. } if error == "invalid_grant"));
     assert_eq!(
         refused.to_string(),
-        "the token exchange was refused: No identity\u{fffd}[2J matches"
+        "the token exchange failed: No identity\u{fffd}[2J matches"
     );
     // A refusal before the token endpoint has the API's form.
     endpoint.answers(
@@ -435,7 +435,7 @@ async fn a_failed_renewal_keeps_the_token_until_it_is_stale_and_then_pauses() {
         let refused = renewing.token().await.err().unwrap();
         assert_eq!(
             refused.to_string(),
-            "the token exchange was refused: No identity matches"
+            "the token exchange failed: No identity matches"
         );
     }
     assert_eq!(endpoint.count(), 1);
@@ -532,7 +532,7 @@ async fn a_refused_token_stays_in_use_only_while_the_dashboard_gives_no_answer()
     assert!(renewing.replacement("held").await.is_none());
     assert_eq!(
         renewing.token().await.unwrap_err().to_string(),
-        "the token exchange was refused: No identity matches"
+        "the token exchange failed: No identity matches"
     );
     assert_eq!(endpoint.count(), 2);
 }

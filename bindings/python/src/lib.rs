@@ -83,7 +83,7 @@ impl PythonTransport {
         self.inner
             .as_ref()
             .map(ManagedTransport::base_url)
-            .ok_or_else(|| PyValueError::new_err("Stogas transport is closed"))
+            .ok_or_else(|| PyValueError::new_err("the transport is closed"))
     }
 
     #[getter]
@@ -91,14 +91,14 @@ impl PythonTransport {
         self.inner
             .as_ref()
             .map(ManagedTransport::anthropic_base_url)
-            .ok_or_else(|| PyValueError::new_err("Stogas transport is closed"))
+            .ok_or_else(|| PyValueError::new_err("the transport is closed"))
     }
 
     fn refresh_evidence(&self, py: Python<'_>) -> PyResult<bool> {
         let inner = self
             .inner
             .as_ref()
-            .ok_or_else(|| PyValueError::new_err("Stogas transport is closed"))?;
+            .ok_or_else(|| PyValueError::new_err("the transport is closed"))?;
         py.detach(|| inner.refresh_evidence())
             .map_err(|error| transport_error(py, &error))
     }

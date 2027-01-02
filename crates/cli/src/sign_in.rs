@@ -115,7 +115,7 @@ impl fmt::Display for Refusal {
             Some(description) => formatter.write_str(&printable(description)),
             None => write!(
                 formatter,
-                "the dashboard refused the sign-in ({})",
+                "the dashboard rejected the sign-in ({})",
                 printable(&self.error)
             ),
         }
@@ -1059,7 +1059,7 @@ mod tests {
         assert_eq!(pending.error, "authorization_pending");
         assert_eq!(
             pending.to_string(),
-            "the dashboard refused the sign-in (authorization_pending)"
+            "the dashboard rejected the sign-in (authorization_pending)"
         );
         let hostile = answer::<Granted>(
             StatusCode::BAD_REQUEST,

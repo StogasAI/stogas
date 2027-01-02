@@ -258,7 +258,7 @@ export class Workload {
 				(answer.error_description === undefined || typeof answer.error_description === 'string')
 			)
 				throw new Refusal(
-					`the token exchange was refused: ${printable(answer.error_description ?? answer.error)}`,
+					`the token exchange failed: ${printable(answer.error_description ?? answer.error)}`,
 					'not_sent'
 				);
 			// A refusal before the token endpoint, such as a rate limit, has the API's own form.

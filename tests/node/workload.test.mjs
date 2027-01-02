@@ -135,11 +135,11 @@ test('an exchange sends the platform token for the key and names each refusal', 
 				status: 400,
 				body: { error: 'invalid_request', error_description: 'No identity\nmatches' }
 			},
-			'the token exchange was refused: No identity�matches'
+			'the token exchange failed: No identity�matches'
 		],
 		[
 			{ status: 400, body: { error: 'invalid_request' } },
-			'the token exchange was refused: invalid_request'
+			'the token exchange failed: invalid_request'
 		],
 		[
 			{ status: 429, body: { message: 'Too many requests' } },
@@ -381,7 +381,7 @@ timed('a failed renewal keeps the token until it is stale and then pauses', asyn
 	t.mock.timers.tick(1_500);
 	for (let attempt = 0; attempt < 5; attempt++)
 		await assert.rejects(renewing.token(), {
-			message: 'the token exchange was refused: No identity matches'
+			message: 'the token exchange failed: No identity matches'
 		});
 	assert.equal(exchanges.length, 2);
 
@@ -483,7 +483,7 @@ timed('a refused token stays in use only while the dashboard gives no answer', a
 	};
 	assert.equal(await renewing.replacement('first'), null);
 	await assert.rejects(renewing.token(), {
-		message: 'the token exchange was refused: No identity matches'
+		message: 'the token exchange failed: No identity matches'
 	});
 	assert.equal(exchanges.length, 3);
 });

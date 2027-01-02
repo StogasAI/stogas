@@ -18,7 +18,7 @@ class VerificationError(ValueError):
 
 @final
 class Transport:
-    """A managed transport whose `base_url` an OpenAI client uses, and `anthropic_base_url` an
+    """A transport whose `base_url` an OpenAI client uses, and `anthropic_base_url` an
     Anthropic client."""
 
     def __new__(
