@@ -42,6 +42,7 @@ pub(super) struct Proof {
     /// Whether it came in a file that --share wrote.
     shared: bool,
     boot: SigningBoot,
+    trust_page: String,
 }
 
 pub async fn run(args: Args, route: &Route) -> Result<()> {
@@ -73,6 +74,7 @@ pub(super) async fn verify(args: &Args, verifier: &Verifier, evidence: Evidence)
         request: given.request,
         response: given.response,
         shared: given.shared,
+        trust_page: boot.trust_page(args.output.environment),
         boot,
     })
 }
@@ -195,6 +197,8 @@ fn print(proof: &Proof, shared: Option<&str>, json: bool) -> Result<()> {
     let receipt = &proof.verified;
     if json {
         let mut output = serde_json::to_value(receipt)?;
+        output["gateway_release"] = proof.boot.release.as_str().into();
+        output["trust_page"] = proof.trust_page.as_str().into();
         if let Some(command) = shared {
             output["verify_command"] = command.into();
         }
@@ -219,7 +223,9 @@ pub(super) fn text(proof: &Proof, shared: Option<&str>) -> String {
         lines.push(format!("Request ID: {}", printable(id)));
     }
     lines.push(format!("Gateway: {}", receipt.node_id));
+    lines.push(format!("Release: {}", printable(&proof.boot.release)));
     lines.push(format!("Boot hash: {}", receipt.boot_sha512));
+    lines.push(format!("Trust page: {}", proof.trust_page));
     super::result(
         &lines,
         super::unverified(request, response, proof.shared),

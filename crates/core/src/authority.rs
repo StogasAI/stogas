@@ -80,6 +80,16 @@ impl Environment {
         }
     }
 
+    /// The website, whose Trust page shows the evidence and its history.
+    #[must_use]
+    pub const fn website_origin(self) -> &'static str {
+        match self {
+            Self::Production => "https://stogas.ai",
+            #[cfg(feature = "staging")]
+            Self::Staging => "https://staging.stogas.ai",
+        }
+    }
+
     /// Compiled Stogas trust seed; evidence cannot select or replace this authority.
     ///
     /// # Errors

@@ -703,7 +703,7 @@ mod tests {
     fn verify_names_what_it_verifies_and_what_goes_with_it() {
         const ID: &str = "019a4a00-0000-7000-8000-00000000000a";
         let verify = |line: &str| {
-            let arguments = line.replace("ID", ID);
+            let arguments = line.replace("ID", ID).replace("HASH", &"0a".repeat(64));
             Cli::try_parse_from(["stogas", "verify"].into_iter().chain(arguments.split(' ')))
                 .is_ok()
         };
@@ -719,10 +719,9 @@ mod tests {
             "record ID --request request.json --response response.json --share proof.json",
             "record ID --proof-key-file proof.key --request request.json",
             "record proof.json",
-            "boot 0123abcd",
-            "boot 0123abcd --json",
             "evidence latest.json --json",
             "evidence -",
+            "evidence HASH --json",
             "release dist",
             "release dist --evidence latest.json",
         ] {
@@ -734,7 +733,7 @@ mod tests {
             "receipt",
             "receipt --request request.json",
             "record --organization ID",
-            "boot",
+            "evidence",
             // A record holds only salted commitments. A saved response can bring its salts, a
             // request needs the proof key, and a key alone proves nothing.
             "record ID --request request.json",
@@ -859,12 +858,15 @@ mod tests {
 
     #[test]
     fn offline_commands_never_choose_a_route() {
+        const HASH: &str = "791257681b1b4b8303931bf80228f88488176f2bb52eee7be4703e762471b565268be30e7891b31cace00177dbb2bc745a6daefea7e9c030630732d299835f27";
         for (arguments, connects) in [
             (&["stogas", "register"][..], true),
             (&["stogas", "whoami"], true),
             (&["stogas", "probe"], true),
             (&["stogas", "serve"], true),
             (&["stogas", "verify", "evidence", "evidence.json"], false),
+            // A hash names a record that our evidence hosts keep.
+            (&["stogas", "verify", "evidence", HASH], true),
             (&["stogas", "verify", "receipt", "response.json"], true),
             // Only a file that --share wrote holds the evidence.
             (&["stogas", "verify", "record", "record.json"], true),

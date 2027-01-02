@@ -1,8 +1,8 @@
-//! `stogas verify`: receipts, request records, boots, saved evidence and SDK releases, each checked
-//! against evidence that Stogas signed. The subcommand names what a file has to be, so a script
-//! that checks a receipt never accepts something else that Stogas signed in its place.
+//! `stogas verify`: receipts, request records, evidence and SDK releases, each checked against
+//! evidence that Stogas signed. The subcommand names what a file has to be, so a script that checks a
+//! receipt never accepts something else that Stogas signed in its place.
 
-mod boot;
+mod evidence;
 mod proof_file;
 mod receipt;
 mod record;
@@ -11,8 +11,8 @@ mod tests;
 
 use crate::{
     customer_encryption::refuse_existing,
-    evidence_archive::{self, Archive},
-    files::{read_bounded_input, read_bounded_text},
+    evidence_archive::{self, Archive, Entry},
+    files::read_bounded_text,
     route::Route,
     sdk_release,
 };
@@ -20,14 +20,14 @@ use anyhow::{Context as _, Result, bail};
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use stogas::{Environment, network::Network};
 use stogas_core::{
-    MAX_INPUT_BYTES,
-    evidence::{BootArchive, Snapshot, Verifier, boot::VerifiedBoot},
+    evidence::{BootArchive, Verifier, boot::VerifiedBoot},
     receipt::{self as signed, MAX_BUFFERED_BYTES, ResponseContent, canonical},
 };
+use stogas_sigstore::rfc3339;
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -35,20 +35,10 @@ pub enum Command {
     Receipt(receipt::Args),
     /// Verify the record of a request
     Record(record::Args),
-    /// Verify a gateway's boot by its hash
-    Boot(boot::Args),
-    /// Verify saved evidence
-    Evidence(EvidenceArgs),
+    /// Verify saved evidence, or a record of the transparency history
+    Evidence(evidence::Args),
     /// Verify downloaded SDK release files
     Release(ReleaseArgs),
-}
-
-#[derive(clap::Args)]
-pub struct EvidenceArgs {
-    /// The evidence file, or - for standard input
-    file: PathBuf,
-    #[command(flatten)]
-    output: Output,
 }
 
 #[derive(clap::Args)]
@@ -92,11 +82,31 @@ enum Evidence {
     Included(Archive),
 }
 
-/// The boot that signed something, and the archive that shows it.
+/// The boot that signed something, the release that it ran, and the archive that shows both.
 #[derive(Debug)]
 struct SigningBoot {
     verified: VerifiedBoot,
+    release: String,
     archive: Archive,
+}
+
+impl SigningBoot {
+    /// Appraises a boot against the evidence that was valid when it was logged.
+    fn verify(archive: Archive, verifier: &Verifier, now: i64) -> Result<Self> {
+        let boot = BootArchive::parse(&archive.boot)?;
+        let boot = verifier.verify_boot_archive(&boot, &archive.evidence, now)?;
+        let release = evidence::release_tag(&archive.evidence, &boot.record().gateway_release_id)?;
+        Ok(Self {
+            verified: boot,
+            release,
+            archive,
+        })
+    }
+
+    /// The page of its gateway, which leads to the release and the evidence too.
+    fn trust_page(&self, environment: Environment) -> String {
+        evidence::trust_page(environment, "node", self.verified.hardware().node_id())
+    }
 }
 
 #[derive(clap::Args)]
@@ -117,8 +127,8 @@ impl Command {
     /// Whether the command connects anywhere.
     pub const fn connects(&self) -> bool {
         match self {
-            Self::Receipt(_) | Self::Record(_) | Self::Boot(_) => true,
-            Self::Evidence(_) => false,
+            Self::Receipt(_) | Self::Record(_) => true,
+            Self::Evidence(args) => matches!(args.evidence, evidence::Source::Hash(_)),
             Self::Release(args) => args.evidence.is_none(),
         }
     }
@@ -128,8 +138,7 @@ pub async fn run(command: Command, route: &Route) -> Result<()> {
     match command {
         Command::Receipt(args) => receipt::run(args, route).await,
         Command::Record(args) => record::run(args, route).await,
-        Command::Boot(args) => boot::run(&args, route).await,
-        Command::Evidence(args) => verify_evidence(&args).await,
+        Command::Evidence(args) => evidence::run(&args, route).await,
         Command::Release(args) => {
             sdk_release::verify_directory(
                 &args.directory,
@@ -141,31 +150,8 @@ pub async fn run(command: Command, route: &Route) -> Result<()> {
     }
 }
 
-async fn verify_evidence(args: &EvidenceArgs) -> Result<()> {
-    let bytes = read_bounded_input(&args.file, MAX_INPUT_BYTES, "evidence").await?;
-    let now = args.output.now()?;
-    let mut verifier = Verifier::stogas(args.output.environment)?;
-    let snapshot = verifier.refresh(&bytes, now)?;
-    print_evidence(&snapshot, args.output.json, now)
-}
-
-fn print_evidence(snapshot: &Snapshot, json: bool, now: i64) -> Result<()> {
-    if json {
-        let mut summary = snapshot.summary();
-        summary["collateral"] = serde_json::json!(snapshot.collateral_summary(now));
-        out!("{summary}")?;
-        return Ok(());
-    }
-    let document = snapshot.evidence().document();
-    out!("Evidence verified")?;
-    out!("Revision: {}", document.revision)?;
-    out!("Gateway releases: {}", document.gateways.len())?;
-    out!("Catalogs: {}", document.catalogs.len())?;
-    Ok(())
-}
-
 /// The boot that signed a receipt or a batch of records, by the hash that the receipt or the batch
-/// names, appraised against the evidence that was valid when it was logged.
+/// names.
 async fn signing_boot(
     boot_sha512: &str,
     evidence: Evidence,
@@ -173,20 +159,26 @@ async fn signing_boot(
     verifier: &Verifier,
 ) -> Result<SigningBoot> {
     let now = output.now()?;
-    let check = |archive: &Archive| {
-        let boot = BootArchive::parse(&archive.boot)?;
-        anyhow::Ok(verifier.verify_boot_archive(&boot, &archive.evidence, now)?)
+    let network = match evidence {
+        Evidence::Included(archive) => return SigningBoot::verify(archive, verifier, now),
+        Evidence::Public(network) => network,
     };
-    let (boot, archive) = match evidence {
-        Evidence::Included(archive) => (check(&archive)?, archive),
-        Evidence::Public(network) => {
-            evidence_archive::download(output.environment, network, boot_sha512, check).await?
-        }
-    };
-    Ok(SigningBoot {
-        verified: boot,
-        archive,
+    evidence_archive::download(output.environment, network, boot_sha512, |entry| {
+        let Entry::Boot(archive) = entry else {
+            bail!("the hash names a revision of the evidence");
+        };
+        SigningBoot::verify(archive, verifier, now)
     })
+    .await
+    .context("could not verify the gateway's boot")
+}
+
+/// The time of an entry in the public log, as a person reads it.
+fn logged_at(unix_ms: i64) -> Result<String> {
+    u64::try_from(unix_ms)
+        .ok()
+        .and_then(|time| rfc3339::from_unix_time(Duration::from_millis(time)))
+        .context("the time of the log entry is invalid")
 }
 
 /// The largest request body that the gateway admits.

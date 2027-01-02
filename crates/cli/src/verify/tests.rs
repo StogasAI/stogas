@@ -1,4 +1,5 @@
 use super::{
+    evidence::{self, Verified},
     receipt::{self as receipt_command, Proof},
     record::{self as record_command, Record, Source},
     *,
@@ -193,6 +194,11 @@ impl Files {
     /// Verifies a file that --share wrote, whose own evidence has to do.
     async fn check_shared(&self, name: &str) -> Result<Proof> {
         receipt_command::verify(&self.shared(name), &self.verifier(), nothing()).await
+    }
+
+    fn evidence_document(&self) -> Value {
+        let mut evidence: Value = serde_json::from_slice(&self.archive.evidence).unwrap();
+        evidence["document"].take()
     }
 
     fn read(&self, name: &str) -> Value {
@@ -485,11 +491,7 @@ async fn a_shared_file_reveals_only_the_sides_it_was_made_with() {
     buffered["stogas"] = files.bag(&response.clone().into());
     files.write_response(buffered.to_string());
     std::fs::write(files.path("object"), buffered["stogas"].to_string()).unwrap();
-    let facts = format!(
-        "Request ID: {RECORDED_REQUEST}\nGateway: {}\nBoot hash: {}",
-        sample_node(&files),
-        files.boot_hash
-    );
+    let facts = format!("Request ID: {RECORDED_REQUEST}\n{}", signer(&files));
     for (case, (shown, verified, rest, left_out)) in [
         ((true, true), "Request and response verified", "", ""),
         (
@@ -805,6 +807,138 @@ fn sample_node(files: &Files) -> String {
     boot.unwrap().hardware().node_id().to_owned()
 }
 
+/// What each result says of the boot that signed the receipt or the record.
+fn signer(files: &Files) -> String {
+    let node = sample_node(files);
+    format!(
+        "Gateway: {node}\nRelease: v1.9.275\nBoot hash: {}\nTrust page: \
+         https://staging.stogas.ai/trust?node={node}",
+        files.boot_hash
+    )
+}
+
+/// The hash of the sample's evidence, and what it lists. Python's `json` and `hashlib` made these
+/// hashes, not this code.
+const SAMPLE_EVIDENCE: &str = "791257681b1b4b8303931bf80228f88488176f2bb52eee7be4703e762471b565268be30e7891b31cace00177dbb2bc745a6daefea7e9c030630732d299835f27";
+const SAMPLE_RECORDS: [&str; 7] = [
+    "Gateway v1.9.275: 64b1b1d5abcaa5fc249304df4acb86643d3ae313148faad792b267f4bff8685aafb91be89a48e39c862a024d2401fd416172c4b1b6158d6a65782564028a0b64",
+    "Catalog 37: 3e8e53881bbf0201d037a2120dad86238d28c4244dd2f16228b1a2454f607d4c2311dc0962685476fbe7c0d7416dd5435cc2e357bab03ec708e4345f78e6ad4c",
+    "Catalog 38: a99a39b5584db30fb3f78caddda3a1bff8fba35e06aa613e118359a0792eb77320b5ad70d9ac02433521c85178cb0d0b2fdf8d18475a33d68e90fec15c121222",
+    "Key manifest 1: 63e47825a7622b3bc2d9bfcb4c45a2db3482f726cd965bea77d93c86e8a0c7ecce74d2ddf284b8b0eebef19094a9c6f5c9f638910dc2a396fa7b1d13b064e212",
+    "Hardware policy: 1d1512bb278babdeced4012c9ae868c4d3794220f8fb3c733844a9e617aaa18c4a5193c4115b4528a36754cae875684ef10cb18de62c33f78bcc2a0fdf4521f3",
+    "Sigstore keys: 9d422fa4e3b168ec2dafcd741eff23b9a5ea30143cb42901f4b37ca819b0448d6c23be25f79850c6cd186d0bafa937b69aaf1256130417177e3cdb0b8870f0f3",
+    "AMD collateral: b5694d839d122d0f2360dfc8e7da0678d679d2dd85dae8984bb4b0ba546974778bf0b5a0e086bbcef54d578e0eb26c2c1e66047572f2b87b9fb98f0f4cd775f2",
+];
+
+/// Saved evidence has to be valid now, and a revision of the history when it was logged, so it
+/// verifies for good. Both name every record that they list.
+#[test]
+fn evidence_names_all_that_it_lists() {
+    let files = Files::new();
+    let now = files.input.output.now_unix_ms.unwrap();
+    // The sample's key manifest expires on January 1, 2100.
+    let expired = 4_102_444_800_000;
+    let evidence = &files.archive.evidence;
+    let revision = |sha512: &str, now: i64| {
+        let record = Entry::Revision(evidence.clone());
+        Verified::archived(&files.verifier(), record, sha512, now)
+    };
+    let text = format!(
+        "Evidence verified\nRevision: 1\nLogged: 2027-01-01T23:45:53Z\n{}\nTrust page: \
+         https://staging.stogas.ai/trust?revision=1",
+        SAMPLE_RECORDS.join("\n")
+    );
+    let current = Verified::current(files.verifier(), evidence, now).unwrap();
+    assert_eq!(current.text(Environment::Staging).unwrap(), text);
+    let archived = revision(SAMPLE_EVIDENCE, expired).unwrap();
+    assert_eq!(archived.text(Environment::Staging).unwrap(), text);
+    for verified in [&current, &archived] {
+        let json = verified.json(Environment::Staging);
+        assert_eq!(json["evidence_sha512"], SAMPLE_EVIDENCE);
+        assert_eq!(json["document"]["revision"], 1);
+        assert_eq!(
+            json["trust_page"],
+            "https://staging.stogas.ai/trust?revision=1"
+        );
+    }
+    assert!(Verified::current(files.verifier(), evidence, expired).is_err());
+
+    // A host can send a valid revision in place of the one that was asked for.
+    let error = revision(&files.boot_hash, now).unwrap_err();
+    assert_eq!(error.to_string(), "the host sent another revision");
+
+    // What evidence lacks has no line.
+    let mut document = files.evidence_document();
+    document["platforms"]["sev_snp"]["vendor_collateral"] = json!([]);
+    document["onion_services"] = json!({"api": "a", "app": "b", "website": "c"});
+    document["gateways"] = json!([]);
+    let names: Vec<_> = evidence::listed(&document)
+        .unwrap()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Catalog 37",
+            "Catalog 38",
+            "Key manifest 1",
+            "Hardware policy",
+            "Sigstore keys",
+            "Onion addresses"
+        ]
+    );
+}
+
+#[test]
+fn a_boot_names_its_release_and_its_tls_keys() {
+    let files = Files::new();
+    let now = files.input.output.now_unix_ms.unwrap();
+    let node = sample_node(&files);
+    let record = Entry::Boot(files.archive.clone());
+    let boot = Verified::archived(&files.verifier(), record, &files.boot_hash, now).unwrap();
+    assert_eq!(
+        boot.text(Environment::Staging).unwrap(),
+        format!(
+            "Boot verified\nGateway: {node}\nRelease: v1.9.275\nLogged: 2027-01-01T23:46:26Z\nTLS key SHA-512 (P-256): fcf6d0b132eb06611facf5847b4581d125395f9327d3458b5d631a4722a243de5cb10a02554453358430f9636391ba5e5079c7f5456e7dd5829b857cf200a1b3\nTLS key SHA-512 (P-384): 9677d9f406863e140efef307975ac4e3ae1a6d71ff2813ef87b538c2e410e6f68a4f83213ed4a284387c424a208ad8b22dc3a96477729ae8e8771ee37ce616ab\nTrust page: https://staging.stogas.ai/trust?node={node}"
+        )
+    );
+    let json = boot.json(Environment::Staging);
+    assert_eq!(json["boot_sha512"], files.boot_hash);
+    assert_eq!(json["gateway_release"], "v1.9.275");
+    assert_eq!(
+        json["trust_page"],
+        format!("https://staging.stogas.ai/trust?node={node}")
+    );
+
+    // Evidence that does not approve the boot proves nothing about it.
+    let other = Entry::Boot(Archive {
+        evidence: b"{}".into(),
+        ..files.archive.clone()
+    });
+    assert!(Verified::archived(&files.verifier(), other, &files.boot_hash, now).is_err());
+}
+
+/// A hash names a record of the history, and everything else a file.
+#[test]
+fn evidence_is_a_file_or_a_hash() {
+    let source = |value: &str| evidence::Source::from(std::ffi::OsString::from(value));
+    assert_eq!(
+        source(SAMPLE_EVIDENCE),
+        evidence::Source::Hash(SAMPLE_EVIDENCE.into())
+    );
+    for file in [
+        "-",
+        "latest.json",
+        "0123abcd",
+        &format!("./{SAMPLE_EVIDENCE}"),
+        &format!("{SAMPLE_EVIDENCE}0"),
+        &SAMPLE_EVIDENCE.to_uppercase(),
+    ] {
+        assert_eq!(source(file), evidence::Source::File(file.into()));
+    }
+}
+
 /// A record proves a saved response with the salts in its `stogas` object, because a receipt and
 /// the record hold the same commitments.
 #[tokio::test]
@@ -922,8 +1056,8 @@ async fn a_log_rows_proof_verifies_under_its_boot_and_stands_alone() {
         format!(
             "Record verified\nRequest ID: {RECORDED_REQUEST}\nPolicy: {policy} matches revision 7 of \
              the policy of key key-1\nPolicy: {policy} matches the policy that the request \
-             sent\nGateway: {node}\nBoot hash: {}\nSigned: {SEALED_AT}",
-            files.boot_hash
+             sent\nSigned: {SEALED_AT}\n{}",
+            signer(&files)
         )
     );
     let row = record.row;
@@ -1120,9 +1254,8 @@ async fn a_proof_key_proves_a_records_content_without_its_receipt() {
     };
     let text = |verified: &str, rest: &str| {
         format!(
-            "{verified}\nRequest ID: {RECORDED_REQUEST}\nGateway: {node}\nBoot hash: {}\nSigned: \
-             {SEALED_AT}{rest}",
-            files.boot_hash
+            "{verified}\nRequest ID: {RECORDED_REQUEST}\nSigned: {SEALED_AT}\n{}{rest}",
+            signer(&files)
         )
     };
     let record = verify(&input).await.unwrap();

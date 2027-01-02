@@ -81,6 +81,7 @@ pub(super) struct Record {
     /// Whether it came in a file that --share wrote.
     shared: bool,
     boot: SigningBoot,
+    trust_page: String,
 }
 
 impl Record {
@@ -142,6 +143,7 @@ pub(super) async fn verify(
         row,
         proof: serde_json::from_slice(bytes)?,
         shared: shared.is_some(),
+        trust_page: boot.trust_page(args.output.environment),
         boot,
     })
 }
@@ -403,6 +405,8 @@ fn print(record: &Record, shared: Option<&str>, json: bool) -> Result<()> {
     if json {
         let mut output = serde_json::to_value(row)?;
         let (request, response) = record.sides();
+        output["gateway_release"] = record.boot.release.as_str().into();
+        output["trust_page"] = record.trust_page.as_str().into();
         output["request_verified"] = request.into();
         output["response_verified"] = response.into();
         // Only the record of a Responses stream commits the stream's events.
@@ -446,9 +450,11 @@ pub(super) fn text(record: &Record, shared: Option<&str>) -> String {
         lines.push(format!("Request ID: {}", printable(id)));
     }
     lines.extend(record.policies.iter().map(NamedPolicy::line));
-    lines.push(format!("Gateway: {}", row.node_id));
-    lines.push(format!("Boot hash: {}", row.boot_sha512));
     lines.push(format!("Signed: {}", row.sealed_at));
+    lines.push(format!("Gateway: {}", row.node_id));
+    lines.push(format!("Release: {}", printable(&record.boot.release)));
+    lines.push(format!("Boot hash: {}", row.boot_sha512));
+    lines.push(format!("Trust page: {}", record.trust_page));
     // Without any content, the command verified all that it was asked to.
     let unverified = (request || response)
         .then(|| super::unverified(request, response, record.shared))

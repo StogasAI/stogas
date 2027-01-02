@@ -1,5 +1,6 @@
-//! A boot and the evidence that approved it, from our public history: the boot's own file and the
-//! revision of the evidence that it names, each as clients read it while it was current.
+//! The transparency history on our evidence hosts: a file for each boot, and one for each revision of
+//! the evidence as clients read it while it was current. Everything else that the history lists,
+//! such as a catalog, is part of the revisions that list it.
 
 use std::time::Duration;
 
@@ -26,20 +27,28 @@ pub struct Archive {
     pub evidence: Vec<u8>,
 }
 
-/// Downloads a boot by its hash, from the first evidence host whose files pass `check`.
+/// What a hash names in the history.
+#[derive(Clone, Debug)]
+pub enum Entry {
+    Boot(Archive),
+    Revision(Vec<u8>),
+}
+
+/// Downloads a record by its hash and returns what `check` makes of it, from the first evidence host
+/// whose files pass.
 ///
 /// # Errors
 /// Fails if the files of no host pass.
 pub async fn download<T: Send>(
     environment: Environment,
     network: Network,
-    boot_sha512: &str,
-    check: impl Fn(&Archive) -> Result<T> + Send + Sync,
-) -> Result<(T, Archive)> {
+    sha512: &str,
+    check: impl Fn(Entry) -> Result<T> + Send + Sync,
+) -> Result<T> {
     // It becomes part of an address.
     ensure!(
-        is_sha512(boot_sha512),
-        "a boot hash has 128 lowercase hexadecimal characters"
+        is_sha512(sha512),
+        "a hash has 128 lowercase hexadecimal characters"
     );
     let deadline = network.patient(ORIGIN_DEADLINE);
     // With --onion, current evidence names the onion address before the files are asked for, so
@@ -53,33 +62,37 @@ pub async fn download<T: Send>(
     let get = move |url: Url, max_bytes: usize| async move {
         let file = async {
             let response = client.get(&url, HeaderMap::new()).await?;
+            // S3 answers 403 for a file that it lacks when the reader may not list the files.
+            if matches!(
+                response.status(),
+                StatusCode::NOT_FOUND | StatusCode::FORBIDDEN
+            ) {
+                return Ok(None);
+            }
             ensure!(
                 response.status() == StatusCode::OK,
                 "{}",
                 https::status(response.status())
             );
-            Ok(response.decoded(max_bytes).await?)
+            Ok(Some(response.decoded(max_bytes).await?))
         };
         file.await.with_context(|| url.to_string())
     };
     let origins = environment.evidence_origins();
-    first_complete(&origins, boot_sha512, deadline, get, check).await
+    first_complete(&origins, sha512, deadline, get, check).await
 }
 
-async fn first_complete<T: Send, File: Future<Output = Result<Vec<u8>>> + Send>(
+async fn first_complete<T: Send, File: Future<Output = Result<Option<Vec<u8>>>> + Send>(
     origins: &[&str],
-    boot_sha512: &str,
+    sha512: &str,
     deadline: Duration,
     get: impl Fn(Url, usize) -> File + Send + Sync,
-    check: impl Fn(&Archive) -> Result<T> + Send + Sync,
-) -> Result<(T, Archive)> {
+    check: impl Fn(Entry) -> Result<T> + Send + Sync,
+) -> Result<T> {
     let mut failures = Vec::new();
     for origin in origins {
         let origin = Url::parse(origin)?;
-        let complete = async {
-            let archive = read(&origin, boot_sha512, &get).await?;
-            anyhow::Ok((check(&archive)?, archive))
-        };
+        let complete = async { check(read(&origin, sha512, &get).await?) };
         let failure = match timeout(deadline, complete).await {
             Ok(Ok(verified)) => return Ok(verified),
             Ok(Err(error)) => crate::explain(&error),
@@ -88,27 +101,36 @@ async fn first_complete<T: Send, File: Future<Output = Result<Vec<u8>>> + Send>(
         let host = origin.host_str().unwrap_or_default();
         failures.push(format!("{host}: {failure}"));
     }
-    bail!("could not verify the boot: {}", failures.join("; "))
+    bail!("{}", failures.join("; "))
 }
 
-async fn read<File: Future<Output = Result<Vec<u8>>> + Send>(
+async fn read<File: Future<Output = Result<Option<Vec<u8>>>> + Send>(
     origin: &Url,
-    boot_sha512: &str,
+    sha512: &str,
     get: &(impl Fn(Url, usize) -> File + Sync),
-) -> Result<Archive> {
-    let path = BootArchive::path(boot_sha512);
-    let boot = get(origin.join(&path)?, MAX_ARCHIVE_BYTES).await?;
+) -> Result<Entry> {
+    let revision = |sha512: &str| {
+        let url = origin.join(&format!("/ledger/evidence/{sha512}.json"))?;
+        anyhow::Ok(get(url, MAX_INPUT_BYTES))
+    };
+    let Some(boot) = get(origin.join(&BootArchive::path(sha512))?, MAX_ARCHIVE_BYTES).await? else {
+        let evidence = revision(sha512)?.await?;
+        return evidence
+            .map(Entry::Revision)
+            .context("no boot or revision has this hash");
+    };
     let named = BootArchive::parse(&boot)?;
     ensure!(
-        hex::encode(named.boot_sha512()) == boot_sha512,
+        hex::encode(named.boot_sha512()) == sha512,
         "the host sent the file of another boot"
     );
-    let path = format!("/ledger/evidence/{}.json", named.evidence_sha512());
-    let evidence = get(origin.join(&path)?, MAX_INPUT_BYTES).await?;
-    Ok(Archive { boot, evidence })
+    let evidence = revision(named.evidence_sha512())?
+        .await?
+        .context("the evidence that the boot names is missing")?;
+    Ok(Entry::Boot(Archive { boot, evidence }))
 }
 
-fn is_sha512(value: &str) -> bool {
+pub fn is_sha512(value: &str) -> bool {
     value.len() == 128
         && value
             .bytes()
