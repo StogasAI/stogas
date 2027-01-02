@@ -30,6 +30,9 @@ env:
 
 # GitHub keeps 10 GB of caches for a repository and drops the least recently used beyond that.
 # So a job has one only if it would take ten minutes or more without it.
+#
+# GitHub runs at most 20 jobs of an account at once, in any order. So the short jobs start after
+# lint, whatever its result, and the long ones get the first runners.
 jobs:
   lint:
     name: Lint, audit and release script tests
@@ -133,6 +136,8 @@ jobs:
   # Windows has two PowerShells, and its file system and registry behave as no stand-in does.
   install-scripts:
     name: Install scripts (${{ matrix.os }})
+    needs: lint
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -166,6 +171,8 @@ jobs:
 
   fuzz-regressions:
     name: Fuzz regressions
+    needs: lint
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -201,6 +208,8 @@ jobs:
 
   miri:
     name: Undefined behavior in the C interface
+    needs: lint
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
@@ -248,6 +257,8 @@ jobs:
 
   minimum-rust:
     name: Minimum supported Rust
+    needs: lint
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     env:
@@ -293,6 +304,8 @@ jobs:
 
   nix:
     name: Nix flake
+    needs: lint
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
@@ -312,6 +325,8 @@ jobs:
 
   protocol:
     name: Protocol model and constant-time checks
+    needs: lint
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     env:
@@ -364,6 +379,8 @@ jobs:
 
   sigstore:
     name: Sigstore conformance
+    needs: lint
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -730,6 +747,8 @@ jobs:
   # This builds the package and the test app, so a change that breaks them fails here first.
   android:
     name: Android package and test app
+    needs: lint
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -755,6 +774,8 @@ jobs:
   # tests the same bindings on the newest release of each, and on Java's newest long-term release.
   newest-runtimes:
     name: Newest Python, Java, Ruby and Go
+    needs: lint
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -961,13 +982,12 @@ jobs:
   # both directly and through the E2EE record transport.
   examples:
     name: Examples (${{ matrix.name }})
+    needs: lint
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.runner || 'ubuntu-26.04' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      # GitHub runs at most 20 jobs at once. This leaves room for the other
-      # jobs, which take longer.
-      max-parallel: 8
       matrix:
         include:
           - { language: rust, name: Rust }
