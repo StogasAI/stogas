@@ -30,16 +30,27 @@ async fn client(answers: Vec<Answer>) -> (Client, Arrivals, Arc<AtomicUsize>) {
     let observed = Arc::clone(&arrivals);
     let attempts = Arc::new(AtomicUsize::new(0));
     let opened = Arc::clone(&attempts);
-    let pool = Pool::new(NonZeroUsize::MIN, Duration::from_secs(15), move |_| {
-        let number = opened.fetch_add(1, Ordering::SeqCst);
-        let connection = answers.get(number).map(|&answer| {
-            let (client, server) = tokio::io::duplex(64 * 1024);
-            tokio::spawn(serve(server, number, answer, Arc::clone(&observed)));
-            let channel = Channel::new(Arc::clone(&snapshot), Arc::clone(&session));
-            (client, move |_| std::future::ready(Ok(channel)))
-        });
-        async move { connection.ok_or_else(|| http2_pool::Error::Connect("no gateway".into())) }
-    });
+    let pool = Pool::new(
+        NonZeroUsize::MIN,
+        Duration::from_secs(15),
+        move |_, opener| {
+            let number = opened.fetch_add(1, Ordering::SeqCst);
+            let connection = answers.get(number).map(|&answer| {
+                let (client, server) = tokio::io::duplex(64 * 1024);
+                tokio::spawn(serve(server, number, answer, Arc::clone(&observed)));
+                (
+                    client,
+                    Channel::new(Arc::clone(&snapshot), Arc::clone(&session)),
+                )
+            });
+            async move {
+                let (client, channel) =
+                    connection.ok_or_else(|| http2_pool::Error::Connect("no gateway".into()))?;
+                let (connection, _) = opener.open(client).await.unwrap();
+                Ok((connection, channel))
+            }
+        },
+    );
     (Client { evidence, pool }, arrivals, attempts)
 }
 

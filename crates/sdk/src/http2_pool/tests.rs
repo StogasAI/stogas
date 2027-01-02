@@ -37,14 +37,19 @@ struct Harness {
 }
 const SETUP: Duration = Duration::from_secs(15);
 const HOUR: Duration = Duration::from_hours(1);
-type Ready<M> = std::future::Ready<Result<M, Error>>;
 /// Takes a connection without asking who its other end is.
-fn trusted<M: Send + 'static>(metadata: M) -> impl FnOnce(FirstRequest) -> Ready<M> + Send {
-    move |_| std::future::ready(Ok(metadata))
+async fn trust<T, M>(opener: Opener, io: T, metadata: M) -> Result<(Connection, M), Error>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (connection, _) = opener.open(io).await.map_err(failed)?;
+    Ok((connection, metadata))
 }
-type Connected = (DuplexStream, fn(FirstRequest) -> Ready<()>);
+fn failed(error: hyper::Error) -> Error {
+    Error::Connect(Box::new(error))
+}
 /// A connector that never connects.
-fn stuck() -> std::future::Pending<Result<Connected, Error>> {
+fn stuck() -> std::future::Pending<Result<(Connection, ()), Error>> {
     std::future::pending()
 }
 fn deadline() -> Instant {
@@ -60,7 +65,7 @@ fn harness(connections: usize, streams: u32) -> (Pool<usize>, Harness) {
         let calls = Arc::clone(&calls);
         let commands = Arc::clone(&commands);
         let live = Arc::clone(&live);
-        move |_| {
+        move |_, opener| {
             let number = calls.fetch_add(1, Ordering::SeqCst);
             let (client, server) = tokio::io::duplex(1024 * 1024);
             let (command, mut command_rx) = mpsc::unbounded_channel();
@@ -93,7 +98,7 @@ fn harness(connections: usize, streams: u32) -> (Pool<usize>, Harness) {
                 }
                 live.fetch_sub(1, Ordering::SeqCst);
             });
-            async move { Ok((client, trusted(number))) }
+            trust(opener, client, number)
         }
     });
     (
@@ -266,14 +271,20 @@ async fn a_connection_that_fails_to_open_beside_another_fails_no_request() {
     let calls = Arc::new(AtomicUsize::new(0));
     let pool = Pool::new(NonZeroUsize::new(2).unwrap(), SETUP, {
         let calls = Arc::clone(&calls);
-        move |_| {
+        move |_, opener| {
             let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
             let (client, server) = tokio::io::duplex(64 * 1024);
             tokio::spawn(async move {
                 let mut server = h2::server::handshake(server).await.unwrap();
                 while server.accept().await.is_some() {}
             });
-            async move { first.then_some((client, trusted(0))).ok_or(Error::Closed) }
+            async move {
+                if first {
+                    trust(opener, client, 0).await
+                } else {
+                    Err(Error::Closed)
+                }
+            }
         }
     });
     let mut held = vec![pool.acquire(deadline()).await.unwrap()];
@@ -288,6 +299,60 @@ async fn a_connection_that_fails_to_open_beside_another_fails_no_request() {
     }
     assert_eq!(channels(&pool), 1);
     drop(held);
+    pool.close(deadline()).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_first_request_takes_the_connection_that_opened_ahead_of_it() {
+    let (pool, mut server) = harness(1, 1);
+    pool.open_first();
+    // Whether the connection is still opening or already open, nothing else opens.
+    pool.open_first();
+    let call = start(&pool, "/").await;
+    next(&mut server).await.respond(b"done", true);
+    assert_eq!(text(call.await.unwrap().unwrap()).await, "done");
+    pool.open_first();
+    assert_eq!(server.calls.load(Ordering::SeqCst), 1);
+    pool.close(deadline()).await.unwrap();
+    pool.open_first();
+    until(|| server.live.load(Ordering::SeqCst) == 0).await;
+    assert_eq!(server.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_connection_that_failed_to_open_ahead_fails_no_request() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (fail, failure) = oneshot::channel();
+    let failure = Arc::new(Mutex::new(Some(failure)));
+    let pool = Pool::new(NonZeroUsize::MIN, SETUP, {
+        let calls = Arc::clone(&calls);
+        move |_, opener| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let failure = failure.lock().unwrap().take();
+            async move {
+                if let Some(failure) = failure {
+                    let () = failure.await.unwrap();
+                    return Err(Error::Closed);
+                }
+                let (client, server) = tokio::io::duplex(64 * 1024);
+                tokio::spawn(async move {
+                    let mut server = h2::server::handshake(server).await.unwrap();
+                    while server.accept().await.is_some() {}
+                });
+                trust(opener, client, ()).await
+            }
+        }
+    });
+    pool.open_first();
+    // The request that waits for the connection opens its own once that failed.
+    let request = tokio::spawn({
+        let pool = pool.clone();
+        async move { pool.acquire(deadline()).await }
+    });
+    until(|| calls.load(Ordering::SeqCst) == 1).await;
+    fail.send(()).unwrap();
+    drop(request.await.unwrap().unwrap());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
     pool.close(deadline()).await.unwrap();
 }
 
@@ -323,7 +388,7 @@ async fn cancelling_the_request_that_connects_leaves_the_setup_to_one_that_waits
     let entered = Arc::new(AtomicUsize::new(0));
     let pool: Pool<()> = Pool::new(NonZeroUsize::MIN, SETUP, {
         let entered = Arc::clone(&entered);
-        move |_| {
+        move |_, _| {
             entered.fetch_add(1, Ordering::SeqCst);
             stuck()
         }
@@ -448,18 +513,18 @@ impl Peer {
 /// request. Each connection that opens goes to the receiver.
 fn authenticated_pool() -> (Pool<hyper::StatusCode>, mpsc::UnboundedReceiver<Peer>) {
     let (sockets, accepted) = mpsc::unbounded_channel();
-    let pool = Pool::new(NonZeroUsize::MIN, SETUP, move |_| {
+    let pool = Pool::new(NonZeroUsize::MIN, SETUP, move |_, opener| {
         let (client, server) = tokio::io::duplex(64 * 1024);
         sockets.send(Peer(server)).unwrap();
-        let authenticate = async |first: FirstRequest| {
+        async move {
+            let (connection, first) = opener.open(client).await.map_err(failed)?;
             let request = Request::get("https://gateway.test/who").body(Bytes::new());
-            let answer = first.send(request.unwrap()).await?;
+            let answer = first.send(request.unwrap()).await.map_err(failed)?;
             match answer.status() {
-                hyper::StatusCode::OK => Ok(answer.status()),
+                hyper::StatusCode::OK => Ok((connection, answer.status())),
                 _ => Err(Error::Connect("another peer".into())),
             }
-        };
-        async move { Ok((client, authenticate)) }
+        }
     });
     (pool, accepted)
 }
@@ -505,7 +570,7 @@ async fn a_peer_that_does_not_authenticate_itself_gets_no_request_and_loses_its_
         assert_eq!(peer.request().await, Some(1));
         if lost {
             drop(peer);
-            assert!(matches!(waiting.await.unwrap(), Error::Protocol(_)));
+            assert!(matches!(waiting.await.unwrap(), Error::Connect(_)));
         } else {
             // Status 404, and room for many requests.
             peer.write(&[0, 0, 1, 1, 5, 0, 0, 0, 1, 0x8d]).await;
@@ -544,10 +609,10 @@ async fn a_peer_that_owes_its_first_answer_or_its_settings_ends_at_the_setups_de
 #[tokio::test]
 async fn goaway_proves_later_streams_unprocessed_and_retires_the_connection_at_once() {
     let (sockets, mut accepted) = mpsc::unbounded_channel();
-    let pool = Pool::new(NonZeroUsize::MIN, SETUP, move |_| {
+    let pool = Pool::new(NonZeroUsize::MIN, SETUP, move |_, opener| {
         let (client, server) = tokio::io::duplex(64 * 1024);
         sockets.send(Peer(server)).unwrap();
-        async move { Ok((client, trusted(()))) }
+        trust(opener, client, ())
     });
     let request = |path: &'static str| {
         let pool = pool.clone();
@@ -662,7 +727,7 @@ async fn close_waits_for_body_completion_then_stops_all_channels() {
 async fn setup_deadline_cancels_the_connector_and_does_not_leave_a_waiter() {
     let (tx, mut rx) = oneshot::channel::<()>();
     let owned = Arc::new(Mutex::new(Some(tx)));
-    let pool: Pool<()> = Pool::new(NonZeroUsize::MIN, SETUP, move |_| {
+    let pool: Pool<()> = Pool::new(NonZeroUsize::MIN, SETUP, move |_, _| {
         let ownership = owned.lock().unwrap().take();
         async move {
             let _ownership = ownership;
@@ -696,7 +761,7 @@ async fn close_cancels_setup_and_prevents_a_reserved_permit_from_submitting() {
     close.await.unwrap().unwrap();
     assert!(server.started.try_recv().is_err());
 
-    let pool: Pool<()> = Pool::new(NonZeroUsize::MIN, SETUP, |_| stuck());
+    let pool: Pool<()> = Pool::new(NonZeroUsize::MIN, SETUP, |_, _| stuck());
     let setup = tokio::spawn({
         let pool = pool.clone();
         async move { pool.acquire(deadline()).await }
@@ -737,7 +802,7 @@ async fn a_peers_lower_limit_leaves_its_connection_to_the_streams_that_it_has() 
     let calls = Arc::new(AtomicUsize::new(0));
     let pool = Pool::new(NonZeroUsize::MIN, SETUP, {
         let calls = Arc::clone(&calls);
-        move |_| {
+        move |_, opener| {
             let number = calls.fetch_add(1, Ordering::SeqCst);
             let mut updates = receiver
                 .lock()
@@ -760,7 +825,7 @@ async fn a_peers_lower_limit_leaves_its_connection_to_the_streams_that_it_has() 
                     }
                 }
             });
-            async move { Ok((client, trusted(number))) }
+            trust(opener, client, number)
         }
     });
     let limit = |expected| {
@@ -828,7 +893,7 @@ async fn graceful_pool_close_completes_the_tls_shutdown() {
     let finished = Arc::new(Mutex::new(Some(finished)));
     let clean_shutdown = Arc::new(AtomicBool::new(false));
     let observe_shutdown = Arc::clone(&clean_shutdown);
-    let pool = Pool::new(NonZeroUsize::MIN, SETUP, move |_| {
+    let pool = Pool::new(NonZeroUsize::MIN, SETUP, move |_, opener| {
         let clean_shutdown = Arc::clone(&observe_shutdown);
         let (outgoing, incoming) = tokio::io::duplex(64 * 1024);
         let finished = finished.lock().unwrap().take().unwrap();
@@ -858,13 +923,11 @@ async fn graceful_pool_close_completes_the_tls_shutdown() {
                 .connect(ServerName::try_from("gateway.test").unwrap(), outgoing)
                 .await
                 .map_err(|e| Error::Connect(Box::new(e)))?;
-            Ok((
-                ObserveShutdown {
-                    io: crate::native_tls::TrafficStream::new(tls),
-                    completed: clean_shutdown,
-                },
-                trusted(()),
-            ))
+            let observed = ObserveShutdown {
+                io: crate::native_tls::TrafficStream::new(tls),
+                completed: clean_shutdown,
+            };
+            trust(opener, observed, ()).await
         }
     });
     let response = pool
@@ -926,14 +989,14 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for ObserveShutdown<T> {
 async fn long_request_deadline_does_not_extend_setup_or_restart_it_for_http2_settings() {
     let origin = Instant::now();
     let (accepted, mut sockets) = mpsc::unbounded_channel();
-    let pool = Pool::new(NonZeroUsize::MIN, SETUP, move |deadline| {
+    let pool = Pool::new(NonZeroUsize::MIN, SETUP, move |deadline, opener| {
         assert_eq!(deadline, origin + SETUP);
         let accepted = accepted.clone();
         async move {
             tokio::time::sleep(Duration::from_secs(7)).await;
             let (client, server) = tokio::io::duplex(1024);
             accepted.send(server).unwrap();
-            Ok((client, trusted(())))
+            trust(opener, client, ()).await
         }
     });
     let waiting = tokio::spawn({

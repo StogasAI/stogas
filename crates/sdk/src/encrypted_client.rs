@@ -153,14 +153,15 @@ impl Opening {
         let connection = tokio::select! {
             biased;
             () = &mut closing => return Err(Error::Closed),
-            result = encrypted_setup::connect(
+            // Boxed, because the future of every request would hold its size otherwise.
+            result = Box::pin(encrypted_setup::connect(
                 &inner.evidence,
                 &http,
                 inner.endpoint.clone(),
                 inner.environment,
                 inner.exchange,
                 deadline,
-            ) => result?,
+            )) => result?,
         };
         let owner = Owner::new(connection, http, Arc::clone(&inner.changed), started);
         let mut state = inner.state.lock().map_err(|_| Error::State)?;
@@ -282,6 +283,18 @@ impl Client {
         }
     }
 
+    /// Open the first session ahead of the first request, which then waits for this one. If it
+    /// fails, the request opens its own.
+    pub fn open_first(&self) {
+        if let Ok(Next::Open(opening)) = self.next() {
+            tokio::spawn(opening.run(self.setup_deadline()));
+        }
+    }
+
+    fn setup_deadline(&self) -> Instant {
+        Instant::now() + self.inner.evidence.network().patient(SETUP_BUDGET)
+    }
+
     /// Send once. A request the gateway refused inside its session goes once more
     /// through another session. The returned body owns request admission and its
     /// original evidence.
@@ -371,7 +384,7 @@ impl Client {
         &self,
         deadline: Instant,
     ) -> Result<(Lease, ClientRequest, Arc<RequestContext>), Error> {
-        let setup_deadline = Instant::now() + self.inner.evidence.network().patient(SETUP_BUDGET);
+        let setup_deadline = self.setup_deadline();
         timeout_at(deadline.min(setup_deadline), async {
             loop {
                 let changed = self.inner.changed.notified();

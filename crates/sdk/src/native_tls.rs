@@ -6,8 +6,8 @@
 
 use crate::{
     encrypted_setup::CONTENT_TYPE,
-    evidence_client::{self, EvidenceClient},
-    http2_pool::FirstRequest,
+    evidence_client,
+    http2_pool::{Connection, Opener},
     https,
 };
 use axum::http::{HeaderValue, Request, StatusCode, Uri, header};
@@ -25,12 +25,10 @@ use rustls::{
 use std::sync::Arc;
 use stogas_core::{
     attestation::{TLS_EXPORTER_LABEL, evidence::MAX_EVIDENCE_BYTES},
-    evidence::{self, ChannelEvidence, Snapshot, VerifiedSession},
+    authority::Environment,
+    evidence::{self, ChannelEvidence},
 };
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    time::Instant,
-};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::TlsConnector;
 use url::Url;
 
@@ -94,50 +92,22 @@ impl Connector {
         })
     }
 
-    /// Connect over the byte stream that `dial` opens, while evidence loads. Nothing says yet who
-    /// the other end is. Beside the connection, this returns what both ends export of its secrets,
-    /// which no other connection has.
+    /// Connect over the byte stream that `dial` opens, and ask the other end for its proof. Nothing
+    /// says yet who it is.
     ///
     /// # Errors
-    /// Without evidence, or when the handshake fails.
-    pub async fn connect<T>(
+    /// When the other end does not answer as a gateway does.
+    pub async fn ask<T>(
         &self,
-        evidence: &Arc<EvidenceClient>,
+        environment: Environment,
         dial: impl Future<Output = std::io::Result<T>>,
-        deadline: Instant,
-    ) -> Result<(TrafficStream<T>, [u8; 64]), Error>
+        opener: Opener,
+    ) -> Result<(Connection, Arc<ChannelEvidence>), Error>
     where
-        T: AsyncRead + AsyncWrite + Unpin,
+        T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        // Evidence comes first, so that nobody is dialed in the pause after a failed download.
-        let ((), stream) = tokio::try_join!(
-            async { Ok::<_, Error>(evidence.prepare(deadline).await?) },
-            async {
-                let stream = dial.await?;
-                Ok(self.tls.connect(self.server_name.clone(), stream).await?)
-            },
-        )?;
-        let connection = stream.get_ref().1;
-        if connection.alpn_protocol() != Some(b"h2") {
-            return Err(Error::Protocol);
-        }
-        let exported = connection
-            .export_keying_material([0; 64], TLS_EXPORTER_LABEL, None)
-            .map_err(std::io::Error::other)?;
-        Ok((TrafficStream::new(stream), exported))
-    }
-
-    /// Ask the other end of a new connection for its proof, and verify it.
-    ///
-    /// # Errors
-    /// When the other end is no gateway that current evidence approves.
-    pub async fn authenticate(
-        &self,
-        evidence: &Arc<EvidenceClient>,
-        first: FirstRequest,
-        exported: [u8; 64],
-        deadline: Instant,
-    ) -> Result<(Arc<Snapshot>, Arc<VerifiedSession>), Error> {
+        let (stream, exported) = self.connect(dial).await?;
+        let (connection, first) = opener.open(stream).await?;
         let content = HeaderValue::from_static(CONTENT_TYPE);
         let mut request = Request::new(Bytes::new());
         *request.uri_mut() = self.endpoint.clone();
@@ -162,9 +132,29 @@ impl Connector {
             }
             proof.extend_from_slice(&data);
         }
-        let channel = ChannelEvidence::of_tls(evidence.environment(), &proof, exported)
-            .map_err(Error::Verification)?;
-        Ok(evidence.verify_channel(Arc::new(channel), deadline).await?)
+        let channel =
+            ChannelEvidence::of_tls(environment, &proof, exported).map_err(Error::Verification)?;
+        Ok((connection, Arc::new(channel)))
+    }
+
+    /// The connection, and what both ends export of its secrets, which no other connection has.
+    async fn connect<T>(
+        &self,
+        dial: impl Future<Output = std::io::Result<T>>,
+    ) -> Result<(TrafficStream<T>, [u8; 64]), Error>
+    where
+        T: AsyncRead + AsyncWrite + Unpin,
+    {
+        let stream = dial.await?;
+        let stream = self.tls.connect(self.server_name.clone(), stream).await?;
+        let connection = stream.get_ref().1;
+        if connection.alpn_protocol() != Some(b"h2") {
+            return Err(Error::Protocol);
+        }
+        let exported = connection
+            .export_keying_material([0; 64], TLS_EXPORTER_LABEL, None)
+            .map_err(std::io::Error::other)?;
+        Ok((TrafficStream::new(stream), exported))
     }
 }
 

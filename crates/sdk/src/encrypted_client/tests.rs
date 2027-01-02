@@ -538,6 +538,28 @@ async fn a_session_that_fails_to_open_beside_another_fails_no_request() {
     drop(held);
 }
 
+/// The first request waits for the session that opens ahead of it, and opens its own once that
+/// failed.
+#[tokio::test]
+async fn a_session_that_failed_to_open_ahead_leaves_the_first_request_to_open_its_own() {
+    let (mut client, ..) = fixture(1).await;
+    let (server, arrivals) = gateway(Vec::new(), |_, _| None).await;
+    Arc::get_mut(&mut client.inner).unwrap().endpoint = server.endpoint.clone();
+    let opens = || {
+        client.open_first();
+        client.inner.state.lock().unwrap().opening
+    };
+    assert!(!opens(), "a session is open");
+    client.inner.state.lock().unwrap().owners.clear();
+    assert!(opens() && opens());
+    let failed = client.send(request(), deadline()).await;
+    assert!(matches!(failed, Err(Error::Setup(_))));
+    // Two setups, each of which asked once more.
+    assert_eq!(*arrivals.lock().unwrap(), vec![None; 4]);
+    client.close(deadline()).await.unwrap();
+    assert!(!opens(), "the client is closed");
+}
+
 #[tokio::test]
 async fn sessions_that_only_finish_their_responses_do_not_hold_back_a_new_session() {
     let (client, first, _, context) = fixture(1).await;

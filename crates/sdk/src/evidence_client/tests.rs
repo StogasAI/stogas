@@ -516,6 +516,8 @@ enum Claim {
     Http(StatusCode, &'static str, Bytes),
     /// It closes the connection.
     Nothing,
+    /// It never answers.
+    Silence,
 }
 
 /// Servers that speak TLS and HTTP/2 as a gateway does. Each connection leads to the next one, and
@@ -574,7 +576,7 @@ async fn impersonate(tls: TlsAcceptor, socket: DuplexStream, claim: Claim) -> Ve
     let exported = connection
         .export_keying_material([0; 64], TLS_EXPORTER_LABEL, None)
         .unwrap();
-    let mut asked = Vec::new();
+    let (mut asked, mut unanswered) = (Vec::new(), Vec::new());
     let Ok(mut connection) = h2::server::handshake(stream).await else {
         return asked;
     };
@@ -596,6 +598,10 @@ async fn impersonate(tls: TlsAcceptor, socket: DuplexStream, claim: Claim) -> Ve
             ),
             Claim::Http(status, content, body) => (status, content, body),
             Claim::Nothing => break,
+            Claim::Silence => {
+                unanswered.push(respond);
+                continue;
+            }
         };
         let response = Response::builder()
             .status(status)
@@ -664,16 +670,23 @@ async fn refusal(
 }
 
 #[tokio::test]
-async fn attested_tls_asks_nobody_without_evidence() {
+async fn attested_tls_asks_for_the_proof_while_the_first_evidence_loads() {
+    let parties = serving(StatusCode::OK).await;
+    parties.0.answer_after(Duration::from_secs(1));
+    // The proof of another connection ends the setup before any evidence has arrived.
+    let (boot, _) = unapproved_boot(1);
+    let refused = refusal(&parties, vec![Claim::Another(boot)]).await;
+    assert_eq!(refused, ("invalid_attestation", 1, vec![]));
+    assert!(parties.1.current().unwrap().is_none());
+
+    // Without evidence the setup ends too, though the server still owes its proof. In the pause
+    // after that, nobody is asked.
     let parties = serving(StatusCode::SERVICE_UNAVAILABLE).await;
-    // A server may see a handshake while the evidence loads. In the pause after that failed, it
-    // sees nothing.
-    let servers = Impostors::new([Claim::Nothing]);
-    let error = attempt(&parties.1, &servers).await;
-    assert_eq!(error.code(), "evidence_unavailable");
-    assert_eq!(servers.asked().await.concat(), [""; 0]);
-    let refused = refusal(&parties, vec![Claim::Nothing]).await;
-    assert_eq!(refused, ("evidence_unavailable", 0, vec![]));
+    parties.0.answer_after(Duration::from_secs(1));
+    for asked in [1, 0] {
+        let refused = refusal(&parties, vec![Claim::Silence]).await;
+        assert_eq!(refused, ("evidence_unavailable", asked, vec![]));
+    }
 }
 
 #[tokio::test]
@@ -804,15 +817,23 @@ async fn one_download_serves_every_setup_and_the_last_gateways_stay_known() {
     assert_eq!(server.asked(), [0]);
 }
 
+/// Verify the recorded gateway as if it had just answered.
+async fn verify(
+    client: &Arc<EvidenceClient>,
+    hardware: &Hardware,
+    deadline: Instant,
+) -> Result<(Arc<Snapshot>, Arc<VerifiedSession>), Error> {
+    let answer = async { Ok::<_, Error>(((), hardware.channel())) };
+    let ((), snapshot, session) = client.verify_channel(deadline, answer).await?;
+    Ok((snapshot, session))
+}
+
 /// A client that verified the recorded gateway, and its connection to it. What the hosts were
 /// asked for that is forgotten.
 async fn connected(server: &Server, hardware: &Hardware) -> (Arc<EvidenceClient>, Channel) {
     let client = server.client(fixture().0);
     client.refresh(deadline()).await.unwrap();
-    let (snapshot, session) = client
-        .verify_channel(hardware.channel(), deadline())
-        .await
-        .unwrap();
+    let (snapshot, session) = verify(&client, hardware, deadline()).await.unwrap();
     server.state.requests.lock().unwrap().clear();
     assert_eq!(server.asked(), [0]);
     (client, Channel::new(snapshot, session))
@@ -837,10 +858,7 @@ async fn a_new_client_verifies_a_gateway_with_evidence_and_its_file_from_either_
         server.serve_boots(boots);
         let client = server.client(fixture().0);
         let current = client.refresh(deadline()).await.unwrap();
-        let (snapshot, session) = client
-            .verify_channel(hardware.channel(), deadline())
-            .await
-            .unwrap();
+        let (snapshot, session) = verify(&client, &hardware, deadline()).await.unwrap();
         assert!(Arc::ptr_eq(&snapshot, &current));
         assert_eq!(
             session.boot().document_sha512(),
@@ -866,7 +884,7 @@ async fn a_gateway_that_current_evidence_refuses_is_verified_with_newer_evidence
     server.serve_boots(both(boot_file(&hardware)));
     let client = server.client(root);
     client.refresh(deadline()).await.unwrap();
-    let verify = || client.verify_channel(hardware.channel(), deadline());
+    let verify = || verify(&client, &hardware, deadline());
     // While no host has newer evidence, the refusal stands, and a pause follows.
     assert!(matches!(
         verify().await,
@@ -893,7 +911,7 @@ async fn an_altered_file_of_the_gateway_opens_no_session() {
     server.serve_boots(both(reply(hardware::bytes(&altered), "")));
     let client = server.client(fixture().0);
     client.refresh(deadline()).await.unwrap();
-    let refused = client.verify_channel(hardware.channel(), deadline()).await;
+    let refused = verify(&client, &hardware, deadline()).await;
     assert!(matches!(
         refused,
         Err(Error::Recovery { verification, .. }) if verification.code() == "invalid_evidence"
@@ -955,9 +973,7 @@ async fn warm_rejection_preserves_cause_and_old_requests_without_reusing_stale_e
     };
     expired().await;
     assert!(matches!(
-        client
-            .verify_channel(hardware.channel(), Instant::now())
-            .await,
+        verify(&client, &hardware, Instant::now()).await,
         Err(Error::Deadline)
     ));
     // Both hosts still serve the evidence from before the gateway's release was withdrawn.
@@ -1106,7 +1122,7 @@ async fn a_request_after_a_pause_refuses_a_gateway_whose_release_was_withdrawn()
 }
 
 /// A new client asks the evidence hosts and the gateway at once. Its setup needs both, and ends as
-/// soon as there is no evidence. In the pause after that failed, the gateway is not asked again.
+/// soon as one fails. In the pause after the evidence failed, the gateway is not asked again.
 #[tokio::test]
 async fn the_gateway_answers_a_setup_while_the_first_evidence_loads() {
     use crate::encrypted_setup::{self, CONTENT_TYPE, Error};
@@ -1154,7 +1170,7 @@ async fn the_gateway_answers_a_setup_while_the_first_evidence_loads() {
         assert_eq!(setups.load(Ordering::SeqCst), 1);
         if status == StatusCode::OK {
             assert!(matches!(error, Error::Setup(_)), "{error}");
-            assert!(evidence.current().unwrap().is_some());
+            assert!(evidence.current().unwrap().is_none());
         } else {
             assert!(matches!(error, Error::Evidence(_)), "{error}");
             let error = connect().await;
@@ -1163,6 +1179,41 @@ async fn the_gateway_answers_a_setup_while_the_first_evidence_loads() {
         }
         task.abort();
     }
+}
+
+/// The gateway is asked, and its file downloaded, while the first evidence loads. Only a route to the
+/// onion address, which the evidence names, has nowhere to connect before.
+#[tokio::test]
+async fn a_gateway_and_its_file_arrive_while_the_first_evidence_loads() {
+    let hardware = hardware::load();
+    let server = Server::recorded(&hardware).await;
+    server.answer_after(Duration::from_secs(1));
+    let client = |onion| {
+        let proxy = Some("socks5h://127.0.0.1:9050");
+        let network = Network::bypassing(Environment::Staging, proxy, onion, "127.0.0.1");
+        server.client_over(network.unwrap(), fixture().0)
+    };
+    for onion in [false, true] {
+        let client = client(onion);
+        let knew = || client.current().unwrap().is_some();
+        let ask = async { Ok::<_, Error>((knew(), hardware.channel())) };
+        let file = async {
+            while server.asked().is_empty() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            knew()
+        };
+        let (verified, before_file) = tokio::join!(client.verify_channel(deadline(), ask), file);
+        assert_eq!((verified.unwrap().0, before_file), (onion, onion));
+    }
+    server.serve(both(status(StatusCode::SERVICE_UNAVAILABLE)));
+    let (client, mut asked) = (client(true), false);
+    let ask = async {
+        asked = true;
+        Ok::<_, Error>(((), hardware.channel()))
+    };
+    let failed = client.verify_channel(deadline(), ask).await;
+    assert!(matches!(failed, Err(Error::Http(_))) && !asked);
 }
 
 #[tokio::test]

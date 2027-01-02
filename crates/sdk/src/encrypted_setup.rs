@@ -99,31 +99,28 @@ async fn connect_inner(
     exchange: KeyExchange,
     deadline: Instant,
 ) -> Result<Connection, Error> {
-    // Evidence loads while the gateway answers. The hello holds only public keys, and the setup
-    // completes only with both. Evidence comes first, so that the pause after a failed download
-    // also keeps the gateway from being asked.
-    let ((), (mut pending, response)) =
-        tokio::try_join!(async { Ok(evidence.prepare(deadline).await?) }, async {
-            let pending = evidence
-                .compute(deadline, move || PendingSetup::new(environment, exchange))
-                .await??;
-            let hello = Bytes::copy_from_slice(pending.hello());
-            let maximum = exchange.max_server_setup_bytes();
-            let response = match deliver(http, &endpoint, hello.clone(), maximum).await {
-                // A setup runs nothing, so it may go out twice. A new connection may reach another
-                // gateway than the one that stopped or that has no room.
-                Err(error) if error.may_pass_elsewhere() => {
-                    http.reconnect();
-                    deliver(http, &endpoint, hello, maximum).await?
-                }
-                result => result?,
-            };
-            Ok::<_, Error>((pending, response))
-        },)?;
-    let answer = pending.read(&response)?;
-    let (snapshot, appraisal) = evidence
-        .verify_channel(Arc::clone(answer.evidence()), deadline)
-        .await?;
+    // The hello holds only public keys, and the setup completes only with a verified gateway.
+    let ask = async {
+        let pending = evidence
+            .compute(deadline, move || PendingSetup::new(environment, exchange))
+            .await??;
+        let hello = Bytes::copy_from_slice(pending.hello());
+        let maximum = exchange.max_server_setup_bytes();
+        let response = match deliver(http, &endpoint, hello.clone(), maximum).await {
+            // A setup runs nothing, so it may go out twice. A new connection may reach another
+            // gateway than the one that stopped or that has no room.
+            Err(error) if error.may_pass_elsewhere() => {
+                http.reconnect();
+                deliver(http, &endpoint, hello, maximum).await?
+            }
+            result => result?,
+        };
+        let answer = pending.read(&response)?;
+        let channel = Arc::clone(answer.evidence());
+        Ok::<_, Error>(((pending, answer), channel))
+    };
+    let ((mut pending, answer), snapshot, appraisal) =
+        evidence.verify_channel(deadline, ask).await?;
     let verified = Arc::clone(&appraisal);
     let session = evidence
         .compute(deadline, move || {

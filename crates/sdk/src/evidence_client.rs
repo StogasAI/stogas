@@ -215,18 +215,45 @@ impl EvidenceClient {
     }
 
     /// Verify who is at the other end of a new channel, before anything of a request goes there.
-    pub(crate) async fn verify_channel(
-        &self,
-        channel: Arc<ChannelEvidence>,
+    /// `ask` opens the channel and returns what the other end claims. Meanwhile the evidence loads:
+    /// the first one, or the copy in use, which `keep_recent` renews. Where the evidence names the
+    /// onion address to connect to, it loads first.
+    ///
+    /// # Errors
+    /// When `ask` fails, or the evidence cannot be loaded or refuses the other end.
+    pub(crate) async fn verify_channel<T, E: From<Error>>(
+        self: &Arc<Self>,
         deadline: Instant,
-    ) -> Result<(Arc<Snapshot>, Arc<VerifiedSession>), Error> {
-        let boot = timeout_at(deadline, self.boot(*channel.boot_sha512()))
-            .await
-            .map_err(|_| Error::Deadline)??;
-        self.appraise(deadline, move |snapshot, now| {
-            snapshot.verify_session(&channel, &boot, now)
-        })
-        .await
+        ask: impl Future<Output = Result<(T, Arc<ChannelEvidence>), E>>,
+    ) -> Result<(T, Arc<Snapshot>, Arc<VerifiedSession>), E> {
+        let evidence = async {
+            if self.current()?.is_none() {
+                self.recover(deadline, |_| Ok(())).await?;
+            } else {
+                self.keep_recent(deadline).await;
+            }
+            Ok::<_, E>(())
+        };
+        let answer = async {
+            let (opened, channel) = ask.await?;
+            let boot = timeout_at(deadline, self.boot(*channel.boot_sha512()))
+                .await
+                .map_err(|_| Error::Deadline)??;
+            Ok::<_, E>((opened, channel, boot))
+        };
+        let (opened, channel, boot) = if self.network().awaits_onion_address() {
+            evidence.await?;
+            answer.await?
+        } else {
+            // Evidence comes first, so that nobody is asked in the pause after a failed download.
+            tokio::try_join!(evidence, answer)?.1
+        };
+        let (snapshot, session) = self
+            .appraise(deadline, move |snapshot, now| {
+                snapshot.verify_session(&channel, &boot, now)
+            })
+            .await?;
+        Ok((opened, snapshot, session))
     }
 
     /// Verify a session against the current evidence. When that refuses it, newer evidence may
@@ -345,20 +372,6 @@ impl EvidenceClient {
     /// Tries the configured replica on delivery or verification failure; preserves accepted state.
     pub async fn refresh(&self, deadline: Instant) -> Result<Arc<Snapshot>, Error> {
         self.acquire(deadline, None).await
-    }
-
-    /// The evidence for a new session or connection, which needs no other before the gateway
-    /// answers: the first one, or the copy in use, which `keep_recent` renews.
-    ///
-    /// # Errors
-    /// Without a copy, and when none can be loaded.
-    pub(crate) async fn prepare(self: &Arc<Self>, deadline: Instant) -> Result<(), Error> {
-        if self.current()?.is_none() {
-            self.recover(deadline, |_| Ok(())).await?;
-        } else {
-            self.keep_recent(deadline).await;
-        }
-        Ok(())
     }
 
     /// Keep the evidence of a request or a new session at most five minutes old, so that a client

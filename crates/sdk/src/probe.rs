@@ -77,10 +77,6 @@ async fn run(options: &TransportOptions, origin: &Url, deadline: Instant) -> Res
         options.network()?,
         options.requirements.clone(),
     )?);
-    if let Err(error) = evidence.refresh(deadline).await {
-        report.error_code = Some(error.code());
-        return Ok(report);
-    }
     let client = Upstream::new(options, origin, evidence)?;
     let request = Request::post(origin.join("/v1/chat/completions")?.as_str())
         .header(

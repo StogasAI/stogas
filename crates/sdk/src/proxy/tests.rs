@@ -20,6 +20,55 @@ async fn applications_get_each_part_of_a_reply_at_once() {
     assert!(connection.nodelay().unwrap());
 }
 
+/// A start needs the evidence alone. Meanwhile it opens the one connection that the first request
+/// takes, and a gateway that never answers on it holds up neither the start nor the end.
+#[cfg(feature = "staging")]
+#[tokio::test]
+async fn a_start_opens_the_first_connection_while_the_evidence_loads() {
+    use crate::evidence_client::tests::serving;
+    use futures_util::FutureExt as _;
+    use tokio::{io::AsyncReadExt as _, time::timeout};
+
+    let start = async |security, status| {
+        let (origins, evidence) = serving(status).await;
+        origins.answer_after(Duration::from_secs(1));
+        let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let options = TransportOptions {
+            environment: evidence.environment(),
+            security,
+            base_url: Some(format!("https://{}", gateway.local_addr().unwrap())),
+            ..TransportOptions::default()
+        };
+        let config = ServeConfig::new(&options, "127.0.0.1:1234", None).unwrap();
+        let started = Instant::now();
+        let (state, mut connection) =
+            tokio::join!(ProxyState::start(config, Arc::clone(&evidence)), async {
+                let accepted = timeout(Duration::from_secs(10), gateway.accept()).await;
+                assert!(evidence.current().unwrap().is_none());
+                accepted.unwrap().unwrap().0
+            });
+        assert_eq!(state.is_ok(), status == StatusCode::OK);
+        assert_eq!(evidence.current().unwrap().is_some(), state.is_ok());
+        match state {
+            Ok(state) => state.close(started + Duration::from_mins(1)).await,
+            Err(error) => {
+                let error = error.downcast::<evidence_client::Error>().unwrap();
+                assert!(matches!(error, evidence_client::Error::Http(_)), "{error}");
+            }
+        }
+        // Nothing of the client stays open, and it opened no other connection.
+        let _ = connection.read_to_end(&mut Vec::new()).await;
+        assert!(gateway.accept().now_or_never().is_none());
+        assert!(started.elapsed() < Duration::from_secs(10));
+    };
+    tokio::join!(
+        start(SecurityMode::Tls, StatusCode::OK),
+        start(SecurityMode::E2ee, StatusCode::OK),
+        start(SecurityMode::Tls, StatusCode::SERVICE_UNAVAILABLE),
+        start(SecurityMode::E2ee, StatusCode::SERVICE_UNAVAILABLE),
+    );
+}
+
 #[test]
 fn loopback_capability_host_origin_and_route_checks_run_before_any_network_io() {
     let config = config(Some("https://client.example"));

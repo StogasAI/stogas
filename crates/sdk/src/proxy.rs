@@ -184,10 +184,18 @@ impl ProxyState {
             config.options.network()?,
             config.options.requirements.clone(),
         )?);
-        evidence
-            .refresh(Instant::now() + evidence.network().patient(SETUP_BUDGET))
-            .await?;
+        Self::start(config, evidence).await
+    }
+    /// Starts once the evidence is verified. The first connection opens meanwhile, and what is
+    /// wrong with it is for the first request to report.
+    async fn start(config: ServeConfig, evidence: Arc<EvidenceClient>) -> Result<Self> {
+        let environment = config.options.environment;
         let upstream = Upstream::new(&config.options, &config.upstream, Arc::clone(&evidence))?;
+        let deadline = Instant::now() + evidence.network().patient(SETUP_BUDGET);
+        // The evidence goes first, so that the connection waits for it and does not ask too.
+        let (loaded, ()) =
+            tokio::join!(evidence.refresh(deadline), async { upstream.open_first() });
+        loaded?;
         // The evidence's route, so the token endpoint takes the onion address that it named.
         let workload = config
             .options
@@ -266,7 +274,9 @@ async fn run(
         let address = listener.local_addr()?;
         config.listen = address;
         config.expected_host = address.to_string();
-        Ok::<_, anyhow::Error>((listener, Arc::new(ProxyState::new(config).await?)))
+        // Boxed, because the whole run would hold the size of its start otherwise.
+        let state = Box::pin(ProxyState::new(config)).await?;
+        Ok::<_, anyhow::Error>((listener, Arc::new(state)))
     }
     .await;
     let (listener, state) = match initialized {

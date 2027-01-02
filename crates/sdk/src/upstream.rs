@@ -84,6 +84,14 @@ impl Upstream {
         })
     }
 
+    /// Opens the first connection or session, so that the first request need not.
+    pub(crate) fn open_first(&self) {
+        match self {
+            Self::Tls(client) => client.open_first(),
+            Self::E2ee(client) => client.open_first(),
+        }
+    }
+
     pub(crate) async fn close(&self, deadline: Instant) {
         match self {
             Self::Tls(client) => {

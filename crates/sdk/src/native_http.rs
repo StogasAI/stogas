@@ -103,30 +103,27 @@ impl Client {
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = std::io::Result<T>> + Send + 'static,
     {
-        let failed = |error: native_tls::Error| http2_pool::Error::Connect(Box::new(error));
         let authority = Arc::clone(&evidence);
         let server = Arc::new((connector, dial));
-        let pool = Pool::new(connections, setup, move |deadline| {
+        let pool = Pool::new(connections, setup, move |deadline, opener| {
             let evidence = Arc::clone(&authority);
             let server = Arc::clone(&server);
             async move {
                 let (connector, dial) = &*server;
-                let (stream, exported) = connector
-                    .connect(&evidence, dial(), deadline)
+                let ask = connector.ask(evidence.environment(), dial(), opener);
+                let (connection, snapshot, session) = evidence
+                    .verify_channel(deadline, ask)
                     .await
-                    .map_err(failed)?;
-                let authenticate = async move |first| {
-                    let (connector, _) = &*server;
-                    let (snapshot, session) = connector
-                        .authenticate(&evidence, first, exported, deadline)
-                        .await
-                        .map_err(failed)?;
-                    Ok(Channel::new(snapshot, session))
-                };
-                Ok((stream, authenticate))
+                    .map_err(|error| http2_pool::Error::Connect(Box::new(error)))?;
+                Ok((connection, Channel::new(snapshot, session)))
             }
         });
         Self { evidence, pool }
+    }
+
+    /// Open the first connection ahead of the first request.
+    pub fn open_first(&self) {
+        self.pool.open_first();
     }
 
     /// Submit after checking the current appraisal. The response extensions contain
