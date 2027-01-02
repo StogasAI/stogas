@@ -25,7 +25,7 @@ MAVEN = "maven:3.10.3-eclipse-temurin-17@sha256:82f665df438fc87e2e50e7d04c347f35
 DOTNET = "mcr.microsoft.com/dotnet/sdk:10.0@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60"
 RUBY = "ruby:4.1.0-bookworm@sha256:effdf217300f6c0425982d51ec3ff2c531f26c24904a6a28f0dc0d7eed03b697"
 PACKER = (
-    "rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f"
+    "rust:1.101.0-trixie@sha256:5acc77a1b13f4770295cabb9bec92ad15fea1f773af2e468a26af954b2fb31be"
 )
 
 
