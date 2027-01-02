@@ -11,6 +11,7 @@ function fixture({
 	request = () => {},
 	fetchSetup,
 	keepRecent = async () => {},
+	prepare = keepRecent,
 	boot = async () => 'boot file',
 	read = (bytes) => assert.deepEqual([...bytes], [12]),
 	nodeID = (index) => `node-${index}`
@@ -28,6 +29,7 @@ function fixture({
 	let acquisitions = 0;
 	const evidence = {
 		keepRecent,
+		prepare,
 		boot,
 		check(check) {
 			return check(snapshots);
@@ -416,6 +418,39 @@ test('a new session renews old evidence while the gateway answers, and a request
 	assert.equal((await sent).status, 200);
 	assert.deepEqual(order, ['check', 'setup', 'verify', 'check', 'request']);
 	await fixtures.transport.close();
+});
+
+test('the first evidence loads while the gateway answers, and nothing of a request leaves without it', async () => {
+	let evidence;
+	let paused = true;
+	const state = fixture({
+		prepare() {
+			if (paused) return Promise.reject(new Error('the last evidence download failed'));
+			return new Promise((resolve, reject) => {
+				evidence = { resolve, reject };
+			});
+		}
+	});
+	const settle = () => new Promise((resolve) => setTimeout(resolve));
+	// After a failed download the gateway is not asked until the pause is over.
+	await assert.rejects(state.send(), { submission: 'not_sent' });
+	assert.deepEqual([state.setups, state.setupFreed], [0, 1]);
+	paused = false;
+	const refused = state.send();
+	await settle();
+	assert.equal(state.setups, 1);
+	evidence.reject(new Error('no evidence host answers'));
+	await assert.rejects(refused, { submission: 'not_sent' });
+	assert.deepEqual([state.requests, state.cores.length], [0, 0]);
+
+	const sent = state.send();
+	await settle();
+	assert.deepEqual([state.setups, state.requests], [2, 0]);
+	evidence.resolve();
+	assert.equal((await sent).status, 200);
+	assert.deepEqual([state.setups, state.requests, state.cores.length], [2, 1, 1]);
+	assert.deepEqual([state.setupFreed, state.answers], [3, [2, 2]]);
+	await state.transport.close();
 });
 
 test('a session that retires while a request waits for evidence leaves that request to a new session', async () => {

@@ -160,13 +160,18 @@ export class EvidenceClient {
 		return check(this.#current);
 	}
 
+	// The evidence for a new session: the first one, or the copy in use, which `keepRecent` renews.
+	// The pause after a failed download rejects at once.
+	prepare(signal) {
+		return this.#current ? this.keepRecent(signal) : this.acquire(signal, () => {});
+	}
+
 	// Keeps the evidence of a request or a new session at most five minutes old, so that a transport
 	// in use stops trusting a withdrawn release within minutes and not when its copy expires. After
 	// four minutes the check runs in the background. After five, as at the first request after a
 	// pause, the caller waits for it, up to a second. A check that fails or takes longer leaves the
 	// copy in use until it expires.
 	async keepRecent(signal) {
-		// Without a copy, the caller loads the first one itself.
 		if (!this.#current) return;
 		const elapsed = Date.now() - this.#checkedAt;
 		const age = elapsed < 0 ? Infinity : elapsed;

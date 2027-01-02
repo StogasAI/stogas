@@ -226,15 +226,12 @@ export class SessionTransport {
 		const setup = new this.#Setup(this.#environment, this.#keyExchange);
 		let answer;
 		try {
-			// Initialize evidence before setup. Acquiring it does not release any
-			// application credentials and shares the same absolute setup deadline.
-			try {
-				this.#evidence.check(() => {});
-			} catch {
-				await this.#evidence.acquire(signal);
-			}
-			// Evidence that a pause left old is renewed while the gateway answers.
-			const recent = this.#evidence.keepRecent(signal);
+			// The first evidence, or a newer one after a pause, loads while the gateway answers. The
+			// hello holds only public keys, and the setup completes only with both.
+			const evidence = this.#evidence.prepare(signal);
+			evidence.catch(() => {}); // The gateway's own failure may end the setup first.
+			// In the pause after a failed download, the gateway is not asked either.
+			await Promise.race([evidence, undefined]);
 			const deliver = () =>
 				this.#fetch(this.#endpoint, {
 					method: 'POST',
@@ -263,8 +260,7 @@ export class SessionTransport {
 				);
 			}
 			answer = setup.read(await readBoundedBody(response, setup.maxResponseBytes, signal));
-			const boot = await this.#evidence.boot(answer.bootPath, signal);
-			await recent;
+			const [boot] = await Promise.all([this.#evidence.boot(answer.bootPath, signal), evidence]);
 			const verify = (snapshot) => setup.complete(answer, boot, snapshot);
 			let core;
 			try {

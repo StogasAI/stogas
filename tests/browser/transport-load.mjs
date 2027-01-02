@@ -114,6 +114,7 @@ export async function runLoad(
 		evidence: {
 			check: (use) => use(undefined),
 			keepRecent: async () => {},
+			prepare: async () => {},
 			boot: async () => new Uint8Array()
 		},
 		async fetch(_url, options) {

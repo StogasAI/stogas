@@ -347,13 +347,27 @@ impl EvidenceClient {
         self.acquire(deadline, None).await
     }
 
+    /// The evidence for a new session or connection, which needs no other before the gateway
+    /// answers: the first one, or the copy in use, which `keep_recent` renews.
+    ///
+    /// # Errors
+    /// Without a copy, and when none can be loaded.
+    pub(crate) async fn prepare(self: &Arc<Self>, deadline: Instant) -> Result<(), Error> {
+        if self.current()?.is_none() {
+            self.recover(deadline, |_| Ok(())).await?;
+        } else {
+            self.keep_recent(deadline).await;
+        }
+        Ok(())
+    }
+
     /// Keep the evidence of a request or a new session at most five minutes old, so that a client
     /// in use stops trusting a withdrawn release within minutes and not when its copy expires.
     /// After four minutes the check runs in the background. After five, as at the first request
     /// after a pause, the caller waits for it, up to a second. A check that fails or takes longer
     /// leaves the copy in use until it expires.
     pub(crate) async fn keep_recent(self: &Arc<Self>, deadline: Instant) {
-        // Without an age nothing was ever loaded, and the caller does that itself.
+        // Without an age nothing was ever loaded, so there is nothing to renew.
         let Some(age) = self.age().filter(|age| *age >= CHECK_AHEAD) else {
             return;
         };

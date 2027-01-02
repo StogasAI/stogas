@@ -94,9 +94,9 @@ impl Connector {
         })
     }
 
-    /// Connect over the byte stream that `dial` opens, while evidence that a pause left old is
-    /// renewed. Nothing says yet who the other end is. Beside the connection, this returns what
-    /// both ends export of its secrets, which no other connection has.
+    /// Connect over the byte stream that `dial` opens, while evidence loads. Nothing says yet who
+    /// the other end is. Beside the connection, this returns what both ends export of its secrets,
+    /// which no other connection has.
     ///
     /// # Errors
     /// Without evidence, or when the handshake fails.
@@ -109,14 +109,14 @@ impl Connector {
     where
         T: AsyncRead + AsyncWrite + Unpin,
     {
-        if evidence.current()?.is_none() {
-            evidence.recover(deadline, |_| Ok(())).await?;
-        }
-        let (stream, ()) = tokio::try_join!(dial, async {
-            evidence.keep_recent(deadline).await;
-            Ok(())
-        })?;
-        let stream = self.tls.connect(self.server_name.clone(), stream).await?;
+        // Evidence comes first, so that nobody is dialed in the pause after a failed download.
+        let ((), stream) = tokio::try_join!(
+            async { Ok::<_, Error>(evidence.prepare(deadline).await?) },
+            async {
+                let stream = dial.await?;
+                Ok(self.tls.connect(self.server_name.clone(), stream).await?)
+            },
+        )?;
         let connection = stream.get_ref().1;
         if connection.alpn_protocol() != Some(b"h2") {
             return Err(Error::Protocol);

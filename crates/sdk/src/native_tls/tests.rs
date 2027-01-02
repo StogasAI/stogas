@@ -1,5 +1,5 @@
 use super::*;
-use crate::evidence_client::tests::hardware_session;
+use crate::evidence_client::tests::{hardware_session, serving};
 use rustls::{
     ServerConfig, SupportedProtocolVersion,
     crypto::aws_lc_rs::{
@@ -110,6 +110,29 @@ async fn both_ends_export_the_same_which_no_other_connection_does() {
         assert!(!seen.contains(&own) && own != [0; 64]);
         seen.push(own);
     }
+}
+
+#[tokio::test]
+async fn the_handshake_runs_while_the_first_evidence_loads() {
+    let (origins, evidence) = serving(StatusCode::OK).await;
+    origins.answer_after(Duration::from_secs(1));
+    let connector = connector(SECP384R1MLKEM1024);
+    let (stream, peer) = dial(server(&TLS13, |_| {}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (connection, early) = tokio::join!(
+        connector.connect(&evidence, async { Ok(stream) }, deadline),
+        async {
+            peer.await.unwrap().unwrap();
+            evidence.current().unwrap().is_none()
+        },
+    );
+    assert!(early && connection.is_ok());
+    assert!(evidence.current().unwrap().is_some());
+
+    let (_origins, evidence) = serving(StatusCode::SERVICE_UNAVAILABLE).await;
+    let (stream, _peer) = dial(server(&TLS13, |_| {}));
+    let connection = connector.connect(&evidence, async { Ok(stream) }, deadline);
+    assert!(matches!(connection.await, Err(Error::Evidence(_))));
 }
 
 #[tokio::test]

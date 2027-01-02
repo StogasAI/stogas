@@ -195,12 +195,21 @@ test('a request asks for newer evidence in the background after four minutes and
 		origin = () => answered;
 		return answer;
 	};
-	// Without a copy there is none to renew, and the caller loads the first one itself.
+	// A new session needs a first copy. Without one it fails, and so does each one in the pause
+	// after that, which asks nobody. Later a session only renews an old copy.
 	await client.keepRecent();
 	assert.equal(calls.length, 0);
-	await client.acquire();
+	const first = origin;
+	origin = async () => new Response(null, { status: 503 });
+	await assert.rejects(client.prepare(), /HTTP 503/);
+	origin = first;
+	calls.length = 0;
+	await assert.rejects(client.prepare(), /the last evidence download failed/);
+	assert.equal(calls.length, 0);
+	now += 5_501;
+	await client.prepare();
 	now += 4 * 60_000 - 1;
-	await client.keepRecent();
+	await client.prepare();
 	assert.equal(calls.length, 1);
 
 	now += 1;

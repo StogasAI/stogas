@@ -76,7 +76,7 @@ export default {
 						freed++;
 					}
 				},
-				evidence: { check: (fn) => fn({}), keepRecent: async () => {} },
+				evidence: { check: (fn) => fn({}), keepRecent: async () => {}, prepare: async () => {} },
 				environment: 'prod',
 				endpoint: 'https://gateway.example/session',
 				fetch: fetchOrigin

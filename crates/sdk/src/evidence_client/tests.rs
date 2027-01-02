@@ -160,6 +160,13 @@ impl Server {
         *self.state.boots.write().unwrap() = boots;
     }
 
+    /// Both hosts answer a request for evidence this long after it came.
+    pub fn answer_after(&self, delay: Duration) {
+        for reply in &mut *self.state.replies.write().unwrap() {
+            reply.delay = delay;
+        }
+    }
+
     /// Which hosts were asked for a boot's file since the last call.
     fn asked(&self) -> Vec<usize> {
         let files = take(&mut *self.state.files.lock().unwrap());
@@ -560,13 +567,17 @@ impl Impostors {
 }
 
 async fn impersonate(tls: TlsAcceptor, socket: DuplexStream, claim: Claim) -> Vec<String> {
-    let stream = tls.accept(socket).await.unwrap();
+    let Ok(stream) = tls.accept(socket).await else {
+        return Vec::new();
+    };
     let connection = stream.get_ref().1;
     let exported = connection
         .export_keying_material([0; 64], TLS_EXPORTER_LABEL, None)
         .unwrap();
-    let mut connection = h2::server::handshake(stream).await.unwrap();
     let mut asked = Vec::new();
+    let Ok(mut connection) = h2::server::handshake(stream).await else {
+        return asked;
+    };
     while let Some(Ok((request, mut respond))) = connection.accept().await {
         let (request, body) = request.into_parts();
         let (method, url, headers) = (request.method, request.uri, request.headers);
@@ -653,8 +664,14 @@ async fn refusal(
 }
 
 #[tokio::test]
-async fn attested_tls_dials_nobody_without_evidence() {
+async fn attested_tls_asks_nobody_without_evidence() {
     let parties = serving(StatusCode::SERVICE_UNAVAILABLE).await;
+    // A server may see a handshake while the evidence loads. In the pause after that failed, it
+    // sees nothing.
+    let servers = Impostors::new([Claim::Nothing]);
+    let error = attempt(&parties.1, &servers).await;
+    assert_eq!(error.code(), "evidence_unavailable");
+    assert_eq!(servers.asked().await.concat(), [""; 0]);
     let refused = refusal(&parties, vec![Claim::Nothing]).await;
     assert_eq!(refused, ("evidence_unavailable", 0, vec![]));
 }
@@ -1086,6 +1103,66 @@ async fn a_request_after_a_pause_refuses_a_gateway_whose_release_was_withdrawn()
     set_age(&client, Duration::from_secs(300));
     let refused = channel.prepare(&client, deadline()).await;
     assert!(refused.is_err_and(|error| error.refuses_gateway()));
+}
+
+/// A new client asks the evidence hosts and the gateway at once. Its setup needs both, and ends as
+/// soon as there is no evidence. In the pause after that failed, the gateway is not asked again.
+#[tokio::test]
+async fn the_gateway_answers_a_setup_while_the_first_evidence_loads() {
+    use crate::encrypted_setup::{self, CONTENT_TYPE, Error};
+    use stogas_core::channel::KeyExchange::MlKem1024;
+
+    for status in [StatusCode::OK, StatusCode::SERVICE_UNAVAILABLE] {
+        let (origins, evidence) = serving(status).await;
+        origins.answer_after(Duration::from_secs(1));
+        let setups = Arc::new(AtomicUsize::new(0));
+        let (client, asked) = (Arc::clone(&evidence), Arc::clone(&setups));
+        let gateway = Router::new().route(
+            "/",
+            post(async move || {
+                asked.fetch_add(1, Ordering::SeqCst);
+                assert!(client.current().unwrap().is_none());
+                Response::builder()
+                    .header("content-type", CONTENT_TYPE)
+                    .body(if status == StatusCode::OK {
+                        Body::from("no answer of a gateway")
+                    } else {
+                        Body::from_stream(stream::pending::<Result<Bytes, std::io::Error>>())
+                    })
+                    .unwrap()
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, gateway).await.unwrap() });
+        let connect = async || {
+            let endpoint = Url::parse(&format!("http://{address}/")).unwrap();
+            let (http, environment) = (evidence.client.clone(), Environment::Staging);
+            encrypted_setup::connect(
+                &evidence,
+                &http,
+                endpoint,
+                environment,
+                MlKem1024,
+                deadline(),
+            )
+            .await
+            .err()
+            .unwrap()
+        };
+        let error = connect().await;
+        assert_eq!(setups.load(Ordering::SeqCst), 1);
+        if status == StatusCode::OK {
+            assert!(matches!(error, Error::Setup(_)), "{error}");
+            assert!(evidence.current().unwrap().is_some());
+        } else {
+            assert!(matches!(error, Error::Evidence(_)), "{error}");
+            let error = connect().await;
+            assert!(matches!(error, Error::Evidence(super::Error::Cooldown)));
+            assert_eq!(setups.load(Ordering::SeqCst), 1);
+        }
+        task.abort();
+    }
 }
 
 #[tokio::test]
