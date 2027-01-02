@@ -222,18 +222,23 @@ jobs:
       # All of the SDK's unsafe code is in the C interface. Miri runs its tests for s390x because
       # libcrux reads x86-64 CPU features with inline assembly, which Miri cannot run. On s390x
       # every library takes its portable code, and the big-endian target checks byte order too.
-      # Tests whose cryptography takes too long under Miri, and the transport, which links
-      # aws-lc's C code, run under Valgrind instead.
       - name: Run the C interface tests under Miri
         run: cargo miri test --locked --target s390x-unknown-linux-gnu --package stogas-ffi --no-default-features --features staging,gateway
+      # Fails a test on an invalid memory access or a leaked allocation, including in the tests
+      # whose cryptography takes too long under Miri. Valgrind would hash for half an hour to make
+      # their gateway key.
+      - name: Run the C interface tests with AddressSanitizer
+        env:
+          CARGO_PROFILE_TEST_OPT_LEVEL: '1'
+          RUSTFLAGS: -Zsanitizer=address
+        run: cargo test --locked --target x86_64-unknown-linux-gnu --package stogas-ffi --no-default-features --features staging,gateway
 
-  # Valgrind fails a test on an invalid memory access or a leaked allocation, including in the
-  # tests and the transport that the Miri job leaves out. It runs a program on one processor, where
-  # making the tests' gateway key takes about 20 minutes.
+  # Valgrind finds the same mistakes in the transport, whose C code from aws-lc neither Miri nor
+  # AddressSanitizer reads.
   valgrind:
     name: C interface under Valgrind
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     env:
       # Equal to the Rust tests', whose cache this job uses.
       CARGO_PROFILE_TEST_OPT_LEVEL: '1'
@@ -253,7 +258,7 @@ jobs:
       - name: Run the C interface tests under Valgrind
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/scripts/valgrind.sh
-        run: cargo test --locked --package stogas-ffi --features staging,gateway
+        run: cargo test --locked --package stogas-ffi --features staging
 
   minimum-rust:
     name: Minimum supported Rust

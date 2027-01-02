@@ -49,7 +49,7 @@ fn established(exchange: KeyExchange) -> (ClientSession, *mut StogasChannelSessi
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "too slow under Miri; CI runs it under Valgrind")]
+#[cfg_attr(miri, ignore = "too slow under Miri; CI runs it with AddressSanitizer")]
 fn a_hello_has_the_size_that_its_number_names() {
     for exchange in KeyExchange::ALL {
         let pending = PendingSetup::new(Environment::Production, exchange).unwrap();
@@ -128,7 +128,7 @@ fn setup_abi_rejects_bad_inputs_without_publishing_owners() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "too slow under Miri; CI runs it under Valgrind")]
+#[cfg_attr(miri, ignore = "too slow under Miri; CI runs it with AddressSanitizer")]
 #[allow(
     clippy::too_many_lines,
     reason = "One ABI ownership lifecycle, including failure, replay and child handles outliving their session"
@@ -280,7 +280,7 @@ fn binary_abi_authentication_ownership_and_fail_closed_boundaries() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "too slow under Miri; CI runs it under Valgrind")]
+#[cfg_attr(miri, ignore = "too slow under Miri; CI runs it with AddressSanitizer")]
 fn invalid_binary_arguments_close_record_owners_and_panics_have_a_distinct_status() {
     assert_eq!(status(|| panic!("contained boundary panic")), 255);
     // Between this test and the one above, every key exchange crosses this boundary.

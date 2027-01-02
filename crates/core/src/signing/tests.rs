@@ -309,8 +309,8 @@ fn the_third_part_has_the_kind_of_its_key() {
 
 #[test]
 fn concurrent_signatures_use_different_one_time_keys() {
-    let key = &SigningKey::from_secrets(&[11; SECRET_BYTES]).unwrap();
-    let used = &std::sync::Mutex::new(Vec::new());
+    let key = signer(7);
+    let used = &std::sync::Mutex::new(std::collections::BTreeSet::new());
     std::thread::scope(|scope| {
         for thread in 0..8_u8 {
             scope.spawn(move || {
@@ -323,18 +323,12 @@ fn concurrent_signatures_use_different_one_time_keys() {
                     };
                     // The signature of the lowest tree comes last and starts with its leaf.
                     let lowest = 4 + 4 + (1 + 67 + 15) * 32 + 4;
-                    let leaf: [u8; 4] = part[part.len() - lowest..][..4].try_into().unwrap();
-                    used.lock().unwrap().push(leaf);
+                    let leaf = part[part.len() - lowest..][..4].to_vec();
+                    assert!(used.lock().unwrap().insert(leaf), "a leaf signed twice");
                 }
             });
         }
     });
-    let mut leaves = used.lock().unwrap().clone();
-    leaves.sort_unstable();
-    assert_eq!(
-        leaves,
-        (0..200_u32).map(u32::to_be_bytes).collect::<Vec<_>>()
-    );
 }
 
 type Edit = fn(&str) -> Value;

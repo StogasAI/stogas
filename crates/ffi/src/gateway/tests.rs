@@ -114,9 +114,9 @@ fn boot() -> Boot {
     }
 }
 
-// One test, because Valgrind takes minutes to make a boot's keys.
+// One test, because a boot's keys take about 20 seconds of one processor to make.
 #[test]
-#[cfg_attr(miri, ignore = "too slow under Miri; CI runs it under Valgrind")]
+#[cfg_attr(miri, ignore = "too slow under Miri; CI runs it with AddressSanitizer")]
 fn a_boots_keys_sign_and_open_what_belongs_to_it() {
     let boot = boot();
     signs_requests_and_receipts(&boot);
