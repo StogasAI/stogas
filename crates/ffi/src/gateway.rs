@@ -133,8 +133,8 @@ unsafe fn array<'a, const N: usize>(data: *const u8) -> Result<&'a [u8; N], Stat
 }
 
 /// Derive one boot's keys from fresh independent random bytes, erasing them: 112 bytes for the
-/// signing keys and 32 for provisioning. This keeps all processors busy, for two to three seconds
-/// of one.
+/// signing keys and 32 for provisioning. This keeps all processors busy, for about 20 seconds of
+/// one.
 ///
 /// # Safety
 /// The signing secrets address 112 writable bytes and the provisioning seed 32; the
@@ -554,7 +554,7 @@ pub unsafe extern "C" fn stogas_quote_batch(
 /// Sign one quote batch's report data with this boot's key.
 ///
 /// # Safety
-/// Keys are live; report data addresses 64 readable bytes; the signature output addresses 10,411
+/// Keys are live; report data addresses 64 readable bytes; the signature output addresses 10,571
 /// writable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_node_sign_quote_batch(
@@ -574,7 +574,7 @@ pub unsafe extern "C" fn stogas_node_sign_quote_batch(
                 .sign_quote_batch(array(report_data)?)?
         }
         .to_bytes();
-        // SAFETY: the output addresses 10,411 writable bytes.
+        // SAFETY: the output addresses 10,571 writable bytes.
         unsafe { signature.copy_from_nonoverlapping(signed.as_ptr(), signed.len()) };
         Ok(())
     })
@@ -584,7 +584,7 @@ pub unsafe extern "C" fn stogas_node_sign_quote_batch(
 /// an encrypted setup with.
 ///
 /// # Safety
-/// The boot digest addresses 64 bytes, its signature 10,411 and each other input its declared
+/// The boot digest addresses 64 bytes, its signature 10,571 and each other input its declared
 /// readable length; the output is writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stogas_session_evidence(

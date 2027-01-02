@@ -25,7 +25,7 @@ fn of_channel(domain: &[u8], boot_sha512: &[u8; 64], channel: &[u8; 64]) -> Vec<
     report[0x50..0x90].copy_from_slice(&report_data(&[domain, boot_sha512, channel]));
     // The shape of a boot key's signature: ML-DSA-87, then `r` and `s` of ECDSA, both 1 here, then
     // HSS/LMS.
-    let mut signature = [0; 4627 + 96 + 5688];
+    let mut signature = [0; 4627 + 96 + 5848];
     signature[4627 + 47] = 1;
     signature[4627 + 95] = 1;
     [

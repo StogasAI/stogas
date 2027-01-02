@@ -29,7 +29,7 @@ class SignatureTest {
         var key = keys.generatePublic(new X509EncodedKeySpec(decoder.decode(sample.at("/public_key/hss_lms").asText())));
         var signature = decoder.decode(sample.at("/batch/signature/hss_lms").asText());
         var message = HexFormat.of().parseHex(sample.at("/message").asText());
-        assertEquals(5_688, signature.length);
+        assertEquals(5_848, signature.length);
         assertTrue(verifies(key, message, signature));
         message[message.length - 1] ^= 1;
         assertFalse(verifies(key, message, signature));

@@ -15,7 +15,8 @@ fn field(value: &Value, name: &str) -> Vec<u8> {
 }
 
 /// A gateway's signer whose secrets are all bytes of `seed`. The guest that produced the recorded
-/// samples used 42.
+/// samples used 42. Making one takes about 20 seconds of one processor, so tests that need another
+/// one share 7.
 pub fn signer(seed: u8) -> &'static SigningKey {
     static SIGNERS: [OnceLock<SigningKey>; 256] = [const { OnceLock::new() }; 256];
     SIGNERS[usize::from(seed)]
@@ -222,7 +223,7 @@ fn openssl_makes_the_same_keys_and_signatures() {
 #[test]
 fn every_part_must_verify_under_its_own_key() {
     let message = b"document";
-    for ((last, public, sign), (_, other, sign_other)) in signers(7).into_iter().zip(signers(8)) {
+    for ((last, public, sign), (_, other, sign_other)) in signers(7).into_iter().zip(signers(42)) {
         let signature = sign(message);
         public.verify(message, &signature).unwrap();
         assert!(public.verify(b"another document", &signature).is_err());
@@ -268,10 +269,10 @@ fn session_evidence_frames_the_three_parts_of_a_gateway() {
     let key = signer(7);
     let signature = key.sign(message).unwrap();
     let mut bytes: [u8; SIGNATURE_BYTES] = signature.to_bytes().try_into().unwrap();
-    assert_eq!(SIGNATURE_BYTES, 4627 + 96 + 5688);
+    assert_eq!(SIGNATURE_BYTES, 4627 + 96 + 5848);
     assert_eq!(Signature::from_bytes(&bytes).unwrap(), signature);
     // The ends of each part, and a bit inside of each.
-    for offset in [0, 3000, 4626, 4627, 4675, 4722, 4723, 7000, 10_410] {
+    for offset in [0, 3000, 4626, 4627, 4675, 4722, 4723, 7000, 10_570] {
         bytes[offset] ^= 1;
         assert!(
             Signature::from_bytes(&bytes)
@@ -359,7 +360,7 @@ fn json_has_one_encoding() {
         ("null", |_| Value::Null),
         ("a number", |_| json!(1)),
     ];
-    for (last, public, sign) in signers(9) {
+    for (last, public, sign) in signers(7) {
         let signature = json!(sign(b"document"));
         let public = json!(public);
         assert_eq!(
@@ -409,7 +410,7 @@ fn json_has_one_encoding() {
 
 #[test]
 fn ecdsa_has_one_accepted_signature_and_one_key_encoding() {
-    let key = signer(9);
+    let key = signer(7);
     let message = b"document";
     let signature = key.sign(message).unwrap();
     // The other s verifies as plain ECDSA, and no encoding here accepts it.

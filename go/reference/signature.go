@@ -20,7 +20,7 @@ import (
 const (
 	mldsaSignatureBytes = 4627
 	ecdsaSignatureBytes = 96
-	hssSignatureBytes   = 5688
+	hssSignatureBytes   = 5848
 	// SecretBytes holds the ML-DSA-87 seed, the P-384 scalar and the secret that HSS/LMS starts from.
 	SecretBytes = 32 + 48 + hssSecretBytes
 	// SignatureBytes is the length of the three parts as session evidence frames them.

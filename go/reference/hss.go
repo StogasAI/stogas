@@ -27,7 +27,7 @@ type lmsTree struct {
 }
 
 var bootTrees = [...]lmsTree{
-	{lmsType: 6, otsType: 4, height: 10, width: 8, chains: 34},
+	{lmsType: 7, otsType: 4, height: 15, width: 8, chains: 34},
 	{lmsType: 6, otsType: 4, height: 10, width: 8, chains: 34},
 	{lmsType: 7, otsType: 3, height: 15, width: 4, chains: 67, shift: 4},
 }

@@ -48,7 +48,7 @@ fn certificate_renewal_matches_independent_vector_and_rejects_replay_outside_its
         verify_boot_request(
             &bytes,
             node,
-            crate::signing::tests::signer(9).public_key(),
+            crate::signing::tests::signer(7).public_key(),
             now,
             BootRequestPurpose::Certificate
         )
@@ -176,7 +176,7 @@ fn canonical_boot_document_and_commitment_match_independent_and_go_vectors() {
 #[test]
 fn a_boot_archive_is_named_by_the_boot_document_in_it() {
     let vector = fixture();
-    let signature = json!(crate::signing::tests::signer(1).sign(b"").unwrap());
+    let signature = json!(crate::signing::tests::signer(7).sign(b"").unwrap());
     let mut signature = signature.as_object().unwrap().clone();
     signature.insert("key_id".into(), json!("online-1"));
     let file = json!({

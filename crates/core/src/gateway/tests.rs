@@ -3,12 +3,20 @@ use crate::{channel::KeyExchange, receipt::Side};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest as _, Sha256, Sha512};
+use std::sync::LazyLock;
 
+/// One boot's keys, which take about 20 seconds of one processor to make.
 fn node_keys() -> NodeKeys {
     let (mut signing, mut provisioning) = ([0; signing::SECRET_BYTES], [0; 32]);
     getrandom::fill(&mut signing).unwrap();
     getrandom::fill(&mut provisioning).unwrap();
     NodeKeys::from_secrets(&signing, &provisioning).unwrap()
+}
+
+/// The keys of a boot whose provisioning key no test spends.
+fn shared_keys() -> &'static NodeKeys {
+    static KEYS: LazyLock<NodeKeys> = LazyLock::new(node_keys);
+    &KEYS
 }
 
 #[derive(Deserialize)]
@@ -79,7 +87,7 @@ fn session_evidence_reproduces_the_independent_encoding() {
 
 #[test]
 fn boot_documents_commit_the_quote_and_boot_requests_verify_under_the_boot_key() {
-    let keys = node_keys();
+    let keys = shared_keys();
     let (tls_keys, challenge) = (TlsKeyDigests::new(&[2; 64], &[3; 64]), [4; 32]);
     let report_data = keys
         .report_data(Environment::Production, &tls_keys, &challenge)
@@ -133,7 +141,7 @@ fn boot_documents_commit_the_quote_and_boot_requests_verify_under_the_boot_key()
 
 #[test]
 fn receipts_commit_freshly_salted_content_and_verify_under_the_boot_key() {
-    let keys = node_keys();
+    let keys = shared_keys();
     let public = keys.signing.public_key();
     let boot = [6; 64];
     let metadata = br#"{"node_id":"amber-anchor-00","receipt":{"ignored":true},"salts":{"ignored":true},"usage":{"b":1,"a":2}}"#;
@@ -237,7 +245,7 @@ fn receipts_commit_freshly_salted_content_and_verify_under_the_boot_key() {
 }
 
 #[test]
-fn provisioning_key_opens_exactly_one_envelope() {
+fn the_provisioning_key_opens_one_envelope_and_no_refused_one_spends_it() {
     let keys = node_keys();
     let recipient = URL_SAFE_NO_PAD
         .decode(&keys.provisioning_public_key)
@@ -246,6 +254,13 @@ fn provisioning_key_opens_exactly_one_envelope() {
         &secret_release::seal_provisioning(&recipient, &[1; 64], b"{\"secret\":1}").unwrap(),
     )
     .unwrap();
+    assert!(keys.open_provisioning(&[2; 64], &envelope).is_err());
+    let mut changed: serde_json::Value = serde_json::from_slice(&envelope).unwrap();
+    changed["boot_sha512"] = json!(hex::encode([2; 64]));
+    let changed = serde_json::to_vec(&changed).unwrap();
+    assert!(keys.open_provisioning(&[2; 64], &changed).is_err());
+    let other = shared_keys();
+    assert!(other.open_provisioning(&[1; 64], &envelope).is_err());
     assert_eq!(
         keys.open_provisioning(&[1; 64], &envelope)
             .unwrap()
@@ -253,26 +268,6 @@ fn provisioning_key_opens_exactly_one_envelope() {
         b"{\"secret\":1}"
     );
     assert!(keys.open_provisioning(&[1; 64], &envelope).is_err());
-}
-
-#[test]
-fn provisioning_rejects_other_boots_and_recipients_without_spending_the_key() {
-    let keys = node_keys();
-    let recipient = URL_SAFE_NO_PAD
-        .decode(&keys.provisioning_public_key)
-        .unwrap();
-    let envelope = serde_json::to_vec(
-        &secret_release::seal_provisioning(&recipient, &[1; 64], b"{}").unwrap(),
-    )
-    .unwrap();
-    assert!(keys.open_provisioning(&[2; 64], &envelope).is_err());
-    let mut changed: serde_json::Value = serde_json::from_slice(&envelope).unwrap();
-    changed["boot_sha512"] = json!(hex::encode([2; 64]));
-    let changed = serde_json::to_vec(&changed).unwrap();
-    assert!(keys.open_provisioning(&[2; 64], &changed).is_err());
-    let other = node_keys();
-    assert!(other.open_provisioning(&[1; 64], &envelope).is_err());
-    assert!(keys.open_provisioning(&[1; 64], &envelope).is_ok());
 }
 
 #[test]

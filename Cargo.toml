@@ -81,7 +81,7 @@ opt-level = 3
 [profile.dev.package.stogas-sntrup]
 opt-level = 3
 
-# A gateway's signing key starts with 50 million hashes.
+# A gateway's signing key starts with 330 million hashes.
 [profile.dev.package.stogas-lms]
 opt-level = 3
 

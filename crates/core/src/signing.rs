@@ -37,21 +37,24 @@ const ECDSA_SIGNATURE_BYTES: usize = 96;
 const SLHDSA_SIGNATURE_BYTES: usize = 29_792;
 const HSS_SIGNATURE_BYTES: usize = stogas_lms::signature_bytes(HashFunction::Sha256, &HSS_TREES);
 
-/// The trees of a gateway's HSS/LMS key from the top. It makes 2^35 signatures, which last more
-/// than a year at a thousand each second. The upper trees sign only the keys of the trees below
+/// The trees of a gateway's HSS/LMS key from the top. It makes 2^40 signatures, which last more
+/// than 30 years at a thousand each second. The upper trees sign only the keys of the trees below
 /// them, with the kind of one-time key that is short and slow, and the lowest one signs messages
-/// with the fast kind.
-const HSS_TREES: [Tree; 3] = {
-    let upper = Tree {
+/// with the fast kind. The top tree is made only once, so it is the upper one that is large.
+const HSS_TREES: [Tree; 3] = [
+    Tree {
+        height: Height::H15,
+        width: Width::W8,
+    },
+    Tree {
         height: Height::H10,
         width: Width::W8,
-    };
-    let lowest = Tree {
+    },
+    Tree {
         height: Height::H15,
         width: Width::W4,
-    };
-    [upper, upper, lowest]
-};
+    },
+];
 
 /// ML-DSA-87's 32-byte seed and the 48-byte P-384 scalar.
 #[cfg(any(feature = "gateway", test))]
@@ -255,7 +258,7 @@ pub struct SigningKey {
 impl SigningKey {
     /// Derive the three keys from independent random secrets, which must never make another signer:
     /// HSS/LMS uses each of its one-time keys once. The caller owns the erasure of the secrets.
-    /// This takes two to three seconds of one processor, spread over all of them.
+    /// This takes about 20 seconds of one processor, spread over all of them.
     ///
     /// # Errors
     /// Rejects a P-384 scalar that is zero or not below the order, which random bytes are with a
@@ -286,7 +289,7 @@ impl SigningKey {
     /// Sign with all three keys.
     ///
     /// # Errors
-    /// Fails when randomness is unavailable, a part fails or the key has made all of its 2^35
+    /// Fails when randomness is unavailable, a part fails or the key has made all of its 2^40
     /// signatures.
     pub fn sign(&self, message: &[u8]) -> Result<Signature, Error> {
         // A panic while signing poisons the lock. The one-time key counts as used before anything

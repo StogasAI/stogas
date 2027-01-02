@@ -410,7 +410,7 @@ fn quote_batches_frame_each_proof_for_session_evidence() {
 fn signs_quote_batches(boot: &Boot) {
     let report_data = [6; 64];
     let mut signature = [0; SIGNATURE_BYTES];
-    // SAFETY: the keys are live, report data addresses 64 bytes and the output 10,411.
+    // SAFETY: the keys are live, report data addresses 64 bytes and the output 10,571.
     unsafe {
         assert_eq!(
             stogas_node_sign_quote_batch(boot.keys, report_data.as_ptr(), signature.as_mut_ptr()),

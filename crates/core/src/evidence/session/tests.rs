@@ -533,7 +533,7 @@ fn a_session_needs_the_boot_keys_signature_over_its_own_report_data() {
     let mut other_batch = report_data;
     other_batch[0] ^= 1;
     assert!(refused(&sign(boot_key, &other_batch)));
-    assert!(refused(&sign(signer(43), &report_data)));
+    assert!(refused(&sign(signer(7), &report_data)));
     assert!(refused(&boot_key.sign(&report_data).unwrap()));
     let request = crate::evidence::boot::request_message(
         crate::evidence::boot::BootRequestPurpose::Complete,

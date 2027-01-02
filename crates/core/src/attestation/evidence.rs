@@ -9,7 +9,7 @@ use crate::{
 };
 use thiserror::Error;
 
-/// A report of AMD with the boot key's signature and the longest proof takes 12,315 bytes.
+/// A report of AMD with the boot key's signature and the longest proof takes 12,475 bytes.
 pub const MAX_EVIDENCE_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Error)]

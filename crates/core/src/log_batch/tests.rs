@@ -458,7 +458,7 @@ fn a_proof_verifies_under_the_boot_that_signed_its_batch() {
         assert!(matches!(proof(&later).verify(boot), Err(Error::Signature)));
         let mut other_key = batch;
         let message = other_key.message().unwrap();
-        other_key.signature = signer(43).sign(&message).unwrap();
+        other_key.signature = signer(7).sign(&message).unwrap();
         assert!(matches!(
             proof(&other_key).verify(boot),
             Err(Error::Signature)
