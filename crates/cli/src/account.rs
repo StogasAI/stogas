@@ -611,7 +611,7 @@ mod tests {
                     "allowAccessTokens": true,
                     "organizationId": "018f6f6e-0000-7000-8000-000000000001",
                     "organizationName": "Acme",
-                    "signInRefusal": refusal,
+                    "accessDeniedBy": refusal,
                     "singleSignOnReady": false,
                 },
                 "singleSignOnUrl": null,

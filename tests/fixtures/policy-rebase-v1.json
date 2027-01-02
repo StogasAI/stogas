@@ -426,7 +426,7 @@
           "presets": [
             "email_address"
           ],
-          "action": "replace"
+          "action": "redact"
         }
       },
       "latest": {
@@ -435,7 +435,7 @@
             "email_address",
             "phone_number"
           ],
-          "action": "replace"
+          "action": "redact"
         }
       },
       "draft": {
@@ -443,7 +443,7 @@
           "presets": [
             "email_address"
           ],
-          "action": "refuse"
+          "action": "block"
         }
       },
       "policy": {
@@ -452,7 +452,7 @@
             "email_address",
             "phone_number"
           ],
-          "action": "refuse"
+          "action": "block"
         }
       },
       "conflicts": [],

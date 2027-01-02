@@ -82,7 +82,7 @@ pub struct Organization {
     #[serde(rename = "organizationName")]
     name: String,
     allow_access_tokens: bool,
-    sign_in_refusal: Option<String>,
+    access_denied_by: Option<String>,
     single_sign_on_ready: bool,
 }
 
@@ -103,7 +103,7 @@ impl Organization {
     /// Whether single sign-on is what lets the access token in.
     fn needs_single_sign_on(&self) -> bool {
         self.allow_access_tokens
-            && match self.sign_in_refusal.as_deref() {
+            && match self.access_denied_by.as_deref() {
                 Some("sso") => true,
                 Some("two_factor") => self.single_sign_on_ready,
                 _ => false,
@@ -111,7 +111,7 @@ impl Organization {
     }
 
     fn needs_two_factor(&self) -> bool {
-        self.allow_access_tokens && self.sign_in_refusal.as_deref() == Some("two_factor")
+        self.allow_access_tokens && self.access_denied_by.as_deref() == Some("two_factor")
     }
 
     /// Why the organization refuses the access token, as `organization_sign_in_refusal` names it.
@@ -120,7 +120,7 @@ impl Organization {
         if !self.allow_access_tokens {
             return Some("doesn't allow your access tokens");
         }
-        Some(match self.sign_in_refusal.as_deref()? {
+        Some(match self.access_denied_by.as_deref()? {
             "sso" => "requires single sign-on",
             "two_factor" if self.single_sign_on_ready => {
                 "requires two-factor authentication or single sign-on"
@@ -160,7 +160,7 @@ impl Access {
     pub fn too_old(&self) -> Option<String> {
         let organization = &self.organization;
         (organization.allow_access_tokens
-            && organization.sign_in_refusal.as_deref() == Some("key_lifetime"))
+            && organization.access_denied_by.as_deref() == Some("key_lifetime"))
         .then(|| format!("{} requires a newer access token.", organization.name()))
     }
 }
@@ -254,7 +254,7 @@ struct Page {
 /// Names the organizations that a new access token does not work in yet, and offers the single
 /// sign-on when exactly one of them waits for it. The machine is signed in whatever comes of this.
 pub async fn after_sign_in(dashboard: &Dashboard, browser: bool) -> Result<()> {
-    let path = format!("/api/organizations?refused=true&limit={PAGE}");
+    let path = format!("/api/organizations?accessDenied=true&limit={PAGE}");
     let page: Page = match dashboard.get(&path).await {
         Ok(page) => page,
         Err(error) => {
@@ -435,7 +435,7 @@ mod tests {
             "organizationId": format!("018f6f6e-0000-7000-8000-{number:012}"),
             "organizationName": format!("Team {number}"),
             "organizationPicture": null,
-            "signInRefusal": refusal,
+            "accessDeniedBy": refusal,
             "singleSignOnReady": ready,
         })
     }

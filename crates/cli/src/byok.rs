@@ -458,7 +458,9 @@ mod tests {
             "OpenAI accepted Production\u{fffd}[31m."
         );
         let refused = Fake {
-            stored_error: Some("OpenAI did not accept this API key or configuration".into()),
+            stored_error: Some(
+                "OpenAI rejected this API key. Check it and its permissions.".into(),
+            ),
             ..api
         };
         assert_eq!(
@@ -466,7 +468,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string(),
-            "OpenAI did not accept this API key or configuration"
+            "OpenAI rejected this API key. Check it and its permissions."
         );
         let error = check(
             &refused,
@@ -515,25 +517,25 @@ mod tests {
 
         let rejected = gateway(
             StatusCode::OK,
-            json!({ "checkedAt": "2026-11-03T12:00:00Z", "checkError": "OpenAI did not accept this API key or configuration" }),
+            json!({ "checkedAt": "2026-11-03T12:00:00Z", "checkError": "OpenAI rejected this API key. Check it and its permissions." }),
         );
         assert_eq!(
             check(&api, &rejected, &Keys::new(KeySource::File(path.clone())))
                 .await
                 .unwrap_err()
                 .to_string(),
-            "OpenAI did not accept this API key or configuration"
+            "OpenAI rejected this API key. Check it and its permissions."
         );
         let refused = gateway(
             StatusCode::FORBIDDEN,
-            json!({ "error": { "message": "You do not manage this credential.\u{7}", "code": "permission_denied" } }),
+            json!({ "error": { "message": "You do not have permission to manage this credential.\u{7}", "code": "permission_denied" } }),
         );
         assert_eq!(
             check(&api, &refused, &Keys::new(KeySource::File(path)))
                 .await
                 .unwrap_err()
                 .to_string(),
-            "You do not manage this credential.\u{fffd}"
+            "You do not have permission to manage this credential.\u{fffd}"
         );
     }
 

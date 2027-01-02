@@ -119,7 +119,7 @@ mod tests {
         json!({
             "allowAccessTokens": true, "isActive": true, "keyLifetimeDays": null,
             "organizationId": id, "organizationName": name, "organizationPicture": null,
-            "signInRefusal": refusal, "singleSignOnReady": refusal == Some("sso"),
+            "accessDeniedBy": refusal, "singleSignOnReady": refusal == Some("sso"),
         })
     }
 

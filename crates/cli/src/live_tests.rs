@@ -299,7 +299,7 @@ async fn checks_an_encrypted_credential(dashboard: &Dashboard) {
     };
     use stogas::SecurityMode;
 
-    const REFUSED: &str = "OpenAI did not accept this API key or configuration";
+    const REFUSED: &str = "OpenAI rejected this API key. Check it and its permissions.";
     let organization = organizations::default_organization(dashboard)
         .await
         .unwrap();
