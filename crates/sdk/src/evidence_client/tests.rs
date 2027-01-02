@@ -354,7 +354,7 @@ async fn stale_success_falls_through_to_replica_and_etags_never_cross_origins() 
         .recover(deadline(), move |snapshot| {
             snapshot
                 .catalog(&required)
-                .ok_or_else(|| stogas_core::authority::Error::NotApproved("catalog").into())
+                .ok_or_else(|| stogas_core::authority::Error::NotApproved.into())
                 .map(|_| ())
         })
         .await
@@ -417,7 +417,7 @@ async fn concurrent_recovery_shares_success_and_failed_recovery_has_one_cooldown
     let (first, second) = tokio::join!(first, second);
     assert!(Arc::ptr_eq(&first.unwrap(), &second.unwrap()));
     assert_eq!(server.state.requests.lock().unwrap().len(), 1);
-    let missing = |_: &Snapshot| Err(stogas_core::authority::Error::NotApproved("gateway").into());
+    let missing = |_: &Snapshot| Err(stogas_core::authority::Error::NotApproved.into());
     assert!(matches!(
         client.recover(deadline(), missing).await,
         Err(Error::Verification(_))
@@ -990,7 +990,7 @@ async fn warm_rejection_preserves_cause_and_old_requests_without_reusing_stale_e
             channel.prepare(&client, deadline()).await,
             Err(crate::native_http::Error::Evidence(Error::Recovery {
                 verification: evidence::Error::Authority(
-                    stogas_core::authority::Error::NotApproved("gateway")
+                    stogas_core::authority::Error::NotApproved
                 ),
                 ..
             }))
@@ -1582,7 +1582,7 @@ impl Editions {
                 snapshot
                     .catalog(&target)
                     .map(|_| ())
-                    .ok_or_else(|| stogas_core::authority::Error::NotApproved("catalog").into())
+                    .ok_or_else(|| stogas_core::authority::Error::NotApproved.into())
             })
             .await
     }

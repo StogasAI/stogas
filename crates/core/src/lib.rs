@@ -55,15 +55,11 @@ const STOGAS_SIGNATURE_DOMAIN: &[u8] = b"stogas signed document v1\n";
 /// Failure to authenticate or appraise supplied evidence.
 #[derive(Debug, Error)]
 pub enum Error {
-    #[error("input exceeds {MAX_INPUT_BYTES} bytes")]
-    TooLarge,
-    #[error("invalid JSON: {0}")]
-    InvalidJson(String),
-    #[error("unsupported or invalid evidence: {0}")]
+    #[error("invalid evidence: {0}")]
     InvalidEvidence(String),
-    #[error("release verification failed: {0}")]
+    #[error("the release does not verify: {0}")]
     Release(String),
-    #[error("node verification failed: {0}")]
+    #[error("{0}")]
     Node(String),
 }
 

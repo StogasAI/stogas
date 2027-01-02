@@ -391,9 +391,7 @@ impl Snapshot {
     ) -> Result<(), Error> {
         self.require_current_keys()?;
         self.gateway(&facts.gateway_release_id)
-            .ok_or(Error::Authority(crate::authority::Error::NotApproved(
-                "gateway",
-            )))?;
+            .ok_or(Error::Authority(crate::authority::Error::NotApproved))?;
         let hardware = &facts.hardware;
         let [family, model, _] = hardware
             .cpuid

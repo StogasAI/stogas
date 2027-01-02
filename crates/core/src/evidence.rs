@@ -57,23 +57,27 @@ pub struct VerificationCheck<'a> {
 
 #[derive(Debug, Error)]
 pub enum Error {
-    #[error("current evidence exceeds the input limit")]
+    #[error("the evidence exceeds its size limit")]
     TooLarge,
     #[error("invalid evidence: {0}")]
     Invalid(String),
     #[error(transparent)]
     Authority(#[from] authority::Error),
-    #[error("invalid vendor collateral: {0}")]
+    #[error("the hardware vendor's certificates do not verify: {0}")]
     Collateral(String),
-    #[error("the required vendor collateral is absent")]
+    #[error("the hardware vendor's certificates or revocation list are missing")]
     MissingCollateral,
-    #[error("the required vendor collateral is outside its validity interval")]
+    #[error(
+        "the hardware vendor's certificates or revocation list are not valid at this time. Check this device's clock"
+    )]
     CollateralExpired,
-    #[error("the required vendor certificate is revoked")]
+    #[error("the hardware vendor revoked a certificate that the gateway relies on")]
     Revoked,
-    #[error("vendor revocation evidence rolls back or conflicts with an authenticated CRL")]
+    #[error(
+        "the hardware vendor's revocation list is older than one that was already accepted, or conflicts with it"
+    )]
     CrlOrder,
-    #[error("invalid hardware attestation: {0}")]
+    #[error("the hardware attestation does not verify: {0}")]
     Attestation(String),
     #[error("invalid requirements: {0}")]
     Requirements(String),
@@ -98,7 +102,7 @@ impl Error {
             Self::CrlOrder => "crl_order",
             Self::Authority(authority::Error::Rollback) => "rollback",
             Self::Authority(authority::Error::Equivocation) => "conflicting_evidence",
-            Self::Authority(authority::Error::NotApproved(_)) => "not_approved",
+            Self::Authority(authority::Error::NotApproved) => "not_approved",
             Self::Authority(authority::Error::InactiveKey) => "key_rejected",
             Self::Authority(authority::Error::Authority) => "wrong_authority",
             Self::Authority(authority::Error::Expired) => "expired_key_authorization",

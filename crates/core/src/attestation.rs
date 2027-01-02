@@ -66,11 +66,11 @@ pub(crate) const fn environment_byte(environment: Environment) -> u8 {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum Error {
-    #[error("invalid attestation proof length")]
+    #[error("the proof has an invalid length")]
     Length,
-    #[error("invalid attestation proof count, index or path")]
+    #[error("the proof has an invalid count, index or path")]
     Shape,
-    #[error("attestation proof does not bind this channel")]
+    #[error("the proof is of another connection")]
     Binding,
 }
 

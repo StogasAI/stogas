@@ -99,9 +99,7 @@ fn registered_facts_recheck_current_policy_collateral_and_release_membership() {
     unknown.gateway_release_id = "ff".repeat(64);
     assert!(matches!(
         snapshot.appraise_registered_boot(&unknown, now),
-        Err(Error::Authority(crate::authority::Error::NotApproved(
-            "gateway"
-        )))
+        Err(Error::Authority(crate::authority::Error::NotApproved))
     ));
     unknown = facts.clone();
     unknown.chip_id = "ff".repeat(64);
@@ -457,9 +455,7 @@ fn learned_release_withdrawal_blocks_warm_reappraisal_but_keeps_owned_request_ev
         .unwrap();
     assert!(matches!(
         current.reappraise_session(&session, now),
-        Err(Error::Authority(crate::authority::Error::NotApproved(
-            "gateway"
-        )))
+        Err(Error::Authority(crate::authority::Error::NotApproved))
     ));
     assert!(current.check_session(&session, now).is_err());
     assert!(

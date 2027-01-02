@@ -402,29 +402,29 @@ impl VerifiedSigstore {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum Error {
-    #[error("signed evidence exceeds the input limit")]
+    #[error("the evidence exceeds its size limit")]
     TooLarge,
-    #[error("invalid signed evidence: {0}")]
+    #[error("invalid evidence: {0}")]
     Invalid(String),
-    #[error("signed evidence belongs to another authority or environment")]
+    #[error("the evidence belongs to another environment, such as staging")]
     Authority,
-    #[error("transparency log verification failed: {0}")]
+    #[error("the transparency log entry does not verify: {0}")]
     Transparency(String),
-    #[error("Sigstore keys failed verification: {0}")]
+    #[error("Sigstore's keys do not verify: {0}")]
     Sigstore(String),
-    #[error("signing key is not active")]
+    #[error("the evidence's signing key is not active")]
     InactiveKey,
-    #[error("root key authorization has expired")]
+    #[error("the signing key's authorization has expired. Check this device's clock")]
     Expired,
-    #[error("signature is invalid")]
+    #[error("the signature is not valid")]
     Signature,
-    #[error("signed evidence rolls back an accepted revision")]
+    #[error("the evidence is older than evidence that was already accepted")]
     Rollback,
-    #[error("different signed documents use the same revision or generation")]
+    #[error("two different signed documents have the same revision")]
     Equivocation,
-    #[error("{0} is not in the signed evidence")]
-    NotApproved(&'static str),
-    #[error("listed evidence failed verification: {0}")]
+    #[error("the gateway's release is not in the signed evidence")]
+    NotApproved,
+    #[error("{0}")]
     Evidence(String),
     #[error(transparent)]
     Format(#[from] FormatError),

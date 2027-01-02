@@ -63,9 +63,9 @@ impl Snapshot {
         now_unix_ms: i64,
     ) -> Result<VerifiedSnpReport, Error> {
         self.require_current_keys()?;
-        let release = self.gateway(release_id).ok_or(Error::Authority(
-            crate::authority::Error::NotApproved("gateway"),
-        ))?;
+        let release = self
+            .gateway(release_id)
+            .ok_or(Error::Authority(crate::authority::Error::NotApproved))?;
         let release =
             release.platforms.sev_snp.as_ref().ok_or_else(|| {
                 attestation_error("the gateway release has no AMD SEV-SNP launch")

@@ -51,11 +51,11 @@ pub enum Error {
     Configuration(#[from] rustls::Error),
     #[error("could not download the evidence: {}", https::status(*.0))]
     Http(StatusCode),
-    #[error("the evidence is too large")]
+    #[error("the evidence exceeds its size limit")]
     TooLarge,
     #[error("the evidence server returned 304 Not Modified, but no evidence is cached")]
     MissingRepresentation,
-    #[error("evidence verification failed: {0}")]
+    #[error(transparent)]
     Verification(#[from] evidence::Error),
     /// The current evidence refused a session, and no newer evidence accepts it either.
     #[error("{verification}. Newer evidence could not be downloaded: {acquisition}")]
@@ -63,7 +63,7 @@ pub enum Error {
         verification: evidence::Error,
         acquisition: Box<Self>,
     },
-    #[error("the evidence verification stopped unexpectedly")]
+    #[error("the evidence's verification stopped unexpectedly")]
     Worker,
     #[error("the evidence state is unavailable")]
     State,

@@ -14,14 +14,14 @@ pub const MAX_EVIDENCE_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Error)]
 pub enum Error {
-    #[error("session evidence exceeds the transport size limit")]
+    #[error("the attestation exceeds its size limit")]
     TooLarge,
-    #[error("invalid session evidence framing")]
+    #[error("the attestation is malformed")]
     Framing,
     /// The gateway runs on a platform that this version does not know.
     #[error(transparent)]
     Platform(#[from] FormatError),
-    #[error("invalid session evidence proof: {0}")]
+    #[error("{0}")]
     Proof(#[from] super::Error),
 }
 

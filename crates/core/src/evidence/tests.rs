@@ -678,7 +678,7 @@ pub(super) mod staging {
         ));
         assert!(matches!(
             snapshot.verify_snp_report(&report, &expected, &"ff".repeat(64), now),
-            Err(Error::Authority(authority::Error::NotApproved("gateway")))
+            Err(Error::Authority(authority::Error::NotApproved))
         ));
         let mut wrong_binding = expected;
         wrong_binding[0] ^= 1;
@@ -726,7 +726,7 @@ pub(super) mod staging {
         let withdrawn = verifier.refresh(&encode(&withdrawal), now).unwrap();
         assert!(matches!(
             withdrawn.verify_snp_report(&report, &expected, &release_id, now),
-            Err(Error::Authority(authority::Error::NotApproved("gateway")))
+            Err(Error::Authority(authority::Error::NotApproved))
         ));
     }
 

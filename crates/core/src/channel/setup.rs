@@ -108,14 +108,14 @@ fn prepare_server_setup_with(
 
 #[derive(Debug, ThisError)]
 pub enum SetupError {
-    #[error("encrypted setup failed: {0}")]
+    #[error("could not start the E2EE session: {0}")]
     Protocol(#[from] Error),
-    #[error("encrypted setup evidence failed: {0}")]
+    #[error("could not verify the gateway: {0}")]
     Evidence(crate::attestation::evidence::Error),
     /// The gateway runs on a platform that this version does not know.
-    #[error("encrypted setup evidence failed: {0}")]
+    #[error("could not verify the gateway: {0}")]
     Platform(crate::format::FormatError),
-    #[error("the gateway of the encrypted setup is not verified")]
+    #[error("the gateway is not verified")]
     Unverified,
 }
 
