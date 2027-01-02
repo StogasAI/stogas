@@ -1,4 +1,5 @@
 use super::*;
+use crate::{http2_pool, native_http};
 use rustls::{
     ServerConfig, SupportedProtocolVersion,
     crypto::aws_lc_rs::{
@@ -75,6 +76,20 @@ async fn open(
     // The server sends session tickets before it is done.
     let peer = peer.await.unwrap();
     (connection.map(|(_, exported)| exported), peer)
+}
+
+#[tokio::test]
+async fn a_server_that_nobody_reached_failed_no_handshake() {
+    let refused = std::io::Error::other("connection refused");
+    let dial = async { Err::<DuplexStream, _>(refused) };
+    let connection = connector(SECP384R1MLKEM1024).connect(dial).await;
+    let error = http2_pool::Error::Connect(Box::new(connection.err().unwrap()));
+    let error = native_http::Error::Pool(error);
+    assert_eq!(error.code(), "connection_failed");
+    assert_eq!(
+        error.to_string(),
+        "could not connect to the gateway: connection refused"
+    );
 }
 
 #[test]

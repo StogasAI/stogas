@@ -37,6 +37,9 @@ pub use traffic::TrafficStream;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// Neither the server nor the proxy in front of it was reached.
+    #[error(transparent)]
+    Dial(std::io::Error),
     #[error("the attested TLS handshake failed: {0}. If your network inspects TLS, use E2EE")]
     Handshake(#[from] std::io::Error),
     #[error("the server does not support HTTP/2. If your network inspects TLS, use E2EE")]
@@ -63,6 +66,7 @@ impl Error {
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
+            Self::Dial(_) => "connection_failed",
             Self::Handshake(_) => "tls_failed",
             Self::Protocol => "unsupported_profile",
             Self::Http(_) | Self::Refused | Self::Response(_) => "setup_delivery_failed",
@@ -145,7 +149,7 @@ impl Connector {
     where
         T: AsyncRead + AsyncWrite + Unpin,
     {
-        let stream = dial.await?;
+        let stream = dial.await.map_err(Error::Dial)?;
         let stream = self.tls.connect(self.server_name.clone(), stream).await?;
         let connection = stream.get_ref().1;
         if connection.alpn_protocol() != Some(b"h2") {

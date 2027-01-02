@@ -82,8 +82,10 @@ where
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("{}", chain(.0))]
-    Request(#[from] hyper_util::client::legacy::Error),
+    /// Displays the causes. The error itself displays only its kind, `client error (Connect)`, so
+    /// it is no source.
+    #[error("{}", chain(.0.source().unwrap_or(.0)))]
+    Request(hyper_util::client::legacy::Error),
     #[error("response body failed: {}", chain(.0))]
     Body(#[from] hyper::Error),
     #[error("invalid request: {0}")]
@@ -316,7 +318,8 @@ impl HttpsClient {
     /// # Errors
     /// Fails when the connection or the exchange fails.
     pub async fn send(&self, request: Request<Body>) -> Result<Response, Error> {
-        let response = self.client().request(request).await?;
+        let response = self.client().request(request).await;
+        let response = response.map_err(Error::Request)?;
         if response.version() == Version::HTTP_2 {
             self.http2.store(true, Ordering::Relaxed);
         }
