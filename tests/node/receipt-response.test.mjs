@@ -24,7 +24,9 @@ function context() {
 		push_sse(bytes) {
 			return [bytes];
 		},
-		finish_sse() {}
+		finish_sse() {
+			return true;
+		}
 	};
 }
 
@@ -45,6 +47,7 @@ test('stream completion waits for original receipt verification and reports post
 		receipt.finish_sse = () => {
 			verified++;
 			if (!valid) throw new Error('altered content');
+			return true;
 		};
 		const response = await verifyReceiptResponse(
 			new Response('data: complete', { headers: { 'content-type': 'text/event-stream' } }),
@@ -56,6 +59,17 @@ test('stream completion waits for original receipt verification and reports post
 		assert.equal(verified, 1);
 		assert.equal(receipt.freed, 1);
 	}
+});
+
+test('a stream that ended with an error event has no receipt and no withheld end', async () => {
+	const receipt = context();
+	receipt.finish_sse = () => false;
+	const response = await verifyReceiptResponse(
+		new Response('data: {"error":{}}\n\n', { headers: { 'content-type': 'text/event-stream' } }),
+		receipt
+	);
+	assert.equal(await response.text(), 'data: {"error":{}}\n\n');
+	assert.equal(receipt.freed, 1);
 });
 
 test('cancel and unread abort release the retained receipt context and underlying stream', async () => {

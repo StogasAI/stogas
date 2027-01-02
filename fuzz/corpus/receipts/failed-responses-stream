@@ -1,0 +1,9 @@
+@event: response.created
+data: {"type":"response.created"}
+
+event: error
+data: {"error":{"message":"overloaded","type":"server_error"}}
+
+event: response.failed
+data: {}
+

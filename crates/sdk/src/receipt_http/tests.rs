@@ -158,6 +158,44 @@ async fn terminal_delimiter_requires_eof_and_valid_receipt_without_repeating_the
     }
 }
 
+/// A request can fail after its stream began. Its client gets the error and the stream's end, and no
+/// failure of a receipt that the gateway never sent.
+#[tokio::test]
+async fn a_stream_that_ended_with_an_error_reaches_its_client_whole() {
+    let chunk = "data: {\"object\":\"chat.completion.chunk\",\"choices\":[]}\n\n";
+    let error = "data: {\"error\":{\"message\":\"overloaded\"}}\n\n";
+    for (wire, whole) in [
+        (format!("{chunk}{error}"), true),
+        (
+            format!(
+                "event: response.created\ndata: {{\"type\":\"response.created\"}}\n\nevent: error\n{error}event: response.failed\ndata: {{}}\n\n"
+            ),
+            true,
+        ),
+        (
+            format!(
+                "event: message_start\ndata: {{\"type\":\"message_start\",\"message\":{{\"content\":[]}}}}\n\nevent: error\n{error}"
+            ),
+            true,
+        ),
+        (chunk.into(), false),
+        (format!("{chunk}{}", error.trim_end()), false),
+    ] {
+        let response = Response::builder()
+            .header(CONTENT_TYPE, "text/event-stream")
+            .body(Body::from(wire.clone()))
+            .unwrap();
+        let verified = verify(response, peer(), request(), deadline())
+            .await
+            .unwrap();
+        let read = to_bytes(verified.into_body(), usize::MAX).await;
+        match read {
+            Ok(read) => assert!(whole && read == wire, "{wire}"),
+            Err(error) => assert!(!whole, "{error}: {wire}"),
+        }
+    }
+}
+
 /// The last event of a Responses stream repeats the whole response, so a delta that the network
 /// changed shows only in the receipt's commitment to the events. The client then gets no end of its
 /// stream.

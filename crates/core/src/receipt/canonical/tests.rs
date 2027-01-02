@@ -121,6 +121,52 @@ fn numbers_serialize_as_ecmascript_does() {
     }
 }
 
+/// Odd content, written in every way that a client, a formatter or a file can write it, with the
+/// form and the hash that JavaScript gives it, from tests/fixtures/rfc8785/texts.ts.
+#[test]
+fn odd_content_hashes_by_meaning_however_it_is_written() {
+    #[derive(serde::Deserialize)]
+    struct Vectors {
+        cases: Vec<Case>,
+        refused: Vec<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Case {
+        name: String,
+        canonical: String,
+        sha512: String,
+        same: Vec<String>,
+        different: Vec<String>,
+    }
+    let vectors: Vectors = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/rfc8785/texts.json"
+    ))
+    .unwrap();
+    for case in vectors.cases {
+        for text in case.same {
+            assert_eq!(canonical(&parse(text.as_bytes()).unwrap()), case.canonical);
+            for digest in [request_digest, response_digest] {
+                assert_eq!(hex::encode(digest(text.as_bytes()).unwrap()), case.sha512);
+            }
+        }
+        for text in case.different {
+            assert_ne!(
+                hex::encode(request_digest(text.as_bytes()).unwrap()),
+                case.sha512,
+                "{}: {text}",
+                case.name
+            );
+        }
+    }
+    for text in vectors.refused {
+        assert_eq!(
+            request_digest(text.as_bytes()),
+            Err(CanonicalError::Json),
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn integers_must_be_exact_as_doubles() {
     for accepted in [

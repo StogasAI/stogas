@@ -1,0 +1,6 @@
+@: STOGAS PROCESSING
+
+data: {"id":"chatcmpl-sample","object":"chat.completion.chunk","created":1700000000,"model":"openai-gpt-5","choices":[{"index":0,"delta":{"role":"assistant","content":"Héllo 🌍"},"finish_reason":"stop"}]}
+
+data: {"error":{"message":"overloaded","type":"server_error"}}
+

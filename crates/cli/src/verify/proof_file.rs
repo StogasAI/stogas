@@ -2,9 +2,7 @@
 //! holder reveals, and the evidence of the gateway's boot. A check of it needs neither us nor a
 //! network.
 
-use super::{
-    MAX_REQUEST_BYTES, Output, SavedResponse, SigningBoot, json_text, parse_request, shell_word,
-};
+use super::{MAX_REQUEST_BYTES, Output, SavedResponse, SigningBoot, parse_request, shell_word};
 use crate::{customer_encryption::write_new, evidence_archive::Archive};
 use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
@@ -60,7 +58,6 @@ impl ProofFile {
         struct Named {
             schema: Option<Value>,
         }
-        let bytes = json_text(bytes);
         serde_json::from_slice::<Named>(bytes)
             .is_ok_and(|file| file.schema.is_some_and(|schema| schema == SCHEMA))
             .then(|| serde_json::from_slice(bytes).context("the proof is malformed"))

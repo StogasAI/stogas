@@ -107,12 +107,11 @@ impl StreamState {
                 self.pending
                     .extend(receipt.push(&bytes?)?.into_iter().map(Bytes::from));
             } else {
-                self.receipt
-                    .take()
-                    .ok_or(receipt::Error::Invalid)?
-                    .finish(self.peer.boot())?;
-                // The final SSE event becomes visible only after authenticated EOF.
-                return Ok(Some(Bytes::from_static(b"\n\n")));
+                let receipt = self.receipt.take().ok_or(receipt::Error::Invalid)?;
+                // The final SSE event becomes visible only after authenticated EOF. A stream that
+                // ended with an error event has no receipt, and holds nothing back.
+                let verified = receipt.finish(self.peer.boot())?;
+                return Ok(verified.map(|_| Bytes::from_static(b"\n\n")));
             }
         }
     }

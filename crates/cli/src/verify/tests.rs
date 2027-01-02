@@ -332,11 +332,15 @@ async fn offline_files_verify_buffered_streamed_and_detached_content_by_meaning(
     files.input.receipt = files.path("response");
     files.input.response = None;
 
-    // A cut stream, an empty file, and what has no receipt prove nothing.
+    // A cut stream, an empty file, an error, and what has no receipt prove nothing.
     let without_receipt = format!("{}data: [DONE]\n\n", chunk("Hello"));
+    let failed = format!("{}data: {{\"error\":{{}}}}\n\n", chunk("Hel"));
     for (text, reason) in [
-        (&stream[..stream.len() - 1], NOT_A_RESPONSE),
+        (&stream[..stream.len() - 3], NOT_A_RESPONSE),
         ("", NOT_A_RESPONSE),
+        (&failed, ERROR_RESPONSE),
+        (r#"{"error":{"code":"rate_limited"}}"#, ERROR_RESPONSE),
+        (r#"{"error":null,"output":[]}"#, receipt_command::NO_RECEIPT),
         (&without_receipt, receipt_command::NO_RECEIPT),
         (r#"{"choices":[]}"#, receipt_command::NO_RECEIPT),
         (
@@ -347,6 +351,80 @@ async fn offline_files_verify_buffered_streamed_and_detached_content_by_meaning(
         files.write_response(text);
         assert_eq!(files.verify().await.unwrap_err().to_string(), reason);
     }
+}
+
+/// Formatters, shells and editors change how a file is written. What it says stays the same, down to
+/// characters that nobody sees.
+#[tokio::test]
+async fn saved_files_verify_however_their_text_is_written() {
+    let mut files = Files::new();
+    let odd = "👩🏽‍🚀 Cafe\u{301} \0\u{1}\u{7f}\u{200b}\u{2028}\u{feff}\u{fffd}\r\n\t\"\\/ שלום";
+    let request = json!({"messages": [{"role": "user", "content": odd}], "stop": "", "n": 1});
+    std::fs::write(files.path("request"), request.to_string()).unwrap();
+    let ascii = |text: &str| {
+        text.chars()
+            .map(|letter| match letter {
+                ' '..='~' | '\n' | '\r' => letter.to_string(),
+                _ => letter
+                    .encode_utf16(&mut [0; 2])
+                    .iter()
+                    .fold(String::new(), |escaped, unit| {
+                        format!("{escaped}\\u{unit:04x}")
+                    }),
+            })
+            .collect::<String>()
+    };
+    let wide = |text: &str| {
+        let units = text.encode_utf16().flat_map(u16::to_le_bytes);
+        b"\xFF\xFE".iter().copied().chain(units).collect::<Vec<_>>()
+    };
+    let completion = json!({
+        "object": "chat.completion",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": odd}}],
+    });
+    let bag = files.bag(&completion.clone().into());
+    let mut buffered = completion;
+    buffered["stogas"] = bag.clone();
+    let (start, end) = odd.split_at(odd.find('C').unwrap());
+    let streamed = [
+        json!({"object": "chat.completion.chunk",
+               "choices": [{"index": 0, "delta": {"role": "assistant", "content": start}}]}),
+        json!({"object": "chat.completion.chunk",
+               "choices": [{"index": 0, "delta": {"content": end}}]}),
+        json!({"object": "chat.completion.chunk", "choices": [], "stogas": bag}),
+    ]
+    .iter()
+    .fold(String::new(), |stream, chunk| {
+        format!("{stream}data: {chunk}\n\n")
+    }) + "data: [DONE]\n\n";
+    for saved in [format!("{buffered:#}\n"), buffered.to_string(), streamed] {
+        let windows = saved.replace('\n', "\r\n");
+        for bytes in [
+            saved.clone().into_bytes(),
+            ascii(&saved).into_bytes(),
+            saved.trim_end().into(),
+            windows.clone().into_bytes(),
+            format!("\u{feff}{windows}").into_bytes(),
+            wide(&windows),
+        ] {
+            files.write_response(bytes);
+            assert_eq!(sides(&files.verify().await.unwrap()), (true, true));
+        }
+        // One character that nobody sees is missing.
+        files.write_response(saved.replace('\u{200b}', ""));
+        files.verify().await.unwrap_err();
+    }
+    files.write_response(buffered.to_string());
+    for bytes in [
+        ascii(&format!("{request:#}")).into_bytes(),
+        format!("\u{feff}{request}\r\n").into_bytes(),
+        wide(&format!("{request:#}").replace('\n', "\r\n")),
+    ] {
+        std::fs::write(files.path("request"), bytes).unwrap();
+        assert_eq!(sides(&files.verify().await.unwrap()), (true, true));
+    }
+    files.input.request = Some(files.path("response"));
+    files.verify().await.unwrap_err();
 }
 
 /// The last event of a Responses stream holds the whole response, so its receipt signs every event

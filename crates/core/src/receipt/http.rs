@@ -1,6 +1,8 @@
 //! Shared byte framing for response metadata. It does not authenticate a signing key.
-use super::events::{ResponseContent, StreamContent};
-use crate::Error;
+use super::{
+    Error,
+    events::{ResponseContent, StreamContent},
+};
 const MAX_PROOF_BYTES: usize = super::MAX_METADATA_BYTES;
 const SSE_CHAT_TERMINAL_PREFIX: &[u8] = b"data: [DONE]";
 const SSE_RESPONSES_TERMINAL_PREFIX: &[u8] = b"event: response.completed\n";
@@ -80,9 +82,7 @@ impl SseBody {
             || chunk.len() > (64 * 1024 * 1024 + MAX_PROOF_BYTES + 64 * 1024) - self.received
         {
             self.failed = true;
-            return Err(stream_error(
-                "response stream is closed or exceeds its byte limit",
-            ));
+            return Err(Error::Invalid);
         }
         self.received += chunk.len();
         let mut output = Vec::new();
@@ -104,9 +104,7 @@ impl SseBody {
 
     fn push_part(&mut self, chunk: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
         if self.state == SseState::AfterTerminal && !chunk.is_empty() {
-            return Err(stream_error(
-                "stream contains bytes after its terminal event",
-            ));
+            return Err(Error::Invalid);
         }
         self.buffer.extend_from_slice(chunk);
         let mut output = Vec::new();
@@ -134,32 +132,27 @@ impl SseBody {
 
     /// Extract the stream's bag and the response it carries; the caller must verify before
     /// releasing the final delimiter. Transport EOF is mandatory before calling this method.
+    ///
+    /// # Errors
+    /// `Failed` for a stream that the gateway ended with an error event, and `Invalid` for any
+    /// other without a terminal event or a receipt.
     pub fn finish(self) -> Result<(Vec<u8>, ResponseContent), Error> {
-        self.require_complete()?;
-        let mut content = self
-            .content
-            .ok_or_else(|| stream_error("stream has no receipt"))?;
+        let complete = self.ended()?;
+        let mut content = self.content.ok_or(Error::Invalid)?;
+        if content.failed() {
+            return Err(Error::Failed);
+        }
         let proof = content
             .receipt()
+            .filter(|_| complete)
             .and_then(|receipt| serde_json::to_vec(&receipt).ok())
             .filter(|proof| proof.len() <= MAX_PROOF_BYTES)
-            .ok_or_else(|| stream_error("stream has no receipt within its size limit"))?;
-        let content = content
-            .finish()
-            .map_err(|_| stream_error("stream events do not carry a response"))?;
+            .ok_or(Error::Invalid)?;
+        let content = content.finish().map_err(|_| Error::Invalid)?;
         Ok((proof, content))
     }
 
-    pub fn require_complete(&self) -> Result<(), Error> {
-        if self.failed || !self.terminal() || !self.pending().is_empty() {
-            return Err(stream_error(
-                "stream ended before its signed terminal event",
-            ));
-        }
-        Ok(())
-    }
-
-    /// How a stream without a receipt ended, for a transport that has authenticated its end:
+    /// How the stream ended, for a transport that has authenticated its end:
     /// `true` after a terminal event, whose withheld delimiter the caller then releases, and
     /// `false` between events, where the gateway ends a stream after an error event.
     ///
@@ -168,7 +161,7 @@ impl SseBody {
     pub fn ended(&self) -> Result<bool, Error> {
         let between_events = self.state == SseState::Boundary;
         if self.failed || !self.pending().is_empty() || !(between_events || self.terminal()) {
-            return Err(stream_error("stream ended inside an event"));
+            return Err(Error::Invalid);
         }
         Ok(self.terminal())
     }
@@ -218,13 +211,13 @@ impl SseBody {
         expected.extend_from_slice(SSE_EVENT_END);
         if self.pending().len() < expected.len() {
             if !expected.starts_with(self.pending()) {
-                return Err(stream_error("Chat terminal event is malformed"));
+                return Err(Error::Invalid);
             }
             return Ok(PushAction::Stop);
         }
         let frame = self.take_buffer_prefix(expected.len());
         if frame != expected {
-            return Err(stream_error("Chat terminal event is malformed"));
+            return Err(Error::Invalid);
         }
         self.finish_terminal_frame(&frame, output)?;
         Ok(PushAction::Stop)
@@ -260,7 +253,7 @@ impl SseBody {
             .as_ref()
             .is_some_and(|content| !content.has_receipt())
         {
-            return Err(stream_error("stream ended without a receipt"));
+            return Err(Error::Invalid);
         }
         output.push(frame[..frame.len() - SSE_EVENT_END.len()].to_vec());
         self.state = SseState::AfterTerminal;
@@ -270,9 +263,7 @@ impl SseBody {
     /// Read the event whose bytes have all been released.
     fn finish_event(&mut self) -> Result<(), Error> {
         if let Some(content) = &mut self.content {
-            content
-                .push(&self.frame)
-                .map_err(|_| stream_error("stream event does not belong to a response"))?;
+            content.push(&self.frame).map_err(|_| Error::Invalid)?;
             self.frame.clear();
         }
         Ok(())
@@ -280,9 +271,7 @@ impl SseBody {
 
     fn push_after_terminal(&self) -> Result<PushAction, Error> {
         if !self.pending().is_empty() {
-            return Err(stream_error(
-                "stream contains bytes after its terminal event",
-            ));
+            return Err(Error::Invalid);
         }
         Ok(PushAction::Stop)
     }
@@ -366,8 +355,4 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|candidate| candidate == needle)
-}
-
-fn stream_error(message: &str) -> Error {
-    Error::ResponseProof(message.to_owned())
 }

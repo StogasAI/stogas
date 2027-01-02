@@ -293,11 +293,13 @@ impl ResponseReceipt {
         }
     }
 
-    /// Call at authenticated transport EOF; release the terminal delimiter only on success.
+    /// Whether the stream had a receipt, which is then verified and lets the caller release the
+    /// terminal delimiter. A stream that ended with an error event has none.
+    /// Call only at authenticated transport EOF.
     ///
     /// # Errors
     /// Rejects missing receipts, changed content, truncation and invalid signatures.
-    pub fn finish_sse(&mut self) -> Result<(), JsError> {
+    pub fn finish_sse(&mut self) -> Result<bool, JsError> {
         if self.finished {
             return Err(JsError::new("receipt verifier is closed"));
         }
@@ -306,8 +308,7 @@ impl ResponseReceipt {
             .stream
             .take()
             .ok_or_else(|| JsError::new("empty receipt stream"))?;
-        stream.finish(self.appraisal.boot())?;
-        Ok(())
+        Ok(stream.finish(self.appraisal.boot())?.is_some())
     }
 
     /// # Errors

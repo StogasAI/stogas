@@ -2,11 +2,10 @@
 //! request, the response and the policies against the record.
 
 use super::{
-    Evidence, Output, SavedResponse, Share, SigningBoot, json_text, proof_file,
-    proof_file::ProofFile,
+    Evidence, Output, SavedResponse, Share, SigningBoot, proof_file, proof_file::ProofFile,
 };
 use crate::{
-    account, dashboard::printable, files::read_bounded_file, organizations, proof_key,
+    account, dashboard::printable, files::read_bounded_text, organizations, proof_key,
     route::Route, topup,
 };
 use anyhow::{Context as _, Result, bail};
@@ -129,7 +128,7 @@ pub(super) async fn verify(
             let evidence = Evidence::Included(file.archive());
             (record.get().as_bytes(), Content::shared(file)?, evidence)
         }
-        None => (json_text(bytes), Content::read(args).await?, evidence),
+        None => (bytes, Content::read(args).await?, evidence),
     };
     let proof = log_batch::Proof::parse(bytes)?;
     // A row that does not reach its batch's root fails before any evidence is read.
@@ -174,7 +173,7 @@ pub(super) async fn read_file(args: &Args, path: &Path) -> Result<Vec<u8>> {
             path.display()
         );
     }
-    read_bounded_file(path, proof_file::MAX_BYTES, "file")
+    read_bounded_text(path, proof_file::MAX_BYTES, "file")
         .await
         .map_err(|error| match error.downcast_ref::<io::Error>() {
             Some(cause) if cause.kind() == io::ErrorKind::NotFound => {
@@ -366,7 +365,7 @@ pub(super) async fn named_policies(files: &[PathBuf], row: &Value) -> Result<Vec
         .map_or(&[][..], Vec::as_slice);
     let mut named = Vec::new();
     for path in files {
-        let bytes = read_bounded_file(path, MAX_POLICY_FILE_BYTES, "policy").await?;
+        let bytes = read_bounded_text(path, MAX_POLICY_FILE_BYTES, "policy").await?;
         let policy: Value = serde_json::from_slice(&bytes)
             .with_context(|| format!("{} is not valid JSON", path.display()))?;
         // A record names a policy without settings as the empty object.

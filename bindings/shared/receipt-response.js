@@ -67,8 +67,8 @@ export async function verifyReceiptResponse(response, receipt, signal) {
 						for (;;) {
 							const next = await reader.read();
 							if (next.done) {
-								receipt.finish_sse();
-								controller.enqueue(TERMINAL_DELIMITER);
+								// A stream that ended with an error event has no receipt.
+								if (receipt.finish_sse()) controller.enqueue(TERMINAL_DELIMITER);
 								controller.close();
 								cleanup();
 								return;

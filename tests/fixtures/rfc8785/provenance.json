@@ -16,5 +16,5 @@
     "output/values.json": "2d5e01a318d0f0879ab568c4be289c8b1f64ef8921a53c6277d5e069978baacb",
     "output/weird.json": "6af595a9aa80110b964b4de3f82a05fa6ae7423005019bacfa2620dddc4e94d1"
   },
-  "scope": "The RFC 8785 authors' reference inputs and their canonical forms, copied unchanged from testdata/. numbers.json is ours: numbers.ts writes it with ECMAScript's own number formatting, which RFC 8785 requires."
+  "scope": "The RFC 8785 authors' reference inputs and their canonical forms, copied unchanged from testdata/. numbers.json and texts.json are ours: numbers.ts and texts.ts write them with ECMAScript's own number formatting, string escaping and key order, which RFC 8785 requires."
 }

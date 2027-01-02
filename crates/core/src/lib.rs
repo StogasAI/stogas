@@ -65,8 +65,6 @@ pub enum Error {
     Release(String),
     #[error("node verification failed: {0}")]
     Node(String),
-    #[error("response proof verification failed: {0}")]
-    ResponseProof(String),
 }
 
 /// Read untrusted hardware selectors for collateral acquisition. This does not verify a report.

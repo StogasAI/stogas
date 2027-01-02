@@ -216,7 +216,7 @@ fn the_receipt_sample_binds_its_metadata_boot_and_key() {
         check(&sample.receipt, &sample.key, &[0; 64], &sample.metadata),
         Err(Error::Identity)
     ));
-    let other = crate::signing::tests::signer(4).public_key();
+    let other = crate::signing::tests::signer(7).public_key();
     assert!(matches!(
         check(&sample.receipt, other, &sample.boot, &sample.metadata),
         Err(Error::Signature)
@@ -538,7 +538,7 @@ mod hardware {
             let mut stream = Stream::new(request);
             let released = stream.push(&chunked).unwrap().concat();
             assert_eq!(released, chunked[..chunked.len() - 2]);
-            let verified = stream.finish(peer.boot()).unwrap();
+            let verified = stream.finish(peer.boot()).unwrap().unwrap();
             assert!(verified.receipt.response_verified);
             let (content, metadata) = stream_response(&chunked).unwrap();
             assert_eq!(content, completion().into());
@@ -549,7 +549,24 @@ mod hardware {
             let unsigned = [chat_events(&pieces).concat(), terminal.to_vec()].concat();
             assert_eq!(stream_content(&unsigned).unwrap(), completion().into());
             assert!(stream_response(&unsigned).is_err());
-            assert!(stream_content(&unsigned[..unsigned.len() - 1]).is_err());
+            // Cut inside its last event.
+            assert!(stream_content(&unsigned[..unsigned.len() - 3]).is_err());
+        }
+        // A file may have the line ends of Windows, or none at its end.
+        let saved = wire(&chat_events(&["Hel", "lo there"]), &bag, terminal);
+        let windows = String::from_utf8(saved.clone())
+            .unwrap()
+            .replace('\n', "\r\n");
+        for saved in [
+            windows.as_bytes(),
+            windows.trim_end().as_bytes(),
+            saved.trim_ascii_end(),
+            &[&saved[..], b"\n"].concat(),
+        ] {
+            let (content, metadata) = stream_response(saved).unwrap();
+            assert_eq!(content, completion().into());
+            assert_eq!(metadata, serde_json::to_vec(&bag).unwrap());
+            assert_eq!(stream_content(saved).unwrap(), completion().into());
         }
         // Every read boundary gives the same response and bag.
         let split_wire = wire(&chat_events(&["Hel", "lo there"]), &bag, terminal);
@@ -605,7 +622,7 @@ mod hardware {
     ) -> Result<VerifiedReceipt, Error> {
         let mut stream = Stream::new(request());
         stream.push(sent)?;
-        Ok(stream.finish(peer.boot())?.receipt)
+        Ok(stream.finish(peer.boot())?.unwrap().receipt)
     }
 
     #[test]
@@ -756,6 +773,7 @@ mod hardware {
                 stream
                     .finish(peer.boot())
                     .unwrap()
+                    .unwrap()
                     .receipt
                     .response_verified
             );
@@ -776,6 +794,52 @@ mod hardware {
         );
         let repeated = [events(&["Hello there"]).concat(), twice.into_bytes()].concat();
         assert!(Stream::new(request).push(&repeated).is_err());
+    }
+
+    /// The gateway ends a stream whose request failed with an error event, which the client has to
+    /// get whole, and signs nothing.
+    #[test]
+    fn a_stream_that_ended_with_an_error_has_no_receipt() {
+        let peer = peer();
+        let error = json!({"type": "error", "error": {"message": "overloaded"}});
+        let chat = [
+            chat_events(&["Hel", "lo"]).concat(),
+            b"data: {\"error\":{\"message\":\"overloaded\"}}\n\n".to_vec(),
+        ]
+        .concat();
+        let responses = [
+            named_event(&responses_events("completed")[0]),
+            named_event(&error),
+            named_event(&json!({"type": "response.failed", "response": {"status": "failed"}})),
+        ]
+        .concat();
+        let messages = [
+            named_event(&json!({"type": "message_start", "message": {"content": []}})),
+            named_event(&error),
+        ]
+        .concat();
+        for sent in [chat, responses, messages] {
+            let mut stream = Stream::new(request());
+            assert_eq!(stream.push(&sent).unwrap().concat(), sent);
+            assert!(stream.finish(peer.boot()).unwrap().is_none());
+            assert!(matches!(stream_response(&sent), Err(Error::Failed)));
+            assert!(matches!(stream_content(&sent), Err(Error::Failed)));
+            // Without the error, the stream ended early.
+            let cut = sent.windows(2).position(|pair| pair == b"\n\n").unwrap() + 2;
+            let mut stream = Stream::new(request());
+            stream.push(&sent[..cut]).unwrap();
+            assert!(matches!(stream.finish(peer.boot()), Err(Error::Invalid)));
+        }
+        let buffered = br#"{"error":{"message":"overloaded"}}"#;
+        assert!(matches!(
+            verify_buffered(peer.boot(), &request(), buffered),
+            Err(Error::Failed)
+        ));
+        // OpenAI's successful responses have an error that is null.
+        assert!(matches!(
+            verify_buffered(peer.boot(), &request(), br#"{"error":null}"#),
+            Err(Error::Invalid)
+        ));
     }
 
     #[test]

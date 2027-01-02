@@ -1,24 +1,45 @@
 #![no_main]
 
+#[path = "../../tests/support/hardware.rs"]
+mod hardware;
+
 use libfuzzer_sys::fuzz_target;
-use stogas_core::receipt::{
-    Receipt, ResponseDigest, Signed, Stream, StreamCompletion, StreamContent, canonical,
-    request_digest, response_digest, stream_response,
+use std::sync::LazyLock;
+use stogas_core::{
+    evidence::VerifiedSession,
+    receipt::{
+        ContentDigest, Receipt, ResponseDigest, Signed, Stream, StreamCompletion, StreamContent,
+        canonical, request_digest, response_digest, stream_response,
+    },
 };
 
-/// The bytes a response stream released and the receipt bag it read, or `None` when it refused
-/// the stream. A refused stream may have released a different prefix, which callers discard
-/// with the withheld terminal delimiter.
-type Outcome = Option<(Vec<u8>, Option<String>)>;
+/// The recorded gateway, and the request whose receipts of it the seeds carry.
+static SAMPLE: LazyLock<(VerifiedSession, ContentDigest)> = LazyLock::new(|| {
+    let mut gateway = hardware::load();
+    let snapshot = gateway.snapshot();
+    let receipts: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/content-receipt-v1.json")).unwrap();
+    let request = receipts["request"].as_str().unwrap();
+    (
+        gateway.session(&snapshot).unwrap(),
+        request_digest(request.as_bytes()).unwrap(),
+    )
+});
+
+/// The bytes that a response stream released, and whether its last blank line still waits for its
+/// reader's result, or `None` when it refused the stream. A refused stream may have released a
+/// different prefix, which callers discard.
+type Outcome = Option<(Vec<u8>, bool)>;
 
 fn receipt_stream(wire: &[u8], piece: usize) -> Outcome {
-    let mut stream = Stream::new([7; 64]);
+    let (gateway, request) = &*SAMPLE;
+    let mut stream = Stream::new(*request);
     let mut released = Vec::new();
     for bytes in wire.chunks(piece) {
         released.extend(stream.push(bytes).ok()?.concat());
     }
-    let signed = stream.signed().ok()?;
-    Some((released, signed.boot_sha512().map(str::to_owned)))
+    let verified = stream.finish(gateway.boot()).ok()?;
+    Some((released, verified.is_some()))
 }
 
 fn transport_stream(wire: &[u8], piece: usize) -> Outcome {
@@ -27,8 +48,8 @@ fn transport_stream(wire: &[u8], piece: usize) -> Outcome {
     for bytes in wire.chunks(piece) {
         released.extend(stream.push(bytes).ok()?.concat());
     }
-    stream.finish().ok()?;
-    Some((released, None))
+    let ended = stream.finish().ok()?;
+    Some((released, ended))
 }
 
 /// The digest that a verifier reads from a saved stream, one event at a time.
@@ -81,11 +102,19 @@ fuzz_target!(|data: &[u8]| {
     };
     let piece = usize::from(piece.max(1));
     for read in [receipt_stream, transport_stream] {
+        let outcome = read(wire, wire.len().max(1));
         assert_eq!(
             read(wire, piece),
-            read(wire, wire.len().max(1)),
+            outcome,
             "reading {piece} bytes at a time changed the outcome"
         );
+        // The client of an accepted stream reads all of it, an error event included.
+        if let Some((mut released, waits)) = outcome {
+            if waits {
+                released.extend_from_slice(b"\n\n");
+            }
+            assert_eq!(released, wire, "the client read another stream");
+        }
     }
     // A verifier that reads a saved stream event by event finds what the client read.
     if let Ok((content, _)) = stream_response(wire) {

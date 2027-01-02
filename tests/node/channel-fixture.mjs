@@ -43,6 +43,7 @@ export class Exchange {
 			finish_sse() {
 				assert.deepEqual([...tail], [10, 10]);
 				check();
+				return true;
 			},
 			free() {}
 		};

@@ -1,0 +1,269 @@
+{
+	"cases": [
+		{
+			"name": "emoji",
+			"canonical": "{\"messages\":[{\"content\":\"👩🏽‍🚀 🇺🇳 ❤️ 👨‍👩‍👧‍👦 🫠\",\"role\":\"user\"}],\"n\":1}",
+			"sha512": "8c321727fcc58e0094e432a9cffb3d81dc7d3b28457e5e10c8bcce7e5a9649de6a0b583a5da52f0c6742fd33beaad20665f9ddc7ef0c95ca817536d52e7bdba8",
+			"same": [
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"👩🏽‍🚀 🇺🇳 ❤️ 👨‍👩‍👧‍👦 🫠\"}],\"n\":1}",
+				"{\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"👩🏽‍🚀 🇺🇳 ❤️ 👨‍👩‍👧‍👦 🫠\"\n    }\n  ],\n  \"n\": 1\n}\n",
+				"{\r\n\t\"n\": 1,\r\n\t\"messages\": [\r\n\t\t{\r\n\t\t\t\"content\": \"👩🏽‍🚀 🇺🇳 ❤️ 👨‍👩‍👧‍👦 🫠\",\r\n\t\t\t\"role\": \"user\"\r\n\t\t}\r\n\t]\r\n}\r\n",
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"\\ud83d\\udc69\\ud83c\\udffd\\u200d\\ud83d\\ude80 \\ud83c\\uddfa\\ud83c\\uddf3 \\u2764\\ufe0f \\ud83d\\udc68\\u200d\\ud83d\\udc69\\u200d\\ud83d\\udc67\\u200d\\ud83d\\udc66 \\ud83e\\udee0\"}],\"n\":1}",
+				"{\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"\\uD83D\\uDC69\\uD83C\\uDFFD\\u200D\\uD83D\\uDE80 \\uD83C\\uDDFA\\uD83C\\uDDF3 \\u2764\\uFE0F \\uD83D\\uDC68\\u200D\\uD83D\\uDC69\\u200D\\uD83D\\uDC67\\u200D\\uD83D\\uDC66 \\uD83E\\uDEE0\"\n    }\n  ],\n  \"n\": 1\n}"
+			],
+			"different": [
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"👩🏽‍🚀 🇺🇳 ❤ 👨‍👩‍👧‍👦 🫠\"}],\"n\":1}",
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"👩‍🚀 🇺🇳 ❤️ 👨‍👩‍👧‍👦 🫠\"}],\"n\":1}"
+			]
+		},
+		{
+			"name": "one letter and a combining mark",
+			"canonical": "{\"messages\":[{\"content\":\"Café 한\",\"role\":\"user\"}],\"n\":1}",
+			"sha512": "f4d3c67317e825f5907d9a791d941c6694d591c54dd10d49dca96d0f0ac4ba5e89e3bf21460dbfb5fdbb061081ba916121882f81e3ca8f7cacc06ffbb58e439c",
+			"same": [
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"Café 한\"}],\"n\":1}",
+				"{\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Café 한\"\n    }\n  ],\n  \"n\": 1\n}\n",
+				"{\r\n\t\"n\": 1,\r\n\t\"messages\": [\r\n\t\t{\r\n\t\t\t\"content\": \"Café 한\",\r\n\t\t\t\"role\": \"user\"\r\n\t\t}\r\n\t]\r\n}\r\n",
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"Caf\\u00e9 \\u1112\\u1161\\u11ab\"}],\"n\":1}",
+				"{\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Caf\\u00E9 \\u1112\\u1161\\u11AB\"\n    }\n  ],\n  \"n\": 1\n}"
+			],
+			"different": [
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"Café 한\"}],\"n\":1}",
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"Café 한\"}],\"n\":1}"
+			]
+		},
+		{
+			"name": "nothing",
+			"canonical": "{\"list\":[],\"nothing\":null,\"object\":{},\"text\":\"\"}",
+			"sha512": "8bc6df77c82f4f636a5b9ab8bb2aa2933197f7990613a784e7a4da3e925dcae6bd7fafb54593f4cbe29cda5ff93561de11b95a56ce9649fc02490c9a4b1923d7",
+			"same": [
+				"{\"text\":\"\",\"list\":[],\"object\":{},\"nothing\":null}",
+				"{\n  \"text\": \"\",\n  \"list\": [],\n  \"object\": {},\n  \"nothing\": null\n}\n",
+				"{\r\n\t\"nothing\": null,\r\n\t\"object\": {},\r\n\t\"list\": [],\r\n\t\"text\": \"\"\r\n}\r\n",
+				"{\n  \"text\": \"\",\n  \"list\": [],\n  \"object\": {},\n  \"nothing\": null\n}"
+			],
+			"different": [
+				"{\"list\":[],\"object\":{},\"nothing\":null}",
+				"{\"text\":null,\"list\":[],\"object\":{},\"nothing\":null}",
+				"{\"text\":\" \",\"list\":[],\"object\":{},\"nothing\":null}",
+				"{\"text\":\"\",\"list\":[\"\"],\"object\":{},\"nothing\":null}",
+				"{\"text\":\"\",\"list\":[],\"object\":{}}"
+			]
+		},
+		{
+			"name": "characters that nobody sees",
+			"canonical": "{\"messages\":[{\"content\":\"a​b‌c⁠d­e﻿f \",\"role\":\"user\"}],\"n\":1}",
+			"sha512": "9821e2c9bc51e3334cb724e7cbcae346a2fa6b6b4c780e582c1d96c2c72e50c1375b633a64ff26afdd1f587f87301002de024eb86a083af73b8d5b21f54602bf",
+			"same": [
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"a​b‌c⁠d­e﻿f \"}],\"n\":1}",
+				"{\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"a​b‌c⁠d­e﻿f \"\n    }\n  ],\n  \"n\": 1\n}\n",
+				"{\r\n\t\"n\": 1,\r\n\t\"messages\": [\r\n\t\t{\r\n\t\t\t\"content\": \"a​b‌c⁠d­e﻿f \",\r\n\t\t\t\"role\": \"user\"\r\n\t\t}\r\n\t]\r\n}\r\n",
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"a\\u200bb\\u200cc\\u2060d\\u00ade\\ufefff\\u00a0\"}],\"n\":1}",
+				"{\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"a\\u200Bb\\u200Cc\\u2060d\\u00ADe\\uFEFFf\\u00A0\"\n    }\n  ],\n  \"n\": 1\n}"
+			],
+			"different": [
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"abcdef \"}],\"n\":1}",
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"a​b‌c⁠d­e﻿f \"}],\"n\":1}"
+			]
+		},
+		{
+			"name": "control characters",
+			"canonical": "{\"messages\":[{\"content\":\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f !\\\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\\\]^_`abcdefghijklmnopqrstuvwxyz{|}~  \",\"role\":\"user\"}],\"n\":1}",
+			"sha512": "9702f43d9f3fb2d83f82f1ea8e502509dccbedaeeeb7e2a5330e78d5cee526ba23231f9dfa8804000c27c8e1cdf2c456488e2eeb7717844d7a6cf5af6c615d27",
+			"same": [
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f !\\\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\\\]^_`abcdefghijklmnopqrstuvwxyz{|}~  \"}],\"n\":1}",
+				"{\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f !\\\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\\\]^_`abcdefghijklmnopqrstuvwxyz{|}~  \"\n    }\n  ],\n  \"n\": 1\n}\n",
+				"{\r\n\t\"n\": 1,\r\n\t\"messages\": [\r\n\t\t{\r\n\t\t\t\"content\": \"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f !\\\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\\\]^_`abcdefghijklmnopqrstuvwxyz{|}~  \",\r\n\t\t\t\"role\": \"user\"\r\n\t\t}\r\n\t]\r\n}\r\n",
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f !\\\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\\u007f\\u0080\\u0081\\u0082\\u0083\\u0084\\u0085\\u0086\\u0087\\u0088\\u0089\\u008a\\u008b\\u008c\\u008d\\u008e\\u008f\\u0090\\u0091\\u0092\\u0093\\u0094\\u0095\\u0096\\u0097\\u0098\\u0099\\u009a\\u009b\\u009c\\u009d\\u009e\\u009f\\u2028\\u2029\"}],\"n\":1}",
+				"{\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f !\\\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\\u007F\\u0080\\u0081\\u0082\\u0083\\u0084\\u0085\\u0086\\u0087\\u0088\\u0089\\u008A\\u008B\\u008C\\u008D\\u008E\\u008F\\u0090\\u0091\\u0092\\u0093\\u0094\\u0095\\u0096\\u0097\\u0098\\u0099\\u009A\\u009B\\u009C\\u009D\\u009E\\u009F\\u2028\\u2029\"\n    }\n  ],\n  \"n\": 1\n}",
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f !\\\"#$%&'()*+,-.\\/0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\\\]^_`abcdefghijklmnopqrstuvwxyz{|}~  \"}],\"n\":1}"
+			],
+			"different": [
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"\"}],\"n\":1}"
+			]
+		},
+		{
+			"name": "line ends",
+			"canonical": "{\"messages\":[{\"content\":\"a\\r\\nb\\n\\nc\\r\",\"role\":\"user\"}],\"n\":1}",
+			"sha512": "829f241e0fcba57eaed454cd08a2e42838d603eeab7b0ef8c7fed70f580da4a0dce8d3413476bba52fc414fb369ba2da03189614fc25a494683d25b8c04ab66c",
+			"same": [
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"a\\r\\nb\\n\\nc\\r\"}],\"n\":1}",
+				"{\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"a\\r\\nb\\n\\nc\\r\"\n    }\n  ],\n  \"n\": 1\n}\n",
+				"{\r\n\t\"n\": 1,\r\n\t\"messages\": [\r\n\t\t{\r\n\t\t\t\"content\": \"a\\r\\nb\\n\\nc\\r\",\r\n\t\t\t\"role\": \"user\"\r\n\t\t}\r\n\t]\r\n}\r\n",
+				"{\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"a\\r\\nb\\n\\nc\\r\"\n    }\n  ],\n  \"n\": 1\n}"
+			],
+			"different": [
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"a\\nb\\n\\nc\\r\"}],\"n\":1}",
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"a\\r\\nb\\n\\nc\"}],\"n\":1}"
+			]
+		},
+		{
+			"name": "both directions",
+			"canonical": "{\"messages\":[{\"content\":\"‮abc‬ שלום مرحبا\",\"role\":\"user\"}],\"n\":1}",
+			"sha512": "9ac9af71a88280facb7fe7b51c1cd197fbcf122f10373e88d5ae5fc1097a8954761afeba6ff61b5e05c8b85cec9a0a1523d764f5a51ad20aafb522512b58c5ea",
+			"same": [
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"‮abc‬ שלום مرحبا\"}],\"n\":1}",
+				"{\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"‮abc‬ שלום مرحبا\"\n    }\n  ],\n  \"n\": 1\n}\n",
+				"{\r\n\t\"n\": 1,\r\n\t\"messages\": [\r\n\t\t{\r\n\t\t\t\"content\": \"‮abc‬ שלום مرحبا\",\r\n\t\t\t\"role\": \"user\"\r\n\t\t}\r\n\t]\r\n}\r\n",
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"\\u202eabc\\u202c \\u05e9\\u05dc\\u05d5\\u05dd \\u0645\\u0631\\u062d\\u0628\\u0627\"}],\"n\":1}",
+				"{\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"\\u202Eabc\\u202C \\u05E9\\u05DC\\u05D5\\u05DD \\u0645\\u0631\\u062D\\u0628\\u0627\"\n    }\n  ],\n  \"n\": 1\n}"
+			],
+			"different": [
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"abc שלום مرحبا\"}],\"n\":1}"
+			]
+		},
+		{
+			"name": "the edges of Unicode",
+			"canonical": "{\"messages\":[{\"content\":\"�￾￿𐀀🿾􏿿𠮷𝕳\",\"role\":\"user\"}],\"n\":1}",
+			"sha512": "137f5c8e8af7fa7366274df2a868deb2fde7b7eebb916e314d89313c0a837cb69ca758b9a8cf92deeaedef2caeddef0ce5acacce26c5f7ada50fe6ac053f9eea",
+			"same": [
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"�￾￿𐀀🿾􏿿𠮷𝕳\"}],\"n\":1}",
+				"{\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"�￾￿𐀀🿾􏿿𠮷𝕳\"\n    }\n  ],\n  \"n\": 1\n}\n",
+				"{\r\n\t\"n\": 1,\r\n\t\"messages\": [\r\n\t\t{\r\n\t\t\t\"content\": \"�￾￿𐀀🿾􏿿𠮷𝕳\",\r\n\t\t\t\"role\": \"user\"\r\n\t\t}\r\n\t]\r\n}\r\n",
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"\\ufffd\\ufffe\\uffff\\ue000\\ud800\\udc00\\ud83f\\udffe\\udbff\\udfff\\ud842\\udfb7\\ud835\\udd73\"}],\"n\":1}",
+				"{\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"\\uFFFD\\uFFFE\\uFFFF\\uE000\\uD800\\uDC00\\uD83F\\uDFFE\\uDBFF\\uDFFF\\uD842\\uDFB7\\uD835\\uDD73\"\n    }\n  ],\n  \"n\": 1\n}"
+			],
+			"different": [
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"���𐀀🿾􏿿𠮷𝕳\"}],\"n\":1}"
+			]
+		},
+		{
+			"name": "names",
+			"canonical": "{\"\":1,\"1\":6,\"10\":7,\"9\":8,\"a\\\"\\\\b\":9,\"á\":4,\"constructor\":10,\"á\":5,\"😀\":2,\"דּ\":3}",
+			"sha512": "16e9cdb6d43a4f8b9a65c814585e1e22840047337569b0c12f96a8188b18d427849f046924e5bbb041932de24c2fef13807ed02db969f421daf937225435de99",
+			"same": [
+				"{\"1\":6,\"9\":8,\"10\":7,\"\":1,\"😀\":2,\"דּ\":3,\"á\":4,\"á\":5,\"a\\\"\\\\b\":9,\"constructor\":10}",
+				"{\n  \"1\": 6,\n  \"9\": 8,\n  \"10\": 7,\n  \"\": 1,\n  \"😀\": 2,\n  \"דּ\": 3,\n  \"á\": 4,\n  \"á\": 5,\n  \"a\\\"\\\\b\": 9,\n  \"constructor\": 10\n}\n",
+				"{\r\n\t\"1\": 6,\r\n\t\"9\": 8,\r\n\t\"10\": 7,\r\n\t\"constructor\": 10,\r\n\t\"a\\\"\\\\b\": 9,\r\n\t\"á\": 5,\r\n\t\"á\": 4,\r\n\t\"דּ\": 3,\r\n\t\"😀\": 2,\r\n\t\"\": 1\r\n}\r\n",
+				"{\"1\":6,\"9\":8,\"10\":7,\"\":1,\"\\ud83d\\ude00\":2,\"\\ufb33\":3,\"a\\u0301\":4,\"\\u00e1\":5,\"a\\\"\\\\b\":9,\"constructor\":10}",
+				"{\n  \"1\": 6,\n  \"9\": 8,\n  \"10\": 7,\n  \"\": 1,\n  \"\\uD83D\\uDE00\": 2,\n  \"\\uFB33\": 3,\n  \"a\\u0301\": 4,\n  \"\\u00E1\": 5,\n  \"a\\\"\\\\b\": 9,\n  \"constructor\": 10\n}"
+			],
+			"different": [
+				"{\"1\":6,\"9\":8,\"10\":7,\"\":1,\"😀\":2,\"דּ\":3,\"á\":5,\"á\":4,\"a\\\"\\\\b\":9,\"constructor\":10}"
+			]
+		},
+		{
+			"name": "markup and code",
+			"canonical": "{\"messages\":[{\"content\":\"</script><!-- & ' \\\" \\\\ / \\\\u0041 ```js\\n\\tconst a = `${b}`;\\n```\",\"role\":\"user\"}],\"n\":1}",
+			"sha512": "600be70a0f40a6a9ba45911c7a07510f19ccda8567d2c4ab18ce0f02f99094c5a415d58bdef4b87b12e91b33e08c9137d7260eefb8ff209334e3f8084fe5072c",
+			"same": [
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"</script><!-- & ' \\\" \\\\ / \\\\u0041 ```js\\n\\tconst a = `${b}`;\\n```\"}],\"n\":1}",
+				"{\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"</script><!-- & ' \\\" \\\\ / \\\\u0041 ```js\\n\\tconst a = `${b}`;\\n```\"\n    }\n  ],\n  \"n\": 1\n}\n",
+				"{\r\n\t\"n\": 1,\r\n\t\"messages\": [\r\n\t\t{\r\n\t\t\t\"content\": \"</script><!-- & ' \\\" \\\\ / \\\\u0041 ```js\\n\\tconst a = `${b}`;\\n```\",\r\n\t\t\t\"role\": \"user\"\r\n\t\t}\r\n\t]\r\n}\r\n",
+				"{\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"</script><!-- & ' \\\" \\\\ / \\\\u0041 ```js\\n\\tconst a = `${b}`;\\n```\"\n    }\n  ],\n  \"n\": 1\n}",
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"<\\/script><!-- & ' \\\" \\\\ \\/ \\\\u0041 ```js\\n\\tconst a = `${b}`;\\n```\"}],\"n\":1}"
+			],
+			"different": [
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"</script><!-- & ' \\\" \\\\ / A ```js\\n\\tconst a = `${b}`;\\n```\"}],\"n\":1}"
+			]
+		},
+		{
+			"name": "JSON inside a string",
+			"canonical": "{\"messages\":[{\"content\":\"{\\\"city\\\": \\\"Zürich\\\", \\\"n\\\": 1.0}\",\"role\":\"user\"}],\"n\":1}",
+			"sha512": "05f46c6d3be0f3a7fa9c65cc882413d46e0cd39b7e53415e65a05b92937cc5ca941cd3e1fe97e056146eb390e2776d83135290b95106240d064d12dcf93e251b",
+			"same": [
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"{\\\"city\\\": \\\"Zürich\\\", \\\"n\\\": 1.0}\"}],\"n\":1}",
+				"{\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"{\\\"city\\\": \\\"Zürich\\\", \\\"n\\\": 1.0}\"\n    }\n  ],\n  \"n\": 1\n}\n",
+				"{\r\n\t\"n\": 1,\r\n\t\"messages\": [\r\n\t\t{\r\n\t\t\t\"content\": \"{\\\"city\\\": \\\"Zürich\\\", \\\"n\\\": 1.0}\",\r\n\t\t\t\"role\": \"user\"\r\n\t\t}\r\n\t]\r\n}\r\n",
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"{\\\"city\\\": \\\"Z\\u00fcrich\\\", \\\"n\\\": 1.0}\"}],\"n\":1}",
+				"{\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"{\\\"city\\\": \\\"Z\\u00FCrich\\\", \\\"n\\\": 1.0}\"\n    }\n  ],\n  \"n\": 1\n}"
+			],
+			"different": [
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"{\\\"city\\\":\\\"Zürich\\\",\\\"n\\\":1.0}\"}],\"n\":1}",
+				"{\"messages\":[{\"role\":\"user\",\"content\":\"{\\\"city\\\": \\\"Zürich\\\", \\\"n\\\": 1}\"}],\"n\":1}"
+			]
+		},
+		{
+			"name": "one",
+			"canonical": "{\"n\":1}",
+			"sha512": "82716c98a31c14ee4ebed8f9a0ba2fe86c3f4a7505028c797ebf48f7e29d4b1cbe0199fde0616d1e49e77296ce25999def30110a60835172f05e1f776425302c",
+			"same": [
+				"{\"n\":1}",
+				"{\"n\":1.0}",
+				"{\"n\":1e0}",
+				"{\"n\":10E-1}",
+				" {\t\"n\" :\r\n0.1e+1 } "
+			],
+			"different": [
+				"{\"n\":\"1\"}",
+				"{\"n\":true}",
+				"{\"n\":1.0000000000000002}"
+			]
+		},
+		{
+			"name": "zero",
+			"canonical": "{\"n\":0}",
+			"sha512": "28e306ac7048ae42c025dd5dcb45ecc2a8c5b556278299cbc286574a6cb3cfd783b00af8f2455339454666955d09c3300a8079fd98a6c280b39d621b29477d45",
+			"same": [
+				"{\"n\":0}",
+				"{\"n\":-0}",
+				"{\"n\":0.0}",
+				"{\"n\":-0.0e9}"
+			],
+			"different": [
+				"{\"n\":5e-324}",
+				"{\"n\":null}",
+				"{\"n\":false}"
+			]
+		},
+		{
+			"name": "a fraction",
+			"canonical": "{\"n\":0.3}",
+			"sha512": "dd3b245667a4453dd745fbb3344c3a5e69c9c51fedda4d32f2c59ec5bf0edb8f07a126f95b4d3a3881a556ed930469f43d6082f4d468e307c6d5605441629800",
+			"same": [
+				"{\"n\":0.3}",
+				"{\"n\":0.30}",
+				"{\"n\":3e-1}",
+				"{\"n\":0.299999999999999988897769753748}"
+			],
+			"different": [
+				"{\"n\":0.30000000000000004}"
+			]
+		},
+		{
+			"name": "a large number",
+			"canonical": "{\"n\":1e+21}",
+			"sha512": "f644aa9361be8741a9d1646621707c9629f1403be025f3b520ce16ad678c04c588e5254d62a948494361812879130ce05af1858c69477e65602e63d3a45d99bd",
+			"same": [
+				"{\"n\":1e21}",
+				"{\"n\":1000000000000000000000.0}",
+				"{\"n\":1E+21}"
+			],
+			"different": [
+				"{\"n\":1.0000000000000001e21}",
+				"{\"n\":\"1e21\"}"
+			]
+		}
+	],
+	"refused": [
+		"{\"a\":\"\\ud83d\"}",
+		"{\"a\":\"\\ude00\"}",
+		"{\"a\":\"\\ude00\\ud83d\"}",
+		"{\"\\ud83d\":1}",
+		"{\"a\":\"\\ud83dx\"}",
+		"{\"a\":1,\"a\":1}",
+		"{\"a\":1,\"\\u0061\":2}",
+		"{\"a\":{\"b\":1,\"b\":2}}",
+		"{\"a\":\"line\nend\"}",
+		"{\"a\":\"\t\"}",
+		"{\"a\":\"\u0000\"}",
+		"﻿{\"a\":1}",
+		"{\"a\":1,}",
+		"{'a':1}",
+		"{\"a\":1} // note",
+		"{\"a\":NaN}",
+		"{\"a\":Infinity}",
+		"{\"a\":+1}",
+		"{\"a\":01}",
+		"{\"a\":.5}",
+		"{\"a\":1.}",
+		"{\"a\":1e999}",
+		"{\"a\":\"\\x41\"}",
+		"{\"a\":\"\\u00g0\"}",
+		"{\"a\":1",
+		"[]",
+		"\"\"",
+		"null",
+		""
+	]
+}

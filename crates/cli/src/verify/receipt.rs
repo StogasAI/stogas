@@ -2,10 +2,10 @@
 //! receipt in that object.
 
 use super::{
-    Evidence, Output, SavedResponse, Share, SigningBoot, is_stream, json_text, proof_file,
+    Evidence, Output, SavedResponse, Share, SigningBoot, is_stream, proof_file,
     proof_file::ProofFile,
 };
-use crate::{dashboard::printable, files::read_bounded_file, route::Route};
+use crate::{dashboard::printable, files::read_bounded_text, route::Route};
 use anyhow::{Context as _, Result, bail};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -92,7 +92,7 @@ impl Given {
     /// Reads a file that --share wrote, which brings its evidence, one saved response, or the
     /// `stogas` object's own file and the file of the response.
     async fn read(args: &Args, evidence: Evidence) -> Result<(Self, Evidence)> {
-        let bytes = read_bounded_file(&args.receipt, proof_file::MAX_BYTES, "file").await?;
+        let bytes = read_bounded_text(&args.receipt, proof_file::MAX_BYTES, "file").await?;
         if let Some(proof) = ProofFile::read(&bytes)? {
             if args.request.is_some() || args.response.is_some() {
                 usage!("{}", proof_file::holds_content(&args.receipt));
@@ -149,7 +149,6 @@ fn only_stogas_object(bytes: &[u8]) -> Option<Vec<u8>> {
     if is_stream(bytes) {
         return None;
     }
-    let bytes = json_text(bytes);
     let members: Members = serde_json::from_slice(bytes).ok()?;
     (members.receipt.is_some() && members.stogas.is_none()).then(|| bytes.to_owned())
 }

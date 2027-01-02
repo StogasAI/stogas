@@ -12,11 +12,11 @@ mod tests;
 use crate::{
     customer_encryption::refuse_existing,
     evidence_archive::{self, Archive},
-    files::{read_bounded_file, read_bounded_input},
+    files::{read_bounded_input, read_bounded_text},
     route::Route,
     sdk_release,
 };
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
@@ -195,12 +195,12 @@ const MAX_REQUEST_BYTES: usize = 128 * 1024 * 1024;
 /// A request body as a receipt and a request record commit it: without its `encryption_keys`,
 /// which hold the customer's keys.
 async fn read_request(path: &Path) -> Result<Value> {
-    parse_request(&read_bounded_file(path, MAX_REQUEST_BYTES, "request body").await?)
+    parse_request(&read_bounded_text(path, MAX_REQUEST_BYTES, "request body").await?)
 }
 
 fn parse_request(bytes: &[u8]) -> Result<Value> {
     let mut request =
-        canonical::parse_object(json_text(bytes)).context("the request body cannot be verified")?;
+        canonical::parse_object(bytes).context("the request body cannot be verified")?;
     if let Some(object) = request.as_object_mut() {
         object.remove("encryption_keys");
     }
@@ -217,13 +217,14 @@ struct SavedResponse {
 
 impl SavedResponse {
     async fn read(path: &Path) -> Result<Self> {
-        Self::parse(&read_bounded_file(path, MAX_BUFFERED_BYTES, "response").await?)
+        Self::parse(&read_bounded_text(path, MAX_BUFFERED_BYTES, "response").await?)
     }
 
     fn parse(bytes: &[u8]) -> Result<Self> {
         if is_stream(bytes) {
             let (content, stogas) = match signed::stream_response(bytes) {
                 Ok((content, stogas)) => (content, Some(stogas)),
+                Err(signed::Error::Failed) => bail!(ERROR_RESPONSE),
                 Err(_) => (signed::stream_content(bytes).context(NOT_A_RESPONSE)?, None),
             };
             return Ok(Self {
@@ -232,10 +233,13 @@ impl SavedResponse {
             });
         }
         let mut response =
-            canonical::parse_object(json_text(bytes)).context("the response cannot be verified")?;
+            canonical::parse_object(bytes).context("the response cannot be verified")?;
         let stogas = response
             .as_object_mut()
             .and_then(|object| object.remove("stogas"));
+        if stogas.is_none() && signed::is_error(&response) {
+            bail!(ERROR_RESPONSE);
+        }
         Ok(Self {
             content: response.into(),
             stogas: stogas.as_ref().map(serde_json::to_vec).transpose()?,
@@ -252,6 +256,7 @@ impl SavedResponse {
 
 const NOT_A_RESPONSE: &str =
     "the response is neither JSON nor a complete stream. Save a stream up to its last event";
+const ERROR_RESPONSE: &str = "the response is an error, which cannot be verified. To verify the request's record, use `stogas verify record <request_id>`";
 
 /// What a saved stream proves. The last event of a Responses stream repeats the whole response, so a
 /// file of that event alone proves the response, and nothing about the events before it.
@@ -268,15 +273,7 @@ fn saved_content(mut content: ResponseContent, stream: &[u8]) -> ResponseContent
 /// Whether a saved response is a stream: a JSON body starts with its object, and no event of a
 /// stream does.
 fn is_stream(bytes: &[u8]) -> bool {
-    json_text(bytes)
-        .iter()
-        .find(|byte| !byte.is_ascii_whitespace())
-        != Some(&b'{')
-}
-
-/// Some Windows tools start UTF-8 with a byte order mark, which JSON does not allow.
-fn json_text(bytes: &[u8]) -> &[u8] {
-    bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+    !bytes.trim_ascii_start().starts_with(b"{")
 }
 
 /// A path as one word of a command to paste into this platform's shell, quoted only when it

@@ -23,7 +23,7 @@ pub use canonical::{
     CanonicalError, Commitment, Commitments, ContentDigest, ResponseDigest, Salt, Side,
     request_digest, response_digest,
 };
-pub use events::{ResponseContent, StreamContent};
+pub use events::{ResponseContent, StreamContent, is_error};
 
 pub const SCHEMA: &str = "stogas.receipt.v1";
 pub const MAX_BYTES: usize = 15 * 1024;
@@ -36,6 +36,8 @@ pub const MAX_BUFFERED_BYTES: usize = 64 * 1024 * 1024 + MAX_METADATA_BYTES + 16
 pub enum Error {
     #[error("the receipt is malformed")]
     Invalid,
+    #[error("the response is an error, which has no receipt")]
+    Failed,
     #[error("{}", .0.mismatch("receipt"))]
     Content(Side),
     #[error("the {0} cannot be verified. The `stogas` object has no {0} salt")]
@@ -56,6 +58,7 @@ impl Error {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::Invalid => "invalid_receipt",
+            Self::Failed => "failed_response",
             Self::Content(_) => "receipt_content",
             Self::Salt(_) => "receipt_salt",
             Self::Identity => "receipt_identity",
@@ -282,7 +285,7 @@ impl Signed {
     /// Read a buffered response whose body carries its `stogas` bag.
     ///
     /// # Errors
-    /// Rejects malformed or oversized responses and metadata.
+    /// Rejects malformed or oversized responses and metadata, and an error, which has no bag.
     pub fn buffered(request: Option<ContentDigest>, body: &[u8]) -> Result<Self, Error> {
         if body.len() > MAX_BUFFERED_BYTES {
             return Err(Error::Invalid);
@@ -291,8 +294,14 @@ impl Signed {
         let metadata = value
             .as_object_mut()
             .and_then(|object| object.remove("stogas"))
-            .filter(serde_json::Value::is_object)
-            .ok_or(Error::Invalid)?;
+            .filter(serde_json::Value::is_object);
+        let Some(metadata) = metadata else {
+            return Err(if is_error(&value) {
+                Error::Failed
+            } else {
+                Error::Invalid
+            });
+        };
         let response = canonical::digest(&value)?;
         Self::new(request, metadata, Some(response.into()))
     }
@@ -397,7 +406,7 @@ impl StreamCompletion {
     /// # Errors
     /// Rejects malformed or post-terminal SSE framing.
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
-        self.0.push(bytes).map_err(|_| Error::Invalid)
+        self.0.push(bytes)
     }
     /// Whether the stream ended with a terminal event, whose delimiter the caller now releases.
     /// The caller must first authenticate record completion and EOF.
@@ -405,7 +414,7 @@ impl StreamCompletion {
     /// # Errors
     /// Rejects a stream that ended inside an event.
     pub fn finish(self) -> Result<bool, Error> {
-        self.0.ended().map_err(|_| Error::Invalid)
+        self.0.ended()
     }
 }
 impl Stream {
@@ -420,22 +429,22 @@ impl Stream {
     /// Rejects malformed, repeated, misplaced or oversized stream metadata, and events that
     /// do not assemble to a response.
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
-        self.body.push(bytes).map_err(|_| Error::Invalid)
+        self.body.push(bytes)
     }
-    /// The caller must observe transport EOF, then append `\n\n` only after this succeeds.
+    /// The caller must authenticate transport EOF, then append `\n\n` only after this returns the
+    /// verified bag. A stream that the gateway ended with an error event has none, and the client
+    /// has already read all of it.
     ///
     /// # Errors
     /// Rejects incomplete streams, changed content and invalid receipt signatures.
-    pub fn finish(self, boot: &VerifiedBoot) -> Result<VerifiedMetadata, Error> {
-        self.signed()?.verify(boot)
-    }
-    /// Read a complete saved stream before its signing boot is appraised.
-    ///
-    /// # Errors
-    /// Rejects incomplete streams and malformed metadata.
-    pub fn signed(self) -> Result<Signed, Error> {
-        let (metadata, content) = self.body.finish().map_err(|_| Error::Invalid)?;
-        Signed::detached(Some(self.request), &metadata, Some(content.digest()?))
+    pub fn finish(self, boot: &VerifiedBoot) -> Result<Option<VerifiedMetadata>, Error> {
+        let (metadata, content) = match self.body.finish() {
+            Ok(signed) => signed,
+            Err(Error::Failed) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let signed = Signed::detached(Some(self.request), &metadata, Some(content.digest()?))?;
+        signed.verify(boot).map(Some)
     }
 }
 
@@ -443,22 +452,35 @@ impl Stream {
 /// `stogas` bag. Write the response out to share it as a proof.
 ///
 /// # Errors
-/// Rejects incomplete or malformed streams.
-pub fn stream_response(sse: &[u8]) -> Result<(ResponseContent, Vec<u8>), Error> {
+/// Rejects incomplete or malformed streams, and one that ended with an error.
+pub fn stream_response(saved: &[u8]) -> Result<(ResponseContent, Vec<u8>), Error> {
     let mut body = http::SseBody::new();
-    body.push(sse).map_err(|_| Error::Invalid)?;
-    let (metadata, content) = body.finish().map_err(|_| Error::Invalid)?;
+    body.push(&sent(saved))?;
+    let (metadata, content) = body.finish()?;
     Ok((content, metadata))
+}
+
+/// A saved stream with the line ends that the gateway sent. Windows tools write CRLF, and a shell
+/// drops the last line ends of what it keeps in a variable. An event's JSON holds neither.
+fn sent(saved: &[u8]) -> Vec<u8> {
+    let mut sent = Vec::with_capacity(saved.len() + 2);
+    for line in saved.trim_ascii_end().split(|byte| *byte == b'\n') {
+        sent.extend_from_slice(line.strip_suffix(b"\r").unwrap_or(line));
+        sent.push(b'\n');
+    }
+    sent.push(b'\n');
+    sent
 }
 
 /// The response that a complete saved stream carries, as a request record commits it, whether
 /// or not the stream has a receipt.
 ///
 /// # Errors
-/// Rejects incomplete or malformed streams.
-pub fn stream_content(sse: &[u8]) -> Result<ResponseContent, Error> {
+/// Rejects incomplete or malformed streams, and one that ended with an error.
+pub fn stream_content(saved: &[u8]) -> Result<ResponseContent, Error> {
     let mut content = StreamContent::default();
-    let mut rest = sse;
+    let sent = sent(saved);
+    let mut rest = &sent[..];
     while !rest.is_empty() {
         let end = rest
             .windows(2)

@@ -56,7 +56,7 @@ pub enum Error {
     #[error("the batch's signature is not valid. The gateway did not sign this batch")]
     Signature,
     #[error(
-        "this record cannot prove the request or the response. The request sent neither Stogas-Metadata nor Stogas-Proof-Key"
+        "this record cannot prove the request or the response. The request failed, or sent neither Stogas-Metadata nor Stogas-Proof-Key"
     )]
     Commitments,
     #[error("{}", .0.mismatch("record"))]
