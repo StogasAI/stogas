@@ -28,6 +28,8 @@ env:
   CARGO_NET_RETRY: 10
   RUSTUP_MAX_RETRIES: 10
 
+# GitHub keeps 10 GB of caches for a repository and drops the least recently used beyond that.
+# So a job has one only if it would take ten minutes or more without it.
 jobs:
   lint:
     name: Lint, audit and release script tests
@@ -208,14 +210,41 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install --no-self-update --profile minimal --component=miri,rust-src "$RUSTUP_TOOLCHAIN"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # All of the SDK's unsafe code is in the C interface. Miri runs its tests for s390x because
       # libcrux reads x86-64 CPU features with inline assembly, which Miri cannot run. On s390x
       # every library takes its portable code, and the big-endian target checks byte order too.
       # Tests whose cryptography takes too long under Miri, and the transport, which links
-      # aws-lc's C code, run under Valgrind in the linux-amd64 package job instead.
+      # aws-lc's C code, run under Valgrind instead.
       - name: Run the C interface tests under Miri
         run: cargo miri test --locked --target s390x-unknown-linux-gnu --package stogas-ffi --no-default-features --features staging,gateway
+
+  # Valgrind fails a test on an invalid memory access or a leaked allocation, including in the
+  # tests and the transport that the Miri job leaves out. It runs a program on one processor, where
+  # making the tests' gateway key takes about 20 minutes.
+  valgrind:
+    name: C interface under Valgrind
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      # Equal to the Rust tests', whose cache this job uses.
+      CARGO_PROFILE_TEST_OPT_LEVEL: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.10'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: packages
+          save-if: false
+      - name: Install Valgrind
+        run: scripts/apt-install.sh valgrind libc6-dbg
+      - name: Run the C interface tests under Valgrind
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/scripts/valgrind.sh
+        run: cargo test --locked --package stogas-ffi --features staging,gateway
 
   minimum-rust:
     name: Minimum supported Rust
@@ -230,7 +259,6 @@ jobs:
           persist-credentials: false
       - name: Install Rust ${{ env.RUSTUP_TOOLCHAIN }}
         run: rustup install --no-self-update --profile minimal "$RUSTUP_TOOLCHAIN"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Check every crate
         run: cargo check --locked --workspace --all-targets
       - name: Test the gateway feature set
@@ -241,7 +269,8 @@ jobs:
   coverage:
     name: Rust coverage
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    # A slow runner without a cache has needed more than half an hour.
+    timeout-minutes: 60
     env:
       CARGO_PROFILE_TEST_OPT_LEVEL: '1'
     steps:
@@ -291,9 +320,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: tests/security/probe
       # OCaml only builds ProVerif, and its 137 MB of packages took 11 minutes from a slow mirror,
       # so CI keeps the built program.
       - id: proverif
@@ -361,7 +387,6 @@ jobs:
         with:
           go-version-file: sigstore-go/go.mod
           cache-dependency-path: sigstore-go/go.sum
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Compare the RustCrypto and native backends
         run: cargo test --locked --package stogas-sigstore --test native_differential
       - name: Run the official conformance cases
@@ -433,6 +458,71 @@ jobs:
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             "$GITHUB_WORKSPACE/tests/fixtures/gateway-v0.0.1-launch-policy.json"
 
+  # Each platform has one job for its Rust tests and one for its packages, which uses the cache of
+  # the first. In one job they took 50 minutes on the Intel Mac.
+  rust:
+    name: Rust tests (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-26.04
+            platform: linux-amd64
+          - os: ubuntu-26.04-arm
+            platform: linux-arm64
+          - os: macos-26-intel
+            platform: darwin-amd64
+          - os: macos-26
+            platform: darwin-arm64
+          - os: windows-2025
+            platform: windows-amd64
+    runs-on: ${{ matrix.os }}
+    # Without a cache the Intel Mac takes about an hour and then saves the cache for four
+    # minutes. A job that runs out of time saves none, so the next starts cold.
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Exhaustive cryptographic fixtures keep debug assertions and overflow checks.
+      CARGO_PROFILE_TEST_OPT_LEVEL: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Python comes before Cargo, because it changes PATH and PKG_CONFIG_PATH. aws-lc and pyo3
+      # build again whenever one of them differs from that of their last build.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.10'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: packages
+      - name: 'Rust: workspace tests'
+        run: |
+          cargo test --locked --workspace --all-targets
+          # --all-targets leaves out the examples in the documentation.
+          cargo test --locked --workspace --doc
+      - if: runner.os == 'Linux'
+        name: Install GNOME Keyring
+        run: scripts/apt-install.sh dbus-daemon gnome-keyring
+      # Finds the program among those that the workspace tests built. Cargo would build its
+      # dependencies again for any other choice of targets, which took 3 minutes on the Intel Mac.
+      - name: 'Rust: CLI with the system keychain'
+        run: |
+          keychain=$(cargo test --locked --workspace --all-targets --no-run --message-format json |
+            jq --raw-output 'select(.target.name == "keychain").executable' | tr -d '\r')
+          if [ "$RUNNER_OS" = Linux ]; then
+            # The keyring starts locked, and only a password on the standard input opens it unasked.
+            dbus-run-session -- bash -c \
+              'gnome-keyring-daemon --components=secrets --daemonize --unlock <<< keychain && "$@"' \
+              bash "$keychain" --ignored
+          else
+            "$keychain" --ignored
+          fi
+      - name: 'Rust: staging trust policy and transport'
+        run: cargo test --locked --package stogas-core --package stogas --package stogas-cli --all-targets --features staging
+
   # Every package that ships native code for a platform, tested on that platform.
   packages:
     name: Packages (${{ matrix.platform }})
@@ -453,14 +543,12 @@ jobs:
             # cgo links with MinGW, so Go takes the GNU build of the library.
             go-target: x86_64-pc-windows-gnu
     runs-on: ${{ matrix.os }}
-    # Without a cache the Intel Mac takes one to nearly two hours and then saves the cache
-    # for four minutes. A job that runs out of time saves none, so the next starts cold.
-    timeout-minutes: 150
+    timeout-minutes: 100
     defaults:
       run:
         shell: bash
     env:
-      # Exhaustive cryptographic fixtures keep debug assertions and overflow checks.
+      # Equal to the Rust tests', because the cache's key holds it.
       CARGO_PROFILE_TEST_OPT_LEVEL: '1'
       PLATFORM: ${{ matrix.platform }}
       GO_TARGET: ${{ matrix.go-target }}
@@ -471,37 +559,19 @@ jobs:
       - if: runner.os == 'Linux'
         name: Pull Docker Hub images through mirror.gcr.io
         run: scripts/docker-mirror.sh
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.10'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: 'Rust: workspace tests'
-        run: |
-          cargo test --locked --workspace --all-targets
-          # --all-targets leaves out the examples in the documentation.
-          cargo test --locked --workspace --doc
-      - if: runner.os == 'Linux'
-        name: Install GNOME Keyring
-        run: scripts/apt-install.sh dbus-daemon gnome-keyring
-      - name: 'Rust: CLI with the system keychain'
-        run: |
-          test=(cargo test --locked --workspace --test keychain -- --ignored)
-          if [ "$RUNNER_OS" = Linux ]; then
-            # The keyring starts locked, and only a password on the standard input opens it unasked.
-            dbus-run-session -- bash -c \
-              'gnome-keyring-daemon --components=secrets --daemonize --unlock <<< keychain && "$@"' \
-              bash "${test[@]}"
-          else
-            "${test[@]}"
-          fi
-      - name: 'Rust: staging trust policy and transport'
-        run: cargo test --locked --package stogas-core --package stogas --package stogas-cli --all-targets --features staging
+        with:
+          shared-key: packages
+          save-if: false
       - name: 'Rust: OpenAI client example'
         env:
           # Reuses the dependencies the workspace tests built.
           CARGO_TARGET_DIR: target
         run: cargo test --locked --manifest-path examples/rust-openai/Cargo.toml
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.10'
       - name: 'Python: build the wheel'
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
@@ -550,13 +620,6 @@ jobs:
       - if: matrix.platform == 'linux-amd64'
         name: Install Valgrind
         run: scripts/apt-install.sh valgrind libc6-dbg
-      # Valgrind fails a test on an invalid memory access or a leaked allocation, including in the
-      # tests and the transport that the Miri job leaves out.
-      - if: matrix.platform == 'linux-amd64'
-        name: 'C interface: tests under Valgrind'
-        env:
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/scripts/valgrind.sh
-        run: cargo test --locked --package stogas-ffi --features staging,gateway
       # A release runs these on every platform's packages; one platform here catches a change
       # that would break them before a release does.
       - if: matrix.platform == 'linux-amd64'
@@ -781,7 +844,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.15.1
-          cache: npm
       # stogas-sev-snp and stogas-sigstore build alone, with no setup; stogas-core needs the
       # application to select getrandom's WebAssembly backend, as stogas-wasm does.
       - name: Reject native cryptography in the WebAssembly builds
