@@ -8,8 +8,8 @@ use std::sync::LazyLock;
 use stogas_core::{
     evidence::VerifiedSession,
     receipt::{
-        ContentDigest, Receipt, ResponseDigest, Signed, Stream, StreamCompletion, StreamContent,
-        canonical, request_digest, response_digest, stream_response,
+        ContentDigest, Receipt, ResponseDigest, Signed, Stream, StreamCompletion, canonical,
+        request_digest, response_digest, stream_content, stream_response,
     },
 };
 
@@ -50,21 +50,6 @@ fn transport_stream(wire: &[u8], piece: usize) -> Outcome {
     }
     let ended = stream.finish().ok()?;
     Some((released, ended))
-}
-
-/// The digest that a verifier reads from a saved stream, one event at a time.
-fn event_digest(wire: &[u8]) -> Option<ResponseDigest> {
-    let mut content = StreamContent::default();
-    let mut rest = wire;
-    while !rest.is_empty() {
-        let end = rest
-            .windows(2)
-            .position(|pair| pair == b"\n\n")
-            .map_or(rest.len(), |at| at + 2);
-        content.push(&rest[..end]).ok()?;
-        rest = &rest[end..];
-    }
-    content.digest().ok()
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -116,12 +101,14 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(released, wire, "the client read another stream");
         }
     }
-    // A verifier that reads a saved stream event by event finds what the client read.
+    // A saved stream holds the same response whether its receipt or its request record is verified.
     if let Ok((content, _)) = stream_response(wire) {
         assert_eq!(
-            event_digest(wire),
+            stream_content(wire)
+                .ok()
+                .and_then(|content| content.digest().ok()),
             content.digest().ok(),
-            "reading events one at a time found another response or other events"
+            "a record would commit another response or other events than a receipt"
         );
     }
 });
